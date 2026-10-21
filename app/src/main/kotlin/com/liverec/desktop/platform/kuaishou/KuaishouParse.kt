@@ -160,6 +160,8 @@ internal sealed interface KuaishouRoom {
         val needLoginToWatchHd: Boolean,
         val webSocket: KuaishouWebSocketInfo?,
         val avatarUrl: String? = null,
+        /** 直播流 ID（liveStream.id），弹幕进房握手必需。 */
+        val liveStreamId: String? = null,
     ) : KuaishouRoom
 
     data class Offline(
@@ -210,7 +212,8 @@ private fun parsePlayEntry(play: JSONObject): KuaishouRoom {
         }
     }
 
-    val qualities = extractRepresentations(play.optJSONObject("liveStream"))
+    val liveStream = play.optJSONObject("liveStream")
+    val qualities = extractRepresentations(liveStream)
     if (!play.optBoolean("isLiving", false) || qualities.isEmpty()) {
         return KuaishouRoom.Offline(roomId, authorName, avatarUrl)
     }
@@ -222,6 +225,7 @@ private fun parsePlayEntry(play: JSONObject): KuaishouRoom {
         needLoginToWatchHd = play.optJSONObject("config")?.optBoolean("needLoginToWatchHD", false) == true,
         webSocket = parseWebSocketInfo(play.optJSONObject("websocketInfo")),
         avatarUrl = avatarUrl,
+        liveStreamId = liveStream?.optString("id")?.takeIf { it.isNotEmpty() },
     )
 }
 

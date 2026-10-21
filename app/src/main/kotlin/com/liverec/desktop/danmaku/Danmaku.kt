@@ -4,6 +4,7 @@ import com.liverec.desktop.danmaku.bilibili.BilibiliDanmaku
 import com.liverec.desktop.danmaku.douyin.DouyinDanmaku
 import com.liverec.desktop.danmaku.douyu.DouyuDanmaku
 import com.liverec.desktop.danmaku.huya.HuyaDanmaku
+import com.liverec.desktop.danmaku.kuaishou.KuaishouDanmaku
 import com.liverec.desktop.platform.PlatformId
 
 /**
@@ -87,6 +88,7 @@ object DanmakuClients {
         PlatformId.HUYA -> HuyaDanmaku(positionMillis)
         PlatformId.DOUYU -> DouyuDanmaku(positionMillis)
         PlatformId.DOUYIN -> DouyinDanmaku(positionMillis)
+        PlatformId.KUAISHOU -> KuaishouDanmaku(positionMillis)
         else -> null
     }
 }
