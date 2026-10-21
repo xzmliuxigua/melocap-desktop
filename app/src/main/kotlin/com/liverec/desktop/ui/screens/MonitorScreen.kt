@@ -59,6 +59,7 @@ fun MonitorScreen() {
     val activeSessions by RecordingController.sessions.collectAsState()
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var showManualRecordDialog by remember { mutableStateOf(false) }
     var editingStreamer by remember { mutableStateOf<Streamer?>(null) }
     var streamerToDelete by remember { mutableStateOf<Streamer?>(null) }
 
@@ -149,8 +150,18 @@ fun MonitorScreen() {
             }
 
             Spacer(modifier = Modifier.weight(1f))
+        }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 操作按钮单独占一行。
+        //
+        // 之前它和标题块挤在同一个 Row 里靠 Spacer(weight(1f)) 顶开，右侧按钮组拿到的
+        // 是「标题块之后剩下的宽度」。Windows 150% 缩放下那个余量不够，Compose 会静默
+        // 把超出部分裁掉（不报错、也不换行），表现是「按钮凭空消失了」—— 而且只在
+        // 低分辨率 + 高 DPI 的组合下复现。独立成行之后按钮组总是拿到整行宽度。
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
                 // 一键全检
                 OutlinedButton(
                     onClick = {
@@ -170,6 +181,20 @@ fun MonitorScreen() {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("一键全检", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+
+                // 手动录制：不需要先添加到监控列表
+                OutlinedButton(
+                    onClick = { showManualRecordDialog = true },
+                    shape = AppDimens.RadiusControl,
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(imageVector = Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("手动录制", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
 
                 // 开启/暂停监控
@@ -206,7 +231,6 @@ fun MonitorScreen() {
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("添加主播", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
-            }
         }
 
         // 筛选工具栏第 1 行：搜索胶囊与状态分段选择器
@@ -398,6 +422,13 @@ fun MonitorScreen() {
 
     if (showAddDialog) {
         AddStreamerDialog(onDismissRequest = { showAddDialog = false })
+    }
+
+    if (showManualRecordDialog) {
+        com.liverec.desktop.ui.components.ManualRecordDialog(
+            onDismissRequest = { showManualRecordDialog = false },
+            onStarted = { message -> snackbarMessage = message },
+        )
     }
 
     editingStreamer?.let { streamer ->

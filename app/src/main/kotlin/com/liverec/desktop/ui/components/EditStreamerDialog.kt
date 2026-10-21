@@ -10,6 +10,8 @@ import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
+import com.liverec.desktop.platform.labelOf
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,6 +31,12 @@ fun EditStreamerDialog(
 
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
+
+    val scope = rememberCoroutineScope()
+    // 探测结果跟着 `selectedQuality` 一起作废：那句结论说的是「你要 X，给到 Y」，
+    // 用户换了一档之后它还留着，就是在拿旧问题的答案回答新问题
+    var probe by remember(selectedQuality) { mutableStateOf<QualityProbe?>(null) }
+    var probing by remember(selectedQuality) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -100,6 +108,38 @@ fun EditStreamerDialog(
                             )
                         }
                     }
+                }
+
+                // 画质探测：直接问平台「这个房间现在到底给到哪一档」
+                OutlinedButton(
+                    enabled = !probing,
+                    onClick = {
+                        probing = true
+                        probe = null
+                        scope.launch {
+                            probe = probeQuality(platform, streamer.roomId, selectedQuality)
+                            probing = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (probing) "正在问平台…" else "测一下这个房间现在给什么画质")
+                }
+
+                probe?.let { result ->
+                    Text(
+                        text = qualityProbeText(
+                            requested = selectedQuality,
+                            requestedLabel = qualityOptions.labelOf(selectedQuality),
+                            probe = result,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (result) {
+                            is QualityProbe.Failed -> MaterialTheme.colorScheme.error
+                            QualityProbe.Offline -> MaterialTheme.colorScheme.outline
+                            is QualityProbe.Ok -> MaterialTheme.colorScheme.onSurface
+                        },
+                    )
                 }
 
                 // 分段时长

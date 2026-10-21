@@ -40,6 +40,7 @@ internal object ConfigCodec {
         put("hardwareAcceleration", config.hardwareAcceleration)
         put("customPlayerPath", config.customPlayerPath)
         put("autoLoadDanmaku", config.autoLoadDanmaku)
+        put("preventSleepWhileRecording", config.preventSleepWhileRecording)
     }
 
     fun decodeConfig(json: JSONObject) = MonitorConfig(
@@ -74,6 +75,7 @@ internal object ConfigCodec {
         hardwareAcceleration = json.optString("hardwareAcceleration", "auto"),
         customPlayerPath = json.optString("customPlayerPath", ""),
         autoLoadDanmaku = json.optBoolean("autoLoadDanmaku", true),
+        preventSleepWhileRecording = json.optBoolean("preventSleepWhileRecording", true),
     ).sanitized()
 
     // ------------------------------------------------------------------ 主播

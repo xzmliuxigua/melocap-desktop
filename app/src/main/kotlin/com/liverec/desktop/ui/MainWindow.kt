@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.ui.shouldShowOnboarding
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.ui.components.PulsingDot
@@ -54,9 +55,14 @@ fun MainWindow(
     initialPlayback: PlaybackRequest? = null,
 ) {
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
+    var usageOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         onNavRequested = { selectedNav = it }
     }
+
+    // 首次启动向导：没确认过就整屏渲染向导，确认过就渲染原来的东西。
+    val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
+    var onboardingDismissed by remember { mutableStateOf(false) }
     var playback by remember { mutableStateOf(initialPlayback) }
 
     val streamers by MonitorHost.streamers.collectAsState()
@@ -90,6 +96,16 @@ fun MainWindow(
             return@LiveRecDesktopTheme
         }
 
+        if (!onboardingDismissed && shouldShowOnboarding(onboardingSeenAt)) {
+            OnboardingScreen(
+                onDone = {
+                    onboardingDismissed = true
+                    MonitorHost.store.markOnboardingSeen(System.currentTimeMillis())
+                },
+            )
+            return@LiveRecDesktopTheme
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -115,12 +131,15 @@ fun MainWindow(
                     .fillMaxHeight()
                     .background(AppleColors.WindowBackground),
             ) {
-                when (selectedNav) {
-                    NavItem.MONITOR -> MonitorScreen()
-                    NavItem.DASHBOARD -> DashboardScreen()
-                    NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
-                    NavItem.CONVERSION -> ConversionScreen()
-                    NavItem.SETTINGS -> SettingsScreen()
+                when (usageOpen) {
+                    true -> UsageScreen(onBack = { usageOpen = false })
+                    false -> when (selectedNav) {
+                        NavItem.MONITOR -> MonitorScreen()
+                        NavItem.DASHBOARD -> DashboardScreen()
+                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                        NavItem.CONVERSION -> ConversionScreen()
+                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                    }
                 }
             }
         }

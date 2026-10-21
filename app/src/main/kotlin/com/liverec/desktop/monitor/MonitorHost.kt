@@ -1,6 +1,8 @@
 package com.liverec.desktop.monitor
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.SleepGuard
+import com.liverec.desktop.core.shouldPreventSleep
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.Streamer
@@ -53,6 +55,17 @@ object MonitorHost {
     /** 开播事件回调，供系统托盘或 Windows 通知弹窗使用 */
     var onLiveDetected: ((Streamer) -> Unit)? = null
 
+    /**
+     * 「只监控、不自动录」的房间开播回调。
+     *
+     * 与 [onLiveDetected] 分开：那个只在真正发起录制时触发（`Driver.record`），
+     * 而只监控的房间永远不会走到那一步。去重与撤销由 [liveAlerts] 记账。
+     */
+    var onWatchOnlyLive: ((Streamer) -> Unit)? = null
+
+    /** 上一帧开播提醒的记账，见 [liveAlerts]。只活在内存里。 */
+    private var liveAlertState = LiveAlerts.NONE
+
     fun init() {
         if (_store != null) return
         val storeInstance = MonitorStore()
@@ -74,6 +87,22 @@ object MonitorHost {
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
 
+        // 录制中阻止系统睡眠。两个输入都变时重算：用户可能在录制中途关掉这个开关，
+        // 也可能把配置改回开着而录制还在跑。不做计数：只看「现在该不该持有保护」。
+        scope.launch {
+            combine(
+                storeInstance.config,
+                RecordingController.sessions,
+            ) { cfg, sessions ->
+                cfg.preventSleepWhileRecording to sessions.count {
+                    it.phase == com.liverec.desktop.recorder.Phase.PREPARING ||
+                        it.phase == com.liverec.desktop.recorder.Phase.RECORDING
+                }
+            }.collect { (enabled, active) ->
+                SleepGuard.setPreventSleep(shouldPreventSleep(enabled, active))
+            }
+        }
+
         // 响应式维持 wanted 状态
         scope.launch {
             combine(storeInstance.config, storeInstance.streamers) { cfg, list ->
@@ -84,6 +113,30 @@ object MonitorHost {
                     startInternal()
                 } else if (!isWanted && _running.value) {
                     stopInternal()
+                }
+            }
+        }
+
+        // 「只监控」房间的开播提醒记账。状态流每推一帧都重算一次，
+        // 重复弹窗与漏报都由 [liveAlerts] 负责。
+        scope.launch {
+            combine(
+                _statuses,
+                storeInstance.streamers,
+                RecordingController.sessions,
+            ) { statuses, streamers, sessions ->
+                Triple(statuses, streamers, sessions.mapTo(mutableSetOf()) { it.key })
+            }.collect { (statuses, streamers, recordingKeys) ->
+                val result = liveAlerts(
+                    notified = liveAlertState.notified,
+                    streamers = streamers,
+                    statuses = statuses,
+                    recordingKeys = recordingKeys,
+                )
+                liveAlertState = result
+                result.fresh.forEach { streamer ->
+                    AppLog.i(TAG, "开播提醒（只监控）：${streamer.label}")
+                    runCatching { onWatchOnlyLive?.invoke(streamer) }
                 }
             }
         }

@@ -23,6 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.core.RemoteUpdateInfo
+import com.liverec.desktop.core.UpdateChecker
+import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
@@ -43,7 +47,7 @@ import javax.swing.JFileChooser
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
     val coroutineScope = rememberCoroutineScope()
     val config by MonitorHost.config.collectAsState()
     val credentialRevision by Credentials.revision.collectAsState()
@@ -56,6 +60,10 @@ fun SettingsScreen() {
     var probingGpu by remember { mutableStateOf(false) }
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    val updateChecker = remember { UpdateChecker() }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var manualUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
     val logLines by AppLog.lines.collectAsState()
     val logListState = rememberLazyListState()
@@ -173,6 +181,98 @@ fun SettingsScreen() {
                                 onClick = {
                                     MonitorHost.store.updateConfig { it.copy(segmentMinutes = min) }
                                     segExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            // 同时录制路数
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("同时录制路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "超出额度的主播会显示为排队，等有空位再自动开录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                var recExpanded by remember { mutableStateOf(false) }
+                ExposedDropdownMenuBox(
+                    expanded = recExpanded,
+                    onExpandedChange = { recExpanded = !recExpanded },
+                ) {
+                    OutlinedTextField(
+                        value = "${config.maxConcurrentRecordings} 路",
+                        onValueChange = {},
+                        readOnly = true,
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = recExpanded) },
+                        modifier = Modifier.menuAnchor().width(130.dp),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = recExpanded,
+                        onDismissRequest = { recExpanded = false },
+                    ) {
+                        (1..MonitorConfig.MAX_CONCURRENT_LIMIT).forEach { n ->
+                            DropdownMenuItem(
+                                text = { Text("$n 路") },
+                                onClick = {
+                                    MonitorHost.store.updateConfig { it.copy(maxConcurrentRecordings = n) }
+                                    recExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            // 同时转换路数
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("同时转换路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "录完自动转 MP4 时，允许同时跑几个 FFmpeg 进程",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                var convExpanded by remember { mutableStateOf(false) }
+                ExposedDropdownMenuBox(
+                    expanded = convExpanded,
+                    onExpandedChange = { convExpanded = !convExpanded },
+                ) {
+                    OutlinedTextField(
+                        value = "${config.maxConcurrentConversions} 路",
+                        onValueChange = {},
+                        readOnly = true,
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = convExpanded) },
+                        modifier = Modifier.menuAnchor().width(130.dp),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = convExpanded,
+                        onDismissRequest = { convExpanded = false },
+                    ) {
+                        (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).forEach { n ->
+                            DropdownMenuItem(
+                                text = { Text("$n 路") },
+                                onClick = {
+                                    MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) }
+                                    convExpanded = false
                                 },
                             )
                         }
@@ -736,9 +836,74 @@ fun SettingsScreen() {
                     },
                 )
             }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("录制期间阻止系统睡眠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "有活跃录制时告诉 Windows 不要进入睡眠。屏幕仍可正常息屏，不影响录制",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.preventSleepWhileRecording,
+                    onCheckedChange = { v ->
+                        MonitorHost.store.updateConfig { it.copy(preventSleepWhileRecording = v) }
+                    },
+                )
+            }
         }
 
-        // 6. 系统实时运行日志
+        // 6. 关于与版本更新
+        SettingsSection(title = "关于与版本更新", icon = Icons.Default.Info) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("当前版本 1.0.0", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "检查云端是否有新版本发布",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenUsage) {
+                        Text("使用方法")
+                    }
+                    OutlinedButton(
+                        enabled = !isCheckingUpdate,
+                        onClick = {
+                            isCheckingUpdate = true
+                            coroutineScope.launch {
+                                val result = updateChecker.checkForUpdate(currentVersionCode = 1)
+                                isCheckingUpdate = false
+                                when (result) {
+                                    is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
+                                    is UpdateCheckResult.AlreadyLatest ->
+                                        snackbarMessage = "当前已是最新版本 (1.0.0)"
+                                    is UpdateCheckResult.Failed ->
+                                        snackbarMessage = "暂时无法连接更新服务，请稍后再试"
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (isCheckingUpdate) "正在检查…" else "检查新版本")
+                    }
+                }
+            }
+        }
+
+        // 7. 系统实时运行日志
         SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -840,6 +1005,13 @@ fun SettingsScreen() {
                     Text("取消")
                 }
             },
+        )
+    }
+
+    manualUpdateInfo?.let { info ->
+        UpdateDialog(
+            updateInfo = info,
+            onDismiss = { manualUpdateInfo = null },
         )
     }
 

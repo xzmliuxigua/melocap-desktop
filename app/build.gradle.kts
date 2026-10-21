@@ -19,6 +19,9 @@ dependencies {
     // JSON
     implementation("org.json:json:20240303")
 
+    // 防休眠：SetThreadExecutionState 只在 Win32 上有，JNA 是调它最轻的路子
+    implementation("net.java.dev.jna:jna-platform:5.6.0")
+
     // Testing
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")

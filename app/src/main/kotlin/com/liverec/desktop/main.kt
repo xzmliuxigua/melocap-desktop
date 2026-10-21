@@ -111,6 +111,7 @@ fun main(args: Array<String>) {
         AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
         runCatching { RecordingController.stopAll() }
         runCatching { MonitorHost.stop() }
+        runCatching { com.liverec.desktop.core.SleepGuard.release() }
         runCatching { ipcServerSocket?.close() }
         runCatching { instanceLock?.release() }
         runCatching { lockFileChannel?.close() }
@@ -119,9 +120,11 @@ fun main(args: Array<String>) {
     // 5. 启动 Compose Desktop 应用程序
     application {
         var isOpen by remember { mutableStateOf(true) }
+        // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
+        // AGENTS.md 要求最小 980x640 dp；本机 150% 缩放下即 1470x960 px，屏幕 1707x1067 能放下。
         val windowState = rememberWindowState(
             width = androidx.compose.ui.unit.Dp(1040f),
-            height = androidx.compose.ui.unit.Dp(680f),
+            height = androidx.compose.ui.unit.Dp(760f),
             position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
         )
 
@@ -150,6 +153,20 @@ fun main(args: Array<String>) {
                         Notification(
                             title = title,
                             message = desc,
+                            type = Notification.Type.Info,
+                        ),
+                    )
+                }
+            }
+
+            // 只监控房间的开播提醒。与上面分开：那个只在真正发起录制时触发，
+            // 而只监控的房间永远不会走到那一步。去重与撤销由 MonitorHost 里的 liveAlerts 记账。
+            MonitorHost.onWatchOnlyLive = { streamer ->
+                if (config.desktopNotificationOnLive) {
+                    trayState.sendNotification(
+                        Notification(
+                            title = "【开播提醒】${streamer.label}",
+                            message = "直播中（只监控，未开启自动录制），可在主界面手动开录",
                             type = Notification.Type.Info,
                         ),
                     )
@@ -215,7 +232,14 @@ fun main(args: Array<String>) {
                 title = "西瓜录制 - LiveRec Desktop",
                 icon = appIconPainter,
             ) {
-                window.minimumSize = java.awt.Dimension(840, 520)
+                // minimumSize 是**物理像素**（AWT 不认 dp），必须自己乘 DPI 缩放倍数。
+                // 写死 840x520 在 150% 下只有 560x347 dp，低于 AGENTS.md 要求的 980x640，
+                // 且不同机器缩放比不同 —— 必须按实际缩放率算。
+                val dpiScale = window.graphicsConfiguration.defaultTransform.scaleX.toFloat()
+                window.minimumSize = java.awt.Dimension(
+                    (980 * dpiScale).toInt(),
+                    (640 * dpiScale).toInt(),
+                )
                 LaunchedEffect(isOpen) {
                     if (isOpen) {
                         runCatching {
