@@ -1,0 +1,334 @@
+package com.liverec.desktop.ui
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowState
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.player.PlaybackRequest
+import com.liverec.desktop.ui.player.PlayerScreen
+import com.liverec.desktop.ui.screens.*
+import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import com.liverec.desktop.ui.theme.TabularNumberStyle
+
+enum class NavItem(
+    val title: String,
+    val icon: ImageVector,
+) {
+    MONITOR("主播监控", Icons.Default.LiveTv),
+    DASHBOARD("录制大盘", Icons.Default.Sensors),
+    LIBRARY("录播媒体库", Icons.Default.VideoLibrary),
+    CONVERSION("转码队列", Icons.Default.Autorenew),
+    SETTINGS("系统设置", Icons.Default.Settings),
+}
+
+var onNavRequested: ((NavItem) -> Unit)? = null
+
+@Composable
+fun MainWindow(
+    windowState: WindowState? = null,
+    initialPlayback: PlaybackRequest? = null,
+) {
+    var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
+    LaunchedEffect(Unit) {
+        onNavRequested = { selectedNav = it }
+    }
+    var playback by remember { mutableStateOf(initialPlayback) }
+
+    val streamers by MonitorHost.streamers.collectAsState()
+    val statuses by MonitorHost.statuses.collectAsState()
+    val isMonitoring by MonitorHost.running.collectAsState()
+
+    val sessions by RecordingController.sessions.collectAsState()
+    val convertTasks by ConversionController.tasks.collectAsState()
+
+    val liveCount = remember(streamers, statuses) {
+        streamers.count {
+            val phase = statuses[it.id]?.phase
+            phase == MonitorPhase.RECORDING || phase == MonitorPhase.WATCH_ONLY || phase == MonitorPhase.QUEUED
+        }
+    }
+    val recordingCount = sessions.size
+    val convertingCount = ConversionController.activeCount
+
+    LiveRecDesktopTheme {
+        val current = playback
+        if (current != null) {
+            PlayerScreen(
+                files = current.files,
+                sessionDir = current.sessionDir,
+                title = current.title,
+                subtitle = current.subtitle,
+                startAtMillis = current.startAtMillis,
+                windowState = windowState,
+                onBack = { playback = null },
+            )
+            return@LiveRecDesktopTheme
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AppleColors.WindowBackground),
+        ) {
+            // macOS 纯白磨砂侧边栏 (无红黄绿信号灯)
+            MacSidebar(
+                selected = selectedNav,
+                onSelect = { selectedNav = it },
+                liveBadge = liveCount,
+                recordingBadge = recordingCount,
+                convertingBadge = convertingCount,
+                isMonitoring = isMonitoring,
+                modifier = Modifier
+                    .width(200.dp)
+                    .fillMaxHeight(),
+            )
+
+            // 主工作区内容页面 (纯白磨砂画布)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(AppleColors.WindowBackground),
+            ) {
+                when (selectedNav) {
+                    NavItem.MONITOR -> MonitorScreen()
+                    NavItem.DASHBOARD -> DashboardScreen()
+                    NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                    NavItem.CONVERSION -> ConversionScreen()
+                    NavItem.SETTINGS -> SettingsScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacSidebar(
+    selected: NavItem,
+    onSelect: (NavItem) -> Unit,
+    liveBadge: Int,
+    recordingBadge: Int,
+    convertingBadge: Int,
+    isMonitoring: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.border(width = 0.8.dp, color = AppleColors.HairlineBorder),
+        color = AppleColors.SidebarBackground,
+        tonalElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 20.dp, horizontal = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                // 顶部品牌 Logo 与标题 (纯净精致，无三色信号灯)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(AppDimens.RadiusControl)
+                            .background(Color(0xFFE8F8EE))
+                            .border(1.dp, AppleColors.SystemGreen.copy(alpha = 0.35f), AppDimens.RadiusControl),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PulsingDot(
+                            color = if (recordingBadge > 0) AppleColors.SystemRed else AppleColors.SystemGreen,
+                            size = 8.dp,
+                            pulsing = recordingBadge > 0,
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = "西瓜录制",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AppleColors.LabelPrimary,
+                            letterSpacing = 0.2.sp,
+                        )
+                        Text(
+                            text = "LiveRec Desktop",
+                            fontSize = 11.sp,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                // 侧边导航选项
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    NavItem.entries.forEach { item ->
+                        val isSelected = selected == item
+                        val badge = when (item) {
+                            NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge 直播" else null
+                            NavItem.DASHBOARD -> if (recordingBadge > 0) "$recordingBadge 录制" else null
+                            NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge 队列" else null
+                            else -> null
+                        }
+
+                        val badgeColor = when (item) {
+                            NavItem.MONITOR -> AppleColors.SystemGreen
+                            NavItem.DASHBOARD -> AppleColors.SystemRed
+                            NavItem.CONVERSION -> AppleColors.SystemIndigo
+                            else -> AppleColors.SystemGreen
+                        }
+
+                        MacSidebarItem(
+                            item = item,
+                            selected = isSelected,
+                            badge = badge,
+                            badgeColor = badgeColor,
+                            onClick = { onSelect(item) },
+                        )
+                    }
+                }
+            }
+
+            // 底部运行心跳胶囊 (纯白磨砂浮层)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .clip(AppDimens.RadiusPill)
+                        .background(AppleColors.CardBackground)
+                        .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .fillMaxWidth(),
+                ) {
+                    PulsingDot(
+                        color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
+                        size = 6.dp,
+                        pulsing = isMonitoring,
+                    )
+                    Text(
+                        text = if (isMonitoring) "监控调度中" else "监控已暂停",
+                        fontSize = 11.sp,
+                        color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                Text(
+                    text = "v1.0.0 • Apple White Fluid",
+                    style = TabularNumberStyle,
+                    fontSize = 10.sp,
+                    color = AppleColors.LabelTertiary,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacSidebarItem(
+    item: NavItem,
+    selected: Boolean,
+    badge: String?,
+    badgeColor: Color,
+    onClick: () -> Unit,
+) {
+    // 选中时为纯白浮层卡片，带微妙边界线；未选中时透明，悬停时为轻灰
+    val targetBgColor = if (selected) AppleColors.CardBackground else Color.Transparent
+    val targetBorderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
+    val targetTextColor = if (selected) AppleColors.LabelPrimary else AppleColors.LabelSecondary
+    val targetIconColor = if (selected) AppleColors.SystemGreen else AppleColors.LabelSecondary
+
+    val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(140), label = "item_bg")
+    val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(140), label = "item_border")
+    val textColor by animateColorAsState(targetTextColor, animationSpec = tween(140), label = "item_text")
+    val iconColor by animateColorAsState(targetIconColor, animationSpec = tween(140), label = "item_icon")
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AppDimens.RadiusControl)
+            .background(bgColor)
+            .border(0.8.dp, borderColor, AppDimens.RadiusControl)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = item.title,
+                tint = iconColor,
+                modifier = Modifier.size(17.dp),
+            )
+            Text(
+                text = item.title,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                color = textColor,
+                letterSpacing = 0.1.sp,
+            )
+        }
+
+        if (badge != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(AppDimens.RadiusPill)
+                    .background(badgeColor.copy(alpha = 0.12f))
+                    .border(0.6.dp, badgeColor.copy(alpha = 0.28f), AppDimens.RadiusPill)
+                    .padding(horizontal = 7.dp, vertical = 1.5.dp),
+            ) {
+                if (item == NavItem.DASHBOARD) {
+                    PulsingDot(color = badgeColor, size = 4.dp)
+                }
+                Text(
+                    text = badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor,
+                    style = TabularNumberStyle,
+                )
+            }
+        }
+    }
+}

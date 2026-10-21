@@ -1,0 +1,74 @@
+package com.liverec.desktop.platform
+
+import java.io.IOException
+
+enum class PlatformId(val displayName: String, val key: String) {
+    BILIBILI("B站", "bilibili"),
+    HUYA("虎牙", "huya"),
+    DOUYU("斗鱼", "douyu"),
+    KUAISHOU("快手", "kuaishou"),
+    DOUYIN("抖音", "douyin"),
+    ;
+
+    companion object {
+        fun fromKey(key: String): PlatformId? = entries.firstOrNull { it.key == key }
+    }
+}
+
+enum class StreamFormat { FLV, TS }
+
+const val QUALITY_AUTO = -1
+
+data class QualityOption(val code: Int, val label: String)
+
+fun List<QualityOption>.labelOf(code: Int): String =
+    firstOrNull { it.code == code }?.label
+        ?: firstOrNull { it.code == QUALITY_AUTO }?.label
+        ?: "自动"
+
+data class StreamInfo(
+    val url: String,
+    val format: StreamFormat,
+    val headers: Map<String, String> = emptyMap(),
+    val expiresAtMillis: Long = 0L,
+    val qualityLabel: String? = null,
+    val roomTitle: String? = null,
+    val anchorName: String? = null,
+)
+
+data class RoomInfo(
+    val title: String? = null,
+    val anchorName: String? = null,
+    val avatarUrl: String? = null,
+)
+
+sealed interface CredentialCheck {
+    data class Valid(val who: String?, val note: String? = null) : CredentialCheck
+    data object NotLoggedIn : CredentialCheck
+    data object NotSet : CredentialCheck
+    data object Unsupported : CredentialCheck
+    data class Failed(val reason: String) : CredentialCheck
+}
+
+class StreamNotAvailableException(message: String) : IOException(message)
+class RoomUnavailableException(message: String) : Exception(message)
+class HttpStatusException(val code: Int, url: String) : IOException("HTTP $code @ $url")
+
+sealed interface LiveState {
+    data class Living(val liveStartAtMillis: Long = 0L) : LiveState
+    data object Offline : LiveState
+    data class RateLimited(val retryAfterMillis: Long = 30 * 60 * 1000L) : LiveState
+    data class Unavailable(val reason: String) : LiveState
+    data class Failure(val reason: String, val cause: Throwable? = null) : LiveState
+}
+
+interface LivePlatform {
+    val id: PlatformId
+    val qualityOptions: List<QualityOption>
+
+    suspend fun normalizeRoomId(input: String): String?
+    suspend fun checkLive(roomId: String): LiveState
+    suspend fun roomInfo(roomId: String): RoomInfo? = null
+    suspend fun resolveStream(roomId: String, quality: Int? = null): StreamInfo
+    suspend fun verifyCredential(): CredentialCheck = CredentialCheck.Unsupported
+}

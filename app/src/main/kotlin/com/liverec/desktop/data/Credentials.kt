@@ -1,0 +1,153 @@
+package com.liverec.desktop.data
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.platform.PlatformId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 各平台的登录凭据（例如 B站 的 SESSDATA / 抖音 Cookie 等）。
+ *
+ * 独立存放在用户目录的私有 credentials.json，不与监控列表混杂，防止导出配置时意外泄露。
+ */
+object Credentials {
+
+    private const val FILE_NAME = "credentials.json"
+
+    @Volatile
+    private var store: CredentialStore? = null
+
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    fun init(configFile: File? = null) {
+        if (store != null) return
+        val target = configFile ?: run {
+            val userHome = System.getProperty("user.home") ?: "."
+            val dir = File(userHome, ".liverec").apply { mkdirs() }
+            File(dir, FILE_NAME)
+        }
+        store = CredentialStore(target).also {
+            it.load()
+            if (it.hasAny()) AppLog.i(TAG, "载入 ${it.size()} 个平台的登录凭据")
+        }
+    }
+
+    fun cookieFor(platform: PlatformId): String? = store?.cookieFor(platform)
+
+    fun has(platform: PlatformId): Boolean = store?.has(platform) == true
+
+    fun set(platform: PlatformId, raw: String) {
+        val current = store ?: return
+        if (!current.set(platform, raw)) return
+        AppLog.i(TAG, "已保存 ${platform.displayName} 的登录凭据")
+        _revision.value += 1
+    }
+
+    fun clear(platform: PlatformId) {
+        val current = store ?: return
+        if (!current.clear(platform)) return
+        AppLog.i(TAG, "已清除 ${platform.displayName} 的登录凭据")
+        _revision.value += 1
+    }
+
+    fun maskedFor(platform: PlatformId): String? = cookieFor(platform)?.let(::masked)
+}
+
+internal fun masked(cookie: String): String {
+    val value = cookie.substringAfter('=', cookie)
+    return if (value.length <= 4) MASK else MASK + value.takeLast(4)
+}
+
+internal fun normalizeCookie(platform: PlatformId, raw: String): String? {
+    val text = raw.trim()
+    if (text.isEmpty()) return null
+    if (text.contains('=')) return text
+    val field = when (platform) {
+        PlatformId.BILIBILI -> "SESSDATA"
+        else -> return text
+    }
+    return "$field=$text"
+}
+
+internal class CredentialStore(private val file: File) {
+
+    @Volatile
+    private var cookies: Map<PlatformId, String> = emptyMap()
+
+    fun cookieFor(platform: PlatformId): String? = cookies[platform]
+
+    fun has(platform: PlatformId): Boolean = cookies.containsKey(platform)
+
+    fun hasAny(): Boolean = cookies.isNotEmpty()
+
+    fun size(): Int = cookies.size
+
+    fun set(platform: PlatformId, raw: String): Boolean {
+        val normalized = normalizeCookie(platform, raw) ?: return clear(platform)
+        if (cookies[platform] == normalized) return false
+        cookies = cookies + (platform to normalized)
+        writeToDisk()
+        return true
+    }
+
+    fun clear(platform: PlatformId): Boolean {
+        if (!cookies.containsKey(platform)) return false
+        cookies = cookies - platform
+        writeToDisk()
+        return true
+    }
+
+    fun load() {
+        if (!file.exists()) return
+        try {
+            val root = JSONObject(file.readText())
+            val map = root.optJSONObject("cookies") ?: JSONObject()
+            cookies = buildMap {
+                map.keys().forEach { key ->
+                    val platform = PlatformId.fromKey(key) ?: return@forEach
+                    val value = map.optString(key).takeIf { it.isNotBlank() } ?: return@forEach
+                    put(platform, value)
+                }
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "登录凭据文件损坏，已丢弃（重新粘贴即可）：${e.message}")
+            cookies = emptyMap()
+            runCatching { file.delete() }
+        }
+    }
+
+    private fun writeToDisk() {
+        try {
+            val json = JSONObject().apply {
+                put("version", SCHEMA_VERSION)
+                put(
+                    "cookies",
+                    JSONObject().apply {
+                        cookies.entries.sortedBy { it.key.key }
+                            .forEach { (platform, cookie) -> put(platform.key, cookie) }
+                    },
+                )
+            }
+            file.parentFile?.mkdirs()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeText(json.toString(2))
+            if (!temp.renameTo(file)) {
+                file.writeText(json.toString(2))
+                temp.delete()
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "保存登录凭据失败：${e.message}", e)
+        }
+    }
+
+    private companion object {
+        const val SCHEMA_VERSION = 1
+    }
+}
+
+private const val MASK = "••••"
+private const val TAG = "Credentials"

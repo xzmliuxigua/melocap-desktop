@@ -1,0 +1,145 @@
+package com.liverec.desktop.recorder
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.CleanupCandidate
+import com.liverec.desktop.data.CleanupPlan
+import com.liverec.desktop.data.CleanupPlanner
+import com.liverec.desktop.data.CleanupPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 按 [CleanupPolicy] 清理旧录制。
+ */
+object RecordingCleaner {
+
+    private const val TAG = "RecordingCleaner"
+
+    data class Report(
+        val plan: CleanupPlan,
+        val deletedCount: Int,
+        val deletedBytes: Long,
+        val failures: List<String>,
+    ) {
+        val ok: Boolean get() = failures.isEmpty()
+    }
+
+    fun preview(rootDir: File = RecordingStorage.root(), policy: CleanupPolicy): CleanupPlan {
+        return CleanupPlanner.plan(
+            candidates = candidatesFrom(
+                sessions = RecordingStorage.sessions(rootDir),
+                activePaths = activeSessionPaths(),
+            ),
+            policy = policy,
+            nowMillis = System.currentTimeMillis(),
+        )
+    }
+
+    suspend fun run(rootDir: File = RecordingStorage.root(), policy: CleanupPolicy): Report =
+        withContext(Dispatchers.IO) {
+            if (!policy.effective) return@withContext Report(CleanupPlan.EMPTY, 0, 0L, emptyList())
+
+            val plan = CleanupPlanner.plan(
+                candidates = candidatesFrom(
+                    sessions = RecordingStorage.sessions(rootDir),
+                    activePaths = activeSessionPaths(),
+                ),
+                policy = policy,
+                nowMillis = System.currentTimeMillis(),
+            )
+
+            if (plan.isEmpty) {
+                AppLog.i(TAG, "自动清理：没有需要删除的录制")
+                return@withContext Report(plan, 0, 0L, emptyList())
+            }
+
+            val result = deleteSessions(rootDir, plan.doomed)
+            AppLog.i(
+                TAG,
+                "自动清理：删除 ${result.deletedCount} 场、" +
+                    "释放 ${RecordingStorage.formatSize(result.deletedBytes)}，" +
+                    "剩余 ${RecordingStorage.formatSize(plan.remainingBytes)}",
+            )
+            if (!plan.reachedTarget) {
+                AppLog.w(
+                    TAG,
+                    "自动清理没能降到上限以内，还有 " +
+                        "${RecordingStorage.formatSize(plan.protectedBytes)} 正在录制中，已跳过",
+                )
+            }
+            Report(plan, result.deletedCount, result.deletedBytes, result.failures)
+        }
+
+    private var activePathsProvider: () -> Set<String> = { emptySet() }
+
+    fun registerActivePathsProvider(provider: () -> Set<String>) {
+        activePathsProvider = provider
+    }
+
+    private fun activeSessionPaths(): Set<String> = activePathsProvider()
+
+    internal fun candidatesFrom(
+        sessions: List<SessionSummary>,
+        activePaths: Set<String>,
+        nowMillis: Long = System.currentTimeMillis(),
+        lastActivityMillis: (File) -> Long = ::lastActivityMillis,
+    ): List<CleanupCandidate> = sessions.map { summary ->
+        val path = summary.dir.absolutePath
+        CleanupCandidate(
+            path = path,
+            startedAtMillis = summary.startedAtMillis,
+            sizeBytes = summary.occupiedBytes,
+            active = path in activePaths ||
+                nowMillis - lastActivityMillis(summary.dir) < ACTIVE_GRACE_MILLIS,
+            hasClips = summary.clips.isNotEmpty(),
+        )
+    }
+
+    internal fun lastActivityMillis(dir: File): Long =
+        dir.listFiles()?.maxOfOrNull { it.lastModified() } ?: dir.lastModified()
+
+    internal data class DeleteReport(
+        val deletedCount: Int,
+        val deletedBytes: Long,
+        val failures: List<String>,
+    ) {
+        val ok: Boolean get() = failures.isEmpty()
+    }
+
+    internal fun deleteSessions(rootDir: File, doomed: List<CleanupCandidate>): DeleteReport {
+        val rootPath = runCatching { rootDir.canonicalPath }.getOrNull() ?: rootDir.absolutePath
+        val prefix = rootPath.trimEnd(File.separatorChar) + File.separator
+
+        var count = 0
+        var bytes = 0L
+        val failures = mutableListOf<String>()
+
+        doomed.forEach { candidate ->
+            val dir = File(candidate.path)
+            val canonical = runCatching { dir.canonicalPath }.getOrNull()
+
+            if (canonical == null || !canonical.startsWith(prefix)) {
+                AppLog.e(TAG, "拒绝删除录制根目录之外的目标：${candidate.path}")
+                failures += candidate.path
+                return@forEach
+            }
+            if (!dir.exists()) {
+                return@forEach
+            }
+
+            val actual = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            if (dir.deleteRecursively()) {
+                count++
+                bytes += actual
+            } else {
+                AppLog.w(TAG, "删除没有完全成功：${candidate.path}")
+                failures += candidate.path
+            }
+        }
+
+        return DeleteReport(count, bytes, failures)
+    }
+
+    private const val ACTIVE_GRACE_MILLIS = 10 * 60 * 1000L
+}

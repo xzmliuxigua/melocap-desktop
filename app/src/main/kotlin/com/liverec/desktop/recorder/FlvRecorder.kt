@@ -1,0 +1,379 @@
+package com.liverec.desktop.recorder
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.Http
+import com.liverec.desktop.platform.StreamInfo
+import com.liverec.desktop.platform.StreamNotAvailableException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import kotlin.math.min
+
+/**
+ * FLV 直播流录制器。
+ *
+ * 核心机制：
+ * 1. 全局输出时间轴单调递增，跨重连把服务端的计时接续在上一段末尾。
+ * 2. 单分段文件时间轴归零（fileTs = outTs - segmentStartOutTs）。
+ * 3. 分段对齐：分段到达大小或时长后置位 pendingRotate，等待下一个关键帧（IDR）才切段，并重写缓存的 Sequence Headers。
+ * 4. 防僵死与防前跳看门狗：流时间戳停滞超过 60s 主动断流重连；相邻 tag 时间戳前跳超 15s 按断流重新计基准。
+ */
+class FlvRecorder(
+    private val sessionDir: File,
+    private val resolve: suspend () -> StreamInfo,
+    private val client: OkHttpClient = Http.client,
+    private val segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
+    private val maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
+    private val stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
+) {
+
+    private val _stats = MutableStateFlow(RecorderStats())
+    val stats: StateFlow<RecorderStats> = _stats.asStateFlow()
+
+    @Volatile
+    private var stopped = false
+
+    @Volatile
+    private var activeCall: Call? = null
+
+    private var segment: SegmentWriter? = null
+    private var segmentSeq = 0
+    private var segmentHasFrames = false
+
+    private var maxOutputTs = -1L
+    private var connectionOffset = 0L
+    private var segmentStartOutTs = 0L
+
+    private var pendingRotate = false
+    private var seenVideo = false
+    private var tagsSeen = 0L
+
+    private var scriptTag: FlvTag? = null
+    private var videoConfig: FlvTag? = null
+    private var audioConfig: FlvTag? = null
+
+    private var lastSpeedSampleAt = 0L
+    private var lastSpeedSampleBytes = 0L
+
+    suspend fun run() {
+        val startedAt = System.currentTimeMillis()
+        _stats.update { it.copy(startedAtMillis = startedAt, running = true) }
+        lastSpeedSampleAt = startedAt
+        AppLog.i(TAG, "开始录制 → ${sessionDir.absolutePath}")
+
+        var consecutiveFailures = 0
+        var deadConnections = 0
+        try {
+            while (!stopped && currentCoroutineContext().isActive) {
+                var pulled = 0L
+                var closedByServer = false
+                try {
+                    val info = resolve()
+                    AppLog.i(TAG, "取到流：${info.qualityLabel ?: info.format} ${info.url.take(80)}…")
+                    val result = pullOnce(info)
+                    pulled = result.bytes
+                    closedByServer = result.closedByServer
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: StreamNotAvailableException) {
+                    AppLog.i(TAG, "平台报告没有可用流（${e.message}），判定直播已结束")
+                    _stats.update { it.copy(lastError = e.message) }
+                    break
+                } catch (e: Exception) {
+                    _stats.update { it.copy(lastError = e.message ?: e.javaClass.simpleName) }
+                    AppLog.w(TAG, "拉流中断：${e.message}", e)
+                }
+
+                if (stopped || !currentCoroutineContext().isActive) break
+
+                deadConnections = if (closedByServer && pulled < HEALTHY_BYTES) deadConnections + 1 else 0
+                if (deadConnections >= MAX_DEAD_CONNECTIONS) {
+                    AppLog.i(TAG, "连续 $deadConnections 次连上就被关闭，判定直播已结束")
+                    break
+                }
+
+                if (pulled >= HEALTHY_BYTES) consecutiveFailures = 0 else consecutiveFailures++
+                _stats.update { it.copy(reconnects = it.reconnects + 1) }
+
+                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    val message = "连续 $consecutiveFailures 次拉流失败，停止录制"
+                    _stats.update { it.copy(lastError = message) }
+                    AppLog.e(TAG, message)
+                    break
+                }
+
+                val wait = backoffMillis(consecutiveFailures)
+                AppLog.i(TAG, "${wait / 1000} 秒后重连（连续失败 $consecutiveFailures 次）")
+                delay(wait)
+            }
+        } finally {
+            closeSegment()
+            val outputMillis = maxOutputTs.coerceAtLeast(0L)
+            _stats.update {
+                it.copy(
+                    running = false,
+                    kbps = 0,
+                    currentSegmentBytes = 0L,
+                    outputDurationMillis = outputMillis,
+                )
+            }
+            AppLog.i(
+                TAG,
+                "录制结束，共 ${RecordingStorage.formatSize(_stats.value.bytesTotal)}，" +
+                    "${_stats.value.segmentsFinished} 个分段，视频时长 ${outputMillis / 1000}s",
+            )
+        }
+    }
+
+    fun stop() {
+        stopped = true
+        activeCall?.cancel()
+    }
+
+    private suspend fun pullOnce(info: StreamInfo): PullResult = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url(info.url)
+            .apply { info.headers.forEach { (name, value) -> header(name, value) } }
+            .build()
+
+        val call = client.newCall(request)
+        activeCall = call
+        var pulled = 0L
+        var firstTagOfConnection = true
+        var closedByServer = false
+
+        val connectionWallStart = System.currentTimeMillis()
+        var tagsThisConnection = 0L
+        var firstRawTs = 0L
+        var lastRawTs = 0L
+        var lastAdvanceWall = connectionWallStart
+        var jumps = 0
+
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HTTP ${response.code} ${response.message}")
+                }
+                val served = response.request.url
+                val origin = info.url.toHttpUrlOrNull()
+                val hop = if (origin != null && served.host != origin.host) {
+                    "（经重定向 → ${served.host}）"
+                } else {
+                    ""
+                }
+                AppLog.i(TAG, "连接建立：HTTP ${response.code} ${response.header("Content-Type") ?: ""}$hop")
+
+                val body = response.body ?: throw IOException("HTTP 响应体为空")
+                val reader = FlvReader(body.source())
+                reader.readFileHeader()
+
+                while (!stopped && currentCoroutineContext().isActive) {
+                    val tag = reader.readTag()
+                    if (tag == null) {
+                        closedByServer = true
+                        break
+                    }
+                    val now = System.currentTimeMillis()
+                    if (firstTagOfConnection) firstRawTs = tag.timestamp
+
+                    val jumped = !firstTagOfConnection &&
+                        tag.timestamp - lastRawTs > MAX_TS_STEP_MILLIS
+
+                    if (firstTagOfConnection || jumped) {
+                        if (jumped) {
+                            jumps++
+                            AppLog.w(
+                                TAG,
+                                "流时间戳前跳 ${(tag.timestamp - lastRawTs) / 1000}s" +
+                                    "（本连接第 $tagsThisConnection 条 tag，" +
+                                    "墙钟才走了 ${(now - connectionWallStart) / 1000}s），" +
+                                    "按断流重新计基准",
+                            )
+                        }
+                        connectionOffset = (maxOutputTs + 1) - tag.timestamp
+                        if (firstTagOfConnection) {
+                            if (_stats.value.firstTagAtMillis == 0L) {
+                                _stats.update { it.copy(firstTagAtMillis = now) }
+                            }
+                        }
+                        firstTagOfConnection = false
+                    }
+
+                    if (tag.timestamp > lastRawTs) {
+                        lastRawTs = tag.timestamp
+                        lastAdvanceWall = now
+                    } else if (now - lastAdvanceWall >= stallTimeoutMillis) {
+                        AppLog.w(
+                            TAG,
+                            "流时间戳已 ${(now - lastAdvanceWall) / 1000}s 没有前进" +
+                                "（本连接已收 ${RecordingStorage.formatSize(pulled)}、" +
+                                "$tagsThisConnection 条 tag），判定僵死，主动重连",
+                        )
+                        break
+                    }
+
+                    tagsThisConnection++
+                    pulled += handleTag(tag)
+                    segment?.syncIfDue()
+                    updateSpeed()
+                }
+            }
+        } finally {
+            activeCall = null
+            val wallMillis = System.currentTimeMillis() - connectionWallStart
+            if (tagsThisConnection > 0) {
+                AppLog.i(
+                    TAG,
+                    "本次连接对账：墙钟 ${wallMillis / 1000}s / 流时钟 " +
+                        "${(lastRawTs - firstRawTs) / 1000}s" +
+                        "（原始时间戳 ${firstRawTs / 1000}s → ${lastRawTs / 1000}s），" +
+                        "$tagsThisConnection 条 tag，前跳 $jumps 次",
+                )
+            }
+        }
+        PullResult(pulled, closedByServer)
+    }
+
+    private data class PullResult(val bytes: Long, val closedByServer: Boolean)
+
+    private fun handleTag(tag: FlvTag): Long {
+        tagsSeen++
+        if (tag.isVideo) seenVideo = true
+        if (tag.isScript) scriptTag = tag
+        if (tag.isVideoConfig) videoConfig = tag
+        if (tag.isAudioConfig) audioConfig = tag
+
+        if (segment == null) {
+            if (!canOpenSegment(tag)) return 0L
+            segment = openSegment()
+        } else if (pendingRotate && tag.canStartSegment(seenVideo)) {
+            closeSegment()
+            segment = openSegment()
+            pendingRotate = false
+        }
+
+        val active = segment ?: return 0L
+        val written = writeTagTo(active, tag)
+        if (!pendingRotate &&
+            (active.durationMillis() >= segmentMillis || active.bytes >= maxSegmentBytes)
+        ) {
+            pendingRotate = true
+        }
+        return written
+    }
+
+    private fun canOpenSegment(tag: FlvTag): Boolean {
+        if (!tag.canStartSegment(seenVideo)) return false
+        val hasCodecConfig = videoConfig != null || audioConfig != null
+        return hasCodecConfig || tagsSeen > CONFIG_FALLBACK_TAGS
+    }
+
+    private fun writeTagTo(seg: SegmentWriter, tag: FlvTag): Long {
+        val outTs = (tag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
+        maxOutputTs = outTs
+        if (!segmentHasFrames) {
+            segmentHasFrames = true
+            segmentStartOutTs = outTs
+        }
+        seg.writeTag(tag, outTs - segmentStartOutTs)
+
+        val written = tag.data.size + 15L
+        _stats.update {
+            it.copy(
+                bytesTotal = it.bytesTotal + written,
+                currentSegmentBytes = seg.bytes,
+                outputDurationMillis = outTs,
+            )
+        }
+        return written
+    }
+
+    private fun openSegment(): SegmentWriter {
+        val name = "seg_%03d.flv".format(segmentSeq++)
+        val writer = SegmentWriter(File(sessionDir, "$name.part"), File(sessionDir, name))
+
+        scriptTag?.let { writer.writeTag(it, 0L) }
+        videoConfig?.let { writer.writeTag(it, 0L) }
+        audioConfig?.let { writer.writeTag(it, 0L) }
+
+        segmentHasFrames = false
+        _stats.update { it.copy(segmentsOpened = it.segmentsOpened + 1) }
+        AppLog.i(TAG, "开新分段 $name")
+        return writer
+    }
+
+    private fun closeSegment() {
+        val seg = segment ?: return
+        segment = null
+        val finished = seg.finish()
+        if (finished != null) {
+            _stats.update { it.copy(segmentsFinished = it.segmentsFinished + 1, currentSegmentBytes = 0L) }
+            AppLog.i(
+                TAG,
+                "分段收尾 ${finished.name} ${RecordingStorage.formatSize(finished.length())} " +
+                    "${seg.durationMillis() / 1000}s",
+            )
+        } else {
+            seg.abandon()
+        }
+    }
+
+    private fun updateSpeed() {
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastSpeedSampleAt
+        if (elapsed < SPEED_SAMPLE_MILLIS) return
+        val bytes = _stats.value.bytesTotal
+        val kbps = ((bytes - lastSpeedSampleBytes) * 8 / elapsed).toInt()
+        lastSpeedSampleAt = now
+        lastSpeedSampleBytes = bytes
+        _stats.update { it.copy(kbps = kbps) }
+    }
+
+    private fun backoffMillis(failures: Int): Long {
+        val exponent = (failures - 1).coerceIn(0, 5)
+        return min(INITIAL_BACKOFF_MILLIS shl exponent, MAX_BACKOFF_MILLIS)
+    }
+
+    companion object {
+        private const val TAG = "FlvRecorder"
+        const val DEFAULT_SEGMENT_MILLIS = 30L * 60 * 1000
+        const val DEFAULT_MAX_SEGMENT_BYTES = 2L * 1024 * 1024 * 1024
+
+        private const val HEALTHY_BYTES = 256 * 1024L
+        private const val MAX_CONSECUTIVE_FAILURES = 8
+        private const val MAX_TS_STEP_MILLIS = 15_000L
+        const val STALL_TIMEOUT_MILLIS = 60_000L
+
+        private const val MAX_DEAD_CONNECTIONS = 2
+        private const val INITIAL_BACKOFF_MILLIS = 2_000L
+        private const val MAX_BACKOFF_MILLIS = 60_000L
+        private const val SPEED_SAMPLE_MILLIS = 2_000L
+        private const val CONFIG_FALLBACK_TAGS = 300L
+    }
+}
+
+data class RecorderStats(
+    val running: Boolean = false,
+    val startedAtMillis: Long = 0L,
+    val firstTagAtMillis: Long = 0L,
+    val outputDurationMillis: Long = 0L,
+    val bytesTotal: Long = 0L,
+    val segmentsOpened: Int = 0,
+    val segmentsFinished: Int = 0,
+    val reconnects: Int = 0,
+    val currentSegmentBytes: Long = 0L,
+    val kbps: Int = 0,
+    val lastError: String? = null,
+)

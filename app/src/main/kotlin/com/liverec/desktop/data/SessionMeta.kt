@@ -1,0 +1,110 @@
+package com.liverec.desktop.data
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.platform.PlatformId
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * 一场录制的元信息，跟着文件走 —— 存在 `session.json`，就在分段文件旁边。
+ *
+ * 写入时机有两次：
+ * 1. 录制开始时写一次（`cleanEnd = false`）
+ * 2. 录制正常结束时覆写一次，补上时长和 `cleanEnd = true`。
+ */
+data class SessionMeta(
+    val platform: PlatformId,
+    val roomId: String,
+    val startedAtMillis: Long,
+    val firstTagAtMillis: Long = 0L,
+    val roomTitle: String? = null,
+    val anchorName: String? = null,
+    val displayName: String? = null,
+    val qualityLabel: String? = null,
+    val automatic: Boolean = false,
+    val endedAtMillis: Long = 0L,
+    val segmentCount: Int = 0,
+    val totalBytes: Long = 0L,
+    val cleanEnd: Boolean = false,
+    val videoDurationMillis: Long = 0L,
+) {
+    val durationMillis: Long
+        get() = videoDurationMillis.takeIf { it > 0L }
+            ?: if (endedAtMillis > startedAtMillis) endedAtMillis - startedAtMillis else 0L
+
+    val label: String
+        get() = displayName?.takeIf { it.isNotBlank() }
+            ?: roomTitle?.takeIf { it.isNotBlank() }
+            ?: roomId
+
+    val lostMillis: Long
+        get() {
+            if (videoDurationMillis <= 0L) return 0L
+            if (firstTagAtMillis <= 0L || endedAtMillis <= firstTagAtMillis) return 0L
+            return (endedAtMillis - firstTagAtMillis - videoDurationMillis).coerceAtLeast(0L)
+        }
+}
+
+object SessionMetaStore {
+
+    const val FILE_NAME = "session.json"
+
+    fun fileIn(sessionDir: File): File = File(sessionDir, FILE_NAME)
+
+    fun read(sessionDir: File): SessionMeta? {
+        val file = fileIn(sessionDir)
+        if (!file.exists()) return null
+        return try {
+            val json = JSONObject(file.readText())
+            val platform = PlatformId.fromKey(json.optString("platform")) ?: return null
+            val roomId = json.optString("roomId")
+            SessionMeta(
+                platform = platform,
+                roomId = roomId,
+                startedAtMillis = json.optLong("startedAtMillis"),
+                firstTagAtMillis = json.optLong("firstTagAtMillis"),
+                roomTitle = json.optString("roomTitle").takeIf { it.isNotBlank() },
+                anchorName = json.optString("anchorName").takeIf { it.isNotBlank() },
+                displayName = json.optString("displayName")
+                    .takeIf { it.isNotBlank() && it.trim() != roomId },
+                qualityLabel = json.optString("qualityLabel").takeIf { it.isNotBlank() },
+                automatic = json.optBoolean("automatic", false),
+                endedAtMillis = json.optLong("endedAtMillis"),
+                segmentCount = json.optInt("segmentCount"),
+                totalBytes = json.optLong("totalBytes"),
+                cleanEnd = json.optBoolean("cleanEnd", false),
+                videoDurationMillis = json.optLong("videoDurationMillis", 0L),
+            )
+        } catch (e: Exception) {
+            AppLog.w(TAG, "${sessionDir.name} 的 session.json 读不出来：${e.message}")
+            null
+        }
+    }
+
+    fun write(sessionDir: File, meta: SessionMeta) {
+        try {
+            val json = JSONObject().apply {
+                put("platform", meta.platform.key)
+                put("roomId", meta.roomId)
+                put("startedAtMillis", meta.startedAtMillis)
+                put("firstTagAtMillis", meta.firstTagAtMillis)
+                meta.roomTitle?.let { put("roomTitle", it) }
+                meta.anchorName?.let { put("anchorName", it) }
+                meta.displayName?.let { put("displayName", it) }
+                meta.qualityLabel?.let { put("qualityLabel", it) }
+                put("automatic", meta.automatic)
+                put("endedAtMillis", meta.endedAtMillis)
+                put("segmentCount", meta.segmentCount)
+                put("totalBytes", meta.totalBytes)
+                put("cleanEnd", meta.cleanEnd)
+                if (meta.videoDurationMillis > 0L) put("videoDurationMillis", meta.videoDurationMillis)
+            }
+            sessionDir.mkdirs()
+            fileIn(sessionDir).writeText(json.toString(2))
+        } catch (e: Exception) {
+            AppLog.w(TAG, "写 session.json 失败：${e.message}")
+        }
+    }
+
+    private const val TAG = "SessionMetaStore"
+}

@@ -1,0 +1,628 @@
+package com.liverec.desktop.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowState
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.player.DanmakuArea
+import com.liverec.desktop.player.DanmakuOpacity
+import com.liverec.desktop.player.PLAYBACK_SPEED_PRESETS
+import com.liverec.desktop.player.PlaybackController
+import com.liverec.desktop.player.PlaybackMirrorMode
+import com.liverec.desktop.player.PlaybackNightFilter
+import com.liverec.desktop.player.PlaybackNudgeStep
+import com.liverec.desktop.player.PlaybackPhase
+import com.liverec.desktop.player.PlaybackRepeatMode
+import com.liverec.desktop.player.PlaybackResizeMode
+import com.liverec.desktop.player.PlaybackRotation
+import com.liverec.desktop.player.PlaybackSleepTimer
+import com.liverec.desktop.player.PlaybackTimeDisplayMode
+import com.liverec.desktop.player.PlaybackWarmFilter
+import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.player.formatAbRepeatButtonLabel
+import com.liverec.desktop.player.formatPlayerClock
+import com.liverec.desktop.player.formatSpeedLabel
+import com.liverec.desktop.postprocess.FFmpegEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 内嵌播放器整屏。
+ *
+ * ## 与移动端的对齐程度
+ *
+ * 对齐了 `E:\AI\record` 的 `PlaybackScreen` 里所有**与平台无关**的能力：
+ * 倍速、步进、A-B 循环、书签、循环模式、镜像、旋转、缩放、暗光/暖光滤镜、
+ * 时长双模显示、睡眠定时、弹幕叠加。
+ *
+ * 没有对齐的（移动端专有、桌面端无意义）：竖屏/横屏切换、防息屏、
+ * 亮度手势、双击快进快退手势。桌面端换成了键盘快捷键，见下方 [onKeyEvent]。
+ *
+ * ## 桌面端独有的三个东西
+ *
+ * 1. **键盘快捷键**：空格/方向键/字母键，比鼠标点按钮快得多；
+ * 2. **真全屏**：直接操作 `WindowState.placement`，不是假全屏；
+ * 3. **控制栏自动隐藏**：鼠标 2.5 秒不动就淡出，画面完全无遮挡。
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun PlayerScreen(
+    files: List<File>,
+    sessionDir: File?,
+    title: String,
+    subtitle: String? = null,
+    startAtMillis: Long = 0L,
+    windowState: WindowState? = null,
+    onBack: () -> Unit,
+) {
+    val config by MonitorHost.config.collectAsState()
+    val ffmpegPath = remember(config.ffmpegPath) {
+        FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+    }
+
+    val controller = remember(files) { PlaybackController(ffmpegPath, files) }
+    val state by controller.state.collectAsState()
+    val frame by controller.frame.collectAsState()
+
+    // ---- 本地播放偏好（不落盘，一次会话内有效）----
+    var mirror by remember { mutableStateOf(PlaybackMirrorMode.NORMAL) }
+    var rotation by remember { mutableStateOf(PlaybackRotation.ROTATION_0) }
+    var zoom by remember { mutableStateOf(PlaybackZoomLevel.ZOOM_100) }
+    var night by remember { mutableStateOf(PlaybackNightFilter.OFF) }
+    var warm by remember { mutableStateOf(PlaybackWarmFilter.OFF) }
+    var resizeMode by remember { mutableStateOf(PlaybackResizeMode.FIT) }
+    var danmakuOn by remember { mutableStateOf(true) }
+    var danmakuOpacity by remember { mutableStateOf(DanmakuOpacity.OPACITY_100) }
+    var danmakuArea by remember { mutableStateOf(DanmakuArea.FULL) }
+    var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
+    var nudgeStep by remember { mutableStateOf(PlaybackNudgeStep.DEFAULT) }
+    var sleepTimer by remember { mutableStateOf(PlaybackSleepTimer.OFF) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var speedMenuOpen by remember { mutableStateOf(false) }
+    var bookmarkMenuOpen by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var hudText by remember { mutableStateOf<String?>(null) }
+
+    // ---- 弹幕 ----
+    var danmaku by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    LaunchedEffect(sessionDir) {
+        val dir = sessionDir ?: return@LaunchedEffect
+        danmaku = withContext(Dispatchers.IO) {
+            runCatching {
+                if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
+            }.getOrElse { e ->
+                AppLog.w("PlayerScreen", "读弹幕失败：${e.message}")
+                emptyList()
+            }
+        }
+        if (danmaku.isEmpty()) danmakuOn = false
+    }
+
+    // ---- 打开 / 关闭 ----
+    DisposableEffect(controller) {
+        controller.open(startAtMillis)
+        onDispose {
+            val s = controller.state.value
+            if (sessionDir != null && s.positionMillis > 5_000L) {
+                PlaybackHistoryStore.record(sessionDir, s.positionMillis, s.durationMillis)
+            }
+            controller.close()
+        }
+    }
+
+    // ---- 播放进度定期落盘（每 5 秒一次，避免每次 position 变化都写文件）----
+    LaunchedEffect(sessionDir, controller) {
+        val dir = sessionDir ?: return@LaunchedEffect
+        var last = 0L
+        snapshotFlow { controller.state.value.positionMillis }.collect { pos ->
+            val now = System.currentTimeMillis()
+            if (now - last >= 5_000L) {
+                last = now
+                val s = controller.state.value
+                if (s.durationMillis > 0) PlaybackHistoryStore.record(dir, pos, s.durationMillis)
+            }
+        }
+    }
+
+    // ---- 睡眠定时 ----
+    LaunchedEffect(sleepTimer, controller) {
+        when (val t = sleepTimer) {
+            PlaybackSleepTimer.OFF -> Unit
+            PlaybackSleepTimer.END_OF_SEGMENT -> Unit
+            else -> {
+                delay(t.durationMillis)
+                controller.pause()
+                hudText = "睡眠定时到，已暂停"
+            }
+        }
+    }
+
+    // ---- HUD 自动消失 ----
+    LaunchedEffect(state.hud) {
+        val h = state.hud ?: return@LaunchedEffect
+        hudText = h
+        delay(2_200)
+        hudText = null
+        controller.consumeHud()
+    }
+
+    // ---- 全屏切换 ----
+    // 注意：这里刻意不用 LaunchedEffect(fullscreen) 去同步 placement。
+    // 首次组合时就把 placement 写成 Floating，会让 Compose Desktop 对窗口
+    // 再做一次 setExtendedState，实测会把窗口直接收进托盘（窗口凭空消失）。
+    // 只在用户真正点全屏时才动窗口状态。
+    val applyFullscreen: (Boolean) -> Unit = { next ->
+        fullscreen = next
+        windowState?.placement =
+            if (next) WindowPlacement.Fullscreen else WindowPlacement.Floating
+    }
+
+    // ---- 控制栏自动隐藏 ----
+    LaunchedEffect(controlsVisible, state.isPlaying) {
+        if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen && !bookmarkMenuOpen) {
+            delay(2_500)
+            controlsVisible = false
+        }
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+
+    // 控制栏可见时把弹幕整体下压，避免压在标题上
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val danmakuInset = if (controlsVisible) with(density) { 66.dp.toPx() } else 0f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPointerEvent(PointerEventType.Move) { controlsVisible = true }
+            .onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (event.key) {
+                    Key.Spacebar -> {
+                        controller.togglePlay(); true
+                    }
+
+                    Key.DirectionRight -> {
+                        controller.nudge(nudgeStep.millis); true
+                    }
+
+                    Key.DirectionLeft -> {
+                        controller.nudge(-nudgeStep.millis); true
+                    }
+
+                    Key.DirectionUp -> {
+                        controller.setVolume(state.volume + 0.05f); true
+                    }
+
+                    Key.DirectionDown -> {
+                        controller.setVolume(state.volume - 0.05f); true
+                    }
+
+                    Key.M -> {
+                        controller.toggleMute(); true
+                    }
+
+                    Key.F -> {
+                        applyFullscreen(!fullscreen); true
+                    }
+
+                    Key.B -> {
+                        controller.addBookmarkHere(); true
+                    }
+
+                    Key.A -> {
+                        controller.markAbRepeatStep(); true
+                    }
+
+                    Key.Escape -> {
+                        if (fullscreen) applyFullscreen(false) else onBack()
+                        true
+                    }
+
+                    else -> false
+                }
+            },
+    ) {
+        PlayerSurface(
+            frame = frame,
+            media = state.media,
+            positionMillis = state.positionMillis,
+            danmaku = danmaku,
+            danmakuEnabled = danmakuOn,
+            danmakuOpacity = danmakuOpacity,
+            danmakuArea = danmakuArea,
+            mirror = mirror,
+            rotation = rotation,
+            zoom = zoom,
+            nightFilter = night,
+            warmFilter = warm,
+            resizeMode = resizeMode,
+            modifier = Modifier.fillMaxSize(),
+            danmakuTopInset = danmakuInset,
+        )
+
+        // 点击画面：切播放/暂停 + 唤出控制栏
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                ) {
+                    controller.togglePlay()
+                    controlsVisible = true
+                },
+        )
+
+        // 暂停/准备中的中央大图标
+        if (!state.isPlaying && state.canControl) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable { controller.togglePlay() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = if (state.phase == PlaybackPhase.ENDED) Icons.Default.Replay else Icons.Default.PlayArrow,
+                        contentDescription = "播放",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+            }
+        }
+
+        // 加载中
+        if (state.phase == PlaybackPhase.PREPARING) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        color = Color(0xFF6366F1),
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 3.dp,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("正在解码…", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                }
+            }
+        }
+
+        // 出错
+        state.error?.let { err ->
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(err, color = Color(0xFFFCA5A5), fontSize = 13.sp)
+            }
+        }
+
+        // ---- 顶部栏 ----
+        if (controlsVisible) {
+            PlayerScrim(
+                modifier = Modifier.fillMaxWidth().height(96.dp).align(Alignment.TopCenter),
+                top = true,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerIconButton(
+                        icon = Icons.Default.ArrowBack,
+                        onClick = onBack,
+                        contentDescription = "返回",
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        val meta = buildString {
+                            subtitle?.let { append(it) }
+                            if (state.segmentCount > 1) {
+                                if (isNotEmpty()) append(" · ")
+                                append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
+                            }
+                            if (state.media.width > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("${state.media.width}×${state.media.height}")
+                            }
+                        }
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                color = Color.White.copy(alpha = 0.55f),
+                                fontSize = 10.sp,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    PlayerIconButton(
+                        icon = Icons.Default.ClosedCaption,
+                        onClick = { danmakuOn = !danmakuOn },
+                        active = danmakuOn,
+                        contentDescription = "弹幕",
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    PlayerIconButton(
+                        icon = Icons.Default.Settings,
+                        onClick = { settingsOpen = true },
+                        contentDescription = "播放设置",
+                    )
+                }
+            }
+        }
+
+        // ---- 底部控制栏 ----
+        if (controlsVisible) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f)),
+                        ),
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                PlayerSeekBar(
+                    positionMillis = state.positionMillis,
+                    durationMillis = state.durationMillis,
+                    abRepeat = state.abRepeat,
+                    bookmarks = state.bookmarks,
+                    onSeek = { controller.seekTo(it) },
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PlayerIconButton(
+                        icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        onClick = { controller.togglePlay() },
+                        contentDescription = "播放/暂停",
+                    )
+                    PlayerIconButton(
+                        icon = Icons.Default.FastRewind,
+                        onClick = { controller.nudge(-nudgeStep.millis) },
+                        contentDescription = nudgeStep.minusText,
+                    )
+                    PlayerIconButton(
+                        icon = Icons.Default.FastForward,
+                        onClick = { controller.nudge(nudgeStep.millis) },
+                        contentDescription = nudgeStep.plusText,
+                    )
+
+                    PlayerClock(
+                        positionMillis = state.positionMillis,
+                        durationMillis = state.durationMillis,
+                        remaining = timeDisplay == PlaybackTimeDisplayMode.REMAINING,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    // 倍速
+                    Box {
+                        PlayerPillButton(
+                            text = formatSpeedLabel(state.speed),
+                            onClick = { speedMenuOpen = true },
+                            active = state.speed != 1f,
+                        )
+                        DropdownMenu(expanded = speedMenuOpen, onDismissRequest = { speedMenuOpen = false }) {
+                            PLAYBACK_SPEED_PRESETS.forEach { rate ->
+                                DropdownMenuItem(
+                                    text = { Text(formatSpeedLabel(rate), fontSize = 12.sp) },
+                                    onClick = {
+                                        controller.setSpeed(rate)
+                                        speedMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    // A-B 循环
+                    PlayerPillButton(
+                        text = formatAbRepeatButtonLabel(state.abRepeat),
+                        onClick = { controller.markAbRepeatStep() },
+                        active = state.abRepeat.isActive || state.abRepeat.isSettingEnd,
+                    )
+
+                    // 书签
+                    Box {
+                        PlayerIconButton(
+                            icon = if (state.bookmarks.isEmpty()) Icons.Default.BookmarkBorder else Icons.Default.Bookmark,
+                            onClick = { controller.addBookmarkHere() },
+                            active = state.bookmarks.isNotEmpty(),
+                            contentDescription = "加书签",
+                        )
+                        DropdownMenu(
+                            expanded = bookmarkMenuOpen,
+                            onDismissRequest = { bookmarkMenuOpen = false },
+                        ) {
+                            if (state.bookmarks.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("还没有书签（按 B 打点）", fontSize = 12.sp) },
+                                    onClick = { bookmarkMenuOpen = false },
+                                )
+                            } else {
+                                state.bookmarks.forEach { bm ->
+                                    DropdownMenuItem(
+                                        text = { Text("${formatPlayerClock(bm.positionMs)}  ${bm.label}", fontSize = 12.sp) },
+                                        onClick = {
+                                            controller.seekTo(bm.positionMs)
+                                            bookmarkMenuOpen = false
+                                        },
+                                        trailingIcon = {
+                                            PlayerIconButton(
+                                                icon = Icons.Default.Close,
+                                                onClick = { controller.removeBookmarkAt(bm.id) },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 循环模式
+                    PlayerIconButton(
+                        icon = if (state.repeatMode == PlaybackRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        onClick = {
+                            val next = when (state.repeatMode) {
+                                PlaybackRepeatMode.OFF -> PlaybackRepeatMode.ALL
+                                PlaybackRepeatMode.ALL -> PlaybackRepeatMode.ONE
+                                PlaybackRepeatMode.ONE -> PlaybackRepeatMode.OFF
+                            }
+                            controller.setRepeatMode(next)
+                            hudText = "循环：${next.label}"
+                        },
+                        active = state.repeatMode != PlaybackRepeatMode.OFF,
+                        contentDescription = "循环模式",
+                    )
+
+                    // 音量
+                    PlayerIconButton(
+                        icon = if (state.muted || state.volume <= 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        onClick = { controller.toggleMute() },
+                        contentDescription = "静音",
+                    )
+
+                    // 全屏
+                    PlayerIconButton(
+                        icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        onClick = { applyFullscreen(!fullscreen) },
+                        contentDescription = "全屏",
+                    )
+                }
+            }
+        }
+
+        // ---- HUD ----
+        hudText?.let { text ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text(text = text, color = Color.White, fontSize = 12.sp)
+            }
+        }
+
+        // ---- 设置菜单 ----
+        if (settingsOpen) {
+            PlayerSettingsSheet(
+                resizeMode = resizeMode,
+                rotation = rotation,
+                mirror = mirror,
+                zoom = zoom,
+                night = night,
+                warm = warm,
+                danmakuOn = danmakuOn,
+                danmakuOpacity = danmakuOpacity,
+                danmakuArea = danmakuArea,
+                timeDisplay = timeDisplay,
+                nudgeStep = nudgeStep,
+                sleepTimer = sleepTimer,
+                abRepeatActive = state.abRepeat.isActive,
+                onResizeMode = { resizeMode = it },
+                onRotation = { rotation = it },
+                onMirror = { mirror = it },
+                onZoom = { zoom = it },
+                onNight = { night = it },
+                onWarm = { warm = it },
+                onDanmakuOn = { danmakuOn = it },
+                onDanmakuOpacity = { danmakuOpacity = it },
+                onDanmakuArea = { danmakuArea = it },
+                onTimeDisplay = { timeDisplay = it },
+                onNudgeStep = { nudgeStep = it },
+                onSleepTimer = { sleepTimer = it },
+                onClearAbRepeat = { controller.clearAbRepeat() },
+                onDismiss = { settingsOpen = false },
+            )
+        }
+    }
+}

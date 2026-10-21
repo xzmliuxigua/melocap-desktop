@@ -1,0 +1,129 @@
+package com.liverec.desktop.data
+
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.platform.QUALITY_AUTO
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 配置的 JSON 编解码。
+ */
+internal object ConfigCodec {
+
+    // ------------------------------------------------------------------ 配置
+
+    fun encodeConfig(config: MonitorConfig): JSONObject = JSONObject().apply {
+        put("monitoringEnabled", config.monitoringEnabled)
+        put("pollIntervalSeconds", config.pollIntervalSeconds)
+        put("maxConcurrentRecordings", config.maxConcurrentRecordings)
+        put("maxConcurrentConversions", config.maxConcurrentConversions)
+        put("autoStartOnBoot", config.autoStartOnBoot)
+        put(
+            "cleanup",
+            JSONObject().apply {
+                put("enabled", config.cleanup.enabled)
+                put("maxTotalBytes", config.cleanup.maxTotalBytes)
+                put("maxAgeDays", config.cleanup.maxAgeDays)
+            },
+        )
+        put("autoConvertToMp4", config.autoConvertToMp4)
+        put("deleteSourceAfterConvert", config.deleteSourceAfterConvert)
+        put("segmentMinutes", config.segmentMinutes)
+        put("recordDanmaku", config.recordDanmaku)
+
+        // 桌面专属字段
+        put("recordingRootPath", config.recordingRootPath)
+        put("minimizeToTrayOnClose", config.minimizeToTrayOnClose)
+        put("desktopNotificationOnLive", config.desktopNotificationOnLive)
+        put("ffmpegPath", config.ffmpegPath)
+        put("hardwareAcceleration", config.hardwareAcceleration)
+        put("customPlayerPath", config.customPlayerPath)
+        put("autoLoadDanmaku", config.autoLoadDanmaku)
+    }
+
+    fun decodeConfig(json: JSONObject) = MonitorConfig(
+        monitoringEnabled = json.optBoolean("monitoringEnabled", false),
+        pollIntervalSeconds = json.optInt("pollIntervalSeconds", MonitorConfig.DEFAULT_POLL_SECONDS),
+        maxConcurrentRecordings = json.optInt(
+            "maxConcurrentRecordings",
+            MonitorConfig.DEFAULT_MAX_CONCURRENT_RECORDINGS,
+        ),
+        maxConcurrentConversions = json.optInt(
+            "maxConcurrentConversions",
+            MonitorConfig.DEFAULT_MAX_CONCURRENT_CONVERSIONS,
+        ),
+        autoStartOnBoot = json.optBoolean("autoStartOnBoot", false),
+        cleanup = json.optJSONObject("cleanup")?.let { c ->
+            CleanupPolicy(
+                enabled = c.optBoolean("enabled", false),
+                maxTotalBytes = c.optLong("maxTotalBytes", CleanupPolicy.DEFAULT_MAX_TOTAL_BYTES),
+                maxAgeDays = c.optInt("maxAgeDays", 0),
+            )
+        } ?: CleanupPolicy.DEFAULT,
+        autoConvertToMp4 = json.optBoolean("autoConvertToMp4", true),
+        deleteSourceAfterConvert = json.optBoolean("deleteSourceAfterConvert", false),
+        segmentMinutes = json.optInt("segmentMinutes", MonitorConfig.DEFAULT_SEGMENT_MINUTES),
+        recordDanmaku = json.optBoolean("recordDanmaku", true),
+
+        // 桌面专属字段
+        recordingRootPath = json.optString("recordingRootPath", MonitorConfig.defaultRecordingRoot()),
+        minimizeToTrayOnClose = json.optBoolean("minimizeToTrayOnClose", true),
+        desktopNotificationOnLive = json.optBoolean("desktopNotificationOnLive", true),
+        ffmpegPath = json.optString("ffmpegPath", MonitorConfig.defaultFfmpegPath()),
+        hardwareAcceleration = json.optString("hardwareAcceleration", "auto"),
+        customPlayerPath = json.optString("customPlayerPath", ""),
+        autoLoadDanmaku = json.optBoolean("autoLoadDanmaku", true),
+    ).sanitized()
+
+    // ------------------------------------------------------------------ 主播
+
+    fun encodeStreamer(streamer: Streamer): JSONObject = JSONObject().apply {
+        put("id", streamer.id)
+        put("platform", streamer.platform.key)
+        put("roomInput", streamer.roomInput)
+        put("roomId", streamer.roomId)
+        put("displayName", streamer.displayName)
+        put("enabled", streamer.enabled)
+        put("addedAtMillis", streamer.addedAtMillis)
+        put("lastLiveAtMillis", streamer.lastLiveAtMillis)
+        put("lastLiveStartAtMillis", streamer.lastLiveStartAtMillis)
+        put("lastRecordedAtMillis", streamer.lastRecordedAtMillis)
+        put("quality", streamer.quality)
+        put("segmentMinutes", streamer.segmentMinutes)
+        put("autoRecord", streamer.autoRecord)
+        put("recordDanmaku", streamer.recordDanmaku)
+    }
+
+    fun decodeStreamer(json: JSONObject, retired: Set<PlatformId> = Platforms.retired): Streamer? {
+        val platform = PlatformId.fromKey(json.optString("platform")) ?: return null
+        if (platform in retired) return null
+
+        val roomId = json.optString("roomId").takeIf { it.isNotBlank() } ?: return null
+        val id = json.optString("id").takeIf { it.isNotBlank() }
+            ?: "${platform.key}:$roomId"
+        return Streamer(
+            id = id,
+            platform = platform,
+            roomInput = json.optString("roomInput", roomId),
+            roomId = roomId,
+            displayName = json.optString("displayName"),
+            enabled = json.optBoolean("enabled", true),
+            addedAtMillis = json.optLong("addedAtMillis"),
+            lastLiveAtMillis = json.optLong("lastLiveAtMillis"),
+            lastLiveStartAtMillis = json.optLong("lastLiveStartAtMillis"),
+            lastRecordedAtMillis = json.optLong("lastRecordedAtMillis"),
+            quality = json.optInt("quality", QUALITY_AUTO),
+            segmentMinutes = json.optInt("segmentMinutes", SEGMENT_INHERIT),
+            autoRecord = json.optBoolean("autoRecord", true),
+            recordDanmaku = json.optInt("recordDanmaku", DANMAKU_INHERIT),
+        ).sanitized()
+    }
+
+    fun encodeStreamers(streamers: List<Streamer>): JSONArray = JSONArray().apply {
+        streamers.forEach { put(encodeStreamer(it)) }
+    }
+
+    fun decodeStreamers(array: JSONArray): List<Streamer> =
+        (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::decodeStreamer) }
+}

@@ -1,0 +1,683 @@
+package com.liverec.desktop.player
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.liverec.desktop.core.AppLog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import java.io.File
+
+/**
+ * 播放器对外暴露的全部状态。UI 只读这个。
+ *
+ * [frame] 单独放一个 flow（[PlaybackController.frame]）而不是塞进来：
+ * 30fps 换帧会让整个 state 变一次，控制栏、进度条、按钮全跟着重组；
+ * 帧率相关的重组必须被隔离在画面那一层。
+ */
+data class PlayerState(
+    val phase: PlaybackPhase = PlaybackPhase.IDLE,
+    val positionMillis: Long = 0L,
+    val durationMillis: Long = 0L,
+    val media: MediaInfo = MediaInfo.EMPTY,
+    val speed: Float = 1f,
+    val volume: Float = 1f,
+    val muted: Boolean = false,
+    val segmentIndex: Int = 0,
+    val segmentCount: Int = 0,
+    val abRepeat: PlaybackAbRepeat = PlaybackAbRepeat(),
+    val bookmarks: List<PlaybackBookmark> = emptyList(),
+    val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
+    val error: String? = null,
+    val hud: String? = null,
+) {
+    val isPlaying: Boolean get() = phase == PlaybackPhase.PLAYING
+    val canControl: Boolean
+        get() = phase == PlaybackPhase.PLAYING ||
+            phase == PlaybackPhase.PAUSED ||
+            phase == PlaybackPhase.ENDED
+}
+
+/**
+ * 一个播放会话的解码与调度中枢。
+ *
+ * ## 线程模型
+ *
+ * - 视频帧在 IO 协程里阻塞读，读完转 [ImageBitmap] 后投递；
+ * - 音频在 [AudioOutput] 自己的线程里跑，顺带当主时钟；
+ * - 状态更新走 `StateFlow`，Compose 侧 collectAsState 订阅。
+ *
+ * ## seek 为什么必须销毁进程
+ *
+ * `-ss` 是进程启动参数，改不了。所以 seek 一定是「杀掉 ffmpeg → 带新 `-ss` 重开」。
+ * 杀进程会顺带打断阻塞中的 `readFrame()`，这正是我们想要的：不用另外搞中断信号。
+ * 代价是 seek 有 100~300ms 的重启延迟，这也是所有基于 ffmpeg 管道的播放器的共同特征。
+ */
+class PlaybackController(
+    private val ffmpegPath: String,
+    private val playlist: List<File>,
+) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(PlayerState())
+    val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    private val _frame = MutableStateFlow<ImageBitmap?>(null)
+    val frame: StateFlow<ImageBitmap?> = _frame.asStateFlow()
+
+    private var source: FfmpegVideoSource? = null
+    private var audio: AudioOutput? = null
+    private var playJob: Job? = null
+
+    /** 每段的时长（毫秒），按 playlist 顺序累计。 */
+    @Volatile
+    private var segmentDurations: LongArray = LongArray(0)
+
+    /** 每段在全局时间轴上的起点。EOF 修正时长时会整体重建，所以要 volatile。 */
+    @Volatile
+    private var segmentStarts: LongArray = LongArray(0)
+
+    /** 当前段索引与段内起始位置。 */
+    @Volatile
+    private var segmentIndex: Int = 0
+
+    @Volatile
+    private var segmentOffsetMillis: Long = 0L
+
+    /** 全局起始位置（跨段），用于把段内时间换算成全局时间。 */
+    @Volatile
+    private var globalBaseMillis: Long = 0L
+
+    @Volatile
+    private var speed: Float = 1f
+
+    @Volatile
+    private var paused = false
+
+    @Volatile
+    private var closed = false
+
+    /** 每次 (重) 启动播放递增，用来让过期的播放循环安静退出。 */
+    @Volatile
+    private var generation: Int = 0
+
+    /** 无音频时的时钟基准。 */
+    @Volatile
+    private var clockStartNanos: Long = 0L
+
+    @Volatile
+    private var clockPausedNanos: Long = 0L
+
+    @Volatile
+    private var pausedAtNanos: Long = 0L
+
+    /**
+     * 声卡时钟是否可信。
+     *
+     * ## 为什么需要这个开关
+     *
+     * `AudioSystem.getLine()` 在 Windows 上可能**打开成功但根本不消费数据**
+     * （默认输出设备被禁用、切到未插入的 HDMI、或者被独占占用）。
+     * 这种情况下 `SourceDataLine.longFramePosition` 永远停在 0，
+     * 而视频是拿它当主时钟的 —— 结果就是每帧都判定「还没到时间」，
+     * 一帧要等 500ms，90 秒的视频能播成 22 分钟。
+     *
+     * 所以每 1.5 秒探一次：位置前进速度不到墙钟的 1/3，就认定声卡没在真播，
+     * 立刻降级到 `System.nanoTime()` 计时（画面照常走，只是没声音）。
+     */
+    @Volatile
+    private var audioClockUsable: Boolean = true
+
+    @Volatile
+    private var audioProbePos: Long = -1L
+
+    @Volatile
+    private var audioProbeNanos: Long = 0L
+
+    /** 时钟基准的墙钟时刻，用于把「媒体时间」换算成「什么时候该上屏」。 */
+    @Volatile
+    private var wallStartNanos: Long = 0L
+
+    /** 与 [wallStartNanos] 对应的媒体时间。 */
+    @Volatile
+    private var wallStartMediaMillis: Long = 0L
+
+    /** 当前段实际解出的帧数，用于 EOF 时修正 ffprobe 报错的时长。 */
+    @Volatile
+    private var decodedFrames: Long = 0L
+
+    /** 跨段累计的实际时长（毫秒）。EOF 修正用。 */
+    private var measuredDuration: Long = 0L
+
+    val files: List<File> get() = playlist
+
+    // ---------------------------------------------------------------- 打开
+
+    /** 探测并准备播放。不会自动开播，调用方随后调 [play]。 */
+    fun open(startAtMillis: Long = 0L) {
+        if (playlist.isEmpty()) {
+            _state.update { it.copy(phase = PlaybackPhase.FAILED, error = "没有可播放的文件") }
+            return
+        }
+        _state.update { it.copy(phase = PlaybackPhase.PREPARING) }
+
+        scope.launch {
+            val durations = LongArray(playlist.size)
+            var firstInfo = MediaInfo.EMPTY
+            playlist.forEachIndexed { index, file ->
+                val info = MediaProbe.probe(file, ffmpegPath)
+                if (index == 0) firstInfo = info
+                durations[index] = info.durationMillis
+            }
+
+            segmentDurations = durations
+            segmentStarts = LongArray(durations.size)
+            var acc = 0L
+            for (i in durations.indices) {
+                segmentStarts[i] = acc
+                acc += durations[i]
+            }
+            measuredDuration = acc
+
+            _state.update {
+                it.copy(
+                    media = firstInfo,
+                    durationMillis = acc,
+                    segmentCount = playlist.size,
+                    phase = PlaybackPhase.PAUSED,
+                )
+            }
+            AppLog.i(
+                TAG,
+                "打开播放列表：${playlist.size} 段，总长 ${formatPlayerClock(acc)}，" +
+                    "${firstInfo.width}x${firstInfo.height} @${"%.2f".format(firstInfo.fps)}fps",
+            )
+
+            if (startAtMillis > 0L) {
+                seekTo(startAtMillis)
+            } else {
+                prepareSegment(0, 0L)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 控制
+
+    fun play() {
+        if (closed) return
+        val s = _state.value
+        if (s.phase == PlaybackPhase.IDLE || s.phase == PlaybackPhase.FAILED) return
+
+        if (s.phase == PlaybackPhase.ENDED) {
+            AppLog.i(TAG, "已在结尾，点播放回到开头")
+            seekTo(0L)
+            return
+        }
+        if (s.phase == PlaybackPhase.PREPARING) return
+
+        paused = false
+        resumeClock()
+        audio?.resume()
+        _state.update { it.copy(phase = PlaybackPhase.PLAYING) }
+    }
+
+    fun pause() {
+        if (_state.value.phase != PlaybackPhase.PLAYING) return
+        paused = true
+        pauseClock()
+        audio?.pause()
+        _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = currentPositionMillis()) }
+    }
+
+    fun togglePlay() {
+        if (_state.value.isPlaying) pause() else play()
+    }
+
+    /** 跳到全局时间轴上的某一点。 */
+    fun seekTo(globalMillis: Long) {
+        if (closed) return
+        val total = _state.value.durationMillis
+        val target = if (total > 0) globalMillis.coerceIn(0L, total) else globalMillis.coerceAtLeast(0L)
+
+        val idx = resolveSegment(target)
+        val local = (target - segmentStarts[idx]).coerceAtLeast(0L)
+        AppLog.i(TAG, "seek → ${formatPlayerClock(target)}（第 ${idx + 1} 段内 ${local}ms）")
+
+        // 打断阻塞读：关掉进程，正在 readFrame 的协程会立刻拿到 null 退出
+        source?.stop()
+        audio?.stop()
+        playJob?.cancel()
+
+        globalBaseMillis = target
+        segmentOffsetMillis = local
+        _state.update {
+            it.copy(
+                positionMillis = target,
+                segmentIndex = idx,
+            )
+        }
+        prepareSegment(idx, local)
+    }
+
+    fun setSpeed(rate: Float) {
+        val safe = rate.coerceIn(0.25f, 4f)
+        if (safe == speed) return
+        val pos = currentPositionMillis()
+        speed = safe
+        _state.update { it.copy(speed = safe) }
+        // atempo 是解码参数，改倍速只能重启音频；视频侧节奏是播放器自己控的，不用动
+        audio?.start(pos - segmentStarts.getOrElse(segmentIndex) { 0L }, safe)
+        audioClockUsable = true
+        audioProbePos = -1L
+        if (paused) audio?.pause()
+    }
+
+    fun setVolume(v: Float) {
+        val safe = v.coerceIn(0f, 1f)
+        audio?.setVolume(if (_state.value.muted) 0f else safe)
+        _state.update { it.copy(volume = safe) }
+    }
+
+    fun toggleMute() {
+        val next = !_state.value.muted
+        audio?.setVolume(if (next) 0f else _state.value.volume)
+        _state.update { it.copy(muted = next) }
+    }
+
+    /** A-B 按钮的三段式推进（标 A → 标 B → 关闭）。 */
+    fun markAbRepeatStep() {
+        val result = stepAbRepeat(
+            currentPositionMs = currentPositionMillis(),
+            totalDurationMs = _state.value.durationMillis,
+            currentState = _state.value.abRepeat,
+        )
+        when (result) {
+            is AbRepeatStepResult.StateChanged -> _state.update {
+                it.copy(abRepeat = result.newState, hud = result.hudMessage)
+            }
+
+            is AbRepeatStepResult.Rejected -> _state.update { it.copy(hud = result.reason) }
+        }
+    }
+
+    fun clearAbRepeat() {
+        _state.update { it.copy(abRepeat = PlaybackAbRepeat(), hud = "AB 循环已关闭") }
+    }
+
+    fun addBookmarkHere() {
+        val pos = currentPositionMillis()
+        val next = addBookmark(_state.value.bookmarks, pos)
+        val added = next.size != _state.value.bookmarks.size
+        _state.update {
+            it.copy(bookmarks = next, hud = if (added) "已加书签 ${formatPlayerClock(pos)}" else "1 秒内已打过点")
+        }
+    }
+
+    fun removeBookmarkAt(id: String) {
+        _state.update { it.copy(bookmarks = removeBookmark(it.bookmarks, id)) }
+    }
+
+    fun jumpToBookmark(forward: Boolean) {
+        val target = jumpBookmark(_state.value.bookmarks, currentPositionMillis(), forward) ?: run {
+            _state.update { it.copy(hud = if (forward) "后面没有书签了" else "前面没有书签了") }
+            return
+        }
+        seekTo(target)
+    }
+
+    fun setRepeatMode(mode: PlaybackRepeatMode) {
+        _state.update { it.copy(repeatMode = mode) }
+    }
+
+    /** 相对当前位置快进/快退 [deltaMillis]（负数为后退）。 */
+    fun nudge(deltaMillis: Long) {
+        val from = currentPositionMillis()
+        AppLog.i(TAG, "nudge ${deltaMillis}ms，从 ${formatPlayerClock(from)}")
+        seekTo(from + deltaMillis)
+    }
+
+    fun consumeHud() {
+        _state.update { it.copy(hud = null) }
+    }
+
+    fun close() {
+        closed = true
+        generation++
+        playJob?.cancel()
+        source?.stop()
+        source = null
+        audio?.release()
+        audio = null
+        _frame.value = null
+        // 把还没关掉的 Skia 帧一起释放，否则退出播放器后 native 内存不还
+        while (pendingClose.isNotEmpty()) {
+            runCatching { pendingClose.removeFirst().close() }
+        }
+        scope.cancel()
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private fun resolveSegment(globalMillis: Long): Int {
+        if (segmentStarts.isEmpty()) return 0
+        var idx = 0
+        for (i in segmentStarts.indices) {
+            if (globalMillis >= segmentStarts[i]) idx = i else break
+        }
+        return idx.coerceIn(0, playlist.lastIndex)
+    }
+
+    /** 启动第 [index] 段，从段内 [localMillis] 开始解码。 */
+    private fun prepareSegment(index: Int, localMillis: Long) {
+        if (closed) return
+        val file = playlist.getOrNull(index) ?: return
+        val info = MediaProbe.probe(file, ffmpegPath)
+        segmentIndex = index
+        segmentOffsetMillis = localMillis
+        globalBaseMillis = segmentStarts.getOrElse(index) { 0L } + localMillis
+        decodedFrames = 0L
+
+        source?.stop()
+        val videoSource = FfmpegVideoSource(ffmpegPath, file, info).also { source = it }
+        if (info.hasVideo) {
+            videoSource.start(localMillis)
+        }
+
+        audio?.release()
+        audio = if (info.hasAudio) {
+            AudioOutput(ffmpegPath, file).also { it.start(localMillis, speed) }
+        } else {
+            null
+        }
+        // 新音频进程重新获得一次机会，健康检查从头开始
+        audioClockUsable = true
+
+        resetClock()
+        _state.update {
+            it.copy(
+                media = info,
+                segmentIndex = index,
+                phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
+            )
+        }
+
+        startLoop(videoSource, info, ++generation)
+    }
+
+    private fun startLoop(videoSource: FfmpegVideoSource, info: MediaInfo, myGeneration: Int) {
+        playJob = scope.launch {
+            if (!info.hasVideo) {
+                // 纯音频：没有帧循环，靠一个轻量心跳把进度推给 UI
+                runAudioOnlyLoop(myGeneration, info)
+                return@launch
+            }
+            val fps = if (info.fps > 1.0) info.fps else 30.0
+            var frameIndex = 0L
+            val frameDurationMs = 1000.0 / fps
+            AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$globalBaseMillis")
+
+            while (!closed && myGeneration == generation) {
+                val bytes = videoSource.readFrame()
+                if (bytes == null) {
+                    AppLog.i(TAG, "loop-eof gen=$myGeneration frames=$frameIndex closed=$closed gen_now=$generation")
+                    break
+                }
+
+                // 暂停：不消费帧。队列/管道一路阻塞到 ffmpeg，CPU 自然降下来
+                while (paused && !closed && myGeneration == generation) {
+                    delay(16)
+                }
+                if (closed || myGeneration != generation) return@launch
+
+                val targetGlobal = globalBaseMillis + (frameIndex * frameDurationMs).toLong()
+                val clock = currentPositionMillis()
+                val behind = targetGlobal - clock
+
+                if (behind > 0L) {
+                    // 媒体时间差 ÷ 倍速 = 真实要等的墙钟时间
+                    waitUntilMediaTime(targetGlobal)
+                } else if (behind < -250L) {
+                    // 落后超过 250ms：直接丢这一帧，别让积压滚雪球
+                    frameIndex++
+                    continue
+                }
+
+                val bitmap = runCatching { toImageBitmap(bytes, info.width, info.height) }.getOrNull()
+                if (bitmap != null) {
+                    _frame.value = bitmap
+                }
+                frameIndex++
+                decodedFrames = frameIndex
+
+                _state.update {
+                    it.copy(
+                        positionMillis = globalBaseMillis + (frameIndex * frameDurationMs).toLong(),
+                        phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
+                    )
+                }
+
+                applyAbRepeatIfNeeded()
+            }
+
+            if (myGeneration == generation && !closed) {
+                onSegmentEnded(info, frameIndex, fps)
+            }
+        }
+    }
+
+    private suspend fun runAudioOnlyLoop(myGeneration: Int, info: MediaInfo) {
+        while (!closed && myGeneration == generation) {
+            delay(200)
+            val pos = currentPositionMillis()
+            _state.update { it.copy(positionMillis = pos) }
+            if (pos >= _state.value.durationMillis) break
+            applyAbRepeatIfNeeded()
+        }
+    }
+
+    /** 到 EOF：先修正 ffprobe 报错的时长，再决定是切段、循环还是收尾。 */
+    private fun onSegmentEnded(info: MediaInfo, frames: Long, fps: Double) {
+        val actualLocal = (frames * 1000.0 / fps).toLong()
+        val declaredLocal = info.durationMillis
+        if (actualLocal > declaredLocal + 500L) {
+            // 直播 FLV 的容器时长常年偏短，以实际解出来的帧数为准
+            val delta = actualLocal - declaredLocal
+            segmentDurations[segmentIndex] = actualLocal
+            measuredDuration += delta
+            val newStarts = LongArray(segmentStarts.size)
+            var acc = 0L
+            for (i in segmentDurations.indices) {
+                newStarts[i] = acc
+                acc += segmentDurations[i]
+            }
+            segmentStarts = newStarts
+            AppLog.w(TAG, "第 ${segmentIndex + 1} 段实际时长 ${actualLocal}ms，修正容器报的 ${declaredLocal}ms")
+            _state.update { it.copy(durationMillis = acc) }
+        }
+
+        val hasNext = segmentIndex < playlist.lastIndex
+        when {
+            hasNext -> {
+                val next = segmentIndex + 1
+                prepareSegment(next, 0L)
+            }
+
+            _state.value.repeatMode == PlaybackRepeatMode.ONE -> {
+                seekTo(0L)
+                play()
+            }
+
+            else -> {
+                _state.update {
+                    it.copy(
+                        phase = PlaybackPhase.ENDED,
+                        positionMillis = it.durationMillis,
+                    )
+                }
+                audio?.stop()
+            }
+        }
+    }
+
+    /** 越过 B 点时回跳 A。 */
+    private fun applyAbRepeatIfNeeded() {
+        val target = checkAbRepeatLoopTarget(currentPositionMillis(), _state.value.abRepeat)
+        if (target != null) {
+            seekTo(target)
+        }
+    }
+
+    // ---------------------------------------------------------------- 时钟
+
+    private fun resetClock() {
+        resetClockAt(globalBaseMillis)
+        audioProbePos = -1L
+        audioProbeNanos = 0L
+    }
+
+    /** 把系统时钟的基准挪到 [globalMillis]，用于音频降级时的无缝接管。 */
+    private fun resetClockAt(globalMillis: Long) {
+        globalBaseMillis = globalMillis
+        clockStartNanos = System.nanoTime()
+        clockPausedNanos = 0L
+        pausedAtNanos = 0L
+        wallStartNanos = clockStartNanos
+        wallStartMediaMillis = globalMillis
+    }
+
+    /**
+     * 等到媒体时间 [mediaMillis] 该上屏的那一刻。
+     *
+     * ## 为什么不用 `delay()`
+     *
+     * Kotlin 的 `delay()` 底层走 Windows 的等待原语，实测精度只有 **15ms 量级**。
+     * 每帧多睡十几毫秒，30fps 下每帧就落后十几毫秒，一分钟就能落后三秒——
+     * 表现是画面越来越慢、进度条卡住、最后被迫大量丢帧。
+     *
+     * 这里改成「剩得多就 `Thread.sleep(1)` 粗睡，剩得少就自旋」：
+     * 自旋只发生在最后 2ms 内，30fps 下 CPU 占用约 6%，换来 1~2ms 的调度精度。
+     */
+    private fun waitUntilMediaTime(mediaMillis: Long) {
+        val deltaMedia = mediaMillis - wallStartMediaMillis
+        val targetWall = wallStartNanos + (deltaMedia * 1_000_000.0 / speed).toLong()
+        while (!closed) {
+            val remain = targetWall - System.nanoTime()
+            if (remain <= 0L) return
+            if (remain > 2_000_000L) {
+                // 粗睡。被中断也无所谓，下一轮会重新算剩余时间
+                runCatching { Thread.sleep(1) }
+            } else {
+                Thread.onSpinWait()
+            }
+        }
+    }
+
+    private fun pauseClock() {
+        pausedAtNanos = System.nanoTime()
+    }
+
+    private fun resumeClock() {
+        if (pausedAtNanos > 0L) {
+            val pausedFor = System.nanoTime() - pausedAtNanos
+            clockPausedNanos += pausedFor
+            // 墙钟基准整体后移，否则恢复播放后会以为「已经过了这么久」而疯狂丢帧
+            wallStartNanos += pausedFor
+            pausedAtNanos = 0L
+        }
+    }
+
+    /**
+     * 当前播放位置（全局时间轴）。
+     *
+     * 有声卡且声卡真的在走，就以声卡为准——它不会被 GC 卡住，也不会因为
+     * 界面卡顿而跳；否则退回 `nanoTime`，并扣掉暂停期间流逝的时间。
+     */
+    private fun currentPositionMillis(): Long {
+        val audioLocal = audioClockMillis()
+        if (audioLocal != null) {
+            return segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal
+        }
+        val now = if (pausedAtNanos > 0L) pausedAtNanos else System.nanoTime()
+        val elapsed = now - clockStartNanos - clockPausedNanos
+        val mediaElapsed = (elapsed / 1_000_000.0 * speed).toLong()
+        return globalBaseMillis + mediaElapsed
+    }
+
+    /** 取声卡时钟；不可信时返回 null 并永久降级。 */
+    private fun audioClockMillis(): Long? {
+        val a = audio ?: return null
+        if (!a.available || !audioClockUsable) return null
+
+        val local = a.positionMillis
+        val now = System.nanoTime()
+        if (audioProbePos < 0L) {
+            audioProbePos = local
+            audioProbeNanos = now
+            return local
+        }
+
+        val wallElapsed = (now - audioProbeNanos) / 1_000_000L
+        if (wallElapsed >= 1_500L) {
+            val advanced = local - audioProbePos
+            if (advanced < wallElapsed / 3) {
+                audioClockUsable = false
+                AppLog.w(
+                    TAG,
+                    "音频时钟 ${wallElapsed}ms 只前进 ${advanced}ms，声卡没在真播，改用系统时钟",
+                )
+                // 用系统时钟续上，避免位置倒退回 0
+                resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local)
+                return null
+            }
+            audioProbePos = local
+            audioProbeNanos = now
+        }
+        return local
+    }
+
+    /**
+     * 最近几帧的 Skia Image，用于延迟释放。
+     *
+     * ## 为什么必须手动关
+     *
+     * Skia 的像素内存是 native 内存，JVM 的 GC 看不见它。每帧 1280×720×4 = 2.7MB，
+     * 30fps 就是 83MB/s —— 不手动 close，播 90 秒就能把进程吃到 1GB 以上，
+     * 播一场 30 分钟的直播必然崩。
+     *
+     * ## 为什么留 5 帧再关
+     *
+     * Compose Desktop 在独立的渲染线程上取帧绘制。刚换上去的帧如果立刻把上一帧关掉，
+     * 渲染线程可能正在画它，会踩到已释放内存（表现为花屏或进程直接挂）。
+     * 留 5 帧（约 160ms）的缓冲，足够渲染线程把旧帧用完。
+     */
+    private val pendingClose = ArrayDeque<Image>()
+
+    /** BGRA 裸字节 → Compose 位图。零色彩转换，直接交给 Skia。 */
+    private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap {
+        val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+        val image = Image.makeRaster(info, bytes, width * 4)
+        while (pendingClose.size >= 5) {
+            runCatching { pendingClose.removeFirst().close() }
+        }
+        pendingClose.addLast(image)
+        return image.toComposeImageBitmap()
+    }
+
+    private companion object {
+        const val TAG = "PlaybackController"
+    }
+}

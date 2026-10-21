@@ -1,0 +1,147 @@
+package com.liverec.desktop.data
+
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.platform.QUALITY_AUTO
+import java.io.File
+
+const val SEGMENT_INHERIT = -1
+const val DANMAKU_INHERIT = -1
+const val DANMAKU_OFF = 0
+const val DANMAKU_ON = 1
+
+data class Streamer(
+    val id: String,
+    val platform: PlatformId,
+    val roomInput: String,
+    val roomId: String,
+    val displayName: String = "",
+    val enabled: Boolean = true,
+    val addedAtMillis: Long = System.currentTimeMillis(),
+    val lastLiveAtMillis: Long = 0L,
+    val lastLiveStartAtMillis: Long = 0L,
+    val lastRecordedAtMillis: Long = 0L,
+    val quality: Int = QUALITY_AUTO,
+    val segmentMinutes: Int = SEGMENT_INHERIT,
+    val autoRecord: Boolean = true,
+    val recordDanmaku: Int = DANMAKU_INHERIT,
+) {
+    val label: String get() = displayName.ifBlank { roomId }
+    val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
+    val sessionKey: String get() = "${platform.key}:$roomId"
+
+    fun sanitized(): Streamer = copy(
+        quality = sanitizeQuality(platform, quality),
+        segmentMinutes = sanitizePerRoomSegmentMinutes(segmentMinutes),
+        recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
+    )
+}
+
+internal fun sanitizeQuality(platform: PlatformId, quality: Int): Int {
+    if (quality == QUALITY_AUTO) return QUALITY_AUTO
+    val known = Platforms.get(platform).qualityOptions.any { it.code == quality }
+    return if (known) quality else QUALITY_AUTO
+}
+
+data class CleanupPolicy(
+    val enabled: Boolean = false,
+    val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
+    val maxAgeDays: Int = 0,
+) {
+    val effective: Boolean get() = enabled && (maxTotalBytes > 0 || maxAgeDays > 0)
+
+    companion object {
+        const val GB = 1024L * 1024 * 1024
+        const val DEFAULT_MAX_TOTAL_BYTES = 50L * GB
+
+        val SIZE_CHOICES = listOf(10L * GB, 20L * GB, 50L * GB, 100L * GB, 0L)
+        val AGE_CHOICES = listOf(0, 3, 7, 30, 90)
+
+        val DEFAULT = CleanupPolicy()
+    }
+}
+
+data class MonitorConfig(
+    val monitoringEnabled: Boolean = true,
+    val pollIntervalSeconds: Int = DEFAULT_POLL_SECONDS,
+    val maxConcurrentRecordings: Int = DEFAULT_MAX_CONCURRENT_RECORDINGS,
+    val autoStartOnBoot: Boolean = false,
+    val cleanup: CleanupPolicy = CleanupPolicy.DEFAULT,
+    val autoConvertToMp4: Boolean = true,
+    val deleteSourceAfterConvert: Boolean = false,
+    val segmentMinutes: Int = DEFAULT_SEGMENT_MINUTES,
+    val recordDanmaku: Boolean = true,
+    val maxConcurrentConversions: Int = DEFAULT_MAX_CONCURRENT_CONVERSIONS,
+
+    // 桌面端专属配置
+    val recordingRootPath: String = defaultRecordingRoot(),
+    val minimizeToTrayOnClose: Boolean = true,
+    val desktopNotificationOnLive: Boolean = true,
+    val ffmpegPath: String = defaultFfmpegPath(),
+    val hardwareAcceleration: String = "auto", // auto, nvenc, qsv, amf, none
+    val customPlayerPath: String = "", // 自定义播放器路径（如 PotPlayer、VLC），为空时自动探测
+    val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
+) {
+    fun sanitized(): MonitorConfig = copy(
+        pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
+        maxConcurrentRecordings = maxConcurrentRecordings.coerceIn(1, MAX_CONCURRENT_LIMIT),
+        maxConcurrentConversions = maxConcurrentConversions.coerceIn(1, MAX_CONVERSION_CONCURRENT_LIMIT),
+        segmentMinutes = sanitizeSegmentMinutes(segmentMinutes),
+        cleanup = cleanup.copy(
+            maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
+            maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
+        ),
+    )
+
+    companion object {
+        const val MIN_POLL_SECONDS = 10
+        const val MAX_POLL_SECONDS = 1800
+        const val DEFAULT_POLL_SECONDS = 30
+
+        const val MAX_CONCURRENT_LIMIT = 10
+        const val DEFAULT_MAX_CONCURRENT_RECORDINGS = 3
+
+        const val MAX_CONVERSION_CONCURRENT_LIMIT = 5
+        const val DEFAULT_MAX_CONCURRENT_CONVERSIONS = 2
+
+        const val MIN_SEGMENT_MINUTES = 5
+        const val MAX_SEGMENT_MINUTES = 240
+        const val DEFAULT_SEGMENT_MINUTES = 30
+
+        val SEGMENT_MINUTE_CHOICES = listOf(5, 10, 30, 60, 120)
+
+        fun defaultRecordingRoot(): String {
+            val userHome = System.getProperty("user.home") ?: "C:"
+            return File(userHome, "LiveRecRecordings").absolutePath
+        }
+
+        fun defaultFfmpegPath(): String {
+            val candidate = File("""C:\ffmpeg\ffmpeg-8.1.2-essentials_build\bin\ffmpeg.exe""")
+            return if (candidate.exists()) candidate.absolutePath else "ffmpeg"
+        }
+    }
+}
+
+internal fun sanitizeSegmentMinutes(minutes: Int): Int =
+    minutes.coerceIn(MonitorConfig.MIN_SEGMENT_MINUTES, MonitorConfig.MAX_SEGMENT_MINUTES)
+
+internal fun sanitizePerRoomSegmentMinutes(minutes: Int): Int =
+    if (minutes == SEGMENT_INHERIT) SEGMENT_INHERIT else sanitizeSegmentMinutes(minutes)
+
+internal fun effectiveSegmentMinutes(perRoom: Int, global: Int): Int =
+    sanitizeSegmentMinutes(if (perRoom == SEGMENT_INHERIT) global else perRoom)
+
+internal fun resolveSegmentMillis(minutes: Int): Long =
+    sanitizeSegmentMinutes(minutes).toLong() * 60_000L
+
+internal fun sanitizePerRoomRecordDanmaku(value: Int): Int = when (value) {
+    DANMAKU_INHERIT -> DANMAKU_INHERIT
+    DANMAKU_OFF -> DANMAKU_OFF
+    else -> DANMAKU_ON
+}
+
+internal fun effectiveRecordDanmaku(perRoom: Int, global: Boolean): Boolean =
+    when (val room = sanitizePerRoomRecordDanmaku(perRoom)) {
+        DANMAKU_INHERIT -> global
+        else -> room == DANMAKU_ON
+    }

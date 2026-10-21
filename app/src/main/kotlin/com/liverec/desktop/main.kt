@@ -1,0 +1,366 @@
+package com.liverec.desktop
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.*
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.MainWindow
+import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.onNavRequested
+import com.liverec.desktop.ui.player.PlaybackRequest
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
+import javax.swing.SwingUtilities
+
+private const val TAG = "Main"
+private const val IPC_PORT = 29876
+private var lockFileChannel: RandomAccessFile? = null
+private var instanceLock: FileLock? = null
+private var ipcServerSocket: java.net.ServerSocket? = null
+private var onWakeRequested: (() -> Unit)? = null
+
+/**
+ * 解析 `--play <文件或会话目录>`。
+ *
+ * 存在的意义有两个：一是从资源管理器把文件拖进来/做「打开方式」关联时能直接开播，
+ * 二是自动化验证时可以跳过点界面这一步直接进播放器。
+ */
+private fun buildPlaybackRequest(args: Array<String>): PlaybackRequest? {
+    val index = args.indexOf("--play")
+    if (index < 0 || index + 1 >= args.size) return null
+
+    val target = File(args[index + 1])
+    if (!target.exists()) {
+        AppLog.w(TAG, "命令行指定的播放目标不存在：${target.absolutePath}")
+        return null
+    }
+
+    val dir = if (target.isDirectory) target else target.parentFile
+    val files = if (target.isDirectory) {
+        val best = RecordingStorage.bestVideoIn(target)
+        if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
+            listOf(best)
+        } else {
+            RecordingStorage.segments(target).ifEmpty { listOfNotNull(best) }
+        }
+    } else {
+        listOf(target)
+    }
+    if (files.isEmpty()) {
+        AppLog.w(TAG, "目录里没有可播放的视频：${target.absolutePath}")
+        return null
+    }
+
+    return PlaybackRequest(
+        files = files,
+        sessionDir = dir,
+        title = target.name,
+        subtitle = "命令行播放",
+    )
+}
+
+fun main(args: Array<String>) {
+    // Compose Desktop 默认走 Skia 的软件光栅化，1280×720 一帧要 40ms 以上，
+    // 30fps 根本喂不动（实测每帧超时 12ms，累积下来一分钟落后三秒）。
+    // 视频回放必须用 GPU 光栅化，DIRECT3D 在 Windows 上是 Skiko 的首选后端。
+    // 显式指定了就不覆盖，方便出问题时用 -Dskiko.renderApi=SOFTWARE 回退排查。
+    if (System.getProperty("skiko.renderApi").isNullOrBlank()) {
+        System.setProperty("skiko.renderApi", "DIRECT3D")
+    }
+
+    // 1. 单实例互斥锁检测
+    if (!acquireSingleInstanceLock()) {
+        System.err.println("西瓜录制 LiveRec Desktop 已在运行中，请勿重复启动。")
+        return
+    }
+
+    // 命令行直接播放入口：--play <文件或会话目录>
+    val startupPlayback = buildPlaybackRequest(args)
+
+    // 兜底：任何未捕获异常都进日志，别让窗口凭空消失却查不到原因
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        AppLog.e(TAG, "未捕获异常（线程 ${thread.name}）：${throwable.message}", throwable)
+    }
+
+    // 2. 核心后端与凭据存储初始化
+    AppLog.i(TAG, "西瓜录制 LiveRec Desktop v1.0.0 正在启动…")
+    Credentials.init()
+    MonitorHost.init()
+
+    // 3. 扫描并自动救回崩溃残留分段
+    val recovered = RecordingStorage.recoverOrphans()
+    if (recovered > 0) {
+        AppLog.i(TAG, "启动自检：已恢复 $recovered 个上次异常崩溃残留的分段文件")
+    }
+
+    // 4. 注册 JVM 退出钩子保证分段原子收尾
+    Runtime.getRuntime().addShutdownHook(Thread {
+        AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
+        runCatching { RecordingController.stopAll() }
+        runCatching { MonitorHost.stop() }
+        runCatching { ipcServerSocket?.close() }
+        runCatching { instanceLock?.release() }
+        runCatching { lockFileChannel?.close() }
+    })
+
+    // 5. 启动 Compose Desktop 应用程序
+    application {
+        var isOpen by remember { mutableStateOf(true) }
+        val windowState = rememberWindowState(
+            width = androidx.compose.ui.unit.Dp(1040f),
+            height = androidx.compose.ui.unit.Dp(680f),
+            position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
+        )
+
+        val config by MonitorHost.config.collectAsState()
+        val isMonitoring by MonitorHost.running.collectAsState()
+        val sessions by RecordingController.sessions.collectAsState()
+
+        val trayState = rememberTrayState()
+        val appIconPainter = remember { createAppIconPainter() }
+
+        // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
+        LaunchedEffect(Unit) {
+            onWakeRequested = {
+                isOpen = true
+                windowState.isMinimized = false
+            }
+        }
+
+        // 挂载开播桌面气泡通知
+        LaunchedEffect(Unit) {
+            MonitorHost.onLiveDetected = { streamer ->
+                if (config.desktopNotificationOnLive) {
+                    val title = "【开播通知】${streamer.displayName.ifBlank { streamer.roomId }}"
+                    val desc = if (streamer.autoRecord) "已触发自动开录流…" else "开播中，未设置自动录制"
+                    trayState.sendNotification(
+                        Notification(
+                            title = title,
+                            message = desc,
+                            type = Notification.Type.Info,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // 系统托盘支持
+        Tray(
+            state = trayState,
+            icon = appIconPainter,
+            tooltip = "西瓜录制 LiveRec Desktop" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
+            onAction = {
+                isOpen = true
+                windowState.isMinimized = false
+            },
+            menu = {
+                Item(
+                    text = "显示主窗口",
+                    onClick = {
+                        isOpen = true
+                        windowState.isMinimized = false
+                    },
+                )
+                Item(
+                    text = if (isMonitoring) "暂停监控" else "启动监控",
+                    onClick = {
+                        if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
+                    },
+                )
+                Item(
+                    text = "活跃录制 (${sessions.size} 路)",
+                    onClick = {
+                        isOpen = true
+                        windowState.isMinimized = false
+                    },
+                )
+                Separator()
+                Item(
+                    text = "退出程序",
+                    onClick = {
+                        RecordingController.stopAll()
+                        MonitorHost.stop()
+                        exitApplication()
+                    },
+                )
+            },
+        )
+
+        if (isOpen) {
+            Window(
+                onCloseRequest = {
+                    AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
+                    if (config.minimizeToTrayOnClose) {
+                        isOpen = false
+                    } else {
+                        RecordingController.stopAll()
+                        MonitorHost.stop()
+                        exitApplication()
+                    }
+                },
+                state = windowState,
+                title = "西瓜录制 - LiveRec Desktop",
+                icon = appIconPainter,
+            ) {
+                window.minimumSize = java.awt.Dimension(840, 520)
+                LaunchedEffect(isOpen) {
+                    if (isOpen) {
+                        runCatching {
+                            window.toFront()
+                            window.requestFocus()
+                        }
+                    }
+                }
+                MainWindow(windowState, startupPlayback)
+            }
+        }
+    }
+}
+
+/**
+ * 本地回环 IPC 服务端：主进程监听唤醒指令
+ */
+private fun startIpcServer() {
+    Thread({
+        try {
+            val server = java.net.ServerSocket(IPC_PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            ipcServerSocket = server
+            while (!server.isClosed) {
+                try {
+                    val client = server.accept()
+                    client.use { s ->
+                        val reader = s.getInputStream().bufferedReader()
+                        val line = reader.readLine()
+                        when {
+                            line == null -> Unit
+                            line.startsWith("WAKE") -> {
+                                SwingUtilities.invokeLater { onWakeRequested?.invoke() }
+                                s.getOutputStream().write("OK WAKE\n".toByteArray())
+                            }
+                            line.startsWith("CHECK_ALL") -> {
+                                MonitorHost.streamers.value.forEach { MonitorHost.checkNow(it.id) }
+                                s.getOutputStream().write("OK CHECK_ALL\n".toByteArray())
+                            }
+                            line.startsWith("NAV ") -> {
+                                val tabName = line.removePrefix("NAV ").trim()
+                                val item = NavItem.entries.firstOrNull { it.name.equals(tabName, ignoreCase = true) }
+                                if (item != null) {
+                                    SwingUtilities.invokeLater { onNavRequested?.invoke(item) }
+                                    s.getOutputStream().write("OK NAV $tabName\n".toByteArray())
+                                } else {
+                                    s.getOutputStream().write("ERR Unknown tab $tabName\n".toByteArray())
+                                }
+                            }
+                            line.startsWith("START_RECORD ") -> {
+                                val parts = line.removePrefix("START_RECORD ").trim().split(" ")
+                                val plat = PlatformId.entries.firstOrNull { it.name.equals(parts[0], ignoreCase = true) || it.key.equals(parts[0], ignoreCase = true) } ?: PlatformId.BILIBILI
+                                val room = parts.getOrNull(1) ?: "23197314"
+                                RecordingController.start(platform = plat, roomInput = room, key = "${plat.name}:$room")
+                                s.getOutputStream().write("OK START_RECORD $plat $room\n".toByteArray())
+                            }
+                            line.startsWith("STOP_ALL") -> {
+                                RecordingController.stopAll()
+                                s.getOutputStream().write("OK STOP_ALL\n".toByteArray())
+                            }
+                            else -> s.getOutputStream().write("OK\n".toByteArray())
+                        }
+                        s.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }, "SingleInstanceIpcServer").apply {
+        isDaemon = true
+        start()
+    }
+}
+
+/**
+ * 向正在运行的主实例发送唤醒指令
+ */
+private fun sendWakeSignal(): Boolean {
+    return try {
+        java.net.Socket("127.0.0.1", IPC_PORT).use { s ->
+            s.soTimeout = 2000
+            s.getOutputStream().write("WAKE\n".toByteArray())
+            s.getOutputStream().flush()
+            val reader = s.getInputStream().bufferedReader()
+            val response = reader.readLine()
+            response?.startsWith("OK") == true
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/**
+ * 跨进程单实例互斥文件锁与多开唤醒。
+ */
+private fun acquireSingleInstanceLock(): Boolean {
+    return try {
+        val userHome = System.getProperty("user.home") ?: "."
+        val dir = File(userHome, ".liverec").apply { mkdirs() }
+        val lockFile = File(dir, "app.lock")
+        val raf = RandomAccessFile(lockFile, "rw")
+        val lock = raf.channel.tryLock()
+        if (lock != null) {
+            lockFileChannel = raf
+            instanceLock = lock
+            startIpcServer()
+            true
+        } else {
+            raf.close()
+            // 尝试唤醒已在后台驻留运行的实例
+            val woke = sendWakeSignal()
+            if (woke) {
+                System.out.println("检测到西瓜录制已在运行中，已成功唤醒主窗口至前台。")
+            } else {
+                System.err.println("西瓜录制 LiveRec Desktop 进程已在运行，请检查系统托盘或任务管理器。")
+            }
+            false
+        }
+    } catch (e: Exception) {
+        // 如果文件锁系统受限，放行作为独立实例启动
+        true
+    }
+}
+
+/**
+ * 纯内存绘制的高清应用图标（带西瓜绿底与红心圆点录制徽标）。
+ */
+private class AppIconPainter : androidx.compose.ui.graphics.painter.Painter() {
+    override val intrinsicSize: androidx.compose.ui.geometry.Size = androidx.compose.ui.geometry.Size(64f, 64f)
+
+    override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
+        // 圆角绿色底板（西瓜绿）
+        drawRoundRect(
+            color = Color(0xFF10B981),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(18f, 18f),
+        )
+        // 内部深色圆环
+        drawCircle(
+            color = Color(0xFF0F172A),
+            radius = size.minDimension * 0.35f,
+        )
+        // 居中鲜红色录制光点
+        drawCircle(
+            color = Color(0xFFEF4444),
+            radius = size.minDimension * 0.2f,
+        )
+    }
+}
+
+private fun createAppIconPainter(): androidx.compose.ui.graphics.painter.Painter = AppIconPainter()

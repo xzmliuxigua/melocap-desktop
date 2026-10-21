@@ -1,0 +1,224 @@
+package com.liverec.desktop.ui.components
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.liverec.desktop.data.*
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.platform.QUALITY_AUTO
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditStreamerDialog(
+    streamer: Streamer,
+    onDismissRequest: () -> Unit,
+) {
+    var displayName by remember { mutableStateOf(streamer.displayName) }
+    var autoRecord by remember { mutableStateOf(streamer.autoRecord) }
+    var selectedQuality by remember { mutableStateOf(streamer.quality) }
+    var segmentMinutes by remember { mutableStateOf(streamer.segmentMinutes) }
+    var recordDanmaku by remember { mutableStateOf(streamer.recordDanmaku) }
+
+    var qualityExpanded by remember { mutableStateOf(false) }
+    var segmentExpanded by remember { mutableStateOf(false) }
+    var danmakuExpanded by remember { mutableStateOf(false) }
+
+    val platform = Platforms.get(streamer.platform)
+    val qualityOptions = platform.qualityOptions
+
+    AlertDialog(
+        onDismissRequest = onDismissRequest,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PlatformBadge(streamer.platform)
+                Text("配置主播设置")
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "房间号：${streamer.roomId}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // 备注名称
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text("主播备注名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // 画质偏好
+                ExposedDropdownMenuBox(
+                    expanded = qualityExpanded,
+                    onExpandedChange = { qualityExpanded = !qualityExpanded },
+                ) {
+                    val currentLabel = qualityOptions.firstOrNull { it.code == selectedQuality }?.label
+                        ?: if (selectedQuality == QUALITY_AUTO) "最高画质 (默认)" else "档位 $selectedQuality"
+
+                    OutlinedTextField(
+                        value = currentLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("录制画质偏好") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = qualityExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = qualityExpanded,
+                        onDismissRequest = { qualityExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("最高画质 (默认)") },
+                            onClick = {
+                                selectedQuality = QUALITY_AUTO
+                                qualityExpanded = false
+                            },
+                        )
+                        qualityOptions.forEach { opt ->
+                            DropdownMenuItem(
+                                text = { Text(opt.label) },
+                                onClick = {
+                                    selectedQuality = opt.code
+                                    qualityExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // 分段时长
+                ExposedDropdownMenuBox(
+                    expanded = segmentExpanded,
+                    onExpandedChange = { segmentExpanded = !segmentExpanded },
+                ) {
+                    val segLabel = if (segmentMinutes == SEGMENT_INHERIT) "跟随全局默认" else "${segmentMinutes} 分钟"
+                    OutlinedTextField(
+                        value = segLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("录制分段时长") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = segmentExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = segmentExpanded,
+                        onDismissRequest = { segmentExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("跟随全局默认") },
+                            onClick = {
+                                segmentMinutes = SEGMENT_INHERIT
+                                segmentExpanded = false
+                            },
+                        )
+                        listOf(5, 10, 30, 60, 120).forEach { mins ->
+                            DropdownMenuItem(
+                                text = { Text("${mins} 分钟") },
+                                onClick = {
+                                    segmentMinutes = mins
+                                    segmentExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // 弹幕录制
+                ExposedDropdownMenuBox(
+                    expanded = danmakuExpanded,
+                    onExpandedChange = { danmakuExpanded = !danmakuExpanded },
+                ) {
+                    val danmakuLabel = when (recordDanmaku) {
+                        DANMAKU_INHERIT -> "跟随全局默认"
+                        DANMAKU_ON -> "录制弹幕"
+                        DANMAKU_OFF -> "不录弹幕"
+                        else -> "跟随全局默认"
+                    }
+                    OutlinedTextField(
+                        value = danmakuLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("弹幕抓取设置") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = danmakuExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = danmakuExpanded,
+                        onDismissRequest = { danmakuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("跟随全局默认") },
+                            onClick = {
+                                recordDanmaku = DANMAKU_INHERIT
+                                danmakuExpanded = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("录制弹幕") },
+                            onClick = {
+                                recordDanmaku = DANMAKU_ON
+                                danmakuExpanded = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("不录弹幕") },
+                            onClick = {
+                                recordDanmaku = DANMAKU_OFF
+                                danmakuExpanded = false
+                            },
+                        )
+                    }
+                }
+
+                // 自动开录
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("开播自动录制", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = autoRecord, onCheckedChange = { autoRecord = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    MonitorHost.store.upsert(
+                        streamer.copy(
+                            displayName = displayName.trim(),
+                            quality = selectedQuality,
+                            segmentMinutes = segmentMinutes,
+                            recordDanmaku = recordDanmaku,
+                            autoRecord = autoRecord,
+                        ),
+                    )
+                    onDismissRequest()
+                },
+            ) {
+                Text("保存")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissRequest) {
+                Text("取消")
+            }
+        },
+    )
+}

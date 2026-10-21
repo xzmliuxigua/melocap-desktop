@@ -1,0 +1,242 @@
+package com.liverec.desktop.monitor
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.MonitorStore
+import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.platform.LiveState
+import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.recorder.RecordingCleaner
+import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * 桌面端监控宿主：把 [MonitorEngine] 的调度和 [RecordingController] 接在一起，
+ * 让界面、系统托盘和后台任务能观察并控制全局监控状态。
+ */
+object MonitorHost {
+
+    private const val TAG = "MonitorHost"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private var _store: MonitorStore? = null
+    val store: MonitorStore
+        get() = _store ?: error("MonitorHost.init() 还没调用")
+
+    val streamers: StateFlow<List<Streamer>> get() = store.streamers
+    val config: StateFlow<MonitorConfig> get() = store.config
+
+    private val _statuses = MutableStateFlow<Map<String, RoomStatus>>(emptyMap())
+    val statuses: StateFlow<Map<String, RoomStatus>> = _statuses.asStateFlow()
+
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    private val _wanted = MutableStateFlow(false)
+    val wanted: StateFlow<Boolean> = _wanted.asStateFlow()
+
+    private var runnerJob: Job? = null
+    private var mirrorJob: Job? = null
+    private var currentEngine: MonitorEngine? = null
+
+    /** 开播事件回调，供系统托盘或 Windows 通知弹窗使用 */
+    var onLiveDetected: ((Streamer) -> Unit)? = null
+
+    fun init() {
+        if (_store != null) return
+        val storeInstance = MonitorStore()
+        _store = storeInstance
+
+        // 配置 RecordingController 的分段与弹幕全局偏好
+        RecordingController.configure(
+            segmentMinutes = { storeInstance.config.value.segmentMinutes },
+            recordDanmaku = { storeInstance.config.value.recordDanmaku },
+            onLostContent = { lost ->
+                AppLog.w(TAG, "检测到录制内容严重丢失：${lost / 1000}s，可能网络发生长时间中断")
+            },
+        )
+
+        // 恢复房间目录缓存并从现有录制目录回填资料
+        scope.launch(Dispatchers.IO) {
+            val directoryStore = RoomDirectoryStore()
+            RoomDirectory.restore(directoryStore.load())
+            RoomDirectory.seedFrom(RecordingStorage.sessions())
+        }
+
+        // 响应式维持 wanted 状态
+        scope.launch {
+            combine(storeInstance.config, storeInstance.streamers) { cfg, list ->
+                cfg.monitoringEnabled && list.any { it.enabled }
+            }.collect { isWanted ->
+                _wanted.value = isWanted
+                if (isWanted && !_running.value) {
+                    startInternal()
+                } else if (!isWanted && _running.value) {
+                    stopInternal()
+                }
+            }
+        }
+    }
+
+    fun startIfWanted() {
+        if (wanted.value) {
+            startInternal()
+        } else {
+            AppLog.i(TAG, "监控总开关关闭或没有启用的房间，不启动监控")
+        }
+    }
+
+    /** 用户主动点击开启监控：同步更新持久化配置，并拉起调度引擎 */
+    fun start() {
+        store.updateConfig { it.copy(monitoringEnabled = true) }
+        startInternal()
+    }
+
+    /** 用户主动点击暂停监控：同步更新持久化配置，并停止调度引擎 */
+    fun stop() {
+        store.updateConfig { it.copy(monitoringEnabled = false) }
+        stopInternal()
+    }
+
+    private fun startInternal() {
+        if (runnerJob != null) return
+        val engine = MonitorEngine(store, Driver)
+        currentEngine = engine
+        mirrorJob = scope.launch { engine.statuses.collect { _statuses.value = it } }
+        val runner = scope.launch { engine.run() }
+        runnerJob = runner
+        _running.value = true
+        runner.invokeOnCompletion {
+            runnerJob = null
+            mirrorJob?.cancel()
+            mirrorJob = null
+            currentEngine = null
+            _running.value = false
+            _statuses.value = emptyMap()
+        }
+        AppLog.i(TAG, "桌面端自动监控调度已启动")
+    }
+
+    private fun stopInternal() {
+        if (runnerJob == null) return
+        runnerJob?.cancel()
+        runnerJob = null
+        currentEngine = null
+        AppLog.i(TAG, "桌面端自动监控调度已停止")
+    }
+
+    /** 立即触发对某个主播的开播检测（无论调度引擎处于运行还是暂停态） */
+    fun checkNow(streamerId: String) {
+        val engine = currentEngine
+        if (engine != null) {
+            engine.checkNow(streamerId)
+        } else {
+            val streamer = store.find(streamerId) ?: return
+            scope.launch {
+                try {
+                    val platform = Platforms.get(streamer.platform)
+                    val state = platform.checkLive(streamer.roomId)
+                    val status = when (state) {
+                        is LiveState.Living -> {
+                            RoomStatus(
+                                streamerId = streamerId,
+                                phase = if (streamer.autoRecord) MonitorPhase.QUEUED else MonitorPhase.WATCH_ONLY,
+                                note = "正在直播中",
+                                lastCheckAtMillis = System.currentTimeMillis(),
+                            )
+                        }
+                        LiveState.Offline -> {
+                            RoomStatus(
+                                streamerId = streamerId,
+                                phase = MonitorPhase.WAITING,
+                                note = "未开播",
+                                lastCheckAtMillis = System.currentTimeMillis(),
+                            )
+                        }
+                        is LiveState.Unavailable -> RoomStatus(streamerId = streamerId, phase = MonitorPhase.DEAD, lastError = state.reason)
+                        is LiveState.RateLimited -> RoomStatus(streamerId = streamerId, phase = MonitorPhase.BACKOFF, lastError = "平台限流")
+                        is LiveState.Failure -> RoomStatus(streamerId = streamerId, phase = MonitorPhase.BACKOFF, lastError = state.reason)
+                    }
+                    _statuses.update { it + (streamerId to status) }
+                    RoomDirectory.fetchMissing(listOf(streamer))
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "检测主播 ${streamer.label} 异常: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun addStreamer(streamer: Streamer) {
+        store.upsert(streamer)
+        if (!store.config.value.monitoringEnabled) {
+            store.updateConfig { it.copy(monitoringEnabled = true) }
+        }
+        AppLog.i(TAG, "添加监控：${streamer.platform.displayName} ${streamer.label}")
+
+        // 加完立刻发起一次房间资料补全并立即发起检测
+        scope.launch {
+            RoomDirectory.fetchMissing(listOf(streamer))
+            currentEngine?.checkNow(streamer.id)
+        }
+    }
+
+    fun removeStreamer(id: String) {
+        val streamer = store.find(id)
+        store.remove(id)
+        streamer?.let { RecordingController.stop(it.sessionKey) }
+        AppLog.i(TAG, "移除监控：${streamer?.label ?: id}")
+    }
+
+    suspend fun flush() {
+        _store?.flush()
+    }
+
+    fun flushInBackground() {
+        scope.launch { flush() }
+    }
+
+    private object Driver : RecordingDriver {
+        override val activeCount: Int get() = RecordingController.activeCount
+
+        override fun isRecording(sessionKey: String): Boolean =
+            RecordingController.isRecording(sessionKey)
+
+        override val canRecord: Boolean get() = true
+
+        override suspend fun record(streamer: Streamer) {
+            if (store.config.value.desktopNotificationOnLive) {
+                runCatching { onLiveDetected?.invoke(streamer) }
+            }
+
+            RecordingController.recordUntilDone(
+                platform = streamer.platform,
+                roomInput = streamer.roomId,
+                key = streamer.sessionKey,
+                streamerId = streamer.id,
+                displayName = streamer.recordName,
+                quality = streamer.quality,
+                perRoomSegmentMinutes = streamer.segmentMinutes,
+                perRoomRecordDanmaku = streamer.recordDanmaku,
+            )
+
+            // 单场录完异步触发自动清理
+            scope.launch {
+                runCatching { RecordingCleaner.run(policy = store.config.value.cleanup) }
+                    .onFailure { AppLog.w(TAG, "自动清理失败：${it.message}") }
+            }
+        }
+
+        override fun stop(sessionKey: String) = RecordingController.stop(sessionKey)
+    }
+}

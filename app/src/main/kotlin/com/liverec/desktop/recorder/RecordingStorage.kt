@@ -1,0 +1,291 @@
+package com.liverec.desktop.recorder
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.SessionMeta
+import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.platform.PlatformId
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 录制文件的落盘位置与目录结构。
+ *
+ * ```
+ * Recordings/
+ *   └── bilibili_21452505/              ← 平台_房间号
+ *       └── 20260918_214530/            ← 本场开录时间
+ *           ├── seg_000.flv
+ *           ├── seg_001.flv.part        ← 正在写（或崩溃残留）
+ *           ├── session.json            ← 本场元信息
+ *           ├── danmaku.jsonl           ← 弹幕原始数据
+ *           ├── danmaku.ass             ← 弹幕标准 ASS 字幕
+ *           ├── session.mp4             ← 无损转封装产物，可无
+ *           ├── session.mkv             ← 带软弹幕轨的封装产物，可无
+ *           └── session.danmaku.mp4     ← 烧了弹幕的硬压制产物，可无
+ * ```
+ */
+object RecordingStorage {
+
+    private const val ROOT_NAME = "LiveRecRecordings"
+    private const val PART_SUFFIX = ".part"
+
+    @Volatile
+    private var customRoot: File? = null
+
+    fun setRootDirectory(dir: File) {
+        customRoot = dir
+    }
+
+    fun root(override: File? = null): File {
+        if (override != null) return override
+        customRoot?.let { return it }
+        val home = System.getProperty("user.home") ?: "."
+        return File(home, ROOT_NAME)
+    }
+
+    private fun sessionStamp(): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+    private fun titleStamp(millis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(millis))
+
+    fun roomDir(platform: PlatformId, roomId: String, rootDir: File = root()): File =
+        File(rootDir, "${platform.key}_${sanitize(roomId)}")
+
+    fun newSessionDir(platform: PlatformId, roomId: String, rootDir: File = root()): File {
+        val dir = File(roomDir(platform, roomId, rootDir), sessionStamp())
+        dir.mkdirs()
+        return dir
+    }
+
+    /**
+     * 把崩溃残留的 `.part` 救成可播文件。
+     */
+    fun recoverOrphans(rootDir: File = root(), minAgeMillis: Long = DEFAULT_MIN_AGE_MILLIS): Int {
+        if (!rootDir.exists()) return 0
+        return try {
+            sweep(rootDir, System.currentTimeMillis() - minAgeMillis)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "扫描崩溃残留分段失败：${e.message}", e)
+            0
+        }
+    }
+
+    private fun sweep(rootDir: File, cutoffMillis: Long): Int {
+        var recovered = 0
+        rootDir.walkTopDown()
+            .filter { it.isFile && it.name.endsWith(PART_SUFFIX) }
+            .forEach { part ->
+                if (part.lastModified() > cutoffMillis) {
+                    AppLog.i(TAG, "跳过仍在写入的分段 ${part.name}")
+                    return@forEach
+                }
+                if (part.length() <= FLV_HEADER_BYTES) {
+                    AppLog.w(TAG, "丢弃空分段 ${part.name}")
+                    part.delete()
+                    return@forEach
+                }
+                val target = File(part.parentFile, part.name.removeSuffix(PART_SUFFIX))
+                if (target.exists()) {
+                    part.delete()
+                    return@forEach
+                }
+                if (part.renameTo(target)) {
+                    recovered++
+                    AppLog.i(TAG, "救回崩溃残留分段：${target.name}（${target.length() / 1024} KB）")
+                } else {
+                    AppLog.e(TAG, "救回失败：${part.absolutePath}")
+                }
+            }
+        return recovered
+    }
+
+    fun segments(sessionDir: File): List<File> =
+        sessionDir.listFiles { f -> f.isFile && f.name.endsWith(".flv") }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+    private const val CLIP_PREFIX = "clip_"
+    private const val CLIP_SUFFIX = ".mp4"
+
+    fun clipsIn(sessionDir: File): List<File> =
+        sessionDir.listFiles { f -> f.isFile && clipIndexOf(f.name) > 0 }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+    fun clipIn(sessionDir: File, index: Int): File =
+        File(sessionDir, CLIP_PREFIX + String.format(Locale.ROOT, "%03d", index) + CLIP_SUFFIX)
+
+    fun nextClipIndexIn(sessionDir: File): Int =
+        (clipsIn(sessionDir).maxOfOrNull { clipIndexOf(it.name) } ?: 0) + 1
+
+    internal fun clipIndexOf(name: String): Int {
+        if (!name.startsWith(CLIP_PREFIX) || !name.endsWith(CLIP_SUFFIX)) return 0
+        val digits = name.substring(CLIP_PREFIX.length, name.length - CLIP_SUFFIX.length)
+        if (digits.isEmpty() || !digits.all { it.isDigit() }) return 0
+        return digits.toIntOrNull() ?: 0
+    }
+
+    const val MP4_NAME = "session.mp4"
+    const val DANMAKU_MP4_NAME = "session.danmaku.mp4"
+    const val MKV_NAME = "session.mkv"
+    const val DANMAKU_JSONL_NAME = "danmaku.jsonl"
+    const val DANMAKU_ASS_NAME = "danmaku.ass"
+    const val COVER_NAME = "cover.jpg"
+    const val THUMB_NAME = "thumb.jpg"
+
+    fun mp4In(sessionDir: File): File = File(sessionDir, MP4_NAME)
+    fun danmakuMp4In(sessionDir: File): File = File(sessionDir, DANMAKU_MP4_NAME)
+    fun mkvIn(sessionDir: File): File = File(sessionDir, MKV_NAME)
+    fun danmakuJsonlIn(sessionDir: File): File = File(sessionDir, DANMAKU_JSONL_NAME)
+    fun danmakuAssIn(sessionDir: File): File = File(sessionDir, DANMAKU_ASS_NAME)
+    fun coverJpgIn(sessionDir: File): File {
+        val thumb = File(sessionDir, THUMB_NAME)
+        if (thumb.exists()) return thumb
+        return File(sessionDir, COVER_NAME)
+    }
+
+    fun bestVideoIn(sessionDir: File): File? {
+        val burned = danmakuMp4In(sessionDir)
+        if (burned.isFile && burned.length() > 0L) return burned
+        val mkv = mkvIn(sessionDir)
+        if (mkv.isFile && mkv.length() > 0L) return mkv
+        val plain = mp4In(sessionDir)
+        if (plain.isFile && plain.length() > 0L) return plain
+        return null
+    }
+
+    fun sessions(rootDir: File = root()): List<SessionSummary> {
+        if (!rootDir.exists()) return emptyList()
+
+        return rootDir.listFiles { f -> f.isDirectory }
+            ?.flatMap { roomDir ->
+                val (platformKey, roomId) = splitRoomDirName(roomDir.name)
+                roomDir.listFiles { f -> f.isDirectory }
+                    ?.mapNotNull { summarize(it, platformKey, roomId) }
+                    ?: emptyList()
+            }
+            ?.sortedByDescending { it.startedAtMillis }
+            ?: emptyList()
+    }
+
+    fun relativePathOf(rootDir: File, dir: File): String? = runCatching {
+        val rootPath = rootDir.canonicalPath
+        val dirPath = dir.canonicalPath
+        if (dirPath == rootPath) return@runCatching null
+        val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+        if (!dirPath.startsWith(prefix)) return@runCatching null
+        dirPath.substring(prefix.length)
+            .split(File.separatorChar)
+            .filter { it.isNotEmpty() }
+            .joinToString("/")
+            .ifEmpty { null }
+    }.getOrNull()
+
+    fun resolveRelative(rootDir: File, ref: String): File? {
+        val cleaned = ref.trim()
+        if (cleaned.isEmpty()) return null
+        if (cleaned.contains('\\')) return null
+        if (cleaned.startsWith("/")) return null
+        if (cleaned.length >= 2 && cleaned[1] == ':') return null
+        val parts = cleaned.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+        if (parts.any { it == "." || it == ".." }) return null
+        return File(rootDir, parts.joinToString(File.separator))
+    }
+
+    internal fun summarize(
+        sessionDir: File,
+        platformKey: String,
+        roomId: String,
+    ): SessionSummary? {
+        val files = segments(sessionDir)
+        val all = sessionDir.listFiles() ?: emptyArray()
+        val mp4 = mp4In(sessionDir).takeIf { it.isFile }
+        val mp4Bytes = mp4?.length() ?: 0L
+        val danmakuMp4 = danmakuMp4In(sessionDir).takeIf { it.isFile }
+        val danmakuMp4Bytes = danmakuMp4?.length() ?: 0L
+        val mkv = mkvIn(sessionDir).takeIf { it.isFile }
+        val mkvBytes = mkv?.length() ?: 0L
+        val clips = clipsIn(sessionDir)
+
+        if (files.isEmpty() && mp4Bytes == 0L && danmakuMp4Bytes == 0L && mkvBytes == 0L && clips.isEmpty()) return null
+
+        val meta = SessionMetaStore.read(sessionDir)
+        return SessionSummary(
+            dir = sessionDir,
+            platformKey = platformKey,
+            roomId = meta?.roomId?.takeIf { it.isNotBlank() } ?: roomId,
+            startedAtMillis = meta?.startedAtMillis?.takeIf { it > 0 }
+                ?: files.firstOrNull()?.lastModified()
+                ?: mp4?.lastModified()
+                ?: danmakuMp4?.lastModified()
+                ?: mkv?.lastModified()
+                ?: clips.lastOrNull()?.lastModified()
+                ?: sessionDir.lastModified(),
+            lastModifiedMillis = files.lastOrNull()?.lastModified()
+                ?: mp4?.lastModified()
+                ?: danmakuMp4?.lastModified()
+                ?: mkv?.lastModified()
+                ?: clips.lastOrNull()?.lastModified()
+                ?: sessionDir.lastModified(),
+            segmentCount = files.size,
+            totalBytes = files.sumOf { it.length() },
+            occupiedBytes = all.sumOf { it.length() },
+            mp4Bytes = mp4Bytes,
+            danmakuMp4Bytes = danmakuMp4Bytes,
+            mkvBytes = mkvBytes,
+            clips = clips,
+            incomplete = all.any { it.name.endsWith(PART_SUFFIX) },
+            meta = meta,
+        )
+    }
+
+    fun formatRange(summary: SessionSummary): String = titleStamp(summary.startedAtMillis)
+    fun formatMillis(millis: Long): String = titleStamp(millis)
+
+    fun formatSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024 * 1024 -> "%.2f GB".format(bytes / 1024.0 / 1024 / 1024)
+        bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024)
+        bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    private fun splitRoomDirName(name: String): Pair<String, String> {
+        val index = name.indexOf('_')
+        return if (index < 0) name to "" else name.substring(0, index) to name.substring(index + 1)
+    }
+
+    private fun sanitize(raw: String): String =
+        raw.replace(Regex("""[\\/:*?"<>|\s]"""), "_").take(48).ifEmpty { "unknown" }
+
+    private const val TAG = "RecordingStorage"
+    private const val FLV_HEADER_BYTES = 13L
+    private const val DEFAULT_MIN_AGE_MILLIS = 60_000L
+}
+
+data class SessionSummary(
+    val dir: File,
+    val platformKey: String,
+    val roomId: String,
+    val startedAtMillis: Long,
+    val lastModifiedMillis: Long,
+    val segmentCount: Int,
+    val totalBytes: Long,
+    val occupiedBytes: Long,
+    val mp4Bytes: Long = 0L,
+    val danmakuMp4Bytes: Long = 0L,
+    val mkvBytes: Long = 0L,
+    val clips: List<File> = emptyList(),
+    val incomplete: Boolean = false,
+    val meta: SessionMeta? = null,
+) {
+    val title: String get() = meta?.label ?: roomId
+    val hasMp4: Boolean get() = mp4Bytes > 0L
+    val hasDanmakuMp4: Boolean get() = danmakuMp4Bytes > 0L
+    val hasMkv: Boolean get() = mkvBytes > 0L
+    val hasVideo: Boolean get() = hasMp4 || hasDanmakuMp4 || hasMkv || segmentCount > 0
+}

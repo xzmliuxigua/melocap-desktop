@@ -1,0 +1,130 @@
+package com.liverec.desktop.player
+
+import com.liverec.desktop.core.AppLog
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * 一个媒体文件的探测结果。
+ *
+ * [durationMillis] 对直播录制产物**不可全信**：FLV 的 `duration` 是写流时估出来的，
+ * 我们手上那份测试文件 ffprobe 报 1.109 秒，实际解出来 252 帧（8.4 秒 @30fps）。
+ * 所以播放器在解码到 EOF 时会用「实际帧数 ÷ 帧率」反过来修正时长，
+ * 见 [PlaybackController.onVideoEnded]。
+ */
+data class MediaInfo(
+    val width: Int,
+    val height: Int,
+    val fps: Double,
+    val durationMillis: Long,
+    val hasVideo: Boolean,
+    val hasAudio: Boolean,
+    val videoCodec: String,
+    val audioCodec: String,
+) {
+    val aspectRatio: Float
+        get() = if (height > 0) width.toFloat() / height else 16f / 9f
+
+    companion object {
+        val EMPTY = MediaInfo(0, 0, 30.0, 0L, false, false, "", "")
+    }
+}
+
+/**
+ * 用 ffprobe 读媒体信息。
+ *
+ * 为什么不用 ffmpeg 的 stderr 解析：ffmpeg 的 `Duration:` 行在直播 FLV 上经常缺失，
+ * 而 ffprobe 的 JSON 输出结构稳定、字段可空可判，出错时也不会污染解码管道。
+ */
+object MediaProbe {
+
+    private const val TAG = "MediaProbe"
+
+    fun probe(file: File, ffmpegPath: String): MediaInfo {
+        if (!file.exists()) return MediaInfo.EMPTY
+        val ffprobe = resolveFfprobe(ffmpegPath)
+        val json = runCatching {
+            val process = ProcessBuilder(
+                ffprobe,
+                "-v", "error",
+                "-print_format", "json",
+                "-show_streams",
+                "-show_format",
+                file.absolutePath,
+            ).redirectErrorStream(false).start()
+
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor(10, TimeUnit.SECONDS)
+            text
+        }.getOrElse { e ->
+            AppLog.w(TAG, "ffprobe 执行失败：${e.message}")
+            return MediaInfo.EMPTY
+        }
+
+        if (json.isBlank()) return MediaInfo.EMPTY
+
+        return runCatching {
+            val root = JSONObject(json)
+            val streams = root.optJSONArray("streams")
+            var video: JSONObject? = null
+            var audio: JSONObject? = null
+            if (streams != null) {
+                for (i in 0 until streams.length()) {
+                    val s = streams.optJSONObject(i) ?: continue
+                    when (s.optString("codec_type")) {
+                        "video" -> if (video == null) video = s
+                        "audio" -> if (audio == null) audio = s
+                    }
+                }
+            }
+
+            val width = video?.optInt("width") ?: 0
+            val height = video?.optInt("height") ?: 0
+            val fps = parseRational(video?.optString("r_frame_rate")).takeIf { it > 0.0 } ?: 30.0
+
+            // 优先用容器时长；容器没给就退到视频流时长
+            val formatDuration = root.optJSONObject("format")?.optString("duration")?.toDoubleOrNull() ?: 0.0
+            val streamDuration = video?.optString("duration")?.toDoubleOrNull() ?: 0.0
+            val seconds = formatDuration.takeIf { it > 0.0 } ?: streamDuration
+
+            MediaInfo(
+                width = width,
+                height = height,
+                fps = fps,
+                durationMillis = (seconds * 1000).toLong(),
+                hasVideo = video != null,
+                hasAudio = audio != null,
+                videoCodec = video?.optString("codec_name").orEmpty(),
+                audioCodec = audio?.optString("codec_name").orEmpty(),
+            )
+        }.getOrElse { e ->
+            AppLog.w(TAG, "解析 ffprobe 输出失败：${e.message}")
+            MediaInfo.EMPTY
+        }
+    }
+
+    /** `"30/1"` → 30.0，`"30000/1001"` → 29.97。 */
+    private fun parseRational(raw: String?): Double {
+        if (raw.isNullOrBlank()) return 0.0
+        val parts = raw.split('/')
+        return when (parts.size) {
+            2 -> {
+                val num = parts[0].toDoubleOrNull() ?: return 0.0
+                val den = parts[1].toDoubleOrNull() ?: return 0.0
+                if (den == 0.0) 0.0 else num / den
+            }
+
+            else -> raw.toDoubleOrNull() ?: 0.0
+        }
+    }
+
+    private fun resolveFfprobe(ffmpegPath: String): String {
+        val ffmpegFile = File(ffmpegPath)
+        val sibling = File(ffmpegFile.parentFile, "ffprobe.exe")
+        if (sibling.exists()) return sibling.absolutePath
+        val siblingNoExt = File(ffmpegFile.parentFile, "ffprobe")
+        if (siblingNoExt.exists()) return siblingNoExt.absolutePath
+        return "ffprobe"
+    }
+}
