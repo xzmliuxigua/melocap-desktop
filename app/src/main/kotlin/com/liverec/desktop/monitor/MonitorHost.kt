@@ -191,6 +191,27 @@ object MonitorHost {
         }
     }
 
+    /**
+     * 用户在某路录制中点了「停止监控」。
+     *
+     * 必须先关掉 autoRecord 再停录制：引擎的调度循环一直在跑，如果顺序反过来，
+     * 它会趁 store 还没更新时重新看到「直播中 + 自动录制」，把刚停掉的录制又拉起来。
+     */
+    fun pauseAutoRecord(id: String) {
+        val streamer = store.find(id) ?: return
+        store.setAutoRecord(id, false)
+        RecordingController.stop(streamer.sessionKey)
+        AppLog.i(TAG, "暂停自动录制：${streamer.label}（直播中也不会再自动开录）")
+    }
+
+    /** 恢复自动录制，并立刻补一次开播检测，免得等下一个轮询周期。 */
+    fun resumeAutoRecord(id: String) {
+        val streamer = store.find(id) ?: return
+        store.setAutoRecord(id, true)
+        checkNow(id)
+        AppLog.i(TAG, "恢复自动录制：${streamer.label}")
+    }
+
     fun removeStreamer(id: String) {
         val streamer = store.find(id)
         store.remove(id)

@@ -375,7 +375,8 @@ fun MonitorScreen() {
                                 perRoomRecordDanmaku = streamer.recordDanmaku,
                             )
                         },
-                        onStopRecord = { RecordingController.stop(streamer.sessionKey) },
+                        onPauseMonitor = { MonitorHost.pauseAutoRecord(streamer.id) },
+                        onResumeMonitor = { MonitorHost.resumeAutoRecord(streamer.id) },
                         onCopyLink = {
                             val webUrl = when (streamer.platform) {
                                 PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
@@ -460,7 +461,8 @@ private fun MacStreamerCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onStartRecord: () -> Unit,
-    onStopRecord: () -> Unit,
+    onPauseMonitor: () -> Unit,
+    onResumeMonitor: () -> Unit,
     onCopyLink: () -> Unit,
 ) {
     val liveTitle = RoomDirectory.titleOf(streamer.sessionKey) ?: status?.note?.takeIf { it.isNotBlank() }
@@ -492,9 +494,11 @@ private fun MacStreamerCard(
                 ContextMenuItem("复制直播间链接") { onCopyLink() },
                 ContextMenuItem("立即检测开播") { MonitorHost.checkNow(streamer.id) },
                 if (isRecording) {
-                    ContextMenuItem("停止录制") { onStopRecord() }
+                    ContextMenuItem("停止监控（本场不再自动续录）") { onPauseMonitor() }
+                } else if (!streamer.autoRecord) {
+                    ContextMenuItem("开启监控（恢复自动录制）") { onResumeMonitor() }
                 } else {
-                    ContextMenuItem("开始录制") { onStartRecord() }
+                    ContextMenuItem("立即录制") { onStartRecord() }
                 },
                 ContextMenuItem("编辑主播配置") { onEdit() },
                 ContextMenuItem("删除此主播") { onDelete() },
@@ -628,7 +632,7 @@ private fun MacStreamerCard(
                         DANMAKU_OFF -> "弹幕:关"
                         else -> "弹幕:默认"
                     }
-                    val autoText = if (streamer.autoRecord) "自动录制" else "手动录制"
+                    val autoText = if (streamer.autoRecord) "自动录制" else "监控已暂停"
 
                     MacTagBadge(text = autoText, active = streamer.autoRecord)
                     MacTagBadge(text = segText, active = false)
@@ -701,7 +705,7 @@ private fun MacStreamerCard(
 
                     if (isRecording) {
                         Button(
-                            onClick = onStopRecord,
+                            onClick = onPauseMonitor,
                             colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             shape = AppDimens.RadiusControl,
@@ -709,7 +713,34 @@ private fun MacStreamerCard(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("停止录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("停止监控", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    } else if (!streamer.autoRecord) {
+                        // 已停止监控：直播中也必须保留这个恢复入口，否则用户只能去编辑弹窗里改回来
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { MonitorHost.checkNow(streamer.id) },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                shape = AppDimens.RadiusControl,
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+                                border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "检测", modifier = Modifier.size(12.dp), tint = AppleColors.LabelSecondary)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("检测", fontSize = 11.sp, color = AppleColors.LabelPrimary)
+                            }
+                            Button(
+                                onClick = onResumeMonitor,
+                                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                shape = AppDimens.RadiusControl,
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("开启监控", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
