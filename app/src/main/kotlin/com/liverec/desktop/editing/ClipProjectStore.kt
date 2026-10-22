@@ -1,0 +1,132 @@
+package com.liverec.desktop.editing
+
+import com.liverec.desktop.core.AppLog
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 剪辑项目的落盘：**一个项目一个目录，目录里一份 `project.json`**。
+ *
+ * ## 目录里为什么只有这一份文件
+ *
+ * 将来要往项目里放的东西（用到的外部素材的副本）都落进**这同一个目录** ——
+ * 用户删一个项目就是删一个目录，不会留下孤儿文件。
+ *
+ * ## 为什么读不懂就当这个项目不存在
+ *
+ * 半截 JSON 说明上次写到一半被打断（进程被杀），此时**没有**任何一版内容是能信的 ——
+ * 猜一版出来会让用户以为草稿还在。丢掉它，别的项目照常。
+ */
+data class ClipProjectEntry(val id: String, val project: ClipProject, val updatedAtMillis: Long)
+
+class ClipProjectStore(private val root: File) {
+
+    /** 读不到 / 读不懂一律 `null`。绝不猜。 */
+    fun read(id: String): ClipProject? {
+        if (!isValidId(id)) return null
+        val file = fileOf(id)
+        if (!file.isFile) return null
+        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        return decodeClipProject(text)
+    }
+
+    /**
+     * 写一个项目。目录不存在就建。
+     *
+     * @return 是否写成功。**失败不抛** —— 编辑器是边改边存的，为一次几十字节的
+     *   写入把用户正在编辑的界面崩掉，代价完全不成比例。
+     */
+    fun write(id: String, project: ClipProject): Boolean {
+        if (!isValidId(id)) {
+            AppLog.w(TAG, "项目 id 不合法，拒绝写入：$id")
+            return false
+        }
+        val file = fileOf(id)
+        return runCatching {
+            file.parentFile?.mkdirs()
+            val text = encodeClipProject(project)
+            // 和 MonitorStore 一样先写临时文件再改名：
+            // 写到一半被杀不会留下半截 JSON 顶掉上一版还能读的草稿
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeText(text)
+            if (!temp.renameTo(file)) {
+                file.writeText(text)
+                temp.delete()
+            }
+            true
+        }.getOrElse {
+            AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
+            false
+        }
+    }
+
+    /**
+     * 新建一个空项目，返回它的 id；建不出来返回 `null`。
+     *
+     * [nowMillis] 显式传进来而不是内部取当前时间，是为了能在 JVM 上钉住
+     * 「同一秒建两个」这条边界。
+     */
+    fun create(name: String, nowMillis: Long): String? {
+        val base = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(nowMillis))
+        for (suffix in 1..MAX_ID_ATTEMPTS) {
+            val id = if (suffix == 1) base else "${base}_$suffix"
+            val dir = dirOf(id)
+            // mkdirs 的返回值就是「这个 id 归我了」的凭据：目录已经存在时它返回 false，
+            // 于是同一秒里的第二次新建会自动落到 _2 上，而不是覆盖前一个草稿
+            if (!dir.mkdirs()) continue
+            write(id, ClipProject(name = cleanProjectName(name)))
+            return id
+        }
+        AppLog.w(TAG, "同一秒里建了太多项目，放弃：$base")
+        return null
+    }
+
+    /** 所有读得出来的项目，最近改过的在前。 */
+    fun list(): List<ClipProjectEntry> {
+        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        val entries = ArrayList<ClipProjectEntry>(dirs.size)
+        for (dir in dirs) {
+            val id = dir.name
+            val project = read(id) ?: continue
+            entries += ClipProjectEntry(id, project, File(dir, FILE_NAME).lastModified())
+        }
+        // 文件系统的修改时间精度只到秒甚至两秒，同一批建的项目会打平 ——
+        // 用 id（建的时间戳）当第二判据，顺序才是稳定的
+        return entries.sortedWith(
+            compareByDescending<ClipProjectEntry> { it.updatedAtMillis }.thenByDescending { it.id },
+        )
+    }
+
+    /** 删掉一个项目（连同它的整个目录）。不存在返回 `false`。 */
+    fun delete(id: String): Boolean {
+        if (!isValidId(id)) return false
+        val dir = dirOf(id)
+        if (!dir.exists()) return false
+        dir.deleteRecursively()
+        return !dir.exists()
+    }
+
+    fun dirOf(id: String): File = File(root, id)
+
+    fun fileOf(id: String): File = File(dirOf(id), FILE_NAME)
+
+    /**
+     * id 只允许我们自己生成的那套字符。
+     *
+     * 白名单而不是黑名单：这个 id 会被直接当成**目录名**拼进路径，而 `../`、
+     * `a/b`、`a\\b`（Windows）都能跳出 [root]。白名单漏不了。
+     */
+    private fun isValidId(id: String): Boolean = ID_PATTERN.matches(id)
+
+    companion object {
+        private const val TAG = "ClipProjectStore"
+
+        /** 项目文件的固定名字。 */
+        const val FILE_NAME = "project.json"
+
+        private const val MAX_ID_ATTEMPTS = 500
+        private val ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
+    }
+}

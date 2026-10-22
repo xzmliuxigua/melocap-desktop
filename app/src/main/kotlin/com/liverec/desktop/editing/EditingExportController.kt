@@ -1,0 +1,136 @@
+package com.liverec.desktop.editing
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.postprocess.FFmpegEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+/** 一次成片导出的快照。 */
+data class ExportJob(
+    val id: String,
+    val projectId: String,
+    val projectName: String,
+    val phase: ExportPhase = ExportPhase.RUNNING,
+    val progress: Float = 0f,
+    val message: String? = null,
+    val output: File? = null,
+)
+
+enum class ExportPhase {
+    RUNNING,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+}
+
+/**
+ * 成片导出的后台控制器。
+ *
+ * ## 为什么要独立一层
+ *
+ * 导出是**全片重编码**，几分钟到几十分钟。用户完全可能在导出中途切去看别的页面、
+ * 甚至关掉草稿 —— 这些都不应该把正在跑的 FFmpeg 弄死。
+ * 所以导出跑在这个单例的独立 scope 里，界面只是订阅者。
+ *
+ * ## 同一个项目同时只跑一个
+ *
+ * 连点两次导出会得到两个名字不同的文件，那不是错，但对用户来说就是
+ * 「怎么多了一个」。这里直接把重复点击当成一次。
+ */
+object EditingExportController {
+
+    private const val TAG = "EditingExport"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val _jobs = MutableStateFlow<List<ExportJob>>(emptyList())
+    val jobs: StateFlow<List<ExportJob>> = _jobs.asStateFlow()
+
+    private val running = HashMap<String, Job>()
+
+    fun jobFor(projectId: String): ExportJob? =
+        _jobs.value.firstOrNull { it.projectId == projectId && it.phase == ExportPhase.RUNNING }
+
+    /**
+     * 开始导出。同一个项目已经在导出时直接返回那个任务。
+     *
+     * @return 新建或已有的任务 id；[plan] 不可导时 `null`
+     */
+    fun start(
+        projectId: String,
+        projectName: String,
+        plan: ExportPlan,
+        filmsDir: File,
+    ): String? {
+        if (plan !is ExportPlan.Ready) return null
+        jobFor(projectId)?.let { return it.id }
+
+        val id = UUID.randomUUID().toString()
+        val output = nextFilmFile(filmsDir, System.currentTimeMillis(), projectName)
+        val job = ExportJob(id = id, projectId = projectId, projectName = projectName, output = output)
+        _jobs.update { it + job }
+
+        val handle = scope.launch {
+            try {
+                val config = runCatching { MonitorHost.store.config.value }.getOrNull()
+                val outcome = FilmExporter.export(
+                    plan = plan,
+                    output = output,
+                    ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) }
+                        ?: FFmpegEngine.resolveFfmpegPath(),
+                    hardwareAcceleration = config?.hardwareAcceleration ?: "auto",
+                    onProgress = { p -> mutate(id) { it.copy(progress = p) } },
+                )
+                when (outcome) {
+                    is FilmOutcome.Done -> mutate(id) {
+                        it.copy(phase = ExportPhase.COMPLETED, progress = 1f, message = "已完成", output = outcome.output)
+                    }
+                    is FilmOutcome.Failed -> mutate(id) {
+                        it.copy(phase = ExportPhase.FAILED, message = outcome.reason)
+                    }
+                }
+            } catch (e: CancellationException) {
+                mutate(id) { it.copy(phase = ExportPhase.CANCELLED, message = "已取消") }
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(TAG, "导出异常：${e.message}", e)
+                mutate(id) { it.copy(phase = ExportPhase.FAILED, message = e.message ?: "未知异常") }
+            }
+        }
+
+        synchronized(running) { running[id] = handle }
+        handle.invokeOnCompletion { synchronized(running) { running.remove(id) } }
+        return id
+    }
+
+    fun cancel(id: String) {
+        synchronized(running) { running[id]?.cancel() }
+    }
+
+    fun dismiss(id: String) {
+        cancel(id)
+        _jobs.update { list -> list.filterNot { it.id == id } }
+    }
+
+    fun clearFinished() {
+        _jobs.update { list -> list.filter { it.phase == ExportPhase.RUNNING } }
+    }
+
+    private fun mutate(id: String, transform: (ExportJob) -> ExportJob) {
+        _jobs.update { current ->
+            val index = current.indexOfFirst { it.id == id }
+            if (index < 0) current else current.toMutableList().apply { this[index] = transform(this[index]) }
+        }
+    }
+}

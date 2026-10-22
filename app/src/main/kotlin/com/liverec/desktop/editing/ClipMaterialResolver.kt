@@ -1,0 +1,111 @@
+package com.liverec.desktop.editing
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.RecordingStorage
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 把一条 [ClipSource]（剪辑项目里存的那个引用）翻译成 [ClipMaterial]（真的文件 + 真的区间）。
+ *
+ * [planExport] 只认 [ClipMaterial]，它不知道素材从哪来；录制目录长什么样、
+ * 该拿哪个文件，全在这里。这一步错了的表现和坐标算错一样：
+ * 成片里画面错位、或者剪出来的是别的内容。
+ *
+ * ## 有 MP4 就用 MP4
+ *
+ * 一场录制里可能同时躺着 `session.mp4`、`session.danmaku.mp4` 和一堆 `seg_00N.flv`。
+ * 挑哪个**一律问 [RecordingStorage.bestVideoIn]**（它已经有一套优先级，而且是
+ * 「该播哪个/该导出哪个」的唯一答案来源）——这里再发明一套的话，
+ * 导出和播放会挑出不同的文件，用户看到的是「预览是这个、导出是那个」。
+ *
+ * ## `null` 的含义只有一个：**这段素材现在拿不到**
+ *
+ * 场次被删了、目录是空的、`ref` 不合法（那道安全边界在
+ * [RecordingStorage.resolveRelative] 里）、或者导入的那份副本还没落地。
+ * 哪一种都不返回「空素材」：空素材到了 [planExport] 那里会被当成
+ * 「素材比它短」而**静默**剪出一段空画面，那比报错难查得多。
+ *
+ * ## 缓存只记「找到了」的
+ *
+ * 同场次在一个项目里出现好几次是常态，而量时长要真读文件。
+ * 但**找不到不记**：场次是用户能删也能补回来的。
+ *
+ * ## 线程
+ *
+ * 缓存是 [ConcurrentHashMap]。但**这里会读磁盘**（要跑 ffprobe），
+ * 所以除了要在后台线程调，也别在每次重组时调。
+ */
+class ClipMaterialResolver(
+    private val recordingsRoot: File,
+    /** 项目自己的目录。导入的素材住在它下面的 `media/` 里。 */
+    private val projectDir: File,
+) {
+
+    private val cache = ConcurrentHashMap<ClipSource, ClipMaterial>()
+
+    fun resolve(source: ClipSource): ClipMaterial? {
+        cache[source]?.let { return it }
+        return load(source)?.also { cache[source] = it }
+    }
+
+    private fun load(source: ClipSource): ClipMaterial? = when (source.kind) {
+        ClipSourceKind.SESSION -> loadSession(source.ref)
+        ClipSourceKind.FILE -> loadImported(source.ref)
+    }
+
+    private fun loadSession(ref: String): ClipMaterial? {
+        val dir = RecordingStorage.resolveRelative(recordingsRoot, ref) ?: return null
+
+        // bestVideoIn 用的是 length() > 0 而不是 isFile：0 字节的 MP4 是「上次没转完」
+        // 的残骸，拿它去导出，FFmpeg 报的是「解不了这段流」
+        RecordingStorage.bestVideoIn(dir)?.let { mp4 ->
+            // 坐标就是整份 MP4。它有多长这里**不去问** —— 要读容器才知道，
+            // 而这件事 ffprobe 自己做得比我们准。记成「长度未知」，
+            // 区间原样交给 FFmpeg（它自己会停在文件末尾）
+            return ClipMaterial(listOf(MaterialPart(mp4, 0L, UNKNOWN_MATERIAL_MILLIS)))
+        }
+
+        val files = RecordingStorage.segments(dir)
+        if (files.isEmpty()) return null
+
+        // 分段的时间轴各自从 0 开始，所以要累加成整场坐标。
+        // 时长用 MediaProbe（ffprobe）量：实测误差约 1 帧。
+        val ffmpegBin = FFmpegEngine.resolveFfmpegPath()
+        val parts = ArrayList<MaterialPart>(files.size)
+        var cursor = 0L
+        for (file in files) {
+            val info = MediaProbe.probe(file, ffmpegBin)
+            val duration = info.durationMillis
+            if (duration <= 0L) {
+                AppLog.w(TAG, "分段量不出时长，跳过：${file.name}")
+                continue
+            }
+            parts += MaterialPart(file, cursor, cursor + duration)
+            cursor += duration
+        }
+        if (parts.isEmpty()) return null
+        // 分段 FLV 不带索引，FFmpeg 切它要从头读到入点。它只影响快慢，不影响对错。
+        return ClipMaterial(parts, seekable = false)
+    }
+
+    /**
+     * 导入进来的那份副本，整份就是一段。
+     *
+     * 额外验一道「在 media/ 下面」：[RecordingStorage.resolveRelative] 只保证「没有跳出项目目录」，
+     * 而项目目录里还有 `project.json`。一个手改过的 ref（`"project.json"`）
+     * **确实是一个存在的文件**，过了那道闸就会被当成素材喂给 FFmpeg。
+     */
+    private fun loadImported(ref: String): ClipMaterial? {
+        val file = RecordingStorage.resolveRelative(projectDir, ref) ?: return null
+        if (!file.isFile || file.length() <= 0L) return null
+        if (RecordingStorage.relativePathOf(mediaDirOf(projectDir), file) == null) return null
+        return ClipMaterial(listOf(MaterialPart(file, 0L, UNKNOWN_MATERIAL_MILLIS)))
+    }
+
+    private companion object {
+        private const val TAG = "ClipMaterialResolver"
+    }
+}

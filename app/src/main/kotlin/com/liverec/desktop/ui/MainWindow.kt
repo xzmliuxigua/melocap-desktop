@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowState
+import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.ui.shouldShowOnboarding
@@ -43,6 +44,7 @@ enum class NavItem(
     MONITOR("主播监控", Icons.Default.LiveTv),
     DASHBOARD("录制大盘", Icons.Default.Sensors),
     LIBRARY("录播媒体库", Icons.Default.VideoLibrary),
+    EDITING("剪辑专区", Icons.Default.ContentCut),
     CONVERSION("转码队列", Icons.Default.Autorenew),
     SETTINGS("系统设置", Icons.Default.Settings),
 }
@@ -56,8 +58,17 @@ fun MainWindow(
 ) {
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
     var usageOpen by remember { mutableStateOf(false) }
+    // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
+    var editingProjectId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         onNavRequested = { selectedNav = it }
+    }
+
+    // 离开剪辑专区再回来时回到列表页。
+    // 不重置的话，用户点去媒体库找一下素材再点回来，看到的是上次那个草稿的
+    // 工作台 —— 而他刚才明明是从列表点进来的，会以为"列表不见了"。
+    LaunchedEffect(selectedNav) {
+        if (selectedNav != NavItem.EDITING) editingProjectId = null
     }
 
     // 首次启动向导：没确认过就整屏渲染向导，确认过就渲染原来的东西。
@@ -137,6 +148,21 @@ fun MainWindow(
                         NavItem.MONITOR -> MonitorScreen()
                         NavItem.DASHBOARD -> DashboardScreen()
                         NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                        NavItem.EDITING -> {
+                            val projectId = editingProjectId
+                            if (projectId == null) {
+                                EditingScreen(
+                                    onOpenEditor = { editingProjectId = it },
+                                    onRequestPlay = { playback = it },
+                                )
+                            } else {
+                                ClipEditorScreen(
+                                    projectId = projectId,
+                                    onBack = { editingProjectId = null },
+                                    onRequestPlay = { playback = it },
+                                )
+                            }
+                        }
                         NavItem.CONVERSION -> ConversionScreen()
                         NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
                     }
@@ -267,7 +293,7 @@ private fun MacSidebar(
                 }
 
                 Text(
-                    text = "v1.0.0 • Apple White Fluid",
+                    text = "${AppVersion.display} • Apple White Fluid",
                     style = TabularNumberStyle,
                     fontSize = 10.sp,
                     color = AppleColors.LabelTertiary,
