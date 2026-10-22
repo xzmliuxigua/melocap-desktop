@@ -37,6 +37,7 @@ import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.EditStreamerDialog
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.StatusBadgePill
+import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -498,6 +499,17 @@ private fun MacStreamerCard(
 ) {
     val liveTitle = RoomDirectory.titleOf(streamer.sessionKey) ?: status?.note?.takeIf { it.isNotBlank() }
     val avatarUrl = RoomDirectory.avatarUrlOf(streamer.sessionKey)
+
+    // 与录播媒体库共用同一套四级回退：备注名 > 主播名 > 房间标题 > 房间号。
+    // 两页各写一套的话，同一个主播在两页会叫两个名字
+    val directory by RoomDirectory.entries.collectAsState()
+    val labels = roomLabelsOf(
+        platformKey = streamer.platform.key,
+        roomId = streamer.roomId,
+        displayName = streamer.displayName.takeIf { it.isNotBlank() },
+        directory = directory,
+    )
+
     var avatarBitmap by remember(streamer.sessionKey, avatarUrl) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(streamer.sessionKey, avatarUrl) {
@@ -592,7 +604,7 @@ private fun MacStreamerCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = streamer.displayName.ifBlank { "房间 ${streamer.roomId}" },
+                                    text = labels.main,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -604,7 +616,7 @@ private fun MacStreamerCard(
                                 }
                             }
                             Text(
-                                text = "${streamer.platform.displayName} • ${streamer.roomId}",
+                                text = labels.sub,
                                 fontSize = 11.sp,
                                 color = AppleColors.LabelSecondary,
                                 style = TabularNumberStyle,

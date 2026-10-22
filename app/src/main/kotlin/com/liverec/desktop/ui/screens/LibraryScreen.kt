@@ -8,9 +8,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -26,88 +33,114 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
-import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.*
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.QuickClipDialog
 import com.liverec.desktop.ui.player.PlaybackRequest
-import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import java.io.File
+import java.util.TimeZone
 
-enum class LibrarySortOrder(val label: String) {
-    NEWEST("最新录制"),
-    LARGEST("占用最大"),
-    SEGMENTS("分段最多"),
-}
-
+/**
+ * 录播媒体库。
+ *
+ * 结构与移动端 `FilesScreen` 一致：**平台筛选 → 房间列表 → 该房间按天分组的两列网格**。
+ *
+ * 为什么不再是一个扁平列表：用户原话是「按主播将录播分类，**点进去**才能看这个主播的所有录播」，
+ * 以及「每一天，不同的一天要隔离开，就像相册那样」、「搞成一排两个的」。
+ *
+ * 分组与排序规则全在 `ui/FileGroups.kt` / `ui/SessionDays.kt` / `ui/PlatformFilter.kt`，
+ * 那三个文件是纯函数、有测试；这里只管「当前在哪一级」。
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val coroutineScope = rememberCoroutineScope()
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var sessions by remember { mutableStateOf<List<SessionSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var loaded by remember { mutableStateOf(false) }
 
-    var selectedPlatformFilter by remember { mutableStateOf<PlatformId?>(null) }
+    // 第一级选中的平台（null = 全部）与打开的房间。
+    // 存 key 而不是 `RoomGroup` 对象：重新扫盘会造出全新的一批对象，
+    // 存对象的话第二级会永远停在进房那一刻的快照上
+    var selectedPlatformKey by remember { mutableStateOf<String?>(null) }
+    var openRoomKey by remember { mutableStateOf<String?>(null) }
+
     var searchQuery by remember { mutableStateOf("") }
-    var sortOrder by remember { mutableStateOf(LibrarySortOrder.NEWEST) }
-    var sortExpanded by remember { mutableStateOf(false) }
-
     var sessionToDelete by remember { mutableStateOf<SessionSummary?>(null) }
     var inspectingDanmakuSession by remember { mutableStateOf<SessionSummary?>(null) }
     var clippingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var detailPath by remember { mutableStateOf<String?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(refreshTrigger) {
-        loading = true
-        sessions = withContext(Dispatchers.IO) {
-            RecordingStorage.sessions()
-        }
-        loading = false
+    val directory by RoomDirectory.entries.collectAsState()
+
+    suspend fun reload() {
+        sessions = withContext(Dispatchers.IO) { RecordingStorage.sessions() }
+        loaded = true
     }
 
-    val filteredSessions = remember(sessions, selectedPlatformFilter, searchQuery, sortOrder) {
-        val list = sessions.filter { s ->
-            val matchPlatform = selectedPlatformFilter == null || s.platformKey == selectedPlatformFilter?.key
-            val matchQuery = searchQuery.isBlank() ||
-                s.title.contains(searchQuery, ignoreCase = true) ||
-                s.roomId.contains(searchQuery, ignoreCase = true) ||
-                (s.meta?.label?.contains(searchQuery, ignoreCase = true) == true) ||
-                (s.meta?.roomTitle?.contains(searchQuery, ignoreCase = true) == true)
-            matchPlatform && matchQuery
-        }
+    LaunchedEffect(refreshTrigger) { reload() }
 
-        when (sortOrder) {
-            LibrarySortOrder.NEWEST -> list.sortedByDescending { it.startedAtMillis }
-            LibrarySortOrder.LARGEST -> list.sortedByDescending { it.occupiedBytes }
-            LibrarySortOrder.SEGMENTS -> list.sortedByDescending { it.segmentCount }
+    // 录制中分段不断增加，5 秒刷一次让用户立刻看到增长
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(5_000)
+            reload()
         }
     }
 
     val totalOccupiedBytes = remember(sessions) { sessions.sumOf { it.occupiedBytes } }
 
+    // 平台标签。计数是**主播数**（= 第一级画出来的行数），不是场次数
+    val tabs = remember(sessions) {
+        platformTabsOf(counts = roomCountsOf(sessions), totalCount = roomCountTotal(sessions))
+    }
+    val selectedPlatform = selectedPlatformKey?.let { PlatformId.fromKey(it) }
+    // 筛到一个已经没有场次的平台时自动落回「全部」
+    val platform = resolveSelectedPlatform(tabs, selectedPlatform)
+    LaunchedEffect(platform) {
+        if (platform != selectedPlatform) selectedPlatformKey = platform?.key
+    }
+
+    val visibleSessions = remember(sessions, platform, searchQuery) {
+        val byPlatform = filterSessionsByPlatform(sessions, platform)
+        if (searchQuery.isBlank()) byPlatform else byPlatform.filter { s ->
+            val labels = roomLabelsOf(s, directory)
+            labels.main.contains(searchQuery, ignoreCase = true) ||
+                labels.sub.contains(searchQuery, ignoreCase = true) ||
+                s.roomId.contains(searchQuery, ignoreCase = true)
+        }
+    }
+    val groups = remember(visibleSessions) { groupSessions(visibleSessions) }
+    val openGroup = openRoomKey?.let { key -> groups.firstOrNull { it.key == key } }
+
+    // 第二级里把最后一场删掉之后这个房间就没了 —— 自动退回第一级。
+    // `sessions.isNotEmpty()` 不能省：刚进来时扫盘还没回来，这一帧会被误判成「房间没了」
+    LaunchedEffect(openRoomKey, openGroup, sessions) {
+        if (openRoomKey != null && openGroup == null && sessions.isNotEmpty()) openRoomKey = null
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 顶部操作栏
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // ---------------- 顶部操作栏 ----------------
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column {
                 Text(
                     text = "录播媒体库",
@@ -117,12 +150,9 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     letterSpacing = (-0.3).sp,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "共收录 ${sessions.size} 场录播",
+                        text = "${roomCountTotal(sessions)} 位主播 · ${sessions.size} 场",
                         fontSize = 13.sp,
                         color = AppleColors.LabelSecondary,
                         style = TabularNumberStyle,
@@ -141,13 +171,10 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             Spacer(modifier = Modifier.weight(1f))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 修复残留分段
                 OutlinedButton(
                     onClick = {
                         coroutineScope.launch {
-                            val recovered = withContext(Dispatchers.IO) {
-                                RecordingStorage.recoverOrphans()
-                            }
+                            val recovered = withContext(Dispatchers.IO) { RecordingStorage.recoverOrphans() }
                             snackbarMessage = if (recovered > 0) "成功抢救恢复 $recovered 个异常残留分段" else "自检完成，未发现残留异常分段"
                             refreshTrigger++
                         }
@@ -158,12 +185,10 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     modifier = Modifier.height(34.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.Healing, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+                    Icon(Icons.Default.Healing, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("修复分段", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
-
-                // 打开录制根目录
                 OutlinedButton(
                     onClick = { DesktopUtils.openDirectory(RecordingStorage.root()) },
                     shape = AppDimens.RadiusControl,
@@ -172,22 +197,17 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     modifier = Modifier.height(34.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(5.dp))
                     Text("录制目录", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
-
-                // 刷新按钮
-                IconButton(
-                    onClick = { refreshTrigger++ },
-                    modifier = Modifier.size(34.dp),
-                ) {
-                    Icon(imageVector = Icons.Default.Refresh, contentDescription = "刷新", tint = AppleColors.LabelSecondary)
+                IconButton(onClick = { refreshTrigger++ }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = AppleColors.LabelSecondary)
                 }
             }
         }
 
-        // 筛选、搜索与排序工具条
+        // ---------------- 平台标签 + 搜索 ----------------
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -197,7 +217,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("搜索主播、房间号或标题…", fontSize = 12.sp, color = AppleColors.LabelTertiary) },
-                leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary) },
                 trailingIcon = {
                     if (searchQuery.isNotBlank()) {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -218,161 +238,110 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 modifier = Modifier.width(240.dp).height(38.dp),
             )
 
-            // 平台筛选 Chips
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                FilterChip(
-                    selected = selectedPlatformFilter == null,
-                    onClick = { selectedPlatformFilter = null },
-                    label = { Text("全部", fontSize = 11.sp) },
-                    shape = AppDimens.RadiusPill,
-                )
-                PlatformId.entries.forEach { p ->
-                    val count = sessions.count { it.platformKey == p.key }
-                    FilterChip(
-                        selected = selectedPlatformFilter == p,
-                        onClick = { selectedPlatformFilter = if (selectedPlatformFilter == p) null else p },
-                        label = { Text("${p.displayName} ($count)", fontSize = 11.sp) },
-                        shape = AppDimens.RadiusPill,
-                    )
-                }
-            }
-
-            // 排序下拉
-            Box {
-                OutlinedButton(
-                    onClick = { sortExpanded = true },
-                    shape = AppDimens.RadiusPill,
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
-                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.height(34.dp),
+            // 只有一项（「全部」）时不画：一个按下去什么都不变的按钮只会让人以为筛选坏了
+            if (tabs.size > 1) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelSecondary)
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(sortOrder.label, fontSize = 12.sp, color = AppleColors.LabelPrimary)
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelSecondary)
-                }
-
-                DropdownMenu(
-                    expanded = sortExpanded,
-                    onDismissRequest = { sortExpanded = false },
-                    modifier = Modifier.background(AppleColors.CardBackground),
-                ) {
-                    LibrarySortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                            text = { Text(order.label) },
-                            onClick = {
-                                sortOrder = order
-                                sortExpanded = false
-                            },
+                    tabs.forEach { tab ->
+                        val selected = tab.platform == platform
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedPlatformKey = tab.platform?.key },
+                            label = { Text("${tab.label} ${tab.count}", fontSize = 11.sp) },
+                            shape = AppDimens.RadiusPill,
                         )
                     }
                 }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
             }
         }
 
-        // 媒体库卡片列表
-        if (loading) {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+        // ---------------- 两级内容 ----------------
+        when {
+            !loaded -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = AppleColors.SystemGreen, strokeWidth = 2.dp)
             }
-        } else if (filteredSessions.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(AppDimens.RadiusCard)
-                    .background(AppleColors.CardBackground.copy(alpha = 0.5f))
-                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VideoLibrary,
-                        contentDescription = null,
-                        modifier = Modifier.size(46.dp),
-                        tint = AppleColors.LabelTertiary,
-                    )
-                    Text(
-                        text = if (sessions.isEmpty()) "暂无任何录播文件" else "未匹配到相关录播",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelPrimary,
-                    )
-                    Text(
-                        text = "完成录制的主播场次会自动落盘在此处，可在此预览播放、查看弹幕波形或导出剪辑",
-                        fontSize = 12.sp,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
-            }
-        } else {
-            LazyColumn(
+
+            sessions.isEmpty() -> EmptyHint("还没有录到任何文件", "去「主播监控」页加一个直播间，或者到「录制大盘」手动录一场。")
+
+            groups.isEmpty() -> EmptyHint("未匹配到相关录播", "换个关键词，或点上面的「全部」。")
+
+            openGroup == null -> LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(filteredSessions, key = { it.dir.absolutePath }) { summary ->
-                    MacLibraryCard(
-                        summary = summary,
-                        onOpenFolder = { DesktopUtils.openDirectory(summary.dir) },
-                        onPlay = {
-                            val best = RecordingStorage.bestVideoIn(summary.dir)
-                            val playlist = if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
-                                listOf(best)
-                            } else {
-                                RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
-                            }
-                            if (playlist.isEmpty()) {
-                                DesktopUtils.openDirectory(summary.dir)
-                            } else {
-                                val history = PlaybackHistoryStore.get(summary.dir)
-                                val resumeAt = history
-                                    ?.takeIf { !it.isFinished && it.positionMs > 5_000L }
-                                    ?.positionMs ?: 0L
-                                onRequestPlay(
-                                    PlaybackRequest(
-                                        files = playlist,
-                                        sessionDir = summary.dir,
-                                        title = summary.meta?.label ?: summary.roomId,
-                                        subtitle = summary.platformKey,
-                                        startAtMillis = resumeAt,
-                                    ),
-                                )
-                            }
-                        },
-                        onInspectDanmaku = { inspectingDanmakuSession = summary },
-                        onOpenClipDialog = { clippingSession = summary },
-                        onRemuxMp4 = {
-                            ConversionController.enqueueRemuxMp4(summary.dir)
-                            snackbarMessage = "已加入 MP4 无损转封装队列"
-                        },
-                        onRemuxMkv = {
-                            ConversionController.enqueueRemuxMkv(summary.dir)
-                            snackbarMessage = "已加入 MKV 软字幕封装队列"
-                        },
-                        onBurnDanmaku = {
-                            ConversionController.enqueueBurnDanmaku(summary.dir)
-                            snackbarMessage = "已加入弹幕硬压制转码队列"
-                        },
-                        onDelete = { sessionToDelete = summary },
+                items(groups, key = { it.key }) { group ->
+                    RoomGroupRow(
+                        group = group,
+                        directory = directory,
+                        onClick = { openRoomKey = group.key },
                     )
                 }
             }
+
+            else -> {
+                RoomBackBar(group = openGroup, directory = directory, onBack = { openRoomKey = null })
+                RoomSessionsGrid(
+                    group = openGroup,
+                    directory = directory,
+                    onPlay = onRequestPlay,
+                    onOpenDetail = { detailPath = it },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (groups.isNotEmpty()) {
+            Text(
+                text = "存放位置：${RecordingStorage.root().absolutePath}",
+                fontSize = 11.sp,
+                color = AppleColors.LabelTertiary,
+                style = TabularNumberStyle,
+            )
+        }
+    }
+
+    // ---------------- 弹层 ----------------
+    detailPath?.let { path ->
+        val target = sessions.firstOrNull { it.dir.absolutePath == path }
+        if (target != null) {
+            SessionDetailSheet(
+                summary = target,
+                directory = directory,
+                onDismiss = { detailPath = null },
+                onPlay = {
+                    detailPath = null
+                    onRequestPlay(playbackRequestOf(target))
+                },
+                onOpenFolder = { DesktopUtils.openDirectory(target.dir) },
+                onInspectDanmaku = { inspectingDanmakuSession = target },
+                onOpenClipDialog = { clippingSession = target },
+                onRemuxMp4 = {
+                    ConversionController.enqueueRemuxMp4(target.dir)
+                    snackbarMessage = "已加入 MP4 无损转封装队列"
+                },
+                onRemuxMkv = {
+                    ConversionController.enqueueRemuxMkv(target.dir)
+                    snackbarMessage = "已加入 MKV 软字幕封装队列"
+                },
+                onBurnDanmaku = {
+                    ConversionController.enqueueBurnDanmaku(target.dir)
+                    snackbarMessage = "已加入弹幕硬压制转码队列"
+                },
+                onDelete = {
+                    detailPath = null
+                    sessionToDelete = target
+                },
+            )
         }
     }
 
     inspectingDanmakuSession?.let { session ->
-        DanmakuInspectorDialog(
-            sessionDir = session.dir,
-            onDismissRequest = { inspectingDanmakuSession = null },
-        )
+        DanmakuInspectorDialog(sessionDir = session.dir, onDismissRequest = { inspectingDanmakuSession = null })
     }
 
     clippingSession?.let { session ->
@@ -397,23 +366,17 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 Button(
                     onClick = {
                         coroutineScope.launch {
-                            withContext(Dispatchers.IO) {
-                                summary.dir.deleteRecursively()
-                            }
+                            withContext(Dispatchers.IO) { summary.dir.deleteRecursively() }
                             sessionToDelete = null
                             refreshTrigger++
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
                     shape = AppDimens.RadiusControl,
-                ) {
-                    Text("彻底删除", color = Color.White)
-                }
+                ) { Text("彻底删除", color = Color.White) }
             },
             dismissButton = {
-                TextButton(onClick = { sessionToDelete = null }) {
-                    Text("取消", color = AppleColors.LabelSecondary)
-                }
+                TextButton(onClick = { sessionToDelete = null }) { Text("取消", color = AppleColors.LabelSecondary) }
             },
             containerColor = AppleColors.CardBackground,
         )
@@ -421,81 +384,300 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     snackbarMessage?.let { msg ->
         LaunchedEffect(msg) {
-            kotlinx.coroutines.delay(3000)
+            kotlinx.coroutines.delay(3_000)
             snackbarMessage = null
         }
         Snackbar(
             modifier = Modifier.padding(16.dp),
-            action = {
-                TextButton(onClick = { snackbarMessage = null }) { Text("关闭", color = AppleColors.SystemGreen) }
-            },
+            action = { TextButton(onClick = { snackbarMessage = null }) { Text("关闭", color = AppleColors.SystemGreen) } },
             containerColor = AppleColors.CardBackground,
             contentColor = AppleColors.LabelPrimary,
-        ) {
-            Text(msg)
+        ) { Text(msg) }
+    }
+}
+
+/** 把一场录制包成播放请求（续播位置也一并算）。 */
+private fun playbackRequestOf(summary: SessionSummary): PlaybackRequest {
+    val best = RecordingStorage.bestVideoIn(summary.dir)
+    val playlist = if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
+        listOf(best)
+    } else {
+        RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
+    }
+    val history = PlaybackHistoryStore.get(summary.dir)
+    val resumeAt = history?.takeIf { !it.isFinished && it.positionMs > 5_000L }?.positionMs ?: 0L
+    return PlaybackRequest(
+        files = playlist,
+        sessionDir = summary.dir,
+        title = summary.meta?.label ?: summary.roomId,
+        subtitle = summary.platformKey,
+        startAtMillis = resumeAt,
+    )
+}
+
+@Composable
+private fun ColumnScope.EmptyHint(title: String, body: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+            .clip(AppDimens.RadiusCard)
+            .background(AppleColors.CardBackground.copy(alpha = 0.5f))
+            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(46.dp), tint = AppleColors.LabelTertiary)
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
+            Text(body, fontSize = 12.sp, color = AppleColors.LabelSecondary)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * 第一级的房间行。点了进第二级。
+ *
+ * 刻意**不是**一张 Card：这一级里每个房间只有三行字，一行一张卡
+ * 会把整页变成一摊卡片，而卡片本身又没携带任何信息。
+ */
 @Composable
-private fun MacLibraryCard(
-    summary: SessionSummary,
-    onOpenFolder: () -> Unit,
-    onPlay: () -> Unit,
-    onInspectDanmaku: () -> Unit,
-    onOpenClipDialog: () -> Unit,
-    onRemuxMp4: () -> Unit,
-    onRemuxMkv: () -> Unit,
-    onBurnDanmaku: () -> Unit,
-    onDelete: () -> Unit,
+private fun RoomGroupRow(
+    group: RoomGroup,
+    directory: Map<String, RoomDirectory.Entry>,
+    onClick: () -> Unit,
 ) {
-    val platform = PlatformId.fromKey(summary.platformKey) ?: PlatformId.BILIBILI
-    var menuExpanded by remember { mutableStateOf(false) }
+    val labels = roomLabelsOf(
+        platformKey = group.platformKey,
+        roomId = group.roomId,
+        displayName = null,
+        directory = directory,
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(AppDimens.RadiusControl)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StreamerAvatar(name = labels.main, size = 38.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = labels.main,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // 名字可长可短，得让它先让位给后面那个「N 场」
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = AppleColors.LabelPrimary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = roomGroupBadge(group),
+                    fontSize = 11.sp,
+                    color = AppleColors.LabelSecondary,
+                    maxLines = 1,
+                    style = TabularNumberStyle,
+                )
+            }
+            Text(
+                text = labels.sub + " · " + Format.formatBytes(group.occupiedBytes),
+                fontSize = 11.sp,
+                color = AppleColors.LabelSecondary,
+                maxLines = 1,
+            )
+            Text(
+                text = roomGroupRecentLine(group),
+                fontSize = 11.sp,
+                color = AppleColors.LabelTertiary,
+                maxLines = 1,
+                style = TabularNumberStyle,
+            )
+        }
+        Text(text = "▶", fontSize = 11.sp, color = AppleColors.LabelTertiary)
+    }
+}
 
-    val hasAss = remember(summary) { RecordingStorage.danmakuAssIn(summary.dir).exists() }
-    val hasDanmaku = remember(summary) { File(summary.dir, "danmaku.jsonl").exists() || hasAss }
+/**
+ * 第二级顶上的返回条：返回按钮 + 这个房间是谁。
+ *
+ * 名字要重复一遍（第一级已经显示过）：进到第二级之后，屏幕上只剩一场场录制，
+ * 这是唯一还能说明「我在哪个房间」的地方。
+ */
+@Composable
+private fun RoomBackBar(
+    group: RoomGroup,
+    directory: Map<String, RoomDirectory.Entry>,
+    onBack: () -> Unit,
+) {
+    val labels = roomLabelsOf(
+        platformKey = group.platformKey,
+        roomId = group.roomId,
+        displayName = null,
+        directory = directory,
+    )
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+            Spacer(Modifier.width(4.dp))
+            Text("返回", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+        }
+        Spacer(Modifier.width(8.dp))
+        StreamerAvatar(name = labels.main, size = 32.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = labels.main,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = AppleColors.LabelPrimary,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(roomGroupBadge(group), fontSize = 11.sp, color = AppleColors.LabelSecondary, style = TabularNumberStyle)
+            }
+            Text(
+                text = labels.sub + " · " + Format.formatBytes(group.occupiedBytes),
+                fontSize = 11.sp,
+                color = AppleColors.LabelSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
-    // 封面图异步抽帧加载
-    var coverBitmap by remember(summary.dir) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(summary.dir) {
-        withContext(Dispatchers.IO) {
-            val coverFile = RecordingStorage.coverJpgIn(summary.dir)
-            if (coverFile.exists() && coverFile.length() > 0) {
-                runCatching {
-                    coverBitmap = SkiaImage.makeFromEncoded(coverFile.readBytes()).toComposeImageBitmap()
+/**
+ * 第二级：一屏两格 + 按天分开。
+ *
+ * 天标题和格子必须在**同一个** LazyVerticalGrid 里，靠 `span` 让标题占满整行。
+ * 写成「一天一个 LazyVerticalGrid、外面套 LazyColumn」是不行的：
+ * 同方向的滚动容器不能嵌套（外面的量不到里面的高度，运行时直接崩）。
+ */
+@Composable
+private fun RoomSessionsGrid(
+    group: RoomGroup,
+    directory: Map<String, RoomDirectory.Entry>,
+    onPlay: (PlaybackRequest) -> Unit,
+    onOpenDetail: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val zone = remember { TimeZone.getDefault() }
+    val days = remember(group.sessions) { groupSessionsByDay(group.sessions, zone) }
+    // 「今天/昨天」是相对**现在**算的。它不该随重组跳：进这一级的时候取一次就够。
+    val now = remember(group.key) { System.currentTimeMillis() }
+    // 预览图和时长按场次缓存在这一层：格子滚出屏幕之后 Compose 会丢掉它的状态，
+    // 没有这份缓存的话滚回来要重读一遍
+    val mediaCache = remember(group.key) { mutableStateMapOf<String, SessionMedia>() }
+
+    LazyVerticalGrid(
+        modifier = modifier,
+        columns = GridCells.Fixed(2),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        days.forEach { day ->
+            item(
+                key = "day-${day.dayStartMillis}",
+                span = { GridItemSpan(maxLineSpan) },
+            ) {
+                Text(
+                    text = dayLabel(day.dayStartMillis, now, zone),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppleColors.LabelPrimary,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            items(day.sessions, key = { it.dir.absolutePath }) { summary ->
+                val path = summary.dir.absolutePath
+                val media by produceState<SessionMedia?>(
+                    initialValue = mediaCache[path],
+                    key1 = path,
+                ) {
+                    value = mediaCache[path] ?: loadSessionMedia(summary).also { mediaCache[path] = it }
                 }
-            } else {
-                val videoFile = RecordingStorage.bestVideoIn(summary.dir)
-                    ?: RecordingStorage.segments(summary.dir).firstOrNull()
-                if (videoFile != null) {
-                    val ok = FFmpegEngine.extractCover(videoFile, coverFile)
-                    if (ok && coverFile.exists() && coverFile.length() > 0) {
-                        runCatching {
-                            coverBitmap = SkiaImage.makeFromEncoded(coverFile.readBytes()).toComposeImageBitmap()
-                        }
-                    }
-                }
+                SessionGridCard(
+                    summary = summary,
+                    media = media,
+                    directory = directory,
+                    onPlay = { onPlay(playbackRequestOf(summary)) },
+                    onOpenDetail = { onOpenDetail(path) },
+                )
             }
         }
     }
+}
 
-    // 观看历史
-    val historyRecords by PlaybackHistoryStore.records.collectAsState()
-    val history = historyRecords[PlaybackHistoryStore.sessionKey(summary.dir)]
+/** 一场录制的预览图与时长。读盘贵，所以按场次缓存。 */
+private data class SessionMedia(val thumbnail: File?, val durationMillis: Long)
+
+private suspend fun loadSessionMedia(summary: SessionSummary): SessionMedia = withContext(Dispatchers.IO) {
+    val cover = RecordingStorage.coverJpgIn(summary.dir)
+    val thumbnail = when {
+        cover.exists() && cover.length() > 0L -> cover
+        else -> {
+            val video = RecordingStorage.bestVideoIn(summary.dir)
+                ?: RecordingStorage.segments(summary.dir).firstOrNull()
+            if (video != null && FFmpegEngine.extractCover(video, cover)) cover else null
+        }
+    }
+
+    // 时长优先用 session.json 里的（录完时写的，不用读盘）；
+    // 没有就用 ffprobe 量一遍（直播 FLV 容器不带时长，靠数包反推）
+    var duration = summary.meta?.durationMillis ?: 0L
+    if (duration <= 0L) {
+        val video = RecordingStorage.bestVideoIn(summary.dir)
+            ?: RecordingStorage.segments(summary.dir).firstOrNull()
+        if (video != null) {
+            duration = runCatching {
+                MediaProbe.probe(video, FFmpegEngine.resolveFfmpegPath()).durationMillis
+            }.getOrDefault(0L)
+        }
+    }
+    SessionMedia(thumbnail = thumbnail, durationMillis = duration)
+}
+
+/**
+ * 第二级的一格：**预览图当主体**，一排两个。
+ *
+ * 时间在这一格上的含义不是「主播名」，是「几点录的」——
+ * 所以它紧跟在名字右边，用红色。时长压在右下角。
+ */
+@Composable
+private fun SessionGridCard(
+    summary: SessionSummary,
+    media: SessionMedia?,
+    directory: Map<String, RoomDirectory.Entry>,
+    onPlay: () -> Unit,
+    onOpenDetail: () -> Unit,
+) {
+    val labels = roomLabelsOf(summary, directory)
+    val zone = remember { TimeZone.getDefault() }
+
+    var coverBitmap by remember(media?.thumbnail?.path) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(media?.thumbnail?.path) {
+        val file = media?.thumbnail
+        coverBitmap = if (file != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { SkiaImage.makeFromEncoded(file.readBytes()).toComposeImageBitmap() }.getOrNull()
+            }
+        } else null
+    }
+
+    val hasDanmaku = remember(summary) { File(summary.dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(summary.dir).exists() }
 
     ContextMenuArea(
         items = {
             listOf(
                 ContextMenuItem("播放该场录播") { onPlay() },
-                ContextMenuItem("在访达/资源管理器中打开") { onOpenFolder() },
-                if (hasDanmaku) {
-                    ContextMenuItem("检视弹幕波形") { onInspectDanmaku() }
-                } else null,
-                ContextMenuItem("无损转封装 MP4") { onRemuxMp4() },
-                ContextMenuItem("软字幕封装 MKV") { onRemuxMkv() },
-                ContextMenuItem("导出高光精彩切片") { onOpenClipDialog() },
-                ContextMenuItem("彻底删除本场录播") { onDelete() },
+                ContextMenuItem("查看详情与导出") { onOpenDetail() },
+                if (hasDanmaku) ContextMenuItem("检视弹幕波形") { onOpenDetail() } else null,
             ).filterNotNull()
         },
     ) {
@@ -506,22 +688,13 @@ private fun MacLibraryCard(
             shape = AppDimens.RadiusCard,
             colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                // 左侧 16:9 封面缩略图 (macOS Photos / Apple TV 风格)
+            Column {
                 Box(
                     modifier = Modifier
-                        .width(160.dp)
-                        .height(90.dp)
-                        .clip(AppDimens.RadiusControl)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
                         .background(AppleColors.SurfaceElevated)
-                        .clickable { onPlay() },
-                    contentAlignment = Alignment.Center,
+                        .clickable(onClick = onPlay),
                 ) {
                     val bm = coverBitmap
                     if (bm != null) {
@@ -531,294 +704,98 @@ private fun MacLibraryCard(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                         )
+                    } else {
+                        // 拍不出来时退回**名字首字色块** —— 和头像同一套色，
+                        // 所以一屏里认得出「哪个格子是谁的」，而不是一堆灰色方块
+                        val chip = avatarChipOf(labels.main)
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.22f)),
+                            Modifier.fillMaxSize().background(AvatarTones[chip.toneIndex].copy(alpha = 0.35f)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayCircle,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.9f),
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayCircle,
-                                contentDescription = null,
-                                tint = AppleColors.SystemGreen.copy(alpha = 0.8f),
-                                modifier = Modifier.size(30.dp),
-                            )
-                            Text(
-                                text = "点击播放",
-                                fontSize = 11.sp,
-                                color = AppleColors.LabelSecondary,
-                            )
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape).background(AvatarTones[chip.toneIndex]),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = chip.glyph,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 20.sp,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
 
-                    // 续播进度条
-                    if (history != null && !history.isFinished) {
-                        LinearProgressIndicator(
-                            progress = { history.progressRatio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .align(Alignment.BottomCenter),
-                            color = AppleColors.SystemGreen,
-                            trackColor = Color.Black.copy(alpha = 0.5f),
-                        )
+                    // 时长压在右下角。底下垫一层半透明黑：预览图什么颜色都可能有。
+                    Text(
+                        text = durationBadge(media?.durationMillis ?: 0L),
+                        fontSize = 10.sp,
+                        color = Color.White,
+                        style = TabularNumberStyle,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+
+                    // 属性的标。和卡片本身分两个点击区：点卡片是「我要拿它干什么」，
+                    // 点这个是「这个文件到底是什么」
+                    Text(
+                        text = "属性",
+                        fontSize = 10.sp,
+                        color = Color.White,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .clickable(onClick = onOpenDetail)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+
+                    // 状态徽标
+                    Row(
+                        Modifier.align(Alignment.TopStart).padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (summary.incomplete) GridBadge("⚠ 有问题", Color(0xCCB3261E))
+                        if (summary.hasMp4) GridBadge("MP4", Color(0xCC2E7D32))
                     }
                 }
 
-                // 右侧信息与操作区
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // 头部
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            PlatformBadge(platform)
-                            Text(
-                                text = summary.meta?.label ?: summary.title,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                color = AppleColors.LabelPrimary,
-                            )
-                            Text(
-                                text = "• ${summary.roomId}",
-                                fontSize = 11.sp,
-                                color = AppleColors.LabelSecondary,
-                                style = TabularNumberStyle,
-                            )
-                        }
-
+                Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = Format.formatTimestamp(summary.startedAtMillis),
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelTertiary,
+                            text = labels.main,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            // 名字先让位：时间在它右边，而时间是这一格上更该看见的那个
+                            modifier = Modifier.weight(1f, fill = false),
+                            color = AppleColors.LabelPrimary,
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = sessionTimeText(summary.startedAtMillis, zone),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleColors.SystemRed,
+                            maxLines = 1,
                             style = TabularNumberStyle,
                         )
                     }
-
-                    // 直播标题与上次播放进度
-                    val liveTitle = summary.meta?.roomTitle
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!liveTitle.isNullOrBlank()) {
-                            Text(
-                                text = liveTitle,
-                                fontSize = 12.sp,
-                                color = AppleColors.LabelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        if (history != null && !history.isFinished) {
-                            Text(
-                                text = "上次看到 ${history.formattedProgress()} ⏩",
-                                fontSize = 11.sp,
-                                color = AppleColors.SystemGreen,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TabularNumberStyle,
-                            )
-                        }
-                    }
-
-                    // 产物徽标胶囊 (FlowRow 弹性折行)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        MacPill(
-                            text = "${summary.segmentCount} 个分段 (${Format.formatBytes(summary.totalBytes)})",
-                            active = summary.segmentCount > 0,
-                        )
-
-                        if (summary.hasMp4) {
-                            MacPill(text = "MP4: ${Format.formatBytes(summary.mp4Bytes)}", active = true, color = AppleColors.SystemGreen)
-                        }
-
-                        if (summary.hasMkv) {
-                            MacPill(text = "MKV软字幕: ${Format.formatBytes(summary.mkvBytes)}", active = true, color = AppleColors.SystemIndigo)
-                        }
-
-                        if (summary.hasDanmakuMp4) {
-                            MacPill(text = "硬压制MP4: ${Format.formatBytes(summary.danmakuMp4Bytes)}", active = true, color = AppleColors.SystemOrange)
-                        }
-
-                        if (hasAss) {
-                            MacPill(text = "ASS独立字幕", active = true, color = Color(0xFFFF375F))
-                        }
-
-                        val existingClips = remember(summary) { RecordingStorage.clipsIn(summary.dir) }
-                        if (existingClips.isNotEmpty()) {
-                            MacPill(text = "${existingClips.size} 个高光切片", active = true, color = Color(0xFFBF5AF2))
-                        }
-
-                        if (summary.incomplete) {
-                            MacPill(text = "含残留分段", active = true, color = AppleColors.SystemRed)
-                        }
-                    }
-
-                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                    // 底部操作区 (统一 28dp 高度)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "总计占用 ${Format.formatBytes(summary.occupiedBytes)}",
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelTertiary,
-                            style = TabularNumberStyle,
-                        )
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // 播放按钮 (Apple System Green)
-                            Button(
-                                onClick = onPlay,
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                shape = AppDimens.RadiusControl,
-                                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                                modifier = Modifier.height(28.dp),
-                            ) {
-                                Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    if (history != null && !history.isFinished) "继续播放" else "播放",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                            }
-
-                            // 检视弹幕
-                            if (hasDanmaku) {
-                                OutlinedButton(
-                                    onClick = onInspectDanmaku,
-                                    shape = AppDimens.RadiusControl,
-                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
-                                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                                    contentPadding = PaddingValues(horizontal = 10.dp),
-                                    modifier = Modifier.height(28.dp),
-                                ) {
-                                    Icon(imageVector = Icons.Default.Timeline, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("检视弹幕", fontSize = 11.sp, color = AppleColors.LabelPrimary)
-                                }
-                            }
-
-                            // 打开目录
-                            OutlinedButton(
-                                onClick = onOpenFolder,
-                                shape = AppDimens.RadiusControl,
-                                colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
-                                border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                modifier = Modifier.height(28.dp),
-                            ) {
-                                Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("目录", fontSize = 11.sp, color = AppleColors.LabelPrimary)
-                            }
-
-                            // 格式导出下拉
-                            Box {
-                                OutlinedButton(
-                                    onClick = { menuExpanded = true },
-                                    shape = AppDimens.RadiusControl,
-                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
-                                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.height(28.dp),
-                                ) {
-                                    Text("格式导出", fontSize = 11.sp, color = AppleColors.LabelPrimary)
-                                    Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
-                                }
-
-                                DropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false },
-                                    modifier = Modifier.background(AppleColors.CardBackground),
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("无损转封装 MP4 (秒级)") },
-                                        leadingIcon = { Icon(Icons.Default.Movie, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onRemuxMp4()
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("软字幕封装 MKV (带弹幕轨道)") },
-                                        leadingIcon = { Icon(Icons.Default.Subtitles, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onRemuxMkv()
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("弹幕硬压制 MP4 (GPU加速)") },
-                                        leadingIcon = { Icon(Icons.Default.LocalFireDepartment, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onBurnDanmaku()
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("无损截取切片 (高光片段)") },
-                                        leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onOpenClipDialog()
-                                        },
-                                    )
-                                }
-                            }
-
-                            // 删除按钮
-                            IconButton(
-                                onClick = onDelete,
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "删除",
-                                    tint = AppleColors.SystemRed.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        text = summary.meta?.roomTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
+                        fontSize = 11.sp,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onOpenDetail),
+                    )
                 }
             }
         }
@@ -826,20 +803,141 @@ private fun MacLibraryCard(
 }
 
 @Composable
-private fun MacPill(text: String, active: Boolean, color: Color = AppleColors.SystemGreen) {
-    Box(
+private fun GridBadge(text: String, background: Color) {
+    Text(
+        text = text,
+        fontSize = 9.sp,
+        color = Color.White,
         modifier = Modifier
-            .clip(AppDimens.RadiusPill)
-            .background(if (active) color.copy(alpha = 0.12f) else AppleColors.SurfaceElevated)
-            .border(0.6.dp, if (active) color.copy(alpha = 0.3f) else Color.Transparent, AppDimens.RadiusPill)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .clip(RoundedCornerShape(4.dp))
+            .background(background)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+    )
+}
+
+/** 时长徽标。读不出来时**不写 `0:00`**（那是句假话），也不留空。 */
+private fun durationBadge(durationMillis: Long): String =
+    if (durationMillis > 0L) Format.formatClock(durationMillis) else "时长未知"
+
+/**
+ * 点开一格之后的详情与操作弹层。
+ *
+ * 与移动端 `SessionDetailDialog` 对齐：一屏上只回答「这是哪一场、录了多久、有没有问题」，
+ * 「要拿它干什么」全部收在这里。七个操作一个都不能丢。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SessionDetailSheet(
+    summary: SessionSummary,
+    directory: Map<String, RoomDirectory.Entry>,
+    onDismiss: () -> Unit,
+    onPlay: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onInspectDanmaku: () -> Unit,
+    onOpenClipDialog: () -> Unit,
+    onRemuxMp4: () -> Unit,
+    onRemuxMkv: () -> Unit,
+    onBurnDanmaku: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val labels = roomLabelsOf(summary, directory)
+    val platform = PlatformId.fromKey(summary.platformKey) ?: PlatformId.BILIBILI
+    val hasDanmaku = remember(summary) { File(summary.dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(summary.dir).exists() }
+    val existingClips = remember(summary) { RecordingStorage.clipsIn(summary.dir) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PlatformBadge(platform)
+                Spacer(Modifier.width(8.dp))
+                Text(labels.main, color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(labels.sub, fontSize = 12.sp, color = AppleColors.LabelSecondary)
+
+                if (!summary.meta?.roomTitle.isNullOrBlank()) {
+                    Text(summary.meta!!.roomTitle!!, fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                DetailRow("开始时间", Format.formatTimestamp(summary.startedAtMillis))
+                DetailRow("分段数", "${summary.segmentCount} 个")
+                DetailRow("录制大小", Format.formatBytes(summary.totalBytes))
+                DetailRow("目录占用", Format.formatBytes(summary.occupiedBytes))
+                if (summary.hasMp4) DetailRow("MP4", Format.formatBytes(summary.mp4Bytes))
+                if (summary.hasMkv) DetailRow("MKV 软字幕", Format.formatBytes(summary.mkvBytes))
+                if (summary.hasDanmakuMp4) DetailRow("硬压制 MP4", Format.formatBytes(summary.danmakuMp4Bytes))
+                if (existingClips.isNotEmpty()) DetailRow("高光切片", "${existingClips.size} 个")
+
+                if (summary.incomplete) {
+                    Text("⚠ 含残留分段，末尾可能有几秒缺失", fontSize = 11.sp, color = AppleColors.SystemRed)
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = onPlay,
+                        shape = AppDimens.RadiusControl,
+                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier.height(32.dp),
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                        Spacer(Modifier.width(4.dp))
+                        Text("播放", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                    DetailAction("目录", Icons.Default.FolderOpen, onOpenFolder)
+                    if (hasDanmaku) DetailAction("检视弹幕", Icons.Default.Timeline, onInspectDanmaku)
+                    DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4)
+                    DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
+                    DetailAction("弹幕硬压制", Icons.Default.LocalFireDepartment, onBurnDanmaku)
+                    DetailAction("高光切片", Icons.Default.ContentCut, onOpenClipDialog)
+                    DetailAction("删除本场", Icons.Default.DeleteOutline, onDelete, danger = true)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭", color = AppleColors.LabelSecondary) }
+        },
+        containerColor = AppleColors.CardBackground,
+    )
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, fontSize = 11.sp, color = AppleColors.LabelSecondary)
+        Text(value, fontSize = 11.sp, color = AppleColors.LabelPrimary, style = TabularNumberStyle)
+    }
+}
+
+@Composable
+private fun DetailAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = AppDimens.RadiusControl,
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+        border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+        contentPadding = PaddingValues(horizontal = 10.dp),
+        modifier = Modifier.height(32.dp),
     ) {
-        Text(
-            text = text,
-            fontSize = 10.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) color else AppleColors.LabelSecondary,
-            style = TabularNumberStyle,
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = if (danger) AppleColors.SystemRed else AppleColors.LabelSecondary,
         )
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 11.sp, color = if (danger) AppleColors.SystemRed else AppleColors.LabelPrimary)
     }
 }
