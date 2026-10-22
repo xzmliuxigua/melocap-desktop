@@ -37,21 +37,57 @@
 
 ---
 
-## 3. 核心功能对齐矩阵 (100% Mobile Parity)
+## 3. 核心功能对齐矩阵
 
 | 功能模块 | 移动端 (E:\AI\record) | 桌面端 (E:\AI！) | 对齐状态 |
 | :--- | :--- | :--- | :--- |
-| **支持平台** | B站、抖音、虎牙、斗鱼、快手 | B站、抖音、虎牙、斗鱼、快手 | ✅ 100% 对齐（协议与反风控参数完全一致） |
-| **画质档位** | 原画、蓝光、超清、高清、自动 | 原画、蓝光、超清、高清、自动 | ✅ 100% 对齐 (`QUALITY_*`) |
-| **分段控制** | 按时长分段 (0~180min) | 按时长分段 (0~180min) | ✅ 100% 对齐 (`SEGMENT_*`) |
-| **弹幕格式** | ASS 字幕、B站 XML、JSONL 流式 | ASS 字幕、B站 XML、JSONL 流式 | ✅ 100% 对齐 (`DanmakuStore`) |
-| **后处理** | FLV 转 MP4、MKV 软字幕、GPU 硬压制 | FFmpeg 引擎无损转封装、软字幕、GPU 硬压制 | ✅ 100% 对齐 (`ConversionController`) |
-| **播放器档位** | 倍速、长按极速、AB循环、书签导出、逐帧微调、水平镜像、90°旋转、局部放大、暗光护眼、暖光防蓝光、睡眠定时 | 完整移植 `PlaybackModel.kt`，保持所有数值与文案一致 | ✅ 100% 对齐 |
-| **配置互通** | JSON 导入导出（含增量合并） | JSON 导入导出 (`ConfigTransfer.kt`) | ✅ 100% 格式无缝兼容 |
+| **支持平台** | B站、抖音、虎牙、斗鱼、快手 | B站、抖音、虎牙、斗鱼、快手 | ✅ 协议与反风控参数一致 |
+| **画质档位** | 原画、蓝光、超清、高清、自动 | 原画、蓝光、超清、高清、自动 | ✅ (`QUALITY_*`) |
+| **分段控制** | 按时长分段 (0~180min) | 按时长分段 (0~180min) | ✅ (`SEGMENT_*`) |
+| **弹幕格式** | ASS 字幕、B站 XML、JSONL 流式 | ASS 字幕、B站 XML、JSONL 流式 | ✅ (`DanmakuStore`) |
+| **后处理** | FLV 转 MP4、MKV 软字幕、GPU 硬压制 | FFmpeg 无损转封装、软字幕、GPU 硬压制 | ✅ (`ConversionController`) |
+| **播放器档位** | 倍速、长按极速、AB循环、书签导出、逐帧微调、水平镜像、90°旋转、局部放大、暗光护眼、暖光防蓝光、睡眠定时 | `PlaybackModel.kt` 完整移植 | ✅ 数值与文案一致 |
+| **配置互通** | JSON 导入导出（含增量合并） | JSON 导入导出 (`ConfigTransfer.kt`) | ✅ 格式无缝兼容 |
+| **剪辑专区** | 多项目剪辑器（Media3 Transformer） | 多项目剪辑器（FFmpeg filter_complex） | ⚠️ 功能对齐，引擎不同（见 §5） |
+
+> **关于「100% 对齐」**：早期版本这张表每行都写着✅ 100%，但实际上平台接口、
+> 解码器行为、导出引擎都不同，那个说法会让人以为“行为也一样”。现在只写对齐的**范围**，不再声称逐字等价。
 
 ---
 
-## 4. UI/UX 现代化规范指南
+## 4. 剪辑专区（桌面特有的实现细节）
+
+移动端用 Media3 `Transformer`，桌面用 **FFmpeg `filter_complex`**：两边的
+数据模型、时间线算术、导出计划、落盘不变量都是同一套（`editing/` 包几乎逐字移植），
+**只有最后一步渲染不同**。
+
+### 碰过的三个坑（都已修，不要重踩）
+
+1. **直播 FLV 的容器和流都不带 `duration`**。ffprobe 报 `N/A`，`MediaProbe` 一度返回 0 秒
+   —— 媒体库进度条、剪辑时间线、导出进度全都错。
+   现在用 `ffprobe -count_packets` 数帧数再 ÷ fps 反推（一份 200 秒分段实测 0.2 秒返回）。
+2. **输出名是 `xxx.mp4.tmp`，FFmpeg 只认最后一个扩展名**。`.tmp` 它不认识，于是
+   报 `Unable to choose an output format` 并以 -22 退出 —— 表现出来就是「所有编码通道都没能产出可用的文件」。
+   **必须在输出路径前显式加 `-f mp4`**。不能改成先写 `.mp4` 再改名：半成品会被 `listFilms()` 当成片列出来。
+3. **`editing/` 必须是录制根目录的兄弟目录**。放进去的话，`RecordingStorage.sessions()` 会把
+   每个草稿当成一场假录制，`RecordingCleaner` 还会真的去删。
+
+### 导出链路的形状
+
+```
+每个切片：-ss/-t 在 -i 之前（解复用级快进）；图片用 -loop 1 -framerate F -t D
+无音轨的切片：另起一路 -f lavfi -i anullsrc=...（concat=a=1 要求每路都有声音）
+每路：scale+pad+setsar=1+fps+format=yuv420p+setpts=PTS-STARTPTS
+声音：aresample=48000+aformat=fltp/stereo+apad+atrim+asetpts=PTS-STARTPTS
+汇总：concat=n=N:v=1:a=1 → -map [vout] -map [aout] → -f mp4 → 编码器参数
+```
+
+画布取面积最大的视频切片、宽高**向下取偶**（奇数会让 yuv420p/NVENC 失败），
+fps 夹在 `[24,60]`。硬件编码器失败时自动回退 CPU（`libx264`）。
+
+---
+
+## 5. UI/UX 现代化规范指南
 
 1. **色彩与材质**：
    - 统一采用 `Theme.kt` 中定义的 `StatusColors` 语义颜色（禁止在 Screen 中硬编码十六进制色值）；

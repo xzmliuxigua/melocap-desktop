@@ -1,6 +1,7 @@
 package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.ConcurrencyGate
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.recorder.RecordingController
@@ -15,8 +16,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.UUID
 
@@ -57,7 +56,12 @@ object ConversionController {
     val tasks: StateFlow<List<ConvertTask>> = _tasks.asStateFlow()
 
     private val runningJobs = mutableMapOf<String, Job>()
-    private val semaphore = Semaphore(2)
+
+    // 额度来自用户设置，而用户改这个值时很可能已经有任务在跑 ——
+    // 所以闸门每次取号都现读配置，不用定容量的 Semaphore。见 [ConcurrencyGate]。
+    private val gate = ConcurrencyGate {
+        runCatching { MonitorHost.store.config.value.maxConcurrentConversions }.getOrDefault(2)
+    }
 
     init {
         // 挂载到 RecordingController 的录制结束回调
@@ -98,9 +102,7 @@ object ConversionController {
         _tasks.update { it + task }
 
         val job = scope.launch {
-            semaphore.withPermit {
-                runTask(task)
-            }
+            gate.withSlot { runTask(task) }
         }
 
         synchronized(lock) {

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
@@ -869,7 +870,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column {
-                    Text("当前版本 1.0.0", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text("当前版本 ${AppVersion.NAME}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "检查云端是否有新版本发布",
                         style = MaterialTheme.typography.bodySmall,
@@ -885,12 +886,12 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         onClick = {
                             isCheckingUpdate = true
                             coroutineScope.launch {
-                                val result = updateChecker.checkForUpdate(currentVersionCode = 1)
+                                val result = updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
                                 isCheckingUpdate = false
                                 when (result) {
                                     is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
                                     is UpdateCheckResult.AlreadyLatest ->
-                                        snackbarMessage = "当前已是最新版本 (1.0.0)"
+                                        snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
                                     is UpdateCheckResult.Failed ->
                                         snackbarMessage = "暂时无法连接更新服务，请稍后再试"
                                 }

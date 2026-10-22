@@ -86,7 +86,16 @@ object MediaProbe {
             // 优先用容器时长；容器没给就退到视频流时长
             val formatDuration = root.optJSONObject("format")?.optString("duration")?.toDoubleOrNull() ?: 0.0
             val streamDuration = video?.optString("duration")?.toDoubleOrNull() ?: 0.0
-            val seconds = formatDuration.takeIf { it > 0.0 } ?: streamDuration
+            var seconds = formatDuration.takeIf { it > 0.0 } ?: streamDuration
+
+            // 直播录制的 FLV **容器和流都不带 duration**（ffprobe 报 N/A）。
+            // 不补这一层的话，每一份录制产物都量成 0 秒 ——  媒体库的进度条、
+            // 剪辑的时间线、导出的进度全都会是错的。
+            // 用帧数 ÷ 帧率反推：`-count_packets` 只读容器不解码，
+            // 一份 200 秒的分段实测 0.2 秒就返回。
+            if (seconds <= 0.0 && video != null) {
+                seconds = durationByPacketCount(file, ffprobe, fps)
+            }
 
             MediaInfo(
                 width = width,
@@ -101,6 +110,37 @@ object MediaProbe {
         }.getOrElse { e ->
             AppLog.w(TAG, "解析 ffprobe 输出失败：${e.message}")
             MediaInfo.EMPTY
+        }
+    }
+
+    /**
+     * 用视频包数 ÷ 帧率估时长。容器和流都没告诉我们时长时的最后一手。
+     *
+     * 为什么不用 `-show_entries format=duration` 加 `-count_frames`：后者要**真解码**每一帧，
+     * 一份两小时的录制要跑几分钟。包数只读容器层的索引。
+     *
+     * @return 秒；量不出来时 0.0（调用方会当成「时长未知」处理）
+     */
+    private fun durationByPacketCount(file: File, ffprobe: String, fps: Double): Double {
+        if (fps <= 0.0) return 0.0
+        return runCatching {
+            val process = ProcessBuilder(
+                ffprobe,
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-count_packets",
+                "-show_entries", "stream=nb_read_packets",
+                "-of", "csv=p=0",
+                file.absolutePath,
+            ).redirectErrorStream(false).start()
+
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor(60, TimeUnit.SECONDS)
+            val packets = text.trim().lines().firstOrNull()?.trim()?.toLongOrNull() ?: return 0.0
+            if (packets <= 0L) 0.0 else packets.toDouble() / fps
+        }.getOrElse { e ->
+            AppLog.w(TAG, "包计数估时长失败：${e.message}")
+            0.0
         }
     }
 

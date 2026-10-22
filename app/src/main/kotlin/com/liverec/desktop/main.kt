@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.*
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.postprocess.ConversionController
@@ -96,7 +97,7 @@ fun main(args: Array<String>) {
     }
 
     // 2. 核心后端与凭据存储初始化
-    AppLog.i(TAG, "西瓜录制 LiveRec Desktop v1.0.0 正在启动…")
+    AppLog.i(TAG, "西瓜录制 LiveRec Desktop ${AppVersion.display} 正在启动…")
     Credentials.init()
     MonitorHost.init()
 
@@ -134,12 +135,30 @@ fun main(args: Array<String>) {
 
         val trayState = rememberTrayState()
         val appIconPainter = remember { createAppIconPainter() }
+        var pendingUpdateInfo by remember { mutableStateOf<com.liverec.desktop.core.RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
         LaunchedEffect(Unit) {
             onWakeRequested = {
                 isOpen = true
                 windowState.isMinimized = false
+            }
+        }
+
+        // 启动静默检查更新。延迟 5 秒：启动那一瞬间正在建窗口、恢复录制段、
+        // 拉监控循环，抢在这时发网络请求只会让启动更慢。失败静默忽略（断网不该弹框）。
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(5_000)
+            val result = runCatching {
+                com.liverec.desktop.core.UpdateChecker()
+                    .checkForUpdate(currentVersionCode = AppVersion.CODE)
+            }.getOrNull()
+            if (result is com.liverec.desktop.core.UpdateCheckResult.HasUpdate) {
+                val seen = MonitorHost.store.lastNotifiedUpdateCode.value
+                if (result.info.versionCode > seen) {
+                    MonitorHost.store.markUpdateNotified(result.info.versionCode)
+                    pendingUpdateInfo = result.info
+                }
             }
         }
 
@@ -232,14 +251,20 @@ fun main(args: Array<String>) {
                 title = "西瓜录制 - LiveRec Desktop",
                 icon = appIconPainter,
             ) {
-                // minimumSize 是**物理像素**（AWT 不认 dp），必须自己乘 DPI 缩放倍数。
-                // 写死 840x520 在 150% 下只有 560x347 dp，低于 AGENTS.md 要求的 980x640，
-                // 且不同机器缩放比不同 —— 必须按实际缩放率算。
-                val dpiScale = window.graphicsConfiguration.defaultTransform.scaleX.toFloat()
-                window.minimumSize = java.awt.Dimension(
-                    (980 * dpiScale).toInt(),
-                    (640 * dpiScale).toInt(),
-                )
+                // ⚠️ AWT 的尺寸**就是用户空间单位**（在这台 150% 的机器上等价于 dp），
+                // 不是物理像素。`setSize(1040, 760)` 之后 `getSize()` 读回来仍是
+                // `1040x760`，而 `graphicsConfiguration.bounds` 才是物理的 `1707x1067`。
+                //
+                // 之前这里乘了 dpiScale，于是「最小尺寸」变成 1470x960 dp ——
+                // 换算成物理像素是 2205x1440，**比整块屏幕还大**。表现是用户每次想把
+                // 窗口拖小一点，AWT 就把它顶回这个尺寸（"拉伸完又回去了"），
+                // 而且窗口一启动就超出屏幕。
+                //
+                // 只设一次，不放在组合体里：这个赋值会触发 AWT 重新校验布局，
+                // 每次重组都跑一遍就是拉伸时的闪烁来源。
+                LaunchedEffect(Unit) {
+                    window.minimumSize = java.awt.Dimension(980, 640)
+                }
                 LaunchedEffect(isOpen) {
                     if (isOpen) {
                         runCatching {
@@ -249,6 +274,13 @@ fun main(args: Array<String>) {
                     }
                 }
                 MainWindow(windowState, startupPlayback)
+
+                pendingUpdateInfo?.let { info ->
+                    com.liverec.desktop.ui.components.UpdateDialog(
+                        updateInfo = info,
+                        onDismiss = { pendingUpdateInfo = null },
+                    )
+                }
             }
         }
     }

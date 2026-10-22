@@ -40,6 +40,15 @@ class MonitorStore(val file: File = defaultFile()) {
     private val _onboardingSeenAtMillis = MutableStateFlow(0L)
     val onboardingSeenAtMillis: StateFlow<Long> = _onboardingSeenAtMillis.asStateFlow()
 
+    /**
+     * 上次弹过更新提醒的 `versionCode`。
+     *
+     * 启动静默检查每次都会跑，不记账的话同一个新版本会在**每次开机时重复弹**。
+     * 只有云端发布了比这个更大的版本时才再弹一次。
+     */
+    private val _lastNotifiedUpdateCode = MutableStateFlow(0)
+    val lastNotifiedUpdateCode: StateFlow<Int> = _lastNotifiedUpdateCode.asStateFlow()
+
     init {
         readFromDisk()
     }
@@ -130,6 +139,12 @@ class MonitorStore(val file: File = defaultFile()) {
         persistSoon()
     }
 
+    fun markUpdateNotified(versionCode: Int) {
+        if (versionCode <= _lastNotifiedUpdateCode.value) return
+        _lastNotifiedUpdateCode.value = versionCode
+        persistSoon()
+    }
+
     fun mergeIn(incoming: List<Streamer>): Int {
         val outcome = ConfigTransfer.merge(_streamers.value, incoming)
         if (outcome.added == 0) return 0
@@ -189,6 +204,7 @@ class MonitorStore(val file: File = defaultFile()) {
             val array = root.optJSONArray("streamers") ?: JSONArray()
             _streamers.value = ConfigCodec.decodeStreamers(array)
             _onboardingSeenAtMillis.value = root.optLong("onboardingSeenAtMillis", 0L)
+            _lastNotifiedUpdateCode.value = root.optInt("lastNotifiedUpdateCode", 0)
 
             AppLog.i(TAG, "载入 ${_streamers.value.size} 个监控房间")
         } catch (e: Exception) {
@@ -197,6 +213,7 @@ class MonitorStore(val file: File = defaultFile()) {
             _streamers.value = emptyList()
             _config.value = MonitorConfig()
             _onboardingSeenAtMillis.value = 0L
+            _lastNotifiedUpdateCode.value = 0
             RecordingStorage.setRootDirectory(File(_config.value.recordingRootPath))
         }
     }
@@ -204,6 +221,7 @@ class MonitorStore(val file: File = defaultFile()) {
     private fun encode(): JSONObject = JSONObject().apply {
         put("version", SCHEMA_VERSION)
         put("onboardingSeenAtMillis", _onboardingSeenAtMillis.value)
+        put("lastNotifiedUpdateCode", _lastNotifiedUpdateCode.value)
         put("config", ConfigCodec.encodeConfig(_config.value))
         put("streamers", ConfigCodec.encodeStreamers(_streamers.value))
     }
