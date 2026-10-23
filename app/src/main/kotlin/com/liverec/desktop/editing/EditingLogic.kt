@@ -14,6 +14,8 @@ import java.util.UUID
  *
  * 边界规则：
  * - 当偏移 <= 0 或 >= 片段时长时返回 null，避免产生 0 毫秒的无效空残片；
+ * - 图片的任一半短于 [ClipProject.MIN_STILL_MILLIS] 时同样返回 null —— 那种草稿
+ *   一读盘就会被 `sanitizeClipSegment` 抬高，内存与磁盘会不一致；
  * - 分割后的两个子切片均自动分配独立的全局唯一 UUID，防止时间线重组时 Key 冲突；
  * - 原素材来源 ([ClipSegment.source]) 保持不变。
  */
@@ -36,6 +38,14 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
             Pair(first, second)
         }
         is ClipSegment.Still -> {
+            // 图片的每半段都要够 MIN_STILL_MILLIS。低于它的话，这份草稿下次读盘时
+            // sanitizeClipSegment 会把两半各自抬到 1 秒 —— 内存里 400/600，盘上变 1000/1000，
+            // 总长凭空多出一截。与其让磁盘改写内存，不如当场拒绝。
+            if (splitOffsetMs < ClipProject.MIN_STILL_MILLIS ||
+                duration - splitOffsetMs < ClipProject.MIN_STILL_MILLIS
+            ) {
+                return null
+            }
             val first = ClipSegment.Still(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,

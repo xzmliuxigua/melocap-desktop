@@ -33,6 +33,10 @@ import java.util.concurrent.ConcurrentHashMap
  * 同场次在一个项目里出现好几次是常态，而量时长要真读文件。
  * 但**找不到不记**：场次是用户能删也能补回来的。
  *
+ * 缓存条目带一个**文件指纹**（各 part 的名字/大小/修改时间）。
+ * 没有它的话，场次后来转出了 `session.mp4`、分段被删掉，同一个编辑会话里
+ * 预览和导出还拿着旧坐标。指纹只读元数据，不跑 ffprobe。
+ *
  * ## 线程
  *
  * 缓存是 [ConcurrentHashMap]。但**这里会读磁盘**（要跑 ffprobe），
@@ -44,12 +48,36 @@ class ClipMaterialResolver(
     private val projectDir: File,
 ) {
 
-    private val cache = ConcurrentHashMap<ClipSource, ClipMaterial>()
+    private data class Cached(val signature: String, val material: ClipMaterial)
+
+    private val cache = ConcurrentHashMap<ClipSource, Cached>()
 
     fun resolve(source: ClipSource): ClipMaterial? {
-        cache[source]?.let { return it }
-        return load(source)?.also { cache[source] = it }
+        val signature = signatureOf(source) ?: return null
+        cache[source]?.let { if (it.signature == signature) return it.material }
+        return load(source)?.also { cache[source] = Cached(signature, it) }
     }
+
+    /**
+     * 素材在盘上的形状指纹。取不到返回 `null`（这时不该再用缓存）。
+     *
+     * 只读 `name` / `length` / `lastModified`，不读内容也不跑 ffprobe —— 这一步在每次
+     * `resolve` 时都要跑，必须足够快。
+     */
+    private fun signatureOf(source: ClipSource): String? = when (source.kind) {
+        ClipSourceKind.SESSION -> {
+            val dir = RecordingStorage.resolveRelative(recordingsRoot, source.ref) ?: return null
+            RecordingStorage.bestVideoIn(dir)?.let { return stampOf(it) }
+            val files = RecordingStorage.segments(dir)
+            if (files.isEmpty()) null else files.joinToString("|") { stampOf(it) }
+        }
+        ClipSourceKind.FILE -> {
+            val file = RecordingStorage.resolveRelative(projectDir, source.ref) ?: return null
+            stampOf(file)
+        }
+    }
+
+    private fun stampOf(file: File): String = "${file.name}:${file.length()}:${file.lastModified()}"
 
     private fun load(source: ClipSource): ClipMaterial? = when (source.kind) {
         ClipSourceKind.SESSION -> loadSession(source.ref)
@@ -102,7 +130,13 @@ class ClipMaterialResolver(
         val file = RecordingStorage.resolveRelative(projectDir, ref) ?: return null
         if (!file.isFile || file.length() <= 0L) return null
         if (RecordingStorage.relativePathOf(mediaDirOf(projectDir), file) == null) return null
-        return ClipMaterial(listOf(MaterialPart(file, 0L, UNKNOWN_MATERIAL_MILLIS)))
+        // 导入的东西可能是 mp3/m4a：那种素材没有画面，拿去导出只会报一句跟音频
+        // 毫无关系的错。这里探一次，结果进缓存（指纹不变就不会再探）
+        val hasVideo = MediaProbe.probe(file, FFmpegEngine.resolveFfmpegPath()).hasVideo
+        return ClipMaterial(
+            listOf(MaterialPart(file, 0L, UNKNOWN_MATERIAL_MILLIS)),
+            hasVideo = hasVideo,
+        )
     }
 
     private companion object {

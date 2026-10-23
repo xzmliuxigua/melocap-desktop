@@ -36,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +45,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +66,7 @@ import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.deleteSegment
 import com.liverec.desktop.editing.planExport
 import com.liverec.desktop.editing.reorderSegments
+import com.liverec.desktop.editing.resolvePlayheadSegment
 import com.liverec.desktop.editing.splitSegment
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.recorder.RecordingStorage
@@ -89,10 +92,15 @@ import java.io.File
  * 所以预览直接开素材文件本身，从这一段的入点起播：用户看到的是「我这段切得对不对」，
  * 这正好是他点中这一段时要判断的事。
  *
- * ## 落盘为什么防抖
+ * ## 落盘为什么防抖，以及为什么还要兜底
  *
- * 拖一下位置、切一刀都算一次改动。每次都写盘的话，一次拖动会在几十毫秒里写几十遍，
- * 而且每一遍都可能撞上上一次还没写完。500ms 是「用户停手了」的合理判定。
+ * 拖一下位置、切一刀都算一次改动。每次都写盘的话，一次拖动会在几十毫秒里写几十遍。
+ * 500ms 是「用户停手了」的合理判定。
+ *
+ * 但防抖必须有兜底：这个页面在开预览时会被**整棵移出组合**
+ *（`MainWindow.kt` 在 `playback != null` 时提前 return），离开页面也一样 ——
+ * 那两种情形下 `LaunchedEffect` 的 `delay(500)` 会被取消，改动就没了。
+ * 所以另外在 `onDispose`、返回、开预览三个入口各 flush 一次。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,6 +145,23 @@ fun ClipEditorScreen(
             store.write(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
         }
         dirty = false
+    }
+
+    // 防抖只能覆盖「用户还在这个页面上」的情形。离开页面、开预览都会把整棵
+    // 编辑页移出组合，那时 LaunchedEffect 的 delay 被取消，改动就没了。
+    val latestProject by rememberUpdatedState(project)
+    val latestDirty by rememberUpdatedState(dirty)
+
+    /** 把尚未落盘的改动立即写进去。已保存过就什么都不做。 */
+    fun flushIfDirty() {
+        if (!latestDirty) return
+        val snapshot = latestProject ?: return
+        store.write(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
+        dirty = false
+    }
+
+    DisposableEffect(projectId) {
+        onDispose { flushIfDirty() }
     }
 
     /** 每次改动都先压一份旧快照，再换上新状态。 */
@@ -193,7 +218,7 @@ fun ClipEditorScreen(
                         .clip(AppDimens.RadiusControl)
                         .background(AppleColors.CardBackground)
                         .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
-                        .clickable(onClick = onBack),
+                        .clickable(onClick = { flushIfDirty(); onBack() }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -283,7 +308,8 @@ fun ClipEditorScreen(
             segments = current?.segments.orEmpty(),
             selectedIndex = selectedIndex,
             resolver = resolver,
-            onPlay = { request -> onRequestPlay(request) },
+            // 开预览会把整棵编辑页移出组合，先 flush 再走，否则刚改的就丢了
+            onPlay = { request -> flushIfDirty(); onRequestPlay(request) },
             modifier = Modifier.weight(1f),
         )
 
@@ -338,9 +364,14 @@ fun ClipEditorScreen(
                 ClipTimeline(
                     segments = segments,
                     selectedIndex = selectedIndex,
+                    playheadMs = playheadMs,
                     onSelect = { index ->
                         selectedIndex = index
                         playheadMs = clipOffsetOf(segments, index)
+                    },
+                    onSeek = { index, offsetInSegment ->
+                        selectedIndex = index
+                        playheadMs = clipOffsetOf(segments, index) + offsetInSegment
                     },
                     onMove = { from, to ->
                         val reordered = reorderSegments(segments, from, to)
@@ -362,13 +393,22 @@ fun ClipEditorScreen(
                 OutlinedButton(
                     onClick = {
                         val segmentsNow = project?.segments.orEmpty()
-                        val index = selectedIndex.coerceIn(0, (segmentsNow.size - 1).coerceAtLeast(0))
+                        // 切哪一块、在它里面多深处切，以**播放头**为准。
+                        // 这个换算已经有现成的纯函数，不在这里手算
+                        val located = resolvePlayheadSegment(segmentsNow, playheadMs)
+                        if (located == null) {
+                            message = "先把播放头点到要切开的位置"
+                            return@OutlinedButton
+                        }
+                        val (index, offset) = located
                         val target = segmentsNow.getOrNull(index) ?: return@OutlinedButton
-                        // 分割点是播放头在**这一块内部**的偏移
-                        val offset = playheadMs - clipOffsetOf(segmentsNow, index)
                         val halves = splitSegment(target, offset)
                         if (halves == null) {
-                            message = "播放头不在这一段的中间，拖到要切开的位置再点分割"
+                            message = if (target is ClipSegment.Still) {
+                                "图片每段至少要 1 秒，播放头离两端都太近了"
+                            } else {
+                                "播放头不在这一段的中间，点到要切开的位置再点分割"
+                            }
                             return@OutlinedButton
                         }
                         val (first, second) = halves
@@ -529,15 +569,18 @@ private fun PreviewPane(
     modifier: Modifier = Modifier,
 ) {
     val segment = segments.getOrNull(selectedIndex)
-    var materialFile by remember(segment) { mutableStateOf<File?>(null) }
+    var materialFiles by remember(segment) { mutableStateOf<List<File>>(emptyList()) }
     var resolving by remember(segment) { mutableStateOf(false) }
 
     LaunchedEffect(segment) {
-        materialFile = null
+        materialFiles = emptyList()
         val target = segment ?: return@LaunchedEffect
         resolving = true
-        materialFile = withContext(Dispatchers.IO) {
-            resolver.resolve(target.source)?.parts?.firstOrNull()?.file
+        materialFiles = withContext(Dispatchers.IO) {
+            // 整场素材可能是多个分段，必须**全部交给播放器**。
+            // PlaybackController 会对它们逐个 probe 并累加出跨文件时间轴，
+            // 与 MaterialPart 的整场坐标语义一致。只给第一段却用整场坐标起播，就会跳到超出它自身长度的位置
+            resolver.resolve(target.source)?.parts?.map { it.file }.orEmpty()
         }
         resolving = false
     }
@@ -563,7 +606,7 @@ private fun PreviewPane(
                 color = AppleColors.SystemGreen,
             )
 
-            materialFile == null -> Column(
+            materialFiles.isEmpty() -> Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(24.dp),
             ) {
@@ -606,21 +649,23 @@ private fun PreviewPane(
                     style = TabularNumberStyle,
                 )
                 Text(
-                    text = (materialFile as File).name,
+                    text = materialFiles.first().name,
                     fontSize = 10.sp,
                     color = AppleColors.LabelTertiary,
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = {
-                        val file = materialFile ?: return@Button
+                        val files = materialFiles
+                        if (files.isEmpty()) return@Button
                         onPlay(
                             PlaybackRequest(
-                                files = listOf(file),
+                                files = files,
                                 sessionDir = null,
                                 title = "预览第 ${selectedIndex + 1} 段",
                                 subtitle = Format.formatDuration(segment.durationMillis),
-                                // 图片没有时间轴可跳，从头放
+                                // 图片没有时间轴，从头放；视频用整场坐标，
+                                // PlaybackController 会把文件列表累加成同一条时间轴再 seek
                                 startAtMillis = if (segment is ClipSegment.Video) segment.range.startMillis else 0L,
                             ),
                         )

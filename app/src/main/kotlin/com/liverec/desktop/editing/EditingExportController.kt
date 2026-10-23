@@ -59,6 +59,33 @@ object EditingExportController {
 
     private val running = HashMap<String, Job>()
 
+    /**
+     * 已经分配出去、但还没落盘的成片路径。
+     *
+     * `nextFilmFile` 只看「这个名字此刻在不在」，而两个导出同时开始时
+     * 目标文件都还没被创建 —— 它们会拿到同一个路径。
+     * 这里在进程内把已分配的路径记下来，避开重复。
+     * （跨进程由 `main.kt` 的单实例锁挡住）
+     */
+    private val reservedOutputs = HashSet<File>()
+
+    /** 取一个没被占的成片路径，并在进程内占住它。 */
+    private fun reserveOutput(dir: File, atMillis: Long, name: String): File = synchronized(reservedOutputs) {
+        var candidate = nextFilmFile(dir, atMillis, name)
+        var n = 2
+        while (candidate in reservedOutputs) {
+            // 磁盘上已存在的情形 nextFilmFile 已经避过；这里只处理「本进程已分配」
+            candidate = File(dir, "${baseNameOf(atMillis, name)}_$n$FILM_SUFFIX")
+            n++
+        }
+        reservedOutputs += candidate
+        candidate
+    }
+
+    private fun releaseOutput(file: File) {
+        synchronized(reservedOutputs) { reservedOutputs -= file }
+    }
+
     fun jobFor(projectId: String): ExportJob? =
         _jobs.value.firstOrNull { it.projectId == projectId && it.phase == ExportPhase.RUNNING }
 
@@ -77,7 +104,7 @@ object EditingExportController {
         jobFor(projectId)?.let { return it.id }
 
         val id = UUID.randomUUID().toString()
-        val output = nextFilmFile(filmsDir, System.currentTimeMillis(), projectName)
+        val output = reserveOutput(filmsDir, System.currentTimeMillis(), projectName)
         val job = ExportJob(id = id, projectId = projectId, projectName = projectName, output = output)
         _jobs.update { it + job }
 
@@ -110,7 +137,11 @@ object EditingExportController {
         }
 
         synchronized(running) { running[id] = handle }
-        handle.invokeOnCompletion { synchronized(running) { running.remove(id) } }
+        handle.invokeOnCompletion {
+            // 任务结束（成功/失败/取消）都释放占位，否则同一个路径永远拿不到第二次
+            releaseOutput(output)
+            synchronized(running) { running.remove(id) }
+        }
         return id
     }
 

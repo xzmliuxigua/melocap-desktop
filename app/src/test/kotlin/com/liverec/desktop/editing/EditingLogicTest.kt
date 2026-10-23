@@ -49,6 +49,29 @@ class EditingLogicTest {
     }
 
     @Test
+    fun `splitSegment 拒绝切出短于一秒的图片`() {
+        // 1 秒下限是 sanitizeClipSegment 的护栏。切出 400ms 的话，内存里是 400/600，
+        // 下次读盘会被各自抬到 1000，总长凭空空出一截。宁可当场拒绝
+        val oneSecond = ClipSegment.Still(id = "s", source = ClipSource.file("media/p.png"), durationMillis = 1_000)
+        assertNull(splitSegment(oneSecond, 400))
+        assertNull(splitSegment(oneSecond, 600))
+
+        val fiveSeconds = ClipSegment.Still(id = "s2", source = ClipSource.file("media/p.png"), durationMillis = 5_000)
+        assertNull(splitSegment(fiveSeconds, 500))
+        assertNull(splitSegment(fiveSeconds, 4_500))
+        assertNotNull(splitSegment(fiveSeconds, 1_000))
+        assertNotNull(splitSegment(fiveSeconds, 4_000))
+    }
+
+    @Test
+    fun `点在第 2 段中间换算回同一位置`() {
+        val segments = listOf(video(0, 1_000), video(0, 2_000), video(0, 3_000))
+        // 时间线点击的换算：段起点 + 段内偏移
+        val clicked = clipOffsetOf(segments, 1) + 800L
+        assertEquals(Pair(1, 800L), resolvePlayheadSegment(segments, clicked))
+    }
+
+    @Test
     fun `resolvePlayheadSegment 接缝归后一段`() {
         val segments = listOf(video(0, 1_000), video(0, 2_000))
         assertEquals(Pair(0, 500L), resolvePlayheadSegment(segments, 500))

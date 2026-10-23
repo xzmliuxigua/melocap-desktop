@@ -137,13 +137,13 @@ sealed interface ClipSegment {
         override val durationMillis: Long get() = (range.endMillis - range.startMillis).coerceAtLeast(0L)
 
         constructor(source: ClipSource, inMillis: Long, outMillis: Long) : this(
-            id = "",
+            id = java.util.UUID.randomUUID().toString(),
             source = source,
             range = ClipRange(inMillis, outMillis),
         )
 
         constructor(source: ClipSource, range: ClipRange) : this(
-            id = "",
+            id = java.util.UUID.randomUUID().toString(),
             source = source,
             range = range,
         )
@@ -158,7 +158,7 @@ sealed interface ClipSegment {
         override val range: ClipRange get() = ClipRange(0L, durationMillis)
 
         constructor(source: ClipSource, durationMillis: Long) : this(
-            id = "",
+            id = java.util.UUID.randomUUID().toString(),
             source = source,
             durationMillis = durationMillis,
         )
@@ -233,17 +233,20 @@ internal fun <T> moveTo(list: List<T>, from: Int, to: Int): List<T> {
  */
 fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
     val source = sanitizeClipSource(segment.source) ?: return null
+    // 磁盘上可能躺着早期版本写下的空 id（次构造函数曾经硬编码 ""）。
+    // 补一个唯一的，否则时间线里 remember(segment.id) / pointerInput(segment.id) 会全部同键
+    val id = segment.id.ifBlank { java.util.UUID.randomUUID().toString() }
     return when (segment) {
         is ClipSegment.Video -> {
             val start = segment.inMillis.coerceAtLeast(0L)
             if (segment.outMillis <= start) {
                 null
             } else {
-                ClipSegment.Video(segment.id, source, ClipRange(start, segment.outMillis))
+                ClipSegment.Video(id, source, ClipRange(start, segment.outMillis))
             }
         }
         is ClipSegment.Still -> ClipSegment.Still(
-            segment.id,
+            id,
             source,
             segment.durationMillis.coerceIn(
                 ClipProject.MIN_STILL_MILLIS,
@@ -345,7 +348,8 @@ fun decodeClipProject(text: String?): ClipProject? {
 
 private fun decodeSegment(obj: JSONObject): ClipSegment? {
     val source = decodeSource(obj.optJSONObject(KEY_SOURCE)) ?: return null
-    val id = obj.optString(KEY_ID, "")
+    // 缺 id 或空 id 都补一个：旧草稿里 id 可能是空串（次构造函数曾经写死 ""）
+    val id = obj.optString(KEY_ID, "").ifBlank { java.util.UUID.randomUUID().toString() }
     val segment = when (obj.optString(KEY_TYPE)) {
         TYPE_VIDEO -> ClipSegment.Video(
             id,

@@ -80,6 +80,46 @@ class ProjectExportPlanTest {
     }
 
     @Test
+    fun `纯音频素材被拦下并点名第几段`() {
+        // 导入的 mp3 能量出时长，但没有画面。以前一路走到 FFmpeg，
+        // 报的是「所有编码通道都没能产出可用的文件」—— 跟音频毫无关系
+        val project = ClipProject(
+            name = "x",
+            segments = listOf(
+                video("good", 0, 1_000),
+                ClipSegment.Video(id = "a", source = ClipSource.file("media/song.mp3"), range = ClipRange(0, 5_000)),
+            ),
+        )
+        val plan = planExport(project) { source ->
+            if (source.kind == ClipSourceKind.FILE) {
+                ClipMaterial(listOf(part(tempFolder.newFile("song.mp3"), 0, 5_000)), hasVideo = false)
+            } else {
+                ClipMaterial(listOf(part(tempFolder.newFile("v.flv"), 0, 1_000)))
+            }
+        }
+        assertTrue(plan is ExportPlan.Blocked)
+        val problems = (plan as ExportPlan.Blocked).problems
+        assertEquals(1, problems.size)
+        assertTrue("应点名第 2 段，实际：$problems", problems[0].contains("第 2 段"))
+        assertTrue("应说明没有画面，实际：$problems", problems[0].contains("没有画面"))
+    }
+
+    @Test
+    fun `纯音频不影响图片段`() {
+        val pic = tempFolder.newFile("p.png")
+        val project = ClipProject(
+            name = "x",
+            segments = listOf(
+                ClipSegment.Still(id = "still", source = ClipSource.file("media/p.png"), durationMillis = 3_000),
+            ),
+        )
+        val plan = planExport(project) {
+            ClipMaterial(listOf(part(pic, 0, UNKNOWN_MATERIAL_MILLIS)), hasVideo = false)
+        }
+        assertTrue(plan is ExportPlan.Ready)
+    }
+
+    @Test
     fun `正好落在分段边界上只算后一个分段`() {
         val seg1 = tempFolder.newFile("s0.flv")
         val seg2 = tempFolder.newFile("s1.flv")

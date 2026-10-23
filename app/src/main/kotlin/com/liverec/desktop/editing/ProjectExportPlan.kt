@@ -36,6 +36,14 @@ data class ClipMaterial(
     val parts: List<MaterialPart>,
     /** 这份素材能不能直接定位。转好的 MP4 能；直播录下来的分段 FLV 不能。 */
     val seekable: Boolean = true,
+    /**
+     * 这份素材里有没有画面。
+     *
+     * 纯音频（导入的 mp3/m4a）不能单独成片：`concat=v=1` 要每一路都有视频流，
+     * 否则 FFmpeg 报的是「所有编码通道都没能产出可用的文件」—— 跟纯音频毫无关系。
+     * 默认 `true`：已知的录制产物都带画面，不让旧调用点都去补参数。
+     */
+    val hasVideo: Boolean = true,
 )
 
 /**
@@ -139,6 +147,13 @@ fun planExport(
 
         val video = segment as ClipSegment.Video
         if (material?.seekable == false) slow = true
+
+        // 纯音频素材：再往下走只会在 FFmpeg 那里报一句跟音频毫无关系的错。
+        // 它不是「找不到」，所以要单独说清楚
+        if (material != null && !material.hasVideo) {
+            problems += "$who：这份素材只有声音，没有画面（纯音频不能单独成片）"
+            continue
+        }
 
         // 时长为零的分段（索引建不出来、文件被截断）在时间轴上不占位置
         if (parts.isEmpty()) {

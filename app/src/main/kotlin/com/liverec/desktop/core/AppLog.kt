@@ -27,12 +27,31 @@ object AppLog {
     @Volatile
     private var logFile: File? = null
 
+    /** 单个日志文件的上限。超了就在启动时轮转成 `.1`，别让它无限长下去。 */
+    private const val MAX_FILE_BYTES = 2L * 1024L * 1024L
+
     fun i(tag: String, message: String) = append("I", tag, message, null)
     fun w(tag: String, message: String, t: Throwable? = null) = append("W", tag, message, t)
     fun e(tag: String, message: String, t: Throwable? = null) = append("E", tag, message, t)
 
+    /**
+     * 让日志开始落盘。传 `null` 是关掉。
+     *
+     * 超过 [MAX_FILE_BYTES] 时把现有文件改名成 `.1`（覆盖旧的 `.1`），从头再写。
+     * 轮转只在 attach 时做一次 —— 写入侧每行都 stat 的话，高频日志会把 IO 拖垮。
+     */
     @Synchronized
     fun attachFile(file: File?) {
+        if (file != null) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                if (file.isFile && file.length() > MAX_FILE_BYTES) {
+                    val rotated = File(file.parentFile, file.name + ".1")
+                    rotated.delete()
+                    file.renameTo(rotated)
+                }
+            }
+        }
         logFile = file
     }
 

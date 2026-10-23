@@ -82,6 +82,16 @@ fun main(args: Array<String>) {
         System.setProperty("skiko.renderApi", "DIRECT3D")
     }
 
+    // 日志先落盘再干别的：下面任何一步都可能崩，而崩了之后没有文件就查不到现场。
+    // 和 MonitorStore 的配置放在同一个 `~/.liverec/` 下，用户找日志时不用猜地方
+    runCatching {
+        val home = System.getProperty("user.home") ?: "."
+        AppLog.attachFile(File(home, ".liverec/liverec.log"))
+    }
+
+    // 兜底：任何未捕获异常都进日志，别让窗口凭空消失却查不到原因
+    AppLog.installCrashHandler()
+
     // 1. 单实例互斥锁检测
     if (!acquireSingleInstanceLock()) {
         System.err.println("西瓜录制 LiveRec Desktop 已在运行中，请勿重复启动。")
@@ -90,11 +100,6 @@ fun main(args: Array<String>) {
 
     // 命令行直接播放入口：--play <文件或会话目录>
     val startupPlayback = buildPlaybackRequest(args)
-
-    // 兜底：任何未捕获异常都进日志，别让窗口凭空消失却查不到原因
-    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-        AppLog.e(TAG, "未捕获异常（线程 ${thread.name}）：${throwable.message}", throwable)
-    }
 
     // 2. 核心后端与凭据存储初始化
     AppLog.i(TAG, "西瓜录制 LiveRec Desktop ${AppVersion.display} 正在启动…")

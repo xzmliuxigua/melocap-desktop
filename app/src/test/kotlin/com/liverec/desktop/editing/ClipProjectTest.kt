@@ -22,6 +22,45 @@ class ClipProjectTest {
         ClipSegment.Still(id = "s-$ref", source = ClipSource.file(ref), durationMillis = durationMs)
 
     @Test
+    fun `次构造函数生成非空且不同的 id`() {
+        // 曾经这两个次构造把 id 写死成 ""，于是素材选择器加进来的每一段都共用同一个
+        // 空键 —— 时间线里 remember(segment.id) 互相串味，拖一块会连带另一块
+        val a = ClipSegment.Video(ClipSource.session("s"), 0L, 1_000L)
+        val b = ClipSegment.Video(ClipSource.session("s"), ClipRange(0L, 1_000L))
+        val c = ClipSegment.Still(ClipSource.file("media/p.png"), 2_000L)
+        assertTrue(a.id.isNotBlank())
+        assertTrue(b.id.isNotBlank())
+        assertTrue(c.id.isNotBlank())
+        assertEquals(3, setOf(a.id, b.id, c.id).size)
+    }
+
+    @Test
+    fun `sanitize 会给空 id 补一个新的`() {
+        val blank = ClipSegment.Video("", ClipSource.session("s"), ClipRange(0L, 1_000L))
+        val clean = sanitizeClipSegment(blank)!!
+        assertTrue(clean.id.isNotBlank())
+    }
+
+    @Test
+    fun `旧草稿里的空 id 读回来也不为空`() {
+        val legacy = """
+            {"version":1,"name":"x","segments":[
+              {"id":"","type":"video","source":{"kind":"SESSION","ref":"s"},"inMillis":0,"outMillis":1000}
+            ]}
+        """.trimIndent()
+        val decoded = decodeClipProject(legacy)!!
+        assertEquals(1, decoded.segments.size)
+        assertTrue(decoded.segments[0].id.isNotBlank())
+    }
+
+    @Test
+    fun `编解码往返后 id 仍然非空`() {
+        val original = ClipSegment.Video(ClipSource.session("s"), 0L, 1_000L)
+        val decoded = decodeClipProject(encodeClipProject(ClipProject("x", listOf(original))))!!
+        assertEquals(original.id, decoded.segments[0].id)
+    }
+
+    @Test
     fun `编解码往返保留每一段`() {
         val project = ClipProject(
             name = "开场三分钟",

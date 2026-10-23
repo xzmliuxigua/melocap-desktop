@@ -192,15 +192,21 @@ fun ClipMaterialPickerDialog(
                 return@launch
             }
 
-            val duration = withContext(Dispatchers.IO) {
-                MediaProbe.probe(landed, FFmpegEngine.resolveFfmpegPath()).durationMillis
+            val info = withContext(Dispatchers.IO) {
+                MediaProbe.probe(landed, FFmpegEngine.resolveFfmpegPath())
             }
             busy = false
-            if (duration <= 0L) {
+            if (info.durationMillis <= 0L) {
                 status = "这份视频量不出时长，可能不是能解码的格式"
                 return@launch
             }
-            onPicked(ClipSegment.Video(source = source, range = ClipRange(0L, duration)))
+            // 纯音频（mp3/m4a）能量出时长，但没有画面。导出时才拦的话，
+            // 用户要等到 FFmpeg 跑完才知道失败。在这里就拦下
+            if (!info.hasVideo) {
+                status = "这是纯音频文件，剪辑需要带画面的素材"
+                return@launch
+            }
+            onPicked(ClipSegment.Video(source = source, range = ClipRange(0L, info.durationMillis)))
         }
     }
 

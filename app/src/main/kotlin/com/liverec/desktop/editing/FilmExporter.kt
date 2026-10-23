@@ -255,14 +255,29 @@ object FilmExporter {
     /**
      * 把临时文件顶上正式位置。
      *
-     * Windows 上 `renameTo` 不覆盖已存在的目标，所以得有第二步 —— 和仓库里
-     * 其他写产物的地方同一个写法。
+     * **绝不先删已有的成片**。以前这里是 `renameTo` 失败就无条件
+     * `output.delete()`，于是命名碰巧撞上另一份正在写的成片时，把人家的删了。
+     * 现在目标已存在就直接报错——调用方会重试一个新名字。
      */
     private fun promote(tmp: File, output: File): FilmOutcome.Failed? {
+        if (output.exists()) return FilmOutcome.Failed("同名成片已存在，请重试")
         if (tmp.renameTo(output)) return null
-        output.delete()
-        if (tmp.renameTo(output)) return null
-        return FilmOutcome.Failed("导出完成了，但没能写入 ${output.name}")
+        // Windows 上 renameTo 在跨卷或某些状态下会失败。ATOMIC_MOVE 不支持时退回普通 move
+        return try {
+            java.nio.file.Files.move(
+                tmp.toPath(),
+                output.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+            null
+        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+            runCatching {
+                java.nio.file.Files.move(tmp.toPath(), output.toPath())
+                null
+            }.getOrElse { FilmOutcome.Failed("导出完成了，但没能写入 ${output.name}") }
+        } catch (e: Exception) {
+            FilmOutcome.Failed("导出完成了，但没能写入 ${output.name}")
+        }
     }
 
     private fun probeSlice(slice: ExportSlice, ffmpegBin: String): SliceShape {
