@@ -1,7 +1,6 @@
 package com.liverec.desktop.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,32 +13,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.PlainTooltip
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,47 +40,69 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.editing.ExportPlan
+import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
+import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.UndoStack
 import com.liverec.desktop.editing.appendClipSegment
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.deleteSegment
+import com.liverec.desktop.editing.importExternalMedia
+import com.liverec.desktop.editing.insertAtTime
 import com.liverec.desktop.editing.planExport
 import com.liverec.desktop.editing.reorderSegments
+import com.liverec.desktop.editing.resizeSegment
 import com.liverec.desktop.editing.resolvePlayheadSegment
 import com.liverec.desktop.editing.splitSegment
+import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.ui.player.PlaybackRequest
+import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
-import com.liverec.desktop.ui.components.ClipMaterialPickerDialog
-import com.liverec.desktop.ui.components.ClipTimeline
-import com.liverec.desktop.ui.theme.AppDimens
-import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.editing.CoverFrameCache
+import com.liverec.desktop.ui.editing.InspectorPanel
+import com.liverec.desktop.ui.editing.MaterialLibraryPanel
+import com.liverec.desktop.ui.editing.MaterialTab
+import com.liverec.desktop.ui.editing.PreviewPanel
+import com.liverec.desktop.ui.editing.TimelineMetrics
+import com.liverec.desktop.ui.editing.TimelineView
+import com.liverec.desktop.ui.editing.addedMaterialIds
+import com.liverec.desktop.ui.editing.loadProjectMedia
+import com.liverec.desktop.ui.editing.loadRecordingMaterials
+import com.liverec.desktop.ui.editing.MaterialItem
+import com.liverec.desktop.ui.editing.rememberCoverFrameCache
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 /**
- * 剪辑工作台。
+ * 剪辑工作台（剪映式布局）。
  *
- * ## 预览为什么只播「当前选中那一段的素材」
+ * ## 版面
  *
- * 时间线上的成片是把多段不同分辨率的素材拼起来的，要按成片样子预览就得**先重编码**
- * —— 那和导出没区别，却每次拖一下时间线都要等几分钟。
- * 所以预览直接开素材文件本身，从这一段的入点起播：用户看到的是「我这段切得对不对」，
- * 这正好是他点中这一段时要判断的事。
+ * 顶栏 → 工作区（素材 40 / 预览 32 / 属性 28）→ 通栏时间线。编辑页**整窗铺满**，
+ * 不再画全局侧栏：窗口最小 980dp，减掉 200dp 导航后按 40/32/28 分，
+ * 预览只剩两百多，撑不起剪映那种开阔感。
  *
  * ## 落盘为什么防抖，以及为什么还要兜底
  *
@@ -101,8 +113,12 @@ import java.io.File
  *（`MainWindow.kt` 在 `playback != null` 时提前 return），离开页面也一样 ——
  * 那两种情形下 `LaunchedEffect` 的 `delay(500)` 会被取消，改动就没了。
  * 所以另外在 `onDispose`、返回、开预览三个入口各 flush 一次。
+ *
+ * ## 一次拖拽 = 一条撤销记录
+ *
+ * 裁剪按每个指针位移更新状态，如果每次都 `undo.push`，拖 20 帧就把 20 格的栈吃光，
+ * 撤销看起来像坏了。所以拖动开始时只**记下快照**，松手才 push 一次。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClipEditorScreen(
     projectId: String,
@@ -115,16 +131,26 @@ fun ClipEditorScreen(
     val resolver = remember(projectDir) {
         ClipMaterialResolver(RecordingStorage.root(), projectDir)
     }
+    val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
 
     var project by remember(projectId) { mutableStateOf<ClipProject?>(null) }
     var loading by remember(projectId) { mutableStateOf(true) }
     var selectedIndex by remember(projectId) { mutableIntStateOf(0) }
     var playheadMs by remember(projectId) { mutableLongStateOf(0L) }
-    var showPicker by remember { mutableStateOf(false) }
+    var pxPerSecond by remember(projectId) { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
+    var magnetEnabled by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var dirty by remember { mutableStateOf(false) }
 
+    var materials by remember { mutableStateOf<List<MaterialItem>>(emptyList()) }
+    var materialsLoading by remember { mutableStateOf(true) }
+    var mediaVersion by remember { mutableIntStateOf(0) }
+
+    var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
+    var trackBounds by remember { mutableStateOf<Rect?>(null) }
+
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
+    var resizeSnapshot by remember(projectId) { mutableStateOf<ClipProject?>(null) }
 
     val jobs by EditingExportController.jobs.collectAsState()
     val job = jobs.firstOrNull { it.projectId == projectId }
@@ -134,6 +160,14 @@ fun ClipEditorScreen(
         project = loaded
         loading = false
         selectedIndex = 0
+    }
+
+    LaunchedEffect(mediaVersion) {
+        materialsLoading = true
+        materials = withContext(Dispatchers.IO) {
+            loadRecordingMaterials(RecordingStorage.root()) + loadProjectMedia(projectDir)
+        }
+        materialsLoading = false
     }
 
     // 改动后 500ms 落盘
@@ -168,6 +202,7 @@ fun ClipEditorScreen(
     fun mutate(transform: (ClipProject) -> ClipProject) {
         val current = project ?: return
         undo.push(current)
+        resizeSnapshot = null
         val next = transform(current).copy(updatedAtMillis = System.currentTimeMillis())
         project = next
         dirty = true
@@ -179,8 +214,7 @@ fun ClipEditorScreen(
         val current = project ?: return
         val plan = planExport(current) { source -> resolver.resolve(source) }
         if (plan !is ExportPlan.Ready) {
-            val problems = (plan as ExportPlan.Blocked).problems
-            message = problems.joinToString("\n")
+            message = (plan as ExportPlan.Blocked).problems.joinToString("\n")
             return
         }
         val id = EditingExportController.start(
@@ -193,291 +227,392 @@ fun ClipEditorScreen(
         else if (plan.notes.isNotEmpty()) message = plan.notes.joinToString("\n")
     }
 
-    val current = project
+    /** 造一段素材。视频要 probe 出时长；量不出来或没有画面就拒绝并说明。 */
+    suspend fun segmentFor(item: MaterialItem): ClipSegment? {
+        if (item.tab == MaterialTab.IMAGE) {
+            return ClipSegment.Still(source = item.source, durationMillis = 3000L)
+        }
+        val info = withContext(Dispatchers.IO) {
+            MediaProbe.probe(item.file, FFmpegEngine.resolveFfmpegPath())
+        }
+        if (info.durationMillis <= 0L) {
+            message = "这份素材量不出时长，可能文件还没写完或已损坏"
+            return null
+        }
+        if (!info.hasVideo) {
+            message = "这是纯音频文件，剪辑需要带画面的素材"
+            return null
+        }
+        return ClipSegment.Video(source = item.source, range = ClipRange(0L, info.durationMillis))
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // ── 顶部 ──
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    fun addToEnd(item: MaterialItem) {
+        scope.launch {
+            val segment = segmentFor(item) ?: return@launch
+            mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
+            selectedIndex = (project?.segments?.lastIndex) ?: selectedIndex
+        }
+    }
+
+    fun dropAt(item: MaterialItem, position: Offset) {
+        val rect = trackBounds ?: return
+        if (!rect.contains(position)) return
+        val timeMs = TimelineMetrics.timeForX(position.x - rect.left, pxPerSecond)
+        scope.launch {
+            val segment = segmentFor(item) ?: return@launch
+            val current = project ?: return@launch
+            val result = insertAtTime(current.segments, timeMs, segment)
+            mutate { it.copy(segments = result.segments) }
+            selectedIndex = result.insertedIndex
+            playheadMs = clipOffsetOf(result.segments, result.insertedIndex)
+        }
+    }
+
+    fun importFile(tab: MaterialTab) {
+        val filter = when (tab) {
+            MaterialTab.IMAGE -> FileNameExtensionFilter("图片文件", "png", "jpg", "jpeg", "bmp", "webp", "gif")
+            else -> FileNameExtensionFilter("视频文件", "mp4", "mov", "mkv", "webm", "avi", "flv")
+        }
+        val chooser = JFileChooser().apply {
+            dialogTitle = if (tab == MaterialTab.IMAGE) "选择图片" else "选择视频"
+            fileSelectionMode = JFileChooser.FILES_ONLY
+            fileFilter = filter
+            isAcceptAllFileFilterUsed = false
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val picked = chooser.selectedFile ?: return
+        scope.launch {
+            val landed = importExternalMedia(
+                projectDir = projectDir,
+                originalName = picked.name,
+                atMillis = System.currentTimeMillis(),
+                open = { runCatching { picked.inputStream() }.getOrNull() },
+            )
+            if (landed == null) {
+                message = "导入失败：读不到这份文件，或者它本身是空的"
+                return@launch
+            }
+            mediaVersion++
+        }
+    }
+
+    // 片段块的封面帧：按「素材 + 入点秒」抽一次，结果由缓存兜住。
+    val segmentsKey = project?.segments?.joinToString("|") { "${it.id}:${it.durationMillis}:${it.source.ref}" }.orEmpty()
+    LaunchedEffect(segmentsKey, projectDir) {
+        val segments = project?.segments.orEmpty().take(24)
+        val covers = mutableMapOf<String, File>()
+        for (segment in segments) {
+            when (segment) {
+                is ClipSegment.Still -> {
+                    if (segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.FILE) {
+                        val file = RecordingStorage.resolveRelative(projectDir, segment.source.ref)
+                        if (file != null && file.isFile) covers[segment.id] = file
+                    }
+                }
+                is ClipSegment.Video -> {
+                    val file = withContext(Dispatchers.IO) {
+                        resolver.resolve(segment.source)?.parts?.firstOrNull()?.file
+                    } ?: continue
+                    val frame = coverCache.frameFor(file, (segment.inMillis / 1000).toInt())
+                    if (frame != null) covers[segment.id] = frame
+                }
+            }
+            segmentCovers = covers.toMap()
+        }
+    }
+
+    val current = project
+    val segments = current?.segments.orEmpty()
+    val selectedSegment = segments.getOrNull(selectedIndex)
+    val selectedMaterialLabel = remember(selectedSegment) {
+        selectedSegment?.let { seg ->
+            materials.firstOrNull { it.source.ref == seg.source.ref }?.title ?: seg.source.ref.substringAfterLast('/')
+        }
+    }
+    val previewCover = selectedSegment?.let { segmentCovers[it.id] }
+
+    fun seekTo(timeMs: Long) {
+        playheadMs = timeMs.coerceIn(0L, current?.durationMillis ?: 0L)
+        resolvePlayheadSegment(segments, playheadMs)?.let { (index, _) -> selectedIndex = index }
+    }
+
+    EditorTheme {
+        Column(
+            modifier = Modifier.fillMaxSize().background(EditorColors.Background),
         ) {
-            TooltipBox(
-                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                tooltip = { PlainTooltip { Text("返回剪辑列表") } },
-                state = rememberTooltipState(),
+            // ── 顶栏 ──
+            Row(
+                modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(AppDimens.RadiusControl)
-                        .background(AppleColors.CardBackground)
-                        .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
-                        .clickable(onClick = { flushIfDirty(); onBack() }),
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EditorColors.Raised)
+                        .clickable { flushIfDirty(); onBack() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Default.ArrowBack,
-                        contentDescription = "返回",
-                        tint = AppleColors.LabelSecondary,
+                        contentDescription = "返回剪辑列表",
+                        tint = EditorColors.TextPrimary,
                         modifier = Modifier.size(17.dp),
                     )
                 }
-            }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = current?.name ?: "剪辑",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.LabelPrimary,
-                )
-                Text(
-                    text = current?.let {
-                        "${it.segments.size} 段 · ${Format.formatDuration(it.durationMillis)}"
-                    } ?: "读取中…",
-                    fontSize = 11.sp,
-                    color = AppleColors.LabelSecondary,
-                    style = TabularNumberStyle,
-                )
-            }
-
-            OutlinedButton(onClick = { showPicker = true }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("添加素材")
-            }
-
-            Button(
-                onClick = { exportNow() },
-                enabled = current != null && current.segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
-            ) {
-                Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片")
-            }
-        }
-
-        // ── 导出进度 ──
-        if (job != null) {
-            ExportBanner(
-                phase = job.phase,
-                progress = job.progress,
-                message = job.message,
-                onCancel = { EditingExportController.cancel(job.id) },
-                onDismiss = { EditingExportController.dismiss(job.id) },
-            )
-        }
-
-        message?.let { text ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(AppDimens.RadiusControl)
-                    .background(AppleColors.SystemOrange.copy(alpha = 0.10f))
-                    .border(0.8.dp, AppleColors.SystemOrange.copy(alpha = 0.3f), AppDimens.RadiusControl)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = AppleColors.SystemOrange,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = text,
-                    fontSize = 11.sp,
-                    color = AppleColors.LabelPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { message = null }) {
-                    Text("知道了", color = AppleColors.SystemGreen, fontSize = 11.sp)
-                }
-            }
-        }
-
-        // ── 预览区 ──
-        PreviewPane(
-            segments = current?.segments.orEmpty(),
-            selectedIndex = selectedIndex,
-            resolver = resolver,
-            // 开预览会把整棵编辑页移出组合，先 flush 再走，否则刚改的就丢了
-            onPlay = { request -> flushIfDirty(); onRequestPlay(request) },
-            modifier = Modifier.weight(1f),
-        )
-
-        // ── 时间线 ──
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(AppDimens.RadiusCard)
-                .background(AppleColors.CardBackground)
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "时间线",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.LabelPrimary,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "拖动换位，或用每块下面的箭头",
-                    fontSize = 10.sp,
-                    color = AppleColors.LabelTertiary,
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "播放头 ${Format.formatClock(playheadMs)}",
-                    fontSize = 10.sp,
-                    color = AppleColors.LabelSecondary,
-                    style = TabularNumberStyle,
-                )
-            }
-
-            val segments = current?.segments.orEmpty()
-            if (segments.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(110.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "还没有素材，点右上角「添加素材」",
-                        fontSize = 12.sp,
-                        color = AppleColors.LabelTertiary,
+                        text = current?.name ?: "剪辑",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = EditorColors.TextPrimary,
+                    )
+                    Text(
+                        text = current?.let {
+                            "${it.segments.size} 段 · ${Format.formatDuration(it.durationMillis)}"
+                        } ?: "读取中…",
+                        fontSize = 11.sp,
+                        color = EditorColors.TextSecondary,
+                        style = TabularNumberStyle,
                     )
                 }
+
+                Button(
+                    onClick = { exportNow() },
+                    enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
+                ) {
+                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片")
+                }
+            }
+
+            job?.let {
+                ExportBanner(
+                    phase = it.phase,
+                    progress = it.progress,
+                    message = it.message,
+                    onCancel = { EditingExportController.cancel(it.id) },
+                    onDismiss = { EditingExportController.dismiss(it.id) },
+                )
+            }
+
+            message?.let { text ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EditorColors.Danger.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = EditorColors.Danger,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = text,
+                        fontSize = 11.sp,
+                        color = EditorColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { message = null }) {
+                        Text("知道了", color = EditorColors.Accent, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            if (loading) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = EditorColors.Accent)
+                }
             } else {
-                ClipTimeline(
+                // ── 工作区：素材 / 预览 / 属性 ──
+                Row(
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MaterialLibraryPanel(
+                        items = materials,
+                        loading = materialsLoading,
+                        addedIds = addedMaterialIds(segments),
+                        coverCache = coverCache,
+                        onAdd = { addToEnd(it) },
+                        onImport = { importFile(it) },
+                        onDrag = { _, _ -> },
+                        onDragEnd = { item, position -> dropAt(item, position) },
+                        modifier = Modifier.weight(0.40f).fillMaxSize(),
+                    )
+                    PreviewPanel(
+                        coverPath = previewCover,
+                        label = selectedSegment?.let { "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}" }
+                            ?: "加一段素材就能在这里预览",
+                        playheadMs = playheadMs,
+                        totalMs = current?.durationMillis ?: 0L,
+                        onPlay = { playSelected(segments, selectedIndex, resolver, onRequestPlay) { flushIfDirty() } },
+                        modifier = Modifier.weight(0.32f).fillMaxSize(),
+                    )
+                    InspectorPanel(
+                        segments = segments,
+                        selectedIndex = selectedIndex,
+                        materialLabel = selectedMaterialLabel,
+                        onJumpTo = { playheadMs = clipOffsetOf(segments, selectedIndex) },
+                        onDelete = {
+                            mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
+                        },
+                        onStillDurationChange = { millis ->
+                            val target = segments.getOrNull(selectedIndex)
+                            if (target is ClipSegment.Still) {
+                                mutate {
+                                    val list = it.segments.toMutableList()
+                                    list[selectedIndex] = resizeSegment(target, TrimEdge.RIGHT, millis - target.durationMillis)
+                                    it.copy(segments = list)
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(0.28f).fillMaxSize(),
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // ── 通栏时间线 ──
+                TimelineView(
                     segments = segments,
                     selectedIndex = selectedIndex,
                     playheadMs = playheadMs,
+                    pxPerSecond = pxPerSecond,
+                    magnetEnabled = magnetEnabled,
+                    canUndo = undo.canUndo,
+                    canRedo = undo.canRedo,
+                    segmentCovers = segmentCovers,
+                    coverCache = coverCache,
                     onSelect = { index ->
                         selectedIndex = index
                         playheadMs = clipOffsetOf(segments, index)
                     },
-                    onSeek = { index, offsetInSegment ->
-                        selectedIndex = index
-                        playheadMs = clipOffsetOf(segments, index) + offsetInSegment
-                    },
+                    onSeek = { seekTo(it) },
                     onMove = { from, to ->
                         val reordered = reorderSegments(segments, from, to)
                         mutate { it.copy(segments = reordered) }
                         selectedIndex = to
                         playheadMs = clipOffsetOf(reordered, to)
                     },
-                )
-            }
-
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-            // ── 底部操作 ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val segmentsNow = project?.segments.orEmpty()
-                        // 切哪一块、在它里面多深处切，以**播放头**为准。
-                        // 这个换算已经有现成的纯函数，不在这里手算
-                        val located = resolvePlayheadSegment(segmentsNow, playheadMs)
-                        if (located == null) {
-                            message = "先把播放头点到要切开的位置"
-                            return@OutlinedButton
+                    onResizeStart = { if (resizeSnapshot == null) resizeSnapshot = project },
+                    onResize = { index, edge, delta ->
+                        val currentProject = project
+                        val target = currentProject?.segments?.getOrNull(index)
+                        if (currentProject != null && target != null) {
+                            val updated = currentProject.segments.toMutableList()
+                            updated[index] = resizeSegment(target, edge, delta)
+                            project = currentProject.copy(
+                                segments = updated,
+                                updatedAtMillis = System.currentTimeMillis(),
+                            )
+                            dirty = true
                         }
-                        val (index, offset) = located
-                        val target = segmentsNow.getOrNull(index) ?: return@OutlinedButton
-                        val halves = splitSegment(target, offset)
-                        if (halves == null) {
-                            message = if (target is ClipSegment.Still) {
+                    },
+                    onResizeEnd = {
+                        val snapshot = resizeSnapshot
+                        if (snapshot != null && snapshot != project) undo.push(snapshot)
+                        resizeSnapshot = null
+                    },
+                    onZoomChange = { pxPerSecond = TimelineMetrics.pxPerSecondForZoom(it) },
+                    onFit = {
+                        pxPerSecond = TimelineMetrics.fitPxPerSecond(
+                            totalMillis = current?.durationMillis ?: 0L,
+                            viewportPx = (trackBounds?.width ?: 0f).coerceAtLeast(1f),
+                        )
+                    },
+                    onToggleMagnet = { magnetEnabled = !magnetEnabled },
+                    onSplit = {
+                        val located = resolvePlayheadSegment(segments, playheadMs)
+                        val index = located?.first
+                        val target = index?.let { segments.getOrNull(it) }
+                        val halves = if (target != null && located != null) splitSegment(target, located.second) else null
+                        when {
+                            located == null -> message = "先把播放头点到要切开的位置"
+                            halves == null -> message = if (target is ClipSegment.Still) {
                                 "图片每段至少要 1 秒，播放头离两端都太近了"
                             } else {
-                                "播放头不在这一段的中间，点到要切开的位置再点分割"
+                                "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
                             }
-                            return@OutlinedButton
+                            index != null -> {
+                                val (first, second) = halves
+                                mutate {
+                                    val list = it.segments.toMutableList()
+                                    list[index] = first
+                                    list.add(index + 1, second)
+                                    it.copy(segments = list)
+                                }
+                                selectedIndex = index
+                                playheadMs = clipOffsetOf(project?.segments.orEmpty(), index)
+                            }
                         }
-                        val (first, second) = halves
-                        mutate {
-                            val list = it.segments.toMutableList()
-                            list[index] = first
-                            list.add(index + 1, second)
-                            it.copy(segments = list)
-                        }
-                        selectedIndex = index
-                        playheadMs = clipOffsetOf(project?.segments.orEmpty(), index)
                     },
-                    enabled = project?.segments?.isNotEmpty() == true,
-                ) {
-                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("分割")
-                }
-
-                OutlinedButton(
-                    onClick = {
+                    onDelete = {
                         mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
                     },
-                    enabled = project?.segments?.isNotEmpty() == true,
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("删除这一段")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val current = project ?: return@OutlinedButton
-                        val previous = undo.undo(current) ?: return@OutlinedButton
-                        project = previous
-                        dirty = true
-                        selectedIndex = selectedIndex.coerceIn(0, (previous.segments.size - 1).coerceAtLeast(0))
-                        playheadMs = playheadMs.coerceIn(0L, previous.durationMillis)
+                    onUndo = {
+                        val currentProject = project
+                        val previous = currentProject?.let { undo.undo(it) }
+                        if (previous != null) {
+                            project = previous
+                            dirty = true
+                            selectedIndex = selectedIndex.coerceIn(0, (previous.segments.size - 1).coerceAtLeast(0))
+                            playheadMs = playheadMs.coerceIn(0L, previous.durationMillis)
+                        }
                     },
-                    enabled = undo.canUndo,
-                ) {
-                    Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("撤销")
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                Text(
-                    text = "总时长 ${Format.formatDuration(current?.durationMillis ?: 0L)}",
-                    fontSize = 11.sp,
-                    color = AppleColors.LabelSecondary,
-                    style = TabularNumberStyle,
+                    onRedo = {
+                        val currentProject = project
+                        val next = currentProject?.let { undo.redo(it) }
+                        if (next != null) {
+                            project = next
+                            dirty = true
+                            selectedIndex = selectedIndex.coerceIn(0, (next.segments.size - 1).coerceAtLeast(0))
+                            playheadMs = playheadMs.coerceIn(0L, next.durationMillis)
+                        }
+                    },
+                    onTrackBounds = { trackBounds = it },
+                    modifier = Modifier.fillMaxWidth().weight(0.85f).padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
     }
+}
 
-    if (showPicker) {
-        ClipMaterialPickerDialog(
-            projectDir = projectDir,
-            onDismiss = { showPicker = false },
-            onPicked = { segment ->
-                if (project != null) {
-                    mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
-                }
-            },
-        )
-    }
+/**
+ * 播放选中那一段的素材。
+ *
+ * 整场素材可能是多个分段，必须**全部**交给播放器 —— `PlaybackController` 会把它们
+ * 累加成同一条时间轴，与整场坐标语义一致；只给第一段却用整场坐标起播会跳到越界位置。
+ */
+private fun playSelected(
+    segments: List<ClipSegment>,
+    selectedIndex: Int,
+    resolver: ClipMaterialResolver,
+    onRequestPlay: (PlaybackRequest) -> Unit,
+    flush: () -> Unit,
+) {
+    val segment = segments.getOrNull(selectedIndex) ?: return
+    val files = resolver.resolve(segment.source)?.parts?.map { it.file }.orEmpty()
+    if (files.isEmpty()) return
+    flush()
+    onRequestPlay(
+        PlaybackRequest(
+            files = files,
+            sessionDir = null,
+            title = "预览第 ${selectedIndex + 1} 段",
+            subtitle = Format.formatDuration(segment.durationMillis),
+            startAtMillis = if (segment is ClipSegment.Video) segment.range.startMillis else 0L,
+        ),
+    )
 }
 
 @Composable
@@ -489,54 +624,40 @@ private fun ExportBanner(
     onDismiss: () -> Unit,
 ) {
     val (tint, title) = when (phase) {
-        ExportPhase.RUNNING -> AppleColors.SystemIndigo to "正在导出成片"
-        ExportPhase.COMPLETED -> AppleColors.SystemGreen to "导出完成"
-        ExportPhase.FAILED -> AppleColors.SystemRed to "导出失败"
-        ExportPhase.CANCELLED -> AppleColors.SystemGray to "已取消"
+        ExportPhase.RUNNING -> EditorColors.Accent to "正在导出成片"
+        ExportPhase.COMPLETED -> EditorColors.ClipStroke to "导出完成"
+        ExportPhase.FAILED -> EditorColors.Danger to "导出失败"
+        ExportPhase.CANCELLED -> EditorColors.TextSecondary to "已取消"
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(AppDimens.RadiusControl)
-            .background(tint.copy(alpha = 0.08f))
-            .border(0.8.dp, tint.copy(alpha = 0.28f), AppDimens.RadiusControl)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(tint.copy(alpha = 0.10f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (phase == ExportPhase.RUNNING) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = tint,
-                )
+                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = tint)
+                Spacer(modifier = Modifier.width(8.dp))
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = title,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                color = tint,
-            )
+            Text(text = title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
             Spacer(modifier = Modifier.weight(1f))
             Text(
                 text = "${(progress * 100).toInt()}%",
                 fontSize = 11.sp,
-                color = AppleColors.LabelSecondary,
+                color = EditorColors.TextSecondary,
                 style = TabularNumberStyle,
             )
             if (phase == ExportPhase.RUNNING) {
-                TextButton(onClick = onCancel) {
-                    Text("取消", color = AppleColors.SystemRed, fontSize = 11.sp)
-                }
+                TextButton(onClick = onCancel) { Text("取消", color = EditorColors.Danger, fontSize = 11.sp) }
             } else {
-                TextButton(onClick = onDismiss) {
-                    Text("收起", color = AppleColors.SystemGreen, fontSize = 11.sp)
-                }
+                TextButton(onClick = onDismiss) { Text("收起", color = EditorColors.Accent, fontSize = 11.sp) }
             }
         }
-
         if (phase == ExportPhase.RUNNING) {
             LinearProgressIndicator(
                 progress = { progress },
@@ -545,138 +666,10 @@ private fun ExportBanner(
                 trackColor = tint.copy(alpha = 0.15f),
             )
         }
-
         message?.let {
-            Text(
-                text = it,
-                fontSize = 10.sp,
-                color = AppleColors.LabelSecondary,
-            )
+            Text(text = it, fontSize = 10.sp, color = EditorColors.TextSecondary)
         }
     }
 }
 
-/**
- * 预览区。只负责「说清楚现在选中的是哪一段」和「把它放出来」。
- *
- * 播放交给窗口级的 PlayerScreen：它要盖住整个窗口、要能真全屏，这些都只有那一层做得到。
- */
-@Composable
-private fun PreviewPane(
-    segments: List<ClipSegment>,
-    selectedIndex: Int,
-    resolver: ClipMaterialResolver,
-    onPlay: (PlaybackRequest) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val segment = segments.getOrNull(selectedIndex)
-    var materialFiles by remember(segment) { mutableStateOf<List<File>>(emptyList()) }
-    var resolving by remember(segment) { mutableStateOf(false) }
-
-    LaunchedEffect(segment) {
-        materialFiles = emptyList()
-        val target = segment ?: return@LaunchedEffect
-        resolving = true
-        materialFiles = withContext(Dispatchers.IO) {
-            // 整场素材可能是多个分段，必须**全部交给播放器**。
-            // PlaybackController 会对它们逐个 probe 并累加出跨文件时间轴，
-            // 与 MaterialPart 的整场坐标语义一致。只给第一段却用整场坐标起播，就会跳到超出它自身长度的位置
-            resolver.resolve(target.source)?.parts?.map { it.file }.orEmpty()
-        }
-        resolving = false
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(AppDimens.RadiusCard)
-            .background(AppleColors.SurfaceElevated)
-            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            segment == null -> Text(
-                text = "加一段素材就能在这里预览",
-                fontSize = 12.sp,
-                color = AppleColors.LabelTertiary,
-            )
-
-            resolving -> CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                strokeWidth = 2.dp,
-                color = AppleColors.SystemGreen,
-            )
-
-            materialFiles.isEmpty() -> Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = AppleColors.SystemOrange,
-                    modifier = Modifier.size(26.dp),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "这一段的素材找不到了",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AppleColors.LabelPrimary,
-                )
-                Text(
-                    text = "录制的场次可能被删了，或者导入的文件被移走。导出时这一段也会被拦下。",
-                    fontSize = 10.sp,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-
-            else -> Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(24.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint = AppleColors.SystemGreen,
-                    modifier = Modifier.size(30.dp),
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(segment.durationMillis)}",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AppleColors.LabelPrimary,
-                    style = TabularNumberStyle,
-                )
-                Text(
-                    text = materialFiles.first().name,
-                    fontSize = 10.sp,
-                    color = AppleColors.LabelTertiary,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = {
-                        val files = materialFiles
-                        if (files.isEmpty()) return@Button
-                        onPlay(
-                            PlaybackRequest(
-                                files = files,
-                                sessionDir = null,
-                                title = "预览第 ${selectedIndex + 1} 段",
-                                subtitle = Format.formatDuration(segment.durationMillis),
-                                // 图片没有时间轴，从头放；视频用整场坐标，
-                                // PlaybackController 会把文件列表累加成同一条时间轴再 seek
-                                startAtMillis = if (segment is ClipSegment.Video) segment.range.startMillis else 0L,
-                            ),
-                        )
-                    },
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("播放这一段")
-                }
-            }
-        }
-    }
-}
+private val ClipSource.refOrEmpty: String get() = ref

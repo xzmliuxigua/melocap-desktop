@@ -107,6 +107,20 @@ fun MainWindow(
             return@LiveRecDesktopTheme
         }
 
+        // 剪辑工作台整窗铺满：窗口最小 980dp，减掉 200dp 侧栏后按 40/32/28 分三栏，
+        // 预览只剩两百多，撑不起剪映那样的开阔感。剪映本身也没有全局侧栏。
+        if (selectedNav == NavItem.EDITING) {
+            val projectId = editingProjectId
+            if (projectId != null) {
+                ClipEditorScreen(
+                    projectId = projectId,
+                    onBack = { editingProjectId = null },
+                    onRequestPlay = { playback = it },
+                )
+                return@LiveRecDesktopTheme
+            }
+        }
+
         if (!onboardingDismissed && shouldShowOnboarding(onboardingSeenAt)) {
             OnboardingScreen(
                 onDone = {
@@ -149,19 +163,10 @@ fun MainWindow(
                         NavItem.DASHBOARD -> DashboardScreen()
                         NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
                         NavItem.EDITING -> {
-                            val projectId = editingProjectId
-                            if (projectId == null) {
-                                EditingScreen(
-                                    onOpenEditor = { editingProjectId = it },
-                                    onRequestPlay = { playback = it },
-                                )
-                            } else {
-                                ClipEditorScreen(
-                                    projectId = projectId,
-                                    onBack = { editingProjectId = null },
-                                    onRequestPlay = { playback = it },
-                                )
-                            }
+                            EditingScreen(
+                                onOpenEditor = { editingProjectId = it },
+                                onRequestPlay = { playback = it },
+                            )
                         }
                         NavItem.CONVERSION -> ConversionScreen()
                         NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })

@@ -104,6 +104,7 @@ fun TimelineView(
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
+    onResizeEnd: () -> Unit,
     onZoomChange: (Float) -> Unit,
     onFit: () -> Unit,
     onToggleMagnet: () -> Unit,
@@ -205,6 +206,7 @@ fun TimelineView(
                             onMove = onMove,
                             onResizeStart = onResizeStart,
                             onResize = onResize,
+                            onResizeEnd = onResizeEnd,
                             onTrackBounds = onTrackBounds,
                         )
                     }
@@ -378,6 +380,7 @@ private fun TrackContent(
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
+    onResizeEnd: () -> Unit,
     onTrackBounds: (Rect) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -423,6 +426,7 @@ private fun TrackContent(
                         onMove = onMove,
                         onResizeStart = onResizeStart,
                         onResize = onResize,
+                        onResizeEnd = onResizeEnd,
                     )
                 }
             }
@@ -445,6 +449,7 @@ private fun ClipBlock(
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
+    onResizeEnd: () -> Unit,
 ) {
     var dragPx by remember(segment.id) { mutableFloatStateOf(0f) }
     val shape = RoundedCornerShape(6.dp)
@@ -511,6 +516,7 @@ private fun ClipBlock(
             pxPerSecond = pxPerSecond,
             onResizeStart = onResizeStart,
             onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
+            onResizeEnd = onResizeEnd,
         )
         TrimHandle(
             edge = TrimEdge.RIGHT,
@@ -518,6 +524,7 @@ private fun ClipBlock(
             pxPerSecond = pxPerSecond,
             onResizeStart = onResizeStart,
             onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
+            onResizeEnd = onResizeEnd,
         )
     }
 }
@@ -557,6 +564,7 @@ private fun TrimHandle(
     pxPerSecond: Float,
     onResizeStart: () -> Unit,
     onResize: (Long) -> Unit,
+    onResizeEnd: () -> Unit,
 ) {
     Box(
         modifier = modifier
@@ -579,6 +587,8 @@ private fun TrimHandle(
                             pendingMs -= step
                         }
                     },
+                    onDragEnd = { onResizeEnd() },
+                    onDragCancel = { onResizeEnd() },
                 )
             },
     ) {
