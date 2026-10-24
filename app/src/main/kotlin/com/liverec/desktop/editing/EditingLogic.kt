@@ -129,17 +129,35 @@ fun resolvePlayheadSegment(segments: List<ClipSegment>, playheadMs: Long): Pair<
  */
 class UndoStack<T>(private val capacity: Int = 20) {
     private val items = ArrayDeque<T>()
+    private val redoItems = ArrayDeque<T>()
 
     val canUndo: Boolean get() = items.isNotEmpty()
+    val canRedo: Boolean get() = redoItems.isNotEmpty()
 
     fun push(value: T) {
         items.addLast(value)
         while (items.size > capacity) items.removeFirst()
+        redoItems.clear()
     }
 
-    fun pop(): T? = items.removeLastOrNull()
+    /** 返回到上一个快照；当前状态 [current] 进 redo 栈。没有可撤销的返回 null。 */
+    fun undo(current: T): T? {
+        val previous = items.removeLastOrNull() ?: return null
+        redoItems.addLast(current)
+        while (redoItems.size > capacity) redoItems.removeFirst()
+        return previous
+    }
+
+    /** 重做到下一个快照；当前状态 [current] 进 undo 栈。没有可重做的返回 null。 */
+    fun redo(current: T): T? {
+        val next = redoItems.removeLastOrNull() ?: return null
+        items.addLast(current)
+        while (items.size > capacity) items.removeFirst()
+        return next
+    }
 
     fun reset() {
         items.clear()
+        redoItems.clear()
     }
 }

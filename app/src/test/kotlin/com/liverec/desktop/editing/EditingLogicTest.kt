@@ -120,24 +120,47 @@ class EditingLogicTest {
     }
 
     @Test
+    fun `UndoStack undo redo 往返`() {
+        val stack = UndoStack<String>(capacity = 3)
+        stack.push("a")
+        stack.push("b")
+        assertEquals("b", stack.undo("c"))
+        assertEquals("c", stack.redo("b"))
+        assertEquals("b", stack.undo("c"))
+        assertEquals("a", stack.undo("b"))
+        assertNull(stack.undo("a"))
+    }
+
+    @Test
     fun `UndoStack 超容量丢最早的`() {
         val stack = UndoStack<Int>(capacity = 3)
         assertFalse(stack.canUndo)
         (1..5).forEach { stack.push(it) }
-        assertEquals(5, stack.pop())
-        assertEquals(4, stack.pop())
-        assertEquals(3, stack.pop())
-        assertNull(stack.pop())
+        assertEquals(5, stack.undo(6))
+        assertEquals(4, stack.undo(5))
+        assertEquals(3, stack.undo(4))
+        assertNull(stack.undo(3))
         assertFalse(stack.canUndo)
     }
 
     @Test
-    fun `UndoStack reset 清空`() {
+    fun `UndoStack push 清空 redo`() {
+        val stack = UndoStack<Int>(capacity = 3)
+        stack.push(1)
+        assertEquals(1, stack.undo(2))
+        assertTrue(stack.canRedo)
+        stack.push(1)
+        assertFalse(stack.canRedo)
+        assertNull(stack.redo(2))
+    }
+
+    @Test
+    fun `UndoStack reset 清空两个栈`() {
         val stack = UndoStack<String>()
         stack.push("a")
-        assertNotNull(stack.pop())
-        stack.push("b")
+        assertNotNull(stack.undo("b"))
         stack.reset()
         assertFalse(stack.canUndo)
+        assertFalse(stack.canRedo)
     }
 }

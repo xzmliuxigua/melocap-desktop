@@ -441,7 +441,8 @@ fun ClipEditorScreen(
 
                 OutlinedButton(
                     onClick = {
-                        val previous = undo.pop() ?: return@OutlinedButton
+                        val current = project ?: return@OutlinedButton
+                        val previous = undo.undo(current) ?: return@OutlinedButton
                         project = previous
                         dirty = true
                         selectedIndex = selectedIndex.coerceIn(0, (previous.segments.size - 1).coerceAtLeast(0))
