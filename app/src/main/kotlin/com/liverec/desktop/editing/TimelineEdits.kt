@@ -1,0 +1,104 @@
+package com.liverec.desktop.editing
+
+/**
+ * 时间线编辑的纯函数：把素材插到某个时刻、把片段某一边拖长拖短。
+ *
+ * 这两个动作都来自界面手势，但**边界规则不能写在手势里** —— 手势一旦算错，
+ * 表现出来是「拖一下素材，时间线上多出个 0.05 秒的碎片」或者「拖动边缘把片段
+ * 拉成负数」，不会抛异常，只会静默地写进草稿。
+ */
+
+/** 从片段的哪一边拖动。 */
+enum class TrimEdge { LEFT, RIGHT }
+
+/** 视频片段最短 100 毫秒 —— 再短就看不见内容，只会让命中区和导出参数都变得荒唐。 */
+const val MIN_VIDEO_MILLIS: Long = 100L
+
+/** 插入结果：新的片段列表，以及新片段落在第几位（界面据此选中它）。 */
+data class DropResult(val segments: List<ClipSegment>, val insertedIndex: Int)
+
+/**
+ * 把 [segment] 插到成片时间轴的 [timeMs] 处。
+ *
+ * 规则：
+ * - [timeMs] <= 0 插到最前；[timeMs] >= 总时长追加到末尾；
+ * - 落在两段接缝上就是插在那里；
+ * - 落在某段内部时，剪映式做法是**先把那段拆开再插进去**。拆开会产生不足
+ *   [MIN_VIDEO_MILLIS] 的残段（视频）或不足 `MIN_STILL_MILLIS` 的一半（图片）时，
+ *   退回到最近的段边界插入，而不是留下碎片。
+ */
+fun insertAtTime(segments: List<ClipSegment>, timeMs: Long, segment: ClipSegment): DropResult {
+    val total = totalDurationMs(segments)
+    if (segments.isEmpty() || timeMs <= 0L) {
+        return DropResult(listOf(segment) + segments, 0)
+    }
+    if (timeMs >= total) {
+        return DropResult(segments + segment, segments.size)
+    }
+
+    var cursor = 0L
+    for ((index, existing) in segments.withIndex()) {
+        val next = cursor + existing.durationMillis
+        if (timeMs < next) {
+            val offset = timeMs - cursor
+            val halves = splitSegment(existing, offset)
+            val splittable = halves != null && when (existing) {
+                is ClipSegment.Video ->
+                    offset >= MIN_VIDEO_MILLIS && existing.durationMillis - offset >= MIN_VIDEO_MILLIS
+                is ClipSegment.Still -> true // splitSegment 自己守了 MIN_STILL_MILLIS
+            }
+            return if (splittable && halves != null) {
+                val (first, second) = halves
+                DropResult(
+                    segments.toMutableList().apply {
+                        set(index, first)
+                        add(index + 1, segment)
+                        add(index + 2, second)
+                    },
+                    index + 1,
+                )
+            } else {
+                val at = if (offset * 2 < existing.durationMillis) index else index + 1
+                DropResult(segments.toMutableList().apply { add(at, segment) }, at)
+            }
+        }
+        cursor = next
+    }
+    return DropResult(segments + segment, segments.size)
+}
+
+/**
+ * 拖动 [segment] 的 [edge] 边 [deltaMillis] 毫秒（右移为正）。
+ *
+ * 视频改 `inMillis` / `outMillis`，图片改 `durationMillis`。所有结果都夹进合法区间：
+ * 视频不越过素材零点、不短于 [MIN_VIDEO_MILLIS]；图片夹进 1 秒..10 分钟。
+ * `id` 与 `source` 原样保留，否则选中态与「已添加」判定都会丢。
+ */
+fun resizeSegment(segment: ClipSegment, edge: TrimEdge, deltaMillis: Long): ClipSegment =
+    when (segment) {
+        is ClipSegment.Video -> {
+            when (edge) {
+                TrimEdge.RIGHT -> {
+                    val end = (segment.outMillis + deltaMillis)
+                        .coerceAtLeast(segment.inMillis + MIN_VIDEO_MILLIS)
+                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(segment.inMillis, end))
+                }
+                TrimEdge.LEFT -> {
+                    val start = (segment.inMillis + deltaMillis)
+                        .coerceIn(0L, segment.outMillis - MIN_VIDEO_MILLIS)
+                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(start, segment.outMillis))
+                }
+            }
+        }
+        is ClipSegment.Still -> {
+            val raw = when (edge) {
+                TrimEdge.RIGHT -> segment.durationMillis + deltaMillis
+                TrimEdge.LEFT -> segment.durationMillis - deltaMillis
+            }
+            ClipSegment.Still(
+                id = segment.id,
+                source = segment.source,
+                durationMillis = raw.coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS),
+            )
+        }
+    }
