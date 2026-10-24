@@ -115,7 +115,6 @@ fun MainWindow(
                 ClipEditorScreen(
                     projectId = projectId,
                     onBack = { editingProjectId = null },
-                    onRequestPlay = { playback = it },
                 )
                 return@LiveRecDesktopTheme
             }

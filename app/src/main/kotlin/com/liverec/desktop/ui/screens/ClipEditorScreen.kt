@@ -68,7 +68,6 @@ import com.liverec.desktop.editing.resizeSegment
 import com.liverec.desktop.editing.resolvePlayheadSegment
 import com.liverec.desktop.editing.splitSegment
 import com.liverec.desktop.player.MediaProbe
-import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
@@ -76,7 +75,9 @@ import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.editing.InspectorPanel
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialTab
+import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.ui.editing.PreviewPanel
+import com.liverec.desktop.ui.editing.PreviewPlayer
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.TimelineView
 import com.liverec.desktop.ui.editing.addedMaterialIds
@@ -123,7 +124,6 @@ import kotlinx.coroutines.withContext
 fun ClipEditorScreen(
     projectId: String,
     onBack: () -> Unit,
-    onRequestPlay: (PlaybackRequest) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val store = remember { EditingStorage.projects() }
@@ -132,6 +132,10 @@ fun ClipEditorScreen(
         ClipMaterialResolver(RecordingStorage.root(), projectDir)
     }
     val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
+    val previewPlayer = remember(projectId) { PreviewPlayer(FFmpegEngine.resolveFfmpegPath()) }
+    val previewFrame by previewPlayer.frame.collectAsState()
+    val previewPlaying by previewPlayer.playing.collectAsState()
+    val previewPosition by previewPlayer.positionMillis.collectAsState()
 
     var project by remember(projectId) { mutableStateOf<ClipProject?>(null) }
     var loading by remember(projectId) { mutableStateOf(true) }
@@ -195,7 +199,10 @@ fun ClipEditorScreen(
     }
 
     DisposableEffect(projectId) {
-        onDispose { flushIfDirty() }
+        onDispose {
+            flushIfDirty()
+            previewPlayer.release()
+        }
     }
 
     /** 每次改动都先压一份旧快照，再换上新状态。 */
@@ -329,10 +336,28 @@ fun ClipEditorScreen(
             materials.firstOrNull { it.source.ref == seg.source.ref }?.title ?: seg.source.ref.substringAfterLast('/')
         }
     }
-    val previewCover = selectedSegment?.let { segmentCovers[it.id] }
+    // 预览吃的是导出同一份切片表：裁剪、拼接、图片时长全在里面，
+    // 所以中栏看到的就是导出后的成片。
+    // 算切片表要跑 ffprobe（量分段时长），不能在组合线程上做。
+    var previewSlices by remember(projectId) { mutableStateOf<List<ExportSlice>>(emptyList()) }
+    LaunchedEffect(project) {
+        val p = project ?: return@LaunchedEffect
+        val slices = withContext(Dispatchers.IO) {
+            val plan = planExport(p) { source -> resolver.resolve(source) }
+            (plan as? ExportPlan.Ready)?.slices.orEmpty()
+        }
+        previewSlices = slices
+        previewPlayer.setSlices(slices, p.durationMillis)
+    }
+
+    // 预览播放时把播放头跟着走，否则时间线与画面各走各的。
+    LaunchedEffect(previewPosition, previewPlaying) {
+        if (previewPlaying) playheadMs = previewPosition
+    }
 
     fun seekTo(timeMs: Long) {
         playheadMs = timeMs.coerceIn(0L, current?.durationMillis ?: 0L)
+        previewPlayer.seekTo(playheadMs)
         resolvePlayheadSegment(segments, playheadMs)?.let { (index, _) -> selectedIndex = index }
     }
 
@@ -450,19 +475,24 @@ fun ClipEditorScreen(
                         modifier = Modifier.weight(0.40f).fillMaxSize(),
                     )
                     PreviewPanel(
-                        coverPath = previewCover,
+                        frame = previewFrame,
+                        playing = previewPlaying,
                         label = selectedSegment?.let { "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}" }
                             ?: "加一段素材就能在这里预览",
                         playheadMs = playheadMs,
                         totalMs = current?.durationMillis ?: 0L,
-                        onPlay = { playSelected(segments, selectedIndex, resolver, onRequestPlay) { flushIfDirty() } },
+                        hasContent = previewSlices.isNotEmpty(),
+                        onTogglePlay = { previewPlayer.togglePlay() },
                         modifier = Modifier.weight(0.32f).fillMaxSize(),
                     )
                     InspectorPanel(
                         segments = segments,
                         selectedIndex = selectedIndex,
                         materialLabel = selectedMaterialLabel,
-                        onJumpTo = { playheadMs = clipOffsetOf(segments, selectedIndex) },
+                        onJumpTo = {
+                            playheadMs = clipOffsetOf(segments, selectedIndex)
+                            previewPlayer.seekTo(playheadMs)
+                        },
                         onDelete = {
                             mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
                         },
@@ -496,6 +526,7 @@ fun ClipEditorScreen(
                     onSelect = { index ->
                         selectedIndex = index
                         playheadMs = clipOffsetOf(segments, index)
+                        previewPlayer.seekTo(playheadMs)
                     },
                     onSeek = { seekTo(it) },
                     onMove = { from, to ->
@@ -585,34 +616,6 @@ fun ClipEditorScreen(
             }
         }
     }
-}
-
-/**
- * 播放选中那一段的素材。
- *
- * 整场素材可能是多个分段，必须**全部**交给播放器 —— `PlaybackController` 会把它们
- * 累加成同一条时间轴，与整场坐标语义一致；只给第一段却用整场坐标起播会跳到越界位置。
- */
-private fun playSelected(
-    segments: List<ClipSegment>,
-    selectedIndex: Int,
-    resolver: ClipMaterialResolver,
-    onRequestPlay: (PlaybackRequest) -> Unit,
-    flush: () -> Unit,
-) {
-    val segment = segments.getOrNull(selectedIndex) ?: return
-    val files = resolver.resolve(segment.source)?.parts?.map { it.file }.orEmpty()
-    if (files.isEmpty()) return
-    flush()
-    onRequestPlay(
-        PlaybackRequest(
-            files = files,
-            sessionDir = null,
-            title = "预览第 ${selectedIndex + 1} 段",
-            subtitle = Format.formatDuration(segment.durationMillis),
-            startAtMillis = if (segment is ClipSegment.Video) segment.range.startMillis else 0L,
-        ),
-    )
 }
 
 @Composable

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -21,32 +22,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
-import java.io.File
 import java.util.Locale
 
 /**
- * 中栏预览：选中片段的第一帧 + 时间码 + 播放。
+ * 中栏预览：**实时播放**成片时间线，不再是一张封面帧。
  *
- * 这里**不是**内嵌播放器（那要一套新的解码组件），而是「导出前先看一眼」的最小闭环：
- * 点播放仍走全屏播放器，看完返回还在原处。
+ * 画面来自 [PreviewPlayer]，它吃的切片表和导出是同一份（`planExport`），
+ * 所以这里看到的就是导出后成片的样子 —— 裁剪、拼接、图片时长全都在内。
+ *
+ * 播放键控制的是预览自己，不跳去全屏播放器。想全屏看还有顶栏那条路。
  */
 @Composable
 fun PreviewPanel(
-    coverPath: File?,
+    frame: ImageBitmap?,
+    playing: Boolean,
     label: String,
     playheadMs: Long,
     totalMs: Long,
-    onPlay: () -> Unit,
+    hasContent: Boolean,
+    onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bitmap = rememberFileBitmap(coverPath)
-
     Surface(color = EditorColors.Panel, shape = AppDimens.RadiusCard, modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(10.dp),
@@ -59,15 +62,23 @@ fun PreviewPanel(
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap,
+                when {
+                    frame != null -> Image(
+                        bitmap = frame,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    Text(text = label.ifEmpty { "无预览" }, color = EditorColors.TextSecondary, fontSize = 13.sp)
+                    hasContent -> Text(
+                        text = "解码中…",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 13.sp,
+                    )
+                    else -> Text(
+                        text = "加一段素材就能在这里预览",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 13.sp,
+                    )
                 }
             }
 
@@ -82,11 +93,15 @@ fun PreviewPanel(
                     fontSize = 13.sp,
                     style = TabularNumberStyle,
                 )
-                IconButton(onClick = onPlay, modifier = Modifier.padding(horizontal = 10.dp).size(32.dp)) {
+                IconButton(
+                    onClick = onTogglePlay,
+                    enabled = hasContent,
+                    modifier = Modifier.padding(horizontal = 10.dp).size(32.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "播放成片",
-                        tint = EditorColors.Accent,
+                        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (playing) "暂停" else "播放",
+                        tint = if (hasContent) EditorColors.Accent else EditorColors.TextSecondary,
                         modifier = Modifier.size(22.dp),
                     )
                 }
