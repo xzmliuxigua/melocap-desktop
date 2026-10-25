@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -411,6 +412,16 @@ private fun TrackContent(
     onTrackBounds: (Rect) -> Unit,
 ) {
     val density = LocalDensity.current
+
+    // 拖动中的布局预览：哪个片段在拖、它会落到第几位、插入线画在哪。
+    // -1 表示没在拖，这时回归普通排布。
+    var draggingIndex by remember { mutableIntStateOf(-1) }
+    var dropSlot by remember { mutableIntStateOf(-1) }
+    var dropLineX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val gapPx = with(density) { 2.dp.toPx() }
+    val insetPx = with(density) { 2.dp.toPx() }
+
     Box(
         modifier = Modifier
             .width(contentWidth)
@@ -448,29 +459,109 @@ private fun TrackContent(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
             )
         } else {
-            Row(
-                modifier = Modifier.fillMaxSize().padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                segments.forEachIndexed { index, segment ->
-                    val widthPx = with(density) { TimelineMetrics.xForTime(segment.durationMillis, pxPerSecond) }
-                    val width = with(density) { widthPx.toDp() }.coerceAtLeast(2.dp)
+            val widthsPx = segments.map { TimelineMetrics.xForTime(it.durationMillis, pxPerSecond) }
+
+            // 每块「原本」的左上角 x（不含被拖块的位移），落点判定与插入线都基于它。
+            val homeX = FloatArray(segments.size)
+            run {
+                var cursor = insetPx
+                segments.indices.forEach { i ->
+                    homeX[i] = cursor
+                    cursor += widthsPx[i] + gapPx
+                }
+            }
+
+            // 拖动换位时先按「松手后会变成的顺序」排一遍：其余块让位、被拖的块浮在指针下。
+            // 用户不用松手就能看到结果布局，错了可以直接拖回去。
+            val order = if (draggingIndex in segments.indices && dropSlot >= 0) {
+                val rest = segments.indices.filter { it != draggingIndex }.toMutableList()
+                rest.add(dropSlot.coerceIn(0, rest.size), draggingIndex)
+                rest
+            } else {
+                segments.indices.toList()
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                var cursor = insetPx
+                order.forEach { index ->
+                    val w = widthsPx[index]
+                    val slotX = cursor
+                    cursor += w + gapPx
+                    val isDragged = index == draggingIndex
                     ClipBlock(
                         index = index,
-                        segment = segment,
+                        segment = segments[index],
                         selected = index == selectedIndex,
-                        width = width,
+                        width = with(density) { w.toDp() }.coerceAtLeast(2.dp),
                         pxPerSecond = pxPerSecond,
                         segmentsState = segmentsState,
-                        cover = segmentCovers[segment.id],
+                        cover = segmentCovers[segments[index].id],
                         coverCache = coverCache,
+                        dragging = isDragged,
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (if (isDragged) homeX[index] + dragOffsetPx else slotX).roundToInt(),
+                                    0,
+                                )
+                            }
+                            .fillMaxHeight(),
                         onSelect = onSelect,
                         onSeek = onSeek,
-                        onMove = onMove,
+                        onDragStart = {
+                            draggingIndex = index
+                            dragOffsetPx = 0f
+                            dropSlot = index
+                            dropLineX = homeX[index]
+                        },
+                        onDrag = { dx ->
+                            dragOffsetPx = dx
+                            // 用被拖块的中心和其余块的原始中心比大小，得到它在剩下块里该插第几位。
+                            val draggedCenter = homeX[index] + dx + w / 2f
+                            var target = 0
+                            segments.indices.forEach { i ->
+                                if (i != index && homeX[i] + widthsPx[i] / 2f < draggedCenter) target++
+                            }
+                            dropSlot = target
+                            var lineX = insetPx
+                            var seen = 0
+                            for (i in segments.indices) {
+                                if (i == index) continue
+                                if (seen == target) break
+                                lineX += widthsPx[i] + gapPx
+                                seen++
+                            }
+                            dropLineX = lineX
+                        },
+                        onDragEnd = {
+                            val from = segmentsState.value
+                            val movedMs = (dragOffsetPx / pxPerSecond * 1000f).roundToLong()
+                            val targetTime = clipOffsetOf(from, index) + movedMs
+                            val target = indexAtTime(from, targetTime)
+                            draggingIndex = -1
+                            dropSlot = -1
+                            dragOffsetPx = 0f
+                            if (target != index) onMove(index, target)
+                        },
+                        onDragCancel = {
+                            draggingIndex = -1
+                            dropSlot = -1
+                            dragOffsetPx = 0f
+                        },
                         onResizeStart = onResizeStart,
                         onResize = onResize,
                         onResizeEnd = onResizeEnd,
+                    )
+                }
+
+                // 插入线画在块之后：画在前面会被片段块盖住，拖动时看不见落点。
+                if (draggingIndex in segments.indices && dropSlot >= 0) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(dropLineX.roundToInt(), 0) }
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(EditorColors.Accent),
                     )
                 }
             }
@@ -488,41 +579,41 @@ private fun ClipBlock(
     segmentsState: State<List<ClipSegment>>,
     cover: File?,
     coverCache: CoverFrameCache,
+    dragging: Boolean,
+    modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit,
     onSeek: (Long) -> Unit,
-    onMove: (Int, Int) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
     onResizeEnd: () -> Unit,
 ) {
-    var dragPx by remember(segment.id) { mutableFloatStateOf(0f) }
     val shape = RoundedCornerShape(6.dp)
     val stroke = if (selected) EditorColors.ClipStroke else EditorColors.Divider
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .width(width)
-            .fillMaxHeight()
-            .offset { IntOffset(dragPx.roundToInt(), 0) }
             .background(if (selected) EditorColors.ClipBase else EditorColors.Raised, shape)
-            .border(if (selected) 2.dp else 1.dp, stroke, shape)
+            .border(if (dragging) 2.dp else if (selected) 2.dp else 1.dp, stroke, shape)
             .clip(shape)
             .pointerInput(segment.id, pxPerSecond) {
+                var total = 0f
                 detectHorizontalDragGestures(
-                    onDragStart = { dragPx = 0f },
+                    onDragStart = {
+                        total = 0f
+                        onDragStart()
+                    },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        dragPx += amount
+                        total += amount
+                        onDrag(total)
                     },
-                    onDragEnd = {
-                        val movedMs = (dragPx / pxPerSecond * 1000f).roundToLong()
-                        val from = segmentsState.value
-                        val targetTime = clipOffsetOf(from, index) + movedMs
-                        val target = indexAtTime(from, targetTime)
-                        if (target != index) onMove(index, target)
-                        dragPx = 0f
-                    },
-                    onDragCancel = { dragPx = 0f },
+                    onDragEnd = { onDragEnd() },
+                    onDragCancel = { onDragCancel() },
                 )
             }
             .pointerInput(segment.id) {
