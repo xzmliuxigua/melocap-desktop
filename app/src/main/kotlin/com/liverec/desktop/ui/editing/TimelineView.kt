@@ -101,6 +101,8 @@ fun TimelineView(
     coverCache: CoverFrameCache,
     onSelect: (Int) -> Unit,
     onSeek: (Long) -> Unit,
+    onScrubStart: () -> Unit,
+    onScrubEnd: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
@@ -179,6 +181,8 @@ fun TimelineView(
                             pxPerSecond = pxPerSecond,
                             viewportStartPx = scroll.value.toFloat(),
                             viewportWidthPx = viewportPx,
+                            onScrubStart = onScrubStart,
+                            onScrubEnd = onScrubEnd,
                             onSeek = { timeMs ->
                                 onSeek(if (magnetEnabled) {
                                     TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
@@ -203,6 +207,8 @@ fun TimelineView(
                                     timeMs
                                 })
                             },
+                            onScrubStart = onScrubStart,
+                            onScrubEnd = onScrubEnd,
                             onMove = onMove,
                             onResizeStart = onResizeStart,
                             onResize = onResize,
@@ -330,6 +336,8 @@ private fun TimeRuler(
     pxPerSecond: Float,
     viewportStartPx: Float,
     viewportWidthPx: Float,
+    onScrubStart: () -> Unit,
+    onScrubEnd: () -> Unit,
     onSeek: (Long) -> Unit,
 ) {
     val stepSeconds = TimelineMetrics.rulerStepSeconds(pxPerSecond)
@@ -347,6 +355,23 @@ private fun TimeRuler(
                 detectTapGestures { position ->
                     onSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
                 }
+            }
+            .pointerInput(pxPerSecond) {
+                var x = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        x = offset.x
+                        onScrubStart()
+                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        x += dragAmount
+                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                    },
+                    onDragEnd = { onScrubEnd() },
+                    onDragCancel = { onScrubEnd() },
+                )
             },
     ) {
         for (index in firstStep..lastStep) {
@@ -377,6 +402,8 @@ private fun TrackContent(
     contentWidth: Dp,
     onSelect: (Int) -> Unit,
     onSeek: (Long) -> Unit,
+    onScrubStart: () -> Unit,
+    onScrubEnd: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
@@ -394,6 +421,23 @@ private fun TrackContent(
                 detectTapGestures { position ->
                     onSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
                 }
+            }
+            .pointerInput(pxPerSecond) {
+                var x = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        x = offset.x
+                        onScrubStart()
+                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        x += dragAmount
+                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                    },
+                    onDragEnd = { onScrubEnd() },
+                    onDragCancel = { onScrubEnd() },
+                )
             },
     ) {
         if (segments.isEmpty()) {

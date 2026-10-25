@@ -529,6 +529,8 @@ fun ClipEditorScreen(
                         previewPlayer.seekTo(playheadMs)
                     },
                     onSeek = { seekTo(it) },
+                    onScrubStart = { previewPlayer.beginScrub() },
+                    onScrubEnd = { previewPlayer.endScrub() },
                     onMove = { from, to ->
                         val reordered = reorderSegments(segments, from, to)
                         mutate { it.copy(segments = reordered) }

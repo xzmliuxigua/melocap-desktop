@@ -19,13 +19,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 编辑页中栏的实时预览播放器。
@@ -45,9 +45,15 @@ import java.util.concurrent.ConcurrentHashMap
  * 预览里暂停后用户常常去改时间线，画面本来就要重算；留着进程只是占 CPU。
  * 直接停掉、恢复时按当前位置重新拉起，代码少一半，行为也更符合直觉。
  *
- * ## 线程
+ * ## 拖动播放头
  *
- * 解码在 [Dispatchers.IO] 上跑，对外只暴露三个 StateFlow。UI 侧只读不写。
+ * 拖动时 seek 以每帧一次的频率打进来。**不能**每次都起一个解码进程（拖动时 CPU 打满、
+ * 画面反而更卡），也**不能**像早先那样防抖到「松手才出画面」——用户要的是指针到哪、
+ * 画面到哪。这里用一条常驻的追帧协程 + 一个「最新目标位置」：拖动只更新目标，
+ * 协程解完一帧立刻看目标有没有变，变了就接着解。中间位置被自然丢弃，
+ * 只保证最终落在指针停下的地方。
+ *
+ * 线程：解码在 [Dispatchers.IO] 上跑，对外只暴露 StateFlow。UI 侧只读不写。
  */
 class PreviewPlayer(private val ffmpegPath: String) {
 
@@ -66,12 +72,27 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private var totalMillis: Long = 0L
 
     private var job: Job? = null
+
+    /** 拖动播放头时的追帧协程，与 [job] 分开，避免互相 cancel 导致画面停在半路。 */
+    private var scrubJob: Job? = null
+
+    /** 拖动中要追到的最新位置；追帧协程每解完一帧就来取一次，取走即清零。 */
+    private val scrubTarget = AtomicLong(-1L)
+
+    /** 开始拖动前是否在播。松手时要还原成同样的状态。 */
+    private var resumeAfterScrub = false
+
     private var source: FfmpegVideoSource? = null
     private var audio: AudioOutput? = null
 
-    /** 正在播的那一轮。暂停/跳转时置 true，等帧循环自己退出来。 */
+    /**
+     * 每次停解码都 +1。旧的帧循环看到代次变了就退出，不会和新循环抢着写画面。
+     *
+     * 之前用一个布尔 stopFlag：halt() 置 true、新一轮置 false，旧循环如果恰好在这一瞬间
+     * 读到 false，就会和新循环并行跑，两路同时往 [_frame] 里塞帧 —— 画面会闪回上一段。
+     */
     @Volatile
-    private var stopFlag = false
+    private var generation = 0
 
     /** 同一份文件在一次预览里会被反复起解码，探测结果按文件指纹缓存。 */
     private val probeCache = ConcurrentHashMap<String, MediaInfo>()
@@ -96,7 +117,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             restart(pos)
         } else {
             _positionMillis.value = pos
-            if (slices.isEmpty()) _frame.value = null else showFrameAt(pos)
+            if (slices.isEmpty()) _frame.value = null else scrubTo(pos)
         }
     }
 
@@ -126,13 +147,56 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (_playing.value) {
             restart(target)
         } else {
+            scrubTo(target)
+        }
+    }
+
+    /**
+     * 拖动开始。记住拖动前是不是在播，并先停下正在跑的播放循环 ——
+     * 否则播放循环会一直往 [_frame] 写帧，和追帧协程抢画面。
+     */
+    fun beginScrub() {
+        resumeAfterScrub = _playing.value
+        if (_playing.value) {
+            _playing.value = false
             halt()
-            showFrameAt(target)
+        }
+    }
+
+    /** 拖动结束。拖动前在播就从当前位置接着播。 */
+    fun endScrub() {
+        scrubTarget.set(-1L)
+        if (resumeAfterScrub && slices.isNotEmpty()) {
+            resumeAfterScrub = false
+            play()
+        } else {
+            resumeAfterScrub = false
+        }
+    }
+
+    /**
+     * 拖动播放头。只更新目标位置，由常驻的追帧协程去解。
+     *
+     * 位置读数立刻更新（时间码要跟手），画面由协程尽快追上。
+     */
+    private fun scrubTo(millis: Long) {
+        _positionMillis.value = millis.coerceIn(0L, totalMillis)
+        scrubTarget.set(millis)
+        if (scrubJob?.isActive == true) return
+        scrubJob = scope.launch {
+            while (isActive) {
+                val target = scrubTarget.getAndSet(-1L)
+                if (target < 0L) break
+                decodeFrameAt(target)
+            }
         }
     }
 
     fun release() {
-        stopFlag = true
+        generation++
+        scrubTarget.set(-1L)
+        scrubJob?.cancel()
+        scrubJob = null
         job?.cancel()
         source?.stop()
         source = null
@@ -150,9 +214,12 @@ class PreviewPlayer(private val ffmpegPath: String) {
     // ------------------------------------------------------------ 内部
 
     private fun halt() {
-        stopFlag = true
+        generation++
         job?.cancel()
         job = null
+        scrubTarget.set(-1L)
+        scrubJob?.cancel()
+        scrubJob = null
         source?.stop()
         source = null
         audio?.stop()
@@ -161,45 +228,48 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     private fun restart(fromMillis: Long) {
         halt()
-        stopFlag = false
+        val gen = generation
         _positionMillis.value = fromMillis
-        job = scope.launch { runFrom(fromMillis) }
+        job = scope.launch { runFrom(fromMillis, gen) }
     }
 
-    /** 暂停状态下只解一帧，用来让时间线点击 / 拖播放头时画面跟着变。 */
-    private fun showFrameAt(millis: Long) {
-        halt()
-        stopFlag = false
-        job = scope.launch {
-            val slice = sliceAt(millis)
-            if (slice == null) {
-                _frame.value = null
-                return@launch
-            }
-            if (slice.isStill) {
-                _frame.value = loadStill(slice.file)
-                return@launch
-            }
-            val info = probeOf(slice.file)
-            if (!info.hasVideo || info.width <= 0) {
-                _frame.value = null
-                return@launch
-            }
-            val local = slice.inMillis + (millis - slice.atMillis).coerceAtLeast(0L)
-            val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
-            source = src
-            try {
-                src.start(local)
-                val bytes = src.readFrame() ?: return@launch
+    /**
+     * 解出成片时间 [millis] 处的那一帧。
+     *
+     * 和播放循环一样认代次：解到一半被新的拖动顶掉就丢掉这帧，
+     * 免得慢的那次解码把画面拽回旧位置。
+     */
+    private suspend fun decodeFrameAt(millis: Long) {
+        val gen = generation
+        val slice = sliceAt(millis) ?: run {
+            _frame.value = null
+            return
+        }
+        if (slice.isStill) {
+            if (gen == generation) _frame.value = loadStill(slice.file)
+            return
+        }
+        val info = probeOf(slice.file)
+        if (!info.hasVideo || info.width <= 0) {
+            _frame.value = null
+            return
+        }
+        val local = slice.inMillis + (millis - slice.atMillis).coerceAtLeast(0L)
+        val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
+        try {
+            src.start(local)
+            val bytes = src.readFrame() ?: return
+            if (gen == generation) {
                 _frame.value = toImageBitmap(bytes, info.width, info.height)
-            } finally {
-                src.stop()
-                if (source === src) source = null
             }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "预览追帧中断：${e.message}")
+        } finally {
+            src.stop()
         }
     }
 
-    private suspend fun runFrom(startMillis: Long) {
+    private suspend fun runFrom(startMillis: Long, gen: Int) {
         val baseNanos = System.nanoTime()
         var index = indexAt(startMillis)
         if (index < 0) {
@@ -207,13 +277,13 @@ class PreviewPlayer(private val ffmpegPath: String) {
             return
         }
 
-        while (index < slices.size && scope.isActive && !stopFlag) {
+        while (index < slices.size && scope.isActive && gen == generation) {
             val slice = slices[index]
             val sliceEnd = slice.atMillis + slice.durationMillis
 
             if (slice.isStill) {
                 _frame.value = loadStill(slice.file)
-                while (!stopFlag && positionAt(baseNanos, startMillis) < sliceEnd) {
+                while (gen == generation && positionAt(baseNanos, startMillis) < sliceEnd) {
                     val pos = positionAt(baseNanos, startMillis)
                     _positionMillis.value = pos.coerceIn(0L, totalMillis)
                     if (pos >= sliceEnd) break
@@ -245,19 +315,19 @@ class PreviewPlayer(private val ffmpegPath: String) {
             var frameIndex = 0L
             try {
                 src.start(localIn)
-                while (!stopFlag) {
+                while (gen == generation) {
                     val bytes = src.readFrame() ?: break
                     val global = slice.atMillis + (localIn - slice.inMillis) +
                         (frameIndex * frameMillis).toLong()
                     if (global >= sliceEnd) break
-                    waitUntil(baseNanos, startMillis, global)
-                    if (stopFlag) break
+                    waitUntil(baseNanos, startMillis, global, gen)
+                    if (gen != generation) break
                     _frame.value = toImageBitmap(bytes, info.width, info.height)
                     _positionMillis.value = global.coerceIn(0L, totalMillis)
                     frameIndex++
                 }
             } catch (e: Exception) {
-                if (!stopFlag) AppLog.w(TAG, "预览解码中断：${e.message}")
+                if (gen == generation) AppLog.w(TAG, "预览解码中断：${e.message}")
             } finally {
                 src.stop()
                 if (source === src) source = null
@@ -265,11 +335,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 if (audio === sound) audio = null
             }
 
-            _positionMillis.value = sliceEnd.coerceIn(0L, totalMillis)
+            if (gen == generation) _positionMillis.value = sliceEnd.coerceIn(0L, totalMillis)
             index++
         }
 
-        if (!stopFlag) {
+        if (gen == generation) {
             _playing.value = false
             _positionMillis.value = totalMillis
         }
@@ -286,9 +356,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
      * 30fps 下每帧都晚一点，一分钟就能看出画面落后于时间码。
      * 剩得多就粗睡，剩不到 2ms 才自旋。
      */
-    private fun waitUntil(baseNanos: Long, startMillis: Long, targetMedia: Long) {
+    private fun waitUntil(baseNanos: Long, startMillis: Long, targetMedia: Long, gen: Int) {
         val targetNanos = baseNanos + (targetMedia - startMillis) * 1_000_000L
-        while (!stopFlag) {
+        while (gen == generation) {
             val remain = targetNanos - System.nanoTime()
             if (remain <= 0L) return
             if (remain > 2_000_000L) {
