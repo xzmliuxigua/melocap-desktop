@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,6 +73,7 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.editing.CoverFrameCache
+import com.liverec.desktop.ui.editing.HorizontalSplitter
 import com.liverec.desktop.ui.editing.InspectorPanel
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialTab
@@ -80,6 +82,7 @@ import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.TimelineView
+import com.liverec.desktop.ui.editing.VerticalSplitter
 import com.liverec.desktop.ui.editing.addedMaterialIds
 import com.liverec.desktop.ui.editing.loadProjectMedia
 import com.liverec.desktop.ui.editing.loadRecordingMaterials
@@ -152,6 +155,15 @@ fun ClipEditorScreen(
 
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
+
+    // 工作台板块可拉伸比例：上下分栏（stageFraction 占上半）与上半三栏权重（material/preview/inspector）
+    var stageFraction by remember { mutableFloatStateOf(0.56f) }
+    var materialWeight by remember { mutableFloatStateOf(0.38f) }
+    var previewWeight by remember { mutableFloatStateOf(0.36f) }
+    var inspectorWeight by remember { mutableFloatStateOf(0.26f) }
+
+    var containerHeightPx by remember { mutableFloatStateOf(800f) }
+    var upperRowWidthPx by remember { mutableFloatStateOf(1200f) }
 
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
     var resizeSnapshot by remember(projectId) { mutableStateOf<ClipProject?>(null) }
@@ -363,7 +375,10 @@ fun ClipEditorScreen(
 
     EditorTheme {
         Column(
-            modifier = Modifier.fillMaxSize().background(EditorColors.Background),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(EditorColors.Background)
+                .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
         ) {
             // ── 顶栏 ──
             Row(
@@ -458,10 +473,14 @@ fun ClipEditorScreen(
                     CircularProgressIndicator(color = EditorColors.Accent)
                 }
             } else {
-                // ── 工作区：素材 / 预览 / 属性 ──
+                // ── 工作区：素材 / 预览 / 属性（可水平拉伸调节宽度） ──
                 Row(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(stageFraction)
+                        .padding(horizontal = 12.dp)
+                        .onGloballyPositioned { upperRowWidthPx = it.size.width.toFloat().coerceAtLeast(100f) },
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MaterialLibraryPanel(
                         items = materials,
@@ -472,8 +491,21 @@ fun ClipEditorScreen(
                         onImport = { importFile(it) },
                         onDrag = { _, _ -> },
                         onDragEnd = { item, position -> dropAt(item, position) },
-                        modifier = Modifier.weight(0.40f).fillMaxSize(),
+                        modifier = Modifier.weight(materialWeight).fillMaxSize(),
                     )
+
+                    VerticalSplitter(
+                        onDelta = { dx ->
+                            val delta = dx / upperRowWidthPx
+                            val newMat = (materialWeight + delta).coerceIn(0.18f, 0.60f)
+                            val actualDelta = newMat - materialWeight
+                            val newPrev = (previewWeight - actualDelta).coerceIn(0.20f, 0.65f)
+                            val prevDelta = previewWeight - newPrev
+                            materialWeight += prevDelta
+                            previewWeight = newPrev
+                        },
+                    )
+
                     PreviewPanel(
                         frame = previewFrame,
                         playing = previewPlaying,
@@ -483,8 +515,21 @@ fun ClipEditorScreen(
                         totalMs = current?.durationMillis ?: 0L,
                         hasContent = previewSlices.isNotEmpty(),
                         onTogglePlay = { previewPlayer.togglePlay() },
-                        modifier = Modifier.weight(0.32f).fillMaxSize(),
+                        modifier = Modifier.weight(previewWeight).fillMaxSize(),
                     )
+
+                    VerticalSplitter(
+                        onDelta = { dx ->
+                            val delta = dx / upperRowWidthPx
+                            val newPrev = (previewWeight + delta).coerceIn(0.20f, 0.65f)
+                            val actualDelta = newPrev - previewWeight
+                            val newInsp = (inspectorWeight - actualDelta).coerceIn(0.15f, 0.50f)
+                            val inspDelta = inspectorWeight - newInsp
+                            previewWeight += inspDelta
+                            inspectorWeight = newInsp
+                        },
+                    )
+
                     InspectorPanel(
                         segments = segments,
                         selectedIndex = selectedIndex,
@@ -506,11 +551,18 @@ fun ClipEditorScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(0.28f).fillMaxSize(),
+                        modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                // ── 上下工作台与时间线拉伸分隔条 ──
+                HorizontalSplitter(
+                    onDelta = { dy ->
+                        val delta = dy / containerHeightPx
+                        stageFraction = (stageFraction + delta).coerceIn(0.28f, 0.78f)
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
 
                 // ── 通栏时间线 ──
                 TimelineView(
@@ -613,7 +665,10 @@ fun ClipEditorScreen(
                         }
                     },
                     onTrackBounds = { trackBounds = it },
-                    modifier = Modifier.fillMaxWidth().weight(0.85f).padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f - stageFraction)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 )
             }
         }

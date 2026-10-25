@@ -89,4 +89,58 @@ class TimelineMetricsTest {
         assertTrue(width > 0f)
         assertTrue(TimelineMetrics.MIN_HIT_WIDTH_DP >= 8f)
     }
+
+    @Test
+    fun `单片段拖动始终返回插槽0且指示线在起点`() {
+        val homeX = floatArrayOf(2f)
+        val widths = listOf(100f)
+        val target = TimelineMetrics.calculateDropTarget(homeX, widths, 0, 50f, gapPx = 2f, insetPx = 2f)
+        assertEquals(0, target.slotIndex)
+        assertEquals(2f, target.indicatorX, 0.01f)
+    }
+
+    @Test
+    fun `3段拖动第1段跨过第2段中心返回插槽1`() {
+        // 段0: 0..800 (center 400), 段1: 802..1202 (center 1002), 段2: 1204..1604 (center 1404)
+        val homeX = floatArrayOf(0f, 802f, 1204f)
+        val widths = listOf(800f, 400f, 400f)
+        // 拖动第0段向右 650px: center = 400 + 650 = 1050 > 1002
+        val target = TimelineMetrics.calculateDropTarget(homeX, widths, 0, 650f, gapPx = 2f, insetPx = 0f)
+        assertEquals(1, target.slotIndex)
+        // 插在段1与段2之间: 802 + 400 + 1 = 1203
+        assertEquals(1203f, target.indicatorX, 0.01f)
+    }
+
+    @Test
+    fun `3段拖动第1段跨过第3段中心返回插槽2`() {
+        val homeX = floatArrayOf(0f, 802f, 1204f)
+        val widths = listOf(800f, 400f, 400f)
+        // 拖动第0段向右 1100px: center = 400 + 1100 = 1500 > 1404
+        val target = TimelineMetrics.calculateDropTarget(homeX, widths, 0, 1100f, gapPx = 2f, insetPx = 0f)
+        assertEquals(2, target.slotIndex)
+        // 插在最后: 1204 + 400 + 1 = 1605
+        assertEquals(1605f, target.indicatorX, 0.01f)
+    }
+
+    @Test
+    fun `3段拖动第3段向左跨过第2段中心返回插槽1`() {
+        val homeX = floatArrayOf(0f, 802f, 1204f)
+        val widths = listOf(800f, 400f, 400f)
+        // 第2段 center = 1404. 跨过段1 center (1002) 但在段0 center (400) 之右:
+        // dx = -500 -> center = 1404 - 500 = 904. (400 < 904 < 1002)
+        val target = TimelineMetrics.calculateDropTarget(homeX, widths, 2, -500f, gapPx = 2f, insetPx = 0f)
+        assertEquals(1, target.slotIndex)
+        // 插在段0与段1之间: 0 + 800 + 1 = 801
+        assertEquals(801f, target.indicatorX, 0.01f)
+    }
+
+    @Test
+    fun `3段拖动第3段向左跨过第1段中心返回插槽0`() {
+        val homeX = floatArrayOf(0f, 802f, 1204f)
+        val widths = listOf(800f, 400f, 400f)
+        // dx = -1100 -> center = 1404 - 1100 = 304 < 400
+        val target = TimelineMetrics.calculateDropTarget(homeX, widths, 2, -1100f, gapPx = 2f, insetPx = 0f)
+        assertEquals(0, target.slotIndex)
+        assertEquals(0f, target.indicatorX, 0.01f)
+    }
 }

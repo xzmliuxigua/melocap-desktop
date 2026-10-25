@@ -89,4 +89,49 @@ object TimelineMetrics {
         val totalSeconds = (timeMs.coerceAtLeast(0L) / 1000L)
         return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
     }
+
+    /**
+     * 拖拽换位时的落点计算：
+     *
+     * 比较被拖块的中心点（[draggedCenter]）与其它未被拖动块的原生中心点，
+     * 计算该块如果插入会排在第几位（[slotIndex]），以及落点指示线的 X 坐标（[indicatorX]）。
+     * 其余块保持原地不动，彻底消除块与块之间的视觉重叠。
+     */
+    fun calculateDropTarget(
+        homeX: FloatArray,
+        widthsPx: List<Float>,
+        draggingIndex: Int,
+        dragOffsetPx: Float,
+        gapPx: Float = 2f,
+        insetPx: Float = 2f,
+    ): DropTarget {
+        if (homeX.isEmpty() || widthsPx.isEmpty() || draggingIndex !in widthsPx.indices) {
+            return DropTarget(0, insetPx)
+        }
+        val n = widthsPx.size
+        if (n == 1) {
+            return DropTarget(0, homeX[0])
+        }
+        val draggedCenter = homeX[draggingIndex] + dragOffsetPx + widthsPx[draggingIndex] / 2f
+        val otherIndices = (0 until n).filter { it != draggingIndex }
+        val targetSlot = otherIndices.count { i -> (homeX[i] + widthsPx[i] / 2f) < draggedCenter }
+        val indicatorX = when {
+            targetSlot == 0 -> insetPx
+            targetSlot >= otherIndices.size -> {
+                val lastIdx = otherIndices.last()
+                homeX[lastIdx] + widthsPx[lastIdx] + gapPx / 2f
+            }
+            else -> {
+                val leftIdx = otherIndices[targetSlot - 1]
+                homeX[leftIdx] + widthsPx[leftIdx] + gapPx / 2f
+            }
+        }
+        return DropTarget(targetSlot, indicatorX)
+    }
 }
+
+/** 拖拽换位落点结果：目标插槽与指示线坐标。 */
+data class DropTarget(
+    val slotIndex: Int,
+    val indicatorX: Float,
+)
