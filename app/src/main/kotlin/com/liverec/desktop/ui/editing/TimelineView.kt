@@ -534,14 +534,12 @@ private fun TrackContent(
                             dropLineX = lineX
                         },
                         onDragEnd = {
-                            val from = segmentsState.value
-                            val movedMs = (dragOffsetPx / pxPerSecond * 1000f).roundToLong()
-                            val targetTime = clipOffsetOf(from, index) + movedMs
-                            val target = indexAtTime(from, targetTime)
+                            val from = draggingIndex
+                            val target = dropSlot.coerceIn(0, (segments.size - 1).coerceAtLeast(0))
                             draggingIndex = -1
                             dropSlot = -1
                             dragOffsetPx = 0f
-                            if (target != index) onMove(index, target)
+                            if (from in segments.indices && target != from) onMove(from, target)
                         },
                         onDragCancel = {
                             draggingIndex = -1
