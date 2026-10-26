@@ -102,3 +102,16 @@ fun resizeSegment(segment: ClipSegment, edge: TrimEdge, deltaMillis: Long): Clip
             )
         }
     }
+
+/**
+ * 播放头所在位置是否真的能切开（会成功产出两段）。
+ *
+ * 工具条的分割键应该用它做亮态门控 —— 用 `selectedIndex in segments.indices` 会让
+ * 选中了但播放头贴在边界时按钮亮着却切不出东西，而 `onSplit` 又只看播放头、
+ * 完全不看选中，两边语义对不上。
+ */
+fun canSplitAt(segments: List<ClipSegment>, playheadMs: Long): Boolean {
+    val located = resolvePlayheadSegment(segments, playheadMs) ?: return false
+    val target = segments.getOrNull(located.first) ?: return false
+    return splitSegment(target, located.second) != null
+}
