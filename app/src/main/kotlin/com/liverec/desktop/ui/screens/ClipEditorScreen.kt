@@ -627,8 +627,6 @@ fun ClipEditorScreen(
                     coverCache = coverCache,
                     onSelect = { index ->
                         selectedIndex = index
-                        playheadMs = clipOffsetOf(segments, index)
-                        previewPlayer.seekTo(playheadMs)
                     },
                     onSeek = { seekTo(it) },
                     onScrubStart = { previewPlayer.beginScrub() },
@@ -691,8 +689,7 @@ fun ClipEditorScreen(
                                     list.add(index + 1, second)
                                     it.copy(segments = list)
                                 }
-                                selectedIndex = index
-                                playheadMs = clipOffsetOf(project?.segments.orEmpty(), index)
+                                selectedIndex = index + 1
                             }
                         }
                     },

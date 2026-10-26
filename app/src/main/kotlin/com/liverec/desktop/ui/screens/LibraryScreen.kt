@@ -43,7 +43,6 @@ import com.liverec.desktop.recorder.SessionSummary
 import com.liverec.desktop.ui.*
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
 import com.liverec.desktop.ui.components.PlatformBadge
-import com.liverec.desktop.ui.components.QuickClipDialog
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -319,7 +318,10 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 },
                 onOpenFolder = { DesktopUtils.openDirectory(target.dir) },
                 onInspectDanmaku = { inspectingDanmakuSession = target },
-                onOpenClipDialog = { clippingSession = target },
+                onOpenClipDialog = {
+                    detailPath = null
+                    onRequestPlay(playbackRequestOf(target).copy(isClipping = true))
+                },
                 onRemuxMp4 = {
                     ConversionController.enqueueRemuxMp4(target.dir)
                     snackbarMessage = "已加入 MP4 无损转封装队列"
@@ -342,14 +344,6 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     inspectingDanmakuSession?.let { session ->
         DanmakuInspectorDialog(sessionDir = session.dir, onDismissRequest = { inspectingDanmakuSession = null })
-    }
-
-    clippingSession?.let { session ->
-        QuickClipDialog(
-            sessionSummary = session,
-            onDismissRequest = { clippingSession = null },
-            onClipGenerated = { refreshTrigger++ },
-        )
     }
 
     sessionToDelete?.let { summary ->
@@ -684,6 +678,8 @@ private fun SessionGridCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(AppDimens.RadiusCard)
+                .clickable(onClick = onOpenDetail)
                 .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
             shape = AppDimens.RadiusCard,
             colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
@@ -694,7 +690,7 @@ private fun SessionGridCard(
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
                         .background(AppleColors.SurfaceElevated)
-                        .clickable(onClick = onPlay),
+                        .clickable(onClick = onOpenDetail),
                 ) {
                     val bm = coverBitmap
                     if (bm != null) {

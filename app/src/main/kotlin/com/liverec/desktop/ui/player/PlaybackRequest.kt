@@ -18,4 +18,6 @@ data class PlaybackRequest(
     val subtitle: String? = null,
     /** 从哪一毫秒开始播。通常来自 [com.liverec.desktop.data.PlaybackHistoryStore]。 */
     val startAtMillis: Long = 0L,
+    /** 是否以「切片提取/剪辑挑段」模式打开播放器。 */
+    val isClipping: Boolean = false,
 )

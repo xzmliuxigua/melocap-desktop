@@ -101,6 +101,7 @@ fun MainWindow(
                 title = current.title,
                 subtitle = current.subtitle,
                 startAtMillis = current.startAtMillis,
+                initialClipping = current.isClipping,
                 windowState = windowState,
                 onBack = { playback = null },
             )

@@ -582,7 +582,6 @@ private fun TrackContent(
                                 .pointerInput(segment.id, index) {
                                     detectTapGestures {
                                         onSelect(index)
-                                        onSeek(clipOffsetOf(segmentsState.value, index))
                                     }
                                 },
                         )

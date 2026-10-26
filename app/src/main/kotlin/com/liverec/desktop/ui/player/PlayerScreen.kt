@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Fullscreen
@@ -46,6 +47,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -91,8 +93,10 @@ import com.liverec.desktop.player.formatAbRepeatButtonLabel
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.player.formatSpeedLabel
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -122,6 +126,7 @@ fun PlayerScreen(
     title: String,
     subtitle: String? = null,
     startAtMillis: Long = 0L,
+    initialClipping: Boolean = false,
     windowState: WindowState? = null,
     onBack: () -> Unit,
 ) {
@@ -153,6 +158,17 @@ fun PlayerScreen(
     var fullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var hudText by remember { mutableStateOf<String?>(null) }
+
+    // ---- 切片 (与移动端 ClipPicker 对齐) ----
+    var isClipping by remember(initialClipping) { mutableStateOf(initialClipping) }
+    var clipConfirm by remember { mutableStateOf(false) }
+    var clipBurn by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val clipPicker = rememberClipPicker(
+        key = sessionDir?.absolutePath ?: title,
+        onDone = { clipConfirm = true },
+    )
 
     // ---- 弹幕 ----
     var danmaku by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
@@ -444,13 +460,22 @@ fun PlayerScreen(
                     )
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                PlayerSeekBar(
-                    positionMillis = state.positionMillis,
-                    durationMillis = state.durationMillis,
-                    abRepeat = state.abRepeat,
-                    bookmarks = state.bookmarks,
-                    onSeek = { controller.seekTo(it) },
-                )
+                if (isClipping) {
+                    ClipMarkBar(
+                        picker = clipPicker,
+                        positionMillis = state.positionMillis,
+                        totalMillis = state.durationMillis,
+                        onSeek = { controller.seekTo(it) },
+                    )
+                } else {
+                    PlayerSeekBar(
+                        positionMillis = state.positionMillis,
+                        durationMillis = state.durationMillis,
+                        abRepeat = state.abRepeat,
+                        bookmarks = state.bookmarks,
+                        onSeek = { controller.seekTo(it) },
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -569,6 +594,17 @@ fun PlayerScreen(
                         contentDescription = "静音",
                     )
 
+                    // 切片模式
+                    PlayerIconButton(
+                        icon = Icons.Default.ContentCut,
+                        onClick = {
+                            isClipping = !isClipping
+                            hudText = if (isClipping) "已开启切片标记模式" else "已退出切片模式"
+                        },
+                        active = isClipping,
+                        contentDescription = if (isClipping) "退出切片模式" else "进入切片模式",
+                    )
+
                     // 全屏
                     PlayerIconButton(
                         icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -577,6 +613,56 @@ fun PlayerScreen(
                     )
                 }
             }
+        }
+
+        // ---- 切片确认导出弹窗 ----
+        if (clipConfirm) {
+            ClipConfirmDialog(
+                label = title,
+                ranges = clipPicker.ranges,
+                burnDanmaku = clipBurn,
+                hasDanmaku = danmaku.isNotEmpty(),
+                onBurnChange = { clipBurn = it },
+                onRemove = { idx -> clipPicker.onRemoveAt(idx) },
+                onDismiss = { clipConfirm = false },
+                onStart = {
+                    clipConfirm = false
+                    val dir = sessionDir
+                    if (dir != null) {
+                        coroutineScope.launch {
+                            hudText = "正在导出 ${clipPicker.ranges.size} 个切片..."
+                            val targetVideo = withContext(Dispatchers.IO) {
+                                RecordingStorage.bestVideoIn(dir) ?: files.firstOrNull()
+                            }
+                            if (targetVideo != null) {
+                                var successCount = 0
+                                withContext(Dispatchers.IO) {
+                                    clipPicker.ranges.forEach { range ->
+                                        val nextIndex = RecordingStorage.nextClipIndexIn(dir)
+                                        val outputFile = RecordingStorage.clipIn(dir, nextIndex)
+                                        val startSec = range.startMillis / 1000L
+                                        val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
+                                        val ok = FFmpegEngine.cutClip(
+                                            inputFile = targetVideo,
+                                            outputFile = outputFile,
+                                            startSeconds = startSec,
+                                            durationSeconds = durSec,
+                                        )
+                                        if (ok) successCount++
+                                    }
+                                }
+                                hudText = "已成功导出 $successCount 个切片至 clips/ 目录"
+                            } else {
+                                hudText = "未找到可供截取的视频源文件"
+                            }
+                            delay(3500)
+                            hudText = null
+                        }
+                    } else {
+                        hudText = "当前非录播会话目录，无法导出切片"
+                    }
+                },
+            )
         }
 
         // ---- HUD ----
