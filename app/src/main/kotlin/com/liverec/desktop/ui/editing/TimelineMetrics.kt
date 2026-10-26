@@ -97,6 +97,25 @@ object TimelineMetrics {
      * 计算该块如果插入会排在第几位（[slotIndex]），以及落点指示线的 X 坐标（[indicatorX]）。
      * 其余块保持原地不动，彻底消除块与块之间的视觉重叠。
      */
+    fun clipHitGeometry(
+        visualLeftPx: Float,
+        visualWidthPx: Float,
+        minHitPx: Float = MIN_HIT_WIDTH_DP,
+        handlePx: Float,
+    ): ClipHitGeometry {
+        val hitWidth = maxOf(visualWidthPx, minHitPx)
+        val hitLeft = visualLeftPx + (visualWidthPx - hitWidth) / 2f
+        val hitRight = hitLeft + hitWidth
+        val handlesInside = hitWidth >= handlePx * 2f
+        return ClipHitGeometry(
+            hitLeftPx = hitLeft,
+            hitWidthPx = hitWidth,
+            leftHandlePx = if (handlesInside) hitLeft else hitLeft - handlePx,
+            rightHandlePx = if (handlesInside) hitRight - handlePx else hitRight,
+            handleWidthPx = handlePx,
+        )
+    }
+
     fun calculateDropTarget(
         homeX: FloatArray,
         widthsPx: List<Float>,
@@ -135,3 +154,21 @@ data class DropTarget(
     val slotIndex: Int,
     val indicatorX: Float,
 )
+
+/**
+ * 一个片段在轨道上的可交互几何。
+ *
+ * [hitLeftPx]/[hitWidthPx] 是**命中区**，与等比缩放的视觉宽度分开：0.5 秒的段在 4px/s 下
+ * 视觉只有 2px，命中区仍然撑到 [TimelineMetrics.MIN_HIT_WIDTH_DP]，否则根本点不中。
+ *
+ * 手柄放在命中区内侧两端；命中区窄到装不下两个手柄时改放**外侧**，
+ * 这样左右手柄永远不会互相覆盖（原先两个 8dp 手柄在 2dp 宽的块里完全重叠，左柄被右柄盖住）。
+ */
+data class ClipHitGeometry(
+    val hitLeftPx: Float,
+    val hitWidthPx: Float,
+    val leftHandlePx: Float,
+    val rightHandlePx: Float,
+    val handleWidthPx: Float,
+)
+
