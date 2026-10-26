@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,7 +44,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.editing.ClipMaterialResolver
@@ -59,6 +62,7 @@ import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.UndoStack
 import com.liverec.desktop.editing.appendClipSegment
+import com.liverec.desktop.editing.canSplitAt
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.deleteSegment
 import com.liverec.desktop.editing.importExternalMedia
@@ -82,6 +86,8 @@ import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.TimelineView
+import com.liverec.desktop.ui.editing.clampStageFraction
+import com.liverec.desktop.ui.editing.shiftWeights
 import com.liverec.desktop.ui.editing.VerticalSplitter
 import com.liverec.desktop.ui.editing.addedMaterialIds
 import com.liverec.desktop.ui.editing.loadProjectMedia
@@ -98,6 +104,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/** 时间线至少要有这么高（工具条 34 + 间隔 6 + 标尺 22 + 轨道 76 + 上下 padding 12）。 */
+private const val MIN_TIMELINE_HEIGHT_DP = 156f
 
 /**
  * 剪辑工作台（剪映式布局）。
@@ -155,6 +165,8 @@ fun ClipEditorScreen(
 
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
+    var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
+    val tailPaddingPx = with(LocalDensity.current) { 240.dp.toPx() }
 
     // 工作台板块可拉伸比例：上下分栏（stageFraction 占上半）与上半三栏权重（material/preview/inspector）
     var stageFraction by remember { mutableFloatStateOf(0.56f) }
@@ -165,11 +177,18 @@ fun ClipEditorScreen(
     var containerHeightPx by remember { mutableFloatStateOf(800f) }
     var upperRowWidthPx by remember { mutableFloatStateOf(1200f) }
 
+    // 窗口变矮时把上半占比收回合法区间，否则时间线会被挤成一条细线
+    LaunchedEffect(containerHeightPx) {
+        stageFraction = clampStageFraction(stageFraction, containerHeightPx, MIN_TIMELINE_HEIGHT_DP)
+    }
+
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
     var resizeSnapshot by remember(projectId) { mutableStateOf<ClipProject?>(null) }
 
     val jobs by EditingExportController.jobs.collectAsState()
-    val job = jobs.firstOrNull { it.projectId == projectId }
+    // 优先还在跑的那笔：只取第一条的话，旧任务没收起时会一直显示它的结果。
+    val job = jobs.filter { it.projectId == projectId }
+        .maxByOrNull { it.phase == ExportPhase.RUNNING }
 
     LaunchedEffect(projectId) {
         val loaded = withContext(Dispatchers.IO) { store.read(projectId) }
@@ -217,33 +236,45 @@ fun ClipEditorScreen(
         }
     }
 
-    /** 每次改动都先压一份旧快照，再换上新状态。 */
+    /**
+     * 每次真正的改动都先压一份旧快照，再换上新状态。
+     *
+     * 空操作不入栈、不置脏：越界删除、裁剪到已经到顶的边界都会返回原列表，
+     * 那不是用户做了一次修改，不该占一格撤销栈。
+     */
     fun mutate(transform: (ClipProject) -> ClipProject) {
         val current = project ?: return
+        val next = transform(current)
+        if (next.segments == current.segments) return
         undo.push(current)
         resizeSnapshot = null
-        val next = transform(current).copy(updatedAtMillis = System.currentTimeMillis())
-        project = next
+        val stamped = next.copy(updatedAtMillis = System.currentTimeMillis())
+        project = stamped
         dirty = true
-        selectedIndex = selectedIndex.coerceIn(0, (next.segments.size - 1).coerceAtLeast(0))
-        playheadMs = playheadMs.coerceIn(0L, next.durationMillis)
+        selectedIndex = selectedIndex.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0))
+        playheadMs = playheadMs.coerceIn(0L, stamped.durationMillis)
     }
 
     fun exportNow() {
         val current = project ?: return
-        val plan = planExport(current) { source -> resolver.resolve(source) }
-        if (plan !is ExportPlan.Ready) {
-            message = (plan as ExportPlan.Blocked).problems.joinToString("\n")
-            return
+        // 规划要 ffprobe 量分段时长，不能在组合线程上跑 —— 否则点一下导出，界面先卡住几百毫秒。
+        scope.launch {
+            val plan = withContext(Dispatchers.IO) {
+                planExport(current) { source -> resolver.resolve(source) }
+            }
+            if (plan !is ExportPlan.Ready) {
+                message = (plan as ExportPlan.Blocked).problems.joinToString("\n")
+                return@launch
+            }
+            val id = EditingExportController.start(
+                projectId = projectId,
+                projectName = current.name,
+                plan = plan,
+                filmsDir = EditingStorage.filmsRoot(),
+            )
+            if (id == null) message = "这份剪辑导不出来，先检查上面的提示"
+            else if (plan.notes.isNotEmpty()) message = plan.notes.joinToString("\n")
         }
-        val id = EditingExportController.start(
-            projectId = projectId,
-            projectName = current.name,
-            plan = plan,
-            filmsDir = EditingStorage.filmsRoot(),
-        )
-        if (id == null) message = "这份剪辑导不出来，先检查上面的提示"
-        else if (plan.notes.isNotEmpty()) message = plan.notes.joinToString("\n")
     }
 
     /** 造一段素材。视频要 probe 出时长；量不出来或没有画面就拒绝并说明。 */
@@ -269,7 +300,7 @@ fun ClipEditorScreen(
         scope.launch {
             val segment = segmentFor(item) ?: return@launch
             mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
-            selectedIndex = (project?.segments?.lastIndex) ?: selectedIndex
+            selectedIndex = (project?.segments?.lastIndex ?: 0).coerceAtLeast(0)
         }
     }
 
@@ -316,7 +347,10 @@ fun ClipEditorScreen(
     }
 
     // 片段块的封面帧：按「素材 + 入点秒」抽一次，结果由缓存兜住。
-    val segmentsKey = project?.segments?.joinToString("|") { "${it.id}:${it.durationMillis}:${it.source.ref}" }.orEmpty()
+    // inMillis 必须进 key：左边缘裁剪若总时长恰好不变，只比 durationMillis 会停在旧帧。
+    val segmentsKey = project?.segments
+        ?.joinToString("|") { "${it.id}:${it.range.startMillis}:${it.durationMillis}:${it.source.ref}" }
+        .orEmpty()
     LaunchedEffect(segmentsKey, projectDir) {
         val segments = project?.segments.orEmpty().take(24)
         val covers = mutableMapOf<String, File>()
@@ -374,11 +408,14 @@ fun ClipEditorScreen(
     }
 
     EditorTheme {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(EditorColors.Background)
                 .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
+        ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
         ) {
             // ── 顶栏 ──
             Row(
@@ -489,20 +526,25 @@ fun ClipEditorScreen(
                         coverCache = coverCache,
                         onAdd = { addToEnd(it) },
                         onImport = { importFile(it) },
-                        onDrag = { _, _ -> },
-                        onDragEnd = { item, position -> dropAt(item, position) },
+                        onDrag = { item, position -> dragGhost = item to position },
+                        onDragEnd = { item, position ->
+                            dragGhost = null
+                            dropAt(item, position)
+                        },
                         modifier = Modifier.weight(materialWeight).fillMaxSize(),
                     )
 
                     VerticalSplitter(
                         onDelta = { dx ->
-                            val delta = dx / upperRowWidthPx
-                            val newMat = (materialWeight + delta).coerceIn(0.18f, 0.60f)
-                            val actualDelta = newMat - materialWeight
-                            val newPrev = (previewWeight - actualDelta).coerceIn(0.20f, 0.65f)
-                            val prevDelta = previewWeight - newPrev
-                            materialWeight += prevDelta
-                            previewWeight = newPrev
+                            val (m, p) = shiftWeights(
+                                left = materialWeight,
+                                right = previewWeight,
+                                delta = dx / upperRowWidthPx,
+                                leftRange = 0.18f..0.60f,
+                                rightRange = 0.20f..0.65f,
+                            )
+                            materialWeight = m
+                            previewWeight = p
                         },
                     )
 
@@ -520,13 +562,15 @@ fun ClipEditorScreen(
 
                     VerticalSplitter(
                         onDelta = { dx ->
-                            val delta = dx / upperRowWidthPx
-                            val newPrev = (previewWeight + delta).coerceIn(0.20f, 0.65f)
-                            val actualDelta = newPrev - previewWeight
-                            val newInsp = (inspectorWeight - actualDelta).coerceIn(0.15f, 0.50f)
-                            val inspDelta = inspectorWeight - newInsp
-                            previewWeight += inspDelta
-                            inspectorWeight = newInsp
+                            val (p, i) = shiftWeights(
+                                left = previewWeight,
+                                right = inspectorWeight,
+                                delta = dx / upperRowWidthPx,
+                                leftRange = 0.20f..0.65f,
+                                rightRange = 0.15f..0.50f,
+                            )
+                            previewWeight = p
+                            inspectorWeight = i
                         },
                     )
 
@@ -539,7 +583,9 @@ fun ClipEditorScreen(
                             previewPlayer.seekTo(playheadMs)
                         },
                         onDelete = {
-                            mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
+                            if (selectedIndex in segments.indices) {
+                                mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
+                            }
                         },
                         onStillDurationChange = { millis ->
                             val target = segments.getOrNull(selectedIndex)
@@ -558,8 +604,11 @@ fun ClipEditorScreen(
                 // ── 上下工作台与时间线拉伸分隔条 ──
                 HorizontalSplitter(
                     onDelta = { dy ->
-                        val delta = dy / containerHeightPx
-                        stageFraction = (stageFraction + delta).coerceIn(0.28f, 0.78f)
+                        stageFraction = clampStageFraction(
+                            fraction = stageFraction + dy / containerHeightPx,
+                            containerHeightPx = containerHeightPx,
+                            minTimelinePx = MIN_TIMELINE_HEIGHT_DP,
+                        )
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
@@ -573,6 +622,7 @@ fun ClipEditorScreen(
                     magnetEnabled = magnetEnabled,
                     canUndo = undo.canUndo,
                     canRedo = undo.canRedo,
+                    canSplit = canSplitAt(segments, playheadMs),
                     segmentCovers = segmentCovers,
                     coverCache = coverCache,
                     onSelect = { index ->
@@ -604,15 +654,20 @@ fun ClipEditorScreen(
                         }
                     },
                     onResizeEnd = {
+                        // 只比 segments：`project` 每次都刷新了 updatedAtMillis，
+                        // 拿整个对象比永远不相等，空操作也会入栈。
                         val snapshot = resizeSnapshot
-                        if (snapshot != null && snapshot != project) undo.push(snapshot)
+                        if (snapshot != null && snapshot.segments != project?.segments) undo.push(snapshot)
                         resizeSnapshot = null
                     },
                     onZoomChange = { pxPerSecond = TimelineMetrics.pxPerSecondForZoom(it) },
-                    onFit = {
+                    onFit = { viewportPx ->
+                        // 内容宽自带 240dp 尾部留白；拿它当视口宽去铺会自反放大，
+                        // 所以这里用真正量到的可视宽，再扣掉那截留白。
+                        val usable = (viewportPx - tailPaddingPx).coerceAtLeast(1f)
                         pxPerSecond = TimelineMetrics.fitPxPerSecond(
                             totalMillis = current?.durationMillis ?: 0L,
-                            viewportPx = (trackBounds?.width ?: 0f).coerceAtLeast(1f),
+                            viewportPx = usable,
                         )
                     },
                     onToggleMagnet = { magnetEnabled = !magnetEnabled },
@@ -670,6 +725,27 @@ fun ClipEditorScreen(
                         .weight(1f - stageFraction)
                         .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 )
+            }
+        }
+
+            // 素材拖到轨道时的跟随卡片：让用户看清正在拖什么、落点在哪
+            dragGhost?.let { (item, position) ->
+                Column(
+                    modifier = Modifier
+                        .offset { IntOffset((position.x + 12f).roundToInt(), (position.y + 12f).roundToInt()) }
+                        .width(96.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(EditorColors.Raised.copy(alpha = 0.92f))
+                        .padding(6.dp),
+                ) {
+                    Text(
+                        text = item.title,
+                        color = EditorColors.TextPrimary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

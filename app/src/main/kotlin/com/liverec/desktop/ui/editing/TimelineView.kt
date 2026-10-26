@@ -101,6 +101,7 @@ fun TimelineView(
     magnetEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
+    canSplit: Boolean,
     segmentCovers: Map<String, File>,
     coverCache: CoverFrameCache,
     onSelect: (Int) -> Unit,
@@ -112,7 +113,7 @@ fun TimelineView(
     onResize: (Int, TrimEdge, Long) -> Unit,
     onResizeEnd: () -> Unit,
     onZoomChange: (Float) -> Unit,
-    onFit: () -> Unit,
+    onFit: (Float) -> Unit,
     onToggleMagnet: () -> Unit,
     onSplit: () -> Unit,
     onDelete: () -> Unit,
@@ -157,13 +158,14 @@ fun TimelineView(
                 pxPerSecond = pxPerSecond,
                 canUndo = canUndo,
                 canRedo = canRedo,
+                canSplit = canSplit,
                 hasSelection = selectedIndex in segments.indices,
                 onUndo = onUndo,
                 onRedo = onRedo,
                 onSplit = onSplit,
                 onDelete = onDelete,
                 onToggleMagnet = onToggleMagnet,
-                onFit = onFit,
+                onFit = { onFit(viewportPx) },
                 onZoomChange = onZoomChange,
             )
 
@@ -239,6 +241,7 @@ private fun TimelineToolbar(
     pxPerSecond: Float,
     canUndo: Boolean,
     canRedo: Boolean,
+    canSplit: Boolean,
     hasSelection: Boolean,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -255,13 +258,13 @@ private fun TimelineToolbar(
     ) {
         ToolIcon(Icons.Default.Undo, "撤销", canUndo, onUndo)
         ToolIcon(Icons.Default.Redo, "重做", canRedo, onRedo)
-        ToolIcon(Icons.Default.ContentCut, "在播放头处分割", hasSelection, onSplit)
+        ToolIcon(Icons.Default.ContentCut, "在播放头处分割", canSplit, onSplit)
         ToolIcon(Icons.Default.Delete, "删除选中片段", hasSelection, onDelete)
 
         Spacer(modifier = Modifier.width(8.dp))
 
         ToolChip("磁吸", enabled = magnetEnabled, onClick = onToggleMagnet)
-        ToolChip("适配", enabled = false, onClick = onFit)
+        ToolChip("适配", enabled = true, onClick = onFit)
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -305,7 +308,10 @@ private fun ToolChip(label: String, enabled: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .height(24.dp)
             .background(background, RoundedCornerShape(12.dp))
-            .pointerInput(enabled, onClick) { detectTapGestures { onClick() } }
+            .then(
+                if (enabled) Modifier.pointerInput(onClick) { detectTapGestures { onClick() } }
+                else Modifier
+            )
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -424,6 +430,8 @@ private fun TrackContent(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     val gapPx = with(density) { 2.dp.toPx() }
     val insetPx = with(density) { 2.dp.toPx() }
+    val minHitPx = with(density) { TimelineMetrics.MIN_HIT_WIDTH_DP.dp.toPx() }
+    val handlePx = with(density) { 8.dp.toPx() }
 
     Box(
         modifier = Modifier
@@ -489,70 +497,121 @@ private fun TrackContent(
                     )
                 }
 
-                // 遍历渲染所有片段：按原始 segments 稳定顺序，加 key 保证 Compose 状态与指针输入稳定
+                // 渲染分两层：
+                //   1) 视觉层 ClipBlock 只画方块（等比宽度），不挂任何手势；
+                //   2) 交互层按 clipHitGeometry 的命中区与手柄布局，窄片段也能点中、两端也能裁。
+                // 两层都包在 key(segment.id) 里，但 pointerInput 的 key 带上 index，
+                // 否则换位后 composable 存活而 index 不刷新，点击会作用到错误的块。
                 segments.forEachIndexed { index, segment ->
                     key(segment.id) {
                         val w = widthsPx[index]
                         val isDragged = index == draggingIndex
+                        val home = homeX[index]
+                        val leftPx = if (isDragged) home + dragOffsetPx else home
+                        val hit = TimelineMetrics.clipHitGeometry(
+                            visualLeftPx = leftPx,
+                            visualWidthPx = w,
+                            minHitPx = minHitPx,
+                            handlePx = handlePx,
+                        )
+
                         ClipBlock(
                             index = index,
                             segment = segment,
                             selected = index == selectedIndex,
                             width = with(density) { w.toDp() }.coerceAtLeast(2.dp),
-                            pxPerSecond = pxPerSecond,
-                            segmentsState = segmentsState,
                             cover = segmentCovers[segment.id],
                             coverCache = coverCache,
                             dragging = isDragged,
                             modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        (if (isDragged) homeX[index] + dragOffsetPx else homeX[index]).roundToInt(),
-                                        0,
-                                    )
-                                }
+                                .offset { IntOffset(leftPx.roundToInt(), 0) }
                                 .zIndex(if (isDragged) 10f else 1f)
                                 .fillMaxHeight(),
-                            onSelect = onSelect,
-                            onSeek = onSeek,
-                            onDragStart = {
-                                draggingIndex = index
-                                dragOffsetPx = 0f
-                                dropSlot = index
-                                dropLineX = homeX[index]
-                            },
-                            onDrag = { dx ->
-                                dragOffsetPx = dx
-                                val target = TimelineMetrics.calculateDropTarget(
-                                    homeX = homeX,
-                                    widthsPx = widthsPx,
-                                    draggingIndex = index,
-                                    dragOffsetPx = dx,
-                                    gapPx = gapPx,
-                                    insetPx = insetPx,
-                                )
-                                dropSlot = target.slotIndex
-                                dropLineX = target.indicatorX
-                            },
-                            onDragEnd = {
-                                val from = draggingIndex
-                                val target = dropSlot
-                                draggingIndex = -1
-                                dropSlot = -1
-                                dragOffsetPx = 0f
-                                if (from in segments.indices && target in segments.indices && target != from) {
-                                    onMove(from, target)
-                                }
-                            },
-                            onDragCancel = {
-                                draggingIndex = -1
-                                dropSlot = -1
-                                dragOffsetPx = 0f
-                            },
-                            onResizeStart = onResizeStart,
-                            onResize = onResize,
-                            onResizeEnd = onResizeEnd,
                         )
+
+                        // 命中框：点击选中 + 水平拖动换位
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(hit.hitLeftPx.roundToInt(), 0) }
+                                .width(with(density) { hit.hitWidthPx.toDp() })
+                                .fillMaxHeight()
+                                .zIndex(if (isDragged) 11f else 2f)
+                                .pointerInput(segment.id, index, pxPerSecond) {
+                                    var total = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = {
+                                            total = 0f
+                                            draggingIndex = index
+                                            dragOffsetPx = 0f
+                                            dropSlot = index
+                                            dropLineX = homeX.getOrElse(index) { 0f }
+                                        },
+                                        onHorizontalDrag = { change, amount ->
+                                            change.consume()
+                                            total += amount
+                                            dragOffsetPx = total
+                                            val target = TimelineMetrics.calculateDropTarget(
+                                                homeX = homeX,
+                                                widthsPx = widthsPx,
+                                                draggingIndex = index,
+                                                dragOffsetPx = total,
+                                                gapPx = gapPx,
+                                                insetPx = insetPx,
+                                            )
+                                            dropSlot = target.slotIndex
+                                            dropLineX = target.indicatorX
+                                        },
+                                        onDragEnd = {
+                                            val from = draggingIndex
+                                            val target = dropSlot
+                                            draggingIndex = -1
+                                            dropSlot = -1
+                                            dragOffsetPx = 0f
+                                            val list = segmentsState.value
+                                            if (from in list.indices && target in list.indices && target != from) {
+                                                onMove(from, target)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggingIndex = -1
+                                            dropSlot = -1
+                                            dragOffsetPx = 0f
+                                        },
+                                    )
+                                }
+                                .pointerInput(segment.id, index) {
+                                    detectTapGestures {
+                                        onSelect(index)
+                                        onSeek(clipOffsetOf(segmentsState.value, index))
+                                    }
+                                },
+                        )
+
+                        // 手柄：拖两端裁剪。拖动中隐藏，避免跟着命中框一起飘。
+                        if (!isDragged) {
+                            TrimHandle(
+                                edge = TrimEdge.LEFT,
+                                widthDp = with(density) { hit.handleWidthPx.toDp() },
+                                pxPerSecond = pxPerSecond,
+                                modifier = Modifier
+                                    .offset { IntOffset(hit.leftHandlePx.roundToInt(), 0) }
+                                    .zIndex(3f),
+                                onResizeStart = onResizeStart,
+                                onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
+                                onResizeEnd = onResizeEnd,
+                            )
+                            TrimHandle(
+                                edge = TrimEdge.RIGHT,
+                                widthDp = with(density) { hit.handleWidthPx.toDp() },
+                                pxPerSecond = pxPerSecond,
+                                modifier = Modifier
+                                    .offset { IntOffset(hit.rightHandlePx.roundToInt(), 0) }
+                                    .zIndex(3f),
+                                onResizeStart = onResizeStart,
+                                onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
+                                onResizeEnd = onResizeEnd,
+                            )
+                        }
                     }
                 }
 
@@ -578,21 +637,10 @@ private fun ClipBlock(
     segment: ClipSegment,
     selected: Boolean,
     width: Dp,
-    pxPerSecond: Float,
-    segmentsState: State<List<ClipSegment>>,
     cover: File?,
     coverCache: CoverFrameCache,
     dragging: Boolean,
     modifier: Modifier = Modifier,
-    onSelect: (Int) -> Unit,
-    onSeek: (Long) -> Unit,
-    onDragStart: () -> Unit,
-    onDrag: (Float) -> Unit,
-    onDragEnd: () -> Unit,
-    onDragCancel: () -> Unit,
-    onResizeStart: () -> Unit,
-    onResize: (Int, TrimEdge, Long) -> Unit,
-    onResizeEnd: () -> Unit,
 ) {
     val shape = RoundedCornerShape(6.dp)
     val stroke = if (selected) EditorColors.ClipStroke else EditorColors.Divider
@@ -603,29 +651,7 @@ private fun ClipBlock(
             .graphicsLayer { alpha = if (dragging) 0.88f else 1f }
             .background(if (selected) EditorColors.ClipBase else EditorColors.Raised, shape)
             .border(if (dragging) 2.dp else if (selected) 2.dp else 1.dp, if (dragging) EditorColors.Accent else stroke, shape)
-            .clip(shape)
-            .pointerInput(segment.id, pxPerSecond) {
-                var total = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        total = 0f
-                        onDragStart()
-                    },
-                    onHorizontalDrag = { change, amount ->
-                        change.consume()
-                        total += amount
-                        onDrag(total)
-                    },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragCancel() },
-                )
-            }
-            .pointerInput(segment.id) {
-                detectTapGestures {
-                    onSelect(index)
-                    onSeek(clipOffsetOf(segmentsState.value, index))
-                }
-            },
+            .clip(shape),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (width >= 56.dp) {
@@ -649,22 +675,6 @@ private fun ClipBlock(
             )
         }
 
-        TrimHandle(
-            edge = TrimEdge.LEFT,
-            modifier = Modifier.align(Alignment.CenterStart),
-            pxPerSecond = pxPerSecond,
-            onResizeStart = onResizeStart,
-            onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
-            onResizeEnd = onResizeEnd,
-        )
-        TrimHandle(
-            edge = TrimEdge.RIGHT,
-            modifier = Modifier.align(Alignment.CenterEnd),
-            pxPerSecond = pxPerSecond,
-            onResizeStart = onResizeStart,
-            onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
-            onResizeEnd = onResizeEnd,
-        )
     }
 }
 
@@ -700,6 +710,7 @@ private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: Cov
 private fun TrimHandle(
     edge: TrimEdge,
     modifier: Modifier,
+    widthDp: Dp,
     pxPerSecond: Float,
     onResizeStart: () -> Unit,
     onResize: (Long) -> Unit,
@@ -707,7 +718,7 @@ private fun TrimHandle(
 ) {
     Box(
         modifier = modifier
-            .width(8.dp)
+            .width(widthDp)
             .fillMaxHeight()
             .background(EditorColors.ClipStroke.copy(alpha = 0.18f))
             .pointerInput(edge, pxPerSecond) {
@@ -771,16 +782,4 @@ private fun boundariesOf(segments: List<ClipSegment>): List<Long> {
         result.add(cursor)
     }
     return result
-}
-
-/** 时间点落在第几段（越界夹到首尾）。拖动的落点靠它换算成目标下标。 */
-private fun indexAtTime(segments: List<ClipSegment>, timeMs: Long): Int {
-    if (segments.isEmpty()) return 0
-    var cursor = 0L
-    for ((index, segment) in segments.withIndex()) {
-        val next = cursor + segment.durationMillis
-        if (timeMs < next) return index
-        cursor = next
-    }
-    return segments.lastIndex
 }
