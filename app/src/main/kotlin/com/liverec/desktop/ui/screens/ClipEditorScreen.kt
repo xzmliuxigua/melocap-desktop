@@ -2,6 +2,7 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +42,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +88,8 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.editing.CoverFrameCache
+import com.liverec.desktop.ui.editing.EditorShortcut
+import com.liverec.desktop.ui.editing.FRAME_STEP_MILLIS
 import com.liverec.desktop.ui.editing.HorizontalSplitter
 import com.liverec.desktop.ui.editing.InspectorPanel
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
@@ -184,6 +197,17 @@ fun ClipEditorScreen(
 
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
     var resizeSnapshot by remember(projectId) { mutableStateOf<ClipProject?>(null) }
+
+    // 编辑器根节点的焦点：Compose 的 `clickable` 在控件获得焦点后会把
+    // Spacebar / Enter 当成「激活」，于是按空格会点到当时最后获得焦点的按钮上
+    // （实测是工具条的删除）。根节点必须自己拿焦点，并在**预览阶段**拦下按键，
+    // 才能保证空格永远是播放/暂停。
+    val editorFocus = remember { FocusRequester() }
+    var rootFocused by remember { mutableStateOf(false) }
+    var textEditing by remember { mutableStateOf(false) }
+    LaunchedEffect(projectId) {
+        if (!loading) runCatching { editorFocus.requestFocus() }
+    }
 
     val jobs by EditingExportController.jobs.collectAsState()
     // 优先还在跑的那笔：只取第一条的话，旧任务没收起时会一直显示它的结果。
@@ -402,9 +426,83 @@ fun ClipEditorScreen(
     }
 
     fun seekTo(timeMs: Long) {
-        playheadMs = timeMs.coerceIn(0L, current?.durationMillis ?: 0L)
+        // 用 project 的最新值，而不是外层的 `current`。
+        // `seekTo` 会被捕进 `pointerInput` 闭包，拉长片段后闭包里的总时长还是旧的，
+        // 于是点在拉长出来的那一段上会被夹回旧末尾 —— 表现就是「指针移不到拉长后的位置」。
+        val total = project?.durationMillis ?: 0L
+        playheadMs = timeMs.coerceIn(0L, total)
         previewPlayer.seekTo(playheadMs)
-        resolvePlayheadSegment(segments, playheadMs)?.let { (index, _) -> selectedIndex = index }
+        resolvePlayheadSegment(project?.segments.orEmpty(), playheadMs)?.let { (index, _) ->
+            selectedIndex = index
+        }
+    }
+
+    fun splitAtPlayhead() {
+        val located = resolvePlayheadSegment(segments, playheadMs)
+        val index = located?.first
+        val target = index?.let { segments.getOrNull(it) }
+        val halves = if (target != null && located != null) splitSegment(target, located.second) else null
+        when {
+            located == null -> message = "先把播放头点到要切开的位置"
+            halves == null -> message = if (target is ClipSegment.Still) {
+                "图片每段至少要 1 秒，播放头离两端都太近了"
+            } else {
+                "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
+            }
+            index != null -> {
+                val (first, second) = halves
+                mutate {
+                    val list = it.segments.toMutableList()
+                    list[index] = first
+                    list.add(index + 1, second)
+                    it.copy(segments = list)
+                }
+                selectedIndex = index + 1
+            }
+        }
+    }
+
+    fun deleteSelected() {
+        if (selectedIndex !in segments.indices) return
+        mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
+    }
+
+    fun undoOnce() {
+        val currentProject = project
+        val previous = currentProject?.let { undo.undo(it) }
+        if (previous != null) {
+            project = previous
+            dirty = true
+            selectedIndex = selectedIndex.coerceIn(0, (previous.segments.size - 1).coerceAtLeast(0))
+            playheadMs = playheadMs.coerceIn(0L, previous.durationMillis)
+        }
+    }
+
+    fun redoOnce() {
+        val currentProject = project
+        val next = currentProject?.let { undo.redo(it) }
+        if (next != null) {
+            project = next
+            dirty = true
+            selectedIndex = selectedIndex.coerceIn(0, (next.segments.size - 1).coerceAtLeast(0))
+            playheadMs = playheadMs.coerceIn(0L, next.durationMillis)
+        }
+    }
+
+    fun handleShortcut(shortcut: EditorShortcut) {
+        when (shortcut) {
+            EditorShortcut.TOGGLE_PLAY -> previewPlayer.togglePlay()
+            EditorShortcut.SPLIT -> splitAtPlayhead()
+            EditorShortcut.DELETE -> deleteSelected()
+            EditorShortcut.UNDO -> undoOnce()
+            EditorShortcut.REDO -> redoOnce()
+            EditorShortcut.NUDGE_LEFT -> seekTo(playheadMs - FRAME_STEP_MILLIS)
+            EditorShortcut.NUDGE_RIGHT -> seekTo(playheadMs + FRAME_STEP_MILLIS)
+            EditorShortcut.BACK -> {
+                flushIfDirty()
+                onBack()
+            }
+        }
     }
 
     EditorTheme {
@@ -412,6 +510,21 @@ fun ClipEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(EditorColors.Background)
+                .focusRequester(editorFocus)
+                .onFocusChanged { rootFocused = it.isFocused }
+                .focusable()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (loading || project == null) return@onPreviewKeyEvent false
+                    val shortcut = EditorShortcut.resolve(
+                        key = event.key.toString(),
+                        ctrl = event.isCtrlPressed,
+                        shift = event.isShiftPressed,
+                        textEditing = textEditing,
+                    ) ?: return@onPreviewKeyEvent false
+                    handleShortcut(shortcut)
+                    true
+                }
                 .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
         ) {
         Column(
@@ -582,11 +695,8 @@ fun ClipEditorScreen(
                             playheadMs = clipOffsetOf(segments, selectedIndex)
                             previewPlayer.seekTo(playheadMs)
                         },
-                        onDelete = {
-                            if (selectedIndex in segments.indices) {
-                                mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
-                            }
-                        },
+                        onDelete = { deleteSelected() },
+                        onTextEditingChange = { textEditing = it },
                         onStillDurationChange = { millis ->
                             val target = segments.getOrNull(selectedIndex)
                             if (target is ClipSegment.Still) {
@@ -669,53 +779,10 @@ fun ClipEditorScreen(
                         )
                     },
                     onToggleMagnet = { magnetEnabled = !magnetEnabled },
-                    onSplit = {
-                        val located = resolvePlayheadSegment(segments, playheadMs)
-                        val index = located?.first
-                        val target = index?.let { segments.getOrNull(it) }
-                        val halves = if (target != null && located != null) splitSegment(target, located.second) else null
-                        when {
-                            located == null -> message = "先把播放头点到要切开的位置"
-                            halves == null -> message = if (target is ClipSegment.Still) {
-                                "图片每段至少要 1 秒，播放头离两端都太近了"
-                            } else {
-                                "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
-                            }
-                            index != null -> {
-                                val (first, second) = halves
-                                mutate {
-                                    val list = it.segments.toMutableList()
-                                    list[index] = first
-                                    list.add(index + 1, second)
-                                    it.copy(segments = list)
-                                }
-                                selectedIndex = index + 1
-                            }
-                        }
-                    },
-                    onDelete = {
-                        mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
-                    },
-                    onUndo = {
-                        val currentProject = project
-                        val previous = currentProject?.let { undo.undo(it) }
-                        if (previous != null) {
-                            project = previous
-                            dirty = true
-                            selectedIndex = selectedIndex.coerceIn(0, (previous.segments.size - 1).coerceAtLeast(0))
-                            playheadMs = playheadMs.coerceIn(0L, previous.durationMillis)
-                        }
-                    },
-                    onRedo = {
-                        val currentProject = project
-                        val next = currentProject?.let { undo.redo(it) }
-                        if (next != null) {
-                            project = next
-                            dirty = true
-                            selectedIndex = selectedIndex.coerceIn(0, (next.segments.size - 1).coerceAtLeast(0))
-                            playheadMs = playheadMs.coerceIn(0L, next.durationMillis)
-                        }
-                    },
+                    onSplit = { splitAtPlayhead() },
+                    onDelete = { deleteSelected() },
+                    onUndo = { undoOnce() },
+                    onRedo = { redoOnce() },
                     onTrackBounds = { trackBounds = it },
                     modifier = Modifier
                         .fillMaxWidth()

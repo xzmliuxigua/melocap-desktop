@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,6 +53,7 @@ fun InspectorPanel(
     onJumpTo: () -> Unit,
     onDelete: () -> Unit,
     onStillDurationChange: (Long) -> Unit,
+    onTextEditingChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val segment = segments.getOrNull(selectedIndex)
@@ -76,6 +78,7 @@ fun InspectorPanel(
                     onJumpTo = onJumpTo,
                     onDelete = onDelete,
                     onStillDurationChange = onStillDurationChange,
+                    onTextEditingChange = onTextEditingChange,
                 )
             }
         }
@@ -104,6 +107,7 @@ private fun SegmentDetails(
     onJumpTo: () -> Unit,
     onDelete: () -> Unit,
     onStillDurationChange: (Long) -> Unit,
+    onTextEditingChange: (Boolean) -> Unit,
 ) {
     InfoRow("片段", "第 ${index + 1} 段")
     InfoRow("类型", if (segment is ClipSegment.Still) "图片" else "视频")
@@ -135,7 +139,7 @@ private fun SegmentDetails(
             keyboardActions = KeyboardActions(onDone = {
                 text.toLongOrNull()?.let { onStillDurationChange(it * 1000L) }
             }),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onTextEditingChange(it.isFocused) },
         )
         Text(
             text = "范围 ${ClipProject.MIN_STILL_MILLIS / 1000} 秒 .. ${ClipProject.MAX_STILL_MILLIS / 1000 / 60} 分钟",
