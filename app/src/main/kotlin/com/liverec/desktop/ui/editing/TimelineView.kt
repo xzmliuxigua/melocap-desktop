@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.editing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -182,52 +183,64 @@ fun TimelineView(
                         .onSizeChanged { viewportPx = it.width.toFloat() },
                 ) {
                     Column(modifier = Modifier.fillMaxHeight().horizontalScroll(scroll)) {
-                        TimeRuler(
-                            width = contentWidth,
-                            pxPerSecond = pxPerSecond,
-                            viewportStartPx = scroll.value.toFloat(),
-                            viewportWidthPx = viewportPx,
-                            onScrubStart = onScrubStart,
-                            onScrubEnd = onScrubEnd,
-                            onSeek = { timeMs ->
-                                onSeek(if (magnetEnabled) {
-                                    TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
-                                } else {
-                                    timeMs
-                                })
-                            },
-                        )
-                        TrackContent(
-                            segments = segments,
-                            segmentsState = segmentsState,
-                            selectedIndex = selectedIndex,
-                            pxPerSecond = pxPerSecond,
-                            segmentCovers = segmentCovers,
-                            coverCache = coverCache,
-                            contentWidth = contentWidth,
-                            onSelect = onSelect,
-                            onSeek = { timeMs ->
-                                onSeek(if (magnetEnabled) {
-                                    TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
-                                } else {
-                                    timeMs
-                                })
-                            },
-                            onScrubStart = onScrubStart,
-                            onScrubEnd = onScrubEnd,
-                            onMove = onMove,
-                            onResizeStart = onResizeStart,
-                            onResize = onResize,
-                            onResizeEnd = onResizeEnd,
-                            onTrackBounds = onTrackBounds,
-                        )
-                    }
+                        // 播放头必须在滚动内容**里面**。放在外面手动减 `scroll.value` 时，
+                        // 拉长片段会让 contentWidth 变大、滚动状态被重新夹取，
+                        // 两者不同步就会出现「指针移不到拉长后的位置」。
+                        Column(modifier = Modifier.width(contentWidth)) {
+                            TimeRuler(
+                                width = contentWidth,
+                                pxPerSecond = pxPerSecond,
+                                viewportStartPx = scroll.value.toFloat(),
+                                viewportWidthPx = viewportPx,
+                                onScrubStart = onScrubStart,
+                                onScrubEnd = onScrubEnd,
+                                onSeek = { timeMs ->
+                                    onSeek(if (magnetEnabled) {
+                                        TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
+                                    } else {
+                                        timeMs
+                                    })
+                                },
+                            )
+                            Box(modifier = Modifier.width(contentWidth).height(76.dp)) {
+                                TrackContent(
+                                    segments = segments,
+                                    segmentsState = segmentsState,
+                                    selectedIndex = selectedIndex,
+                                    pxPerSecond = pxPerSecond,
+                                    segmentCovers = segmentCovers,
+                                    coverCache = coverCache,
+                                    contentWidth = contentWidth,
+                                    onSelect = onSelect,
+                                    onSeek = { timeMs ->
+                                        onSeek(if (magnetEnabled) {
+                                            TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
+                                        } else {
+                                            timeMs
+                                        })
+                                    },
+                                    onScrubStart = onScrubStart,
+                                    onScrubEnd = onScrubEnd,
+                                    onMove = onMove,
+                                    onResizeStart = onResizeStart,
+                                    onResize = onResize,
+                                    onResizeEnd = onResizeEnd,
+                                    onTrackBounds = onTrackBounds,
+                                    magnetEnabled = magnetEnabled,
+                                    playheadMs = playheadMs,
+                                )
 
-                    PlayheadOverlay(
-                        playheadMs = playheadMs,
-                        pxPerSecond = pxPerSecond,
-                        scrollPx = scroll.value,
-                    )
+                                // 跟着内容一起滚动，不再手动减 scrollPx。
+                                PlayheadOverlay(
+                                    playheadMs = playheadMs,
+                                    pxPerSecond = pxPerSecond,
+                                    onScrubStart = onScrubStart,
+                                    onScrubEnd = onScrubEnd,
+                                    onSeek = onSeek,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -263,8 +276,8 @@ private fun TimelineToolbar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        ToolChip("磁吸", enabled = magnetEnabled, onClick = onToggleMagnet)
-        ToolChip("适配", enabled = true, onClick = onFit)
+        ToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
+        ToolChip("适配", checked = false, onClick = onFit, action = true)
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -300,14 +313,43 @@ private fun ToolIcon(
     }
 }
 
+/**
+ * 开关式小胶囊。
+ *
+ * 注意 [checked] 与 [enabled] 是**两件事**：
+ * - [checked] 只管配色（开着绿底、关着灰底）；
+ * - [enabled] 只管能不能点。
+ *
+ * 之前两者合并成一个参数，导致磁吸一旦关掉就再也点不开。
+ */
 @Composable
-private fun ToolChip(label: String, enabled: Boolean, onClick: () -> Unit) {
-    val background = if (enabled) EditorColors.Accent else EditorColors.Raised
-    val textColor = if (enabled) Color(0xFF08170C) else EditorColors.TextSecondary
+private fun ToolChip(
+    label: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    /** 动作按钮（如「适配」）不是开关，不该亮绿底。 */
+    action: Boolean = false,
+) {
+    val background = when {
+        action -> EditorColors.Raised
+        checked -> EditorColors.Accent
+        else -> EditorColors.Raised
+    }
+    val textColor = when {
+        action -> EditorColors.Accent
+        checked -> Color(0xFF08170C)
+        else -> EditorColors.TextSecondary
+    }
     Box(
         modifier = Modifier
             .height(24.dp)
             .background(background, RoundedCornerShape(12.dp))
+            .border(
+                width = if (action) 1.dp else 0.dp,
+                color = if (action) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+            )
             .then(
                 if (enabled) Modifier.pointerInput(onClick) { detectTapGestures { onClick() } }
                 else Modifier
@@ -315,7 +357,11 @@ private fun ToolChip(label: String, enabled: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = label, color = textColor, fontSize = 11.sp)
+        Text(
+            text = label,
+            color = if (enabled) textColor else textColor.copy(alpha = 0.35f),
+            fontSize = 11.sp,
+        )
     }
 }
 
@@ -419,6 +465,8 @@ private fun TrackContent(
     onResize: (Int, TrimEdge, Long) -> Unit,
     onResizeEnd: () -> Unit,
     onTrackBounds: (Rect) -> Unit,
+    magnetEnabled: Boolean,
+    playheadMs: Long,
 ) {
     val density = LocalDensity.current
 
@@ -559,7 +607,16 @@ private fun TrackContent(
                                                 insetPx = insetPx,
                                             )
                                             dropSlot = target.slotIndex
-                                            dropLineX = target.indicatorX
+                                            // 磁吸：被拖块的左缘靠近某个接缝时，吸过去，
+                                            // 落点指示线也跟着对齐，不会出现半像素错位。
+                                            dropLineX = if (magnetEnabled) {
+                                                MagnetSnap.snapDropX(
+                                                    draggedLeftPx = homeX[index] + total,
+                                                    seams = target.indicatorX.let { listOf(it) },
+                                                )
+                                            } else {
+                                                target.indicatorX
+                                            }
                                         },
                                         onDragEnd = {
                                             val from = draggingIndex
@@ -592,6 +649,12 @@ private fun TrackContent(
                                 edge = TrimEdge.LEFT,
                                 widthDp = with(density) { hit.handleWidthPx.toDp() },
                                 pxPerSecond = pxPerSecond,
+                                magnetEnabled = magnetEnabled,
+                                magnetSnapshot = {
+                                    val current = segmentsState.value
+                                    MagnetSnap.edgeMillisOf(current, index, TrimEdge.LEFT) to
+                                        MagnetSnap.trimCandidates(current, index, playheadMs)
+                                },
                                 modifier = Modifier
                                     .offset { IntOffset(hit.leftHandlePx.roundToInt(), 0) }
                                     .zIndex(3f),
@@ -603,6 +666,12 @@ private fun TrackContent(
                                 edge = TrimEdge.RIGHT,
                                 widthDp = with(density) { hit.handleWidthPx.toDp() },
                                 pxPerSecond = pxPerSecond,
+                                magnetEnabled = magnetEnabled,
+                                magnetSnapshot = {
+                                    val current = segmentsState.value
+                                    MagnetSnap.edgeMillisOf(current, index, TrimEdge.RIGHT) to
+                                        MagnetSnap.trimCandidates(current, index, playheadMs)
+                                },
                                 modifier = Modifier
                                     .offset { IntOffset(hit.rightHandlePx.roundToInt(), 0) }
                                     .zIndex(3f),
@@ -711,6 +780,12 @@ private fun TrimHandle(
     modifier: Modifier,
     widthDp: Dp,
     pxPerSecond: Float,
+    magnetEnabled: Boolean,
+    /** 拖动开始时才取快照：边缘绝对位置 + 可吸附点。
+     *
+     * 不能在每次重组时重算 —— 拖动过程中片段时长一直在变，
+     * 基准点跟着漂移的话，吸附会变成追着自己跑。 */
+    magnetSnapshot: () -> Pair<Long, List<Long>>,
     onResizeStart: () -> Unit,
     onResize: (Long) -> Unit,
     onResizeEnd: () -> Unit,
@@ -720,20 +795,40 @@ private fun TrimHandle(
             .width(widthDp)
             .fillMaxHeight()
             .background(EditorColors.ClipStroke.copy(alpha = 0.18f))
-            .pointerInput(edge, pxPerSecond) {
+            .pointerInput(edge, pxPerSecond, magnetEnabled) {
                 var pendingMs = 0f
+                var appliedMs = 0L
+                var edgeStartMillis = 0L
+                var snapCandidates: List<Long> = emptyList()
                 detectHorizontalDragGestures(
                     onDragStart = {
                         pendingMs = 0f
+                        appliedMs = 0L
+                        val snapshot = magnetSnapshot()
+                        edgeStartMillis = snapshot.first
+                        snapCandidates = snapshot.second
                         onResizeStart()
                     },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
                         pendingMs += amount / pxPerSecond * 1000f
-                        val step = pendingMs.toLong()
-                        if (step != 0L) {
-                            onResize(step)
-                            pendingMs -= step
+                        val raw = pendingMs.toLong()
+                        if (raw != 0L) {
+                            // 磁吸要的是「边缘落在哪个绝对时间点」，而 onResize 吃的是增量。
+                            // 所以先把当前边缘算成绝对值，吸附后再差回增量。
+                            val targetEdge = MagnetSnap.snapEdge(
+                                edgeMillis = edgeStartMillis + appliedMs + raw,
+                                candidates = snapCandidates,
+                                pxPerSecond = pxPerSecond,
+                            )
+                            val snappedDelta = targetEdge - (edgeStartMillis + appliedMs)
+                            // 无论是否吸低，这一步的 raw 都已经结算过，必须从 pending 里扣掉。
+                            // （原先写在 if 里面，吸附未命中时 pending 只增不减，下一帧会把同一段重复累加。）
+                            if (snappedDelta != 0L) {
+                                onResize(snappedDelta)
+                                appliedMs += snappedDelta
+                            }
+                            pendingMs -= raw
                         }
                     },
                     onDragEnd = { onResizeEnd() },
@@ -751,23 +846,58 @@ private fun TrimHandle(
     }
 }
 
+/** 播放头手柄宽度（dp）。2dp 的线看着够，但鼠标根本抓不住。 */
+private val PLAYHEAD_GRAB_WIDTH = 12.dp
+private val PLAYHEAD_LINE_WIDTH = 3.dp
+
 @Composable
-private fun PlayheadOverlay(playheadMs: Long, pxPerSecond: Float, scrollPx: Int) {
-    val xPx = TimelineMetrics.xForTime(playheadMs, pxPerSecond) - scrollPx
+private fun PlayheadOverlay(
+    playheadMs: Long,
+    pxPerSecond: Float,
+    onScrubStart: () -> Unit,
+    onScrubEnd: () -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    val xPx = TimelineMetrics.xForTime(playheadMs, pxPerSecond)
+    val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
+    val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
+
     Box(modifier = Modifier.fillMaxSize()) {
+        // 透明命中区：比线宽得多，鼠标落在附近就能抓住；拖它就能移动播放头。
         Box(
             modifier = Modifier
-                .offset { IntOffset(xPx.roundToInt(), 0) }
-                .width(2.dp)
+                .offset { IntOffset((xPx - grabHalf).roundToInt(), 0) }
+                .width(PLAYHEAD_GRAB_WIDTH)
+                .fillMaxHeight()
+                .pointerInput(pxPerSecond) {
+                    var x = xPx
+                    detectDragGestures(
+                        onDragStart = { onScrubStart() },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            x += amount.x
+                            onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                        },
+                        onDragEnd = { onScrubEnd() },
+                        onDragCancel = { onScrubEnd() },
+                    )
+                },
+        )
+        // 竖线
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((xPx - lineHalf).roundToInt(), 0) }
+                .width(PLAYHEAD_LINE_WIDTH)
                 .fillMaxHeight()
                 .background(EditorColors.Playhead),
         )
+        // 顶部手柄
         Box(
             modifier = Modifier
-                .offset { IntOffset(xPx.roundToInt() - 5, 0) }
-                .width(12.dp)
-                .height(8.dp)
-                .background(EditorColors.Playhead, RoundedCornerShape(2.dp)),
+                .offset { IntOffset((xPx - grabHalf).roundToInt(), 0) }
+                .width(PLAYHEAD_GRAB_WIDTH)
+                .height(10.dp)
+                .background(EditorColors.Playhead, RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp)),
         )
     }
 }

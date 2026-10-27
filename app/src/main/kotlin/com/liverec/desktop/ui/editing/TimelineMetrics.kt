@@ -15,8 +15,8 @@ object TimelineMetrics {
     const val MAX_PX_PER_SECOND = 160f
     const val DEFAULT_PX_PER_SECOND = 24f
 
-    /** 磁吸阈值（像素）。换算成毫秒后与相邻片段边界比对。 */
-    const val SNAP_THRESHOLD_PX = 6f
+    /** 播放头吸附阈值（像素）。换算成毫秒后与片段边界比对；6px 太紧，手感感觉不到。 */
+    const val SNAP_THRESHOLD_PX = 12f
 
     /**
      * 片段块的最小**命中**宽度（dp，不参与等比缩放）。
