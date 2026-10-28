@@ -1,0 +1,372 @@
+package com.liverec.desktop.ui.alert
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.data.AvatarCache
+import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.ui.components.PlatformBadge
+import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.roomLabelsOf
+import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import kotlinx.coroutines.*
+import java.awt.GraphicsEnvironment
+import java.awt.Toolkit
+import java.util.concurrent.ConcurrentHashMap
+import javax.swing.JDialog
+import javax.swing.SwingUtilities
+
+/**
+ * 多屏幕右下角开播悬浮弹窗管理器。
+ *
+ * 当检测到主播开播（仅检测提醒模式）时，在用户当前连接的**所有显示器**（主屏、副屏、扩展屏）
+ * 的右下角同时弹出半透明悬浮卡片，带倒计时自动关闭与一键开录。
+ */
+object LiveAlertPopupManager {
+
+    /** 针对同一个主播，在多个屏幕上弹出的所有 JDialog 实例集合 */
+    private val activePopups = ConcurrentHashMap<String, MutableList<JDialog>>()
+
+    /** 已经由用户手动点 × 或操作关闭过的直播场次（streamerId:lastLiveStartAtMillis），本场不再重复弹窗 */
+    private val dismissedLiveKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 计算某个屏幕右下角的弹窗坐标与尺寸。
+     */
+    fun calculateToastBounds(
+        screenBounds: java.awt.Rectangle,
+        insets: java.awt.Insets,
+        toastWidth: Int = 360,
+        toastHeight: Int = 138,
+        margin: Int = 16,
+    ): java.awt.Rectangle {
+        val x = screenBounds.x + screenBounds.width - insets.right - toastWidth - margin
+        val y = screenBounds.y + screenBounds.height - insets.bottom - toastHeight - margin
+        return java.awt.Rectangle(x, y, toastWidth, toastHeight)
+    }
+
+    /**
+     * 在所有屏幕右下角展示开播弹窗。
+     *
+     * 一场直播只提醒一次，一直停留直到用户主动点击 × 或操作按钮。
+     */
+    fun showAlertOnAllScreens(streamer: Streamer) {
+        SwingUtilities.invokeLater {
+            val liveKey = "${streamer.id}:${streamer.lastLiveStartAtMillis}"
+            // 1. 如果当前场次已经被用户手动点 × 关掉了，本场直播不再重复弹窗打扰（只提醒一次）
+            if (dismissedLiveKeys.contains(liveKey)) return@invokeLater
+            // 2. 如果当前弹窗已经在屏幕上展示着，不重复创建
+            if (activePopups.containsKey(streamer.id)) return@invokeLater
+
+            // 发出系统蜂鸣提示音
+            runCatching { Toolkit.getDefaultToolkit().beep() }
+
+            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+            val devices = ge.screenDevices
+            if (devices.isEmpty()) return@invokeLater
+
+            val dialogList = mutableListOf<JDialog>()
+            val toastWidth = 360
+            val toastHeight = 138
+            val margin = 16
+
+            devices.forEach { device ->
+                runCatching {
+                    val gc = device.defaultConfiguration
+                    val bounds = gc.bounds
+                    val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+                    val toastBounds = calculateToastBounds(bounds, insets, toastWidth, toastHeight, margin)
+
+                    val closeAction = {
+                        dismiss(streamer.id, liveKey)
+                    }
+
+                    val dialog = JDialog().apply {
+                        isUndecorated = true
+                        isAlwaysOnTop = true
+                        isResizable = false
+                        focusableWindowState = true
+                        background = java.awt.Color(20, 20, 22)
+                        contentPane.background = java.awt.Color(20, 20, 22)
+                        setBounds(toastBounds)
+
+                        val panel = ComposePanel().apply {
+                            background = java.awt.Color(20, 20, 22)
+                            setContent {
+                                LiveRecDesktopTheme {
+                                    LiveAlertPopupCard(
+                                        streamer = streamer,
+                                        onRecord = {
+                                            dismiss(streamer.id, liveKey)
+                                            RecordingController.start(
+                                                platform = streamer.platform,
+                                                roomInput = streamer.roomId,
+                                                key = streamer.sessionKey,
+                                                streamerId = streamer.id,
+                                                displayName = streamer.displayName.ifBlank { streamer.roomId },
+                                                quality = streamer.quality,
+                                                perRoomSegmentMinutes = streamer.segmentMinutes,
+                                                perRoomRecordDanmaku = streamer.recordDanmaku,
+                                            )
+                                        },
+                                        onOpenBrowser = {
+                                            dismiss(streamer.id, liveKey)
+                                            val webUrl = when (streamer.platform) {
+                                                PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
+                                                PlatformId.DOUYIN -> "https://live.douyin.com/${streamer.roomId}"
+                                                PlatformId.HUYA -> "https://www.huya.com/${streamer.roomId}"
+                                                PlatformId.DOUYU -> "https://www.douyu.com/${streamer.roomId}"
+                                                PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/${streamer.roomId}"
+                                            }
+                                            DesktopUtils.openUrl(webUrl)
+                                        },
+                                        onClose = closeAction,
+                                    )
+                                }
+                            }
+                        }
+
+                        // AWT 窗口级鼠标点击双重保障：点击右上角 48x48 区域直接关闭，防止焦点被吃
+                        val clickListener = object : java.awt.event.MouseAdapter() {
+                            override fun mousePressed(e: java.awt.event.MouseEvent) {
+                                if (e.x >= toastWidth - 48 && e.y <= 48) {
+                                    closeAction()
+                                }
+                            }
+                        }
+                        panel.addMouseListener(clickListener)
+                        addMouseListener(clickListener)
+
+                        contentPane.add(panel)
+                    }
+
+                    dialog.isVisible = true
+                    dialogList.add(dialog)
+                }
+            }
+
+            activePopups[streamer.id] = dialogList
+        }
+    }
+
+    /**
+     * 关闭指定主播在所有屏幕上的弹窗。
+     *
+     * @param liveKey 若传入（表示用户点 × 或操作关闭），本场直播将记入已关闭集合，不再重复弹窗。
+     */
+    fun dismiss(streamerId: String, liveKey: String? = null) {
+        SwingUtilities.invokeLater {
+            if (liveKey != null) {
+                dismissedLiveKeys.add(liveKey)
+            }
+            val dialogs = activePopups.remove(streamerId) ?: return@invokeLater
+            dialogs.forEach { dialog ->
+                runCatching {
+                    dialog.isVisible = false
+                    dialog.dispose()
+                }
+            }
+        }
+    }
+
+    /**
+     * 关闭全部开播弹窗。
+     */
+    fun dismissAll() {
+        SwingUtilities.invokeLater {
+            activePopups.values.forEach { list ->
+                list.forEach { runCatching { it.isVisible = false; it.dispose() } }
+            }
+            activePopups.clear()
+        }
+    }
+}
+
+@Composable
+private fun LiveAlertPopupCard(
+    streamer: Streamer,
+    onRecord: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val liveTitle = RoomDirectory.titleOf(streamer.sessionKey)
+    val avatarUrl = RoomDirectory.avatarUrlOf(streamer.sessionKey)
+    val directory by RoomDirectory.entries.collectAsState()
+    val labels = roomLabelsOf(
+        platformKey = streamer.platform.key,
+        roomId = streamer.roomId,
+        displayName = streamer.displayName.takeIf { it.isNotBlank() },
+        directory = directory,
+    )
+
+    var avatarBitmap by remember(streamer.sessionKey, avatarUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(streamer.sessionKey, avatarUrl) {
+        avatarBitmap = AvatarCache.getOrFetch(streamer.sessionKey, avatarUrl)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF141416))
+            .border(1.dp, Color(0xFF2E2E34), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            // 顶行：脉冲红点 + 标题 + 关闭按钮
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PulsingDot(color = AppleColors.SystemOrange, size = 8.dp, pulsing = true)
+                    Text(
+                        text = "开播提醒",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppleColors.SystemOrange,
+                    )
+                    Text(text = "•", color = Color(0xFF6E6E73), fontSize = 11.sp)
+                    PlatformBadge(streamer.platform)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2C2D33))
+                        .clickable(onClick = onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "关闭",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            // 中行：头像 + 主播名 + 直播间标题
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2C2D33))
+                        .border(1.dp, AppleColors.SystemOrange.copy(alpha = 0.5f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bm = avatarBitmap
+                    if (bm != null) {
+                        Image(
+                            bitmap = bm,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                        )
+                    } else {
+                        PlatformBadge(streamer.platform)
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = labels.main,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = liveTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
+                        fontSize = 11.sp,
+                        color = Color(0xFF98989D),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // 底行：模式提示 + 快捷操作按钮
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "开播提醒 · 一直停留直到点 ×",
+                    fontSize = 10.sp,
+                    color = Color(0xFF86868B),
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onOpenBrowser,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        shape = AppDimens.RadiusControl,
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFF2C2D33)),
+                        border = androidx.compose.foundation.BorderStroke(0.6.dp, Color(0xFF48484A)),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(11.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("去看看", fontSize = 11.sp, color = Color.White)
+                    }
+
+                    Button(
+                        onClick = onRecord,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        shape = AppDimens.RadiusControl,
+                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}

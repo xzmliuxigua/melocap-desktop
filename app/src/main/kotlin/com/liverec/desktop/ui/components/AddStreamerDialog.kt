@@ -1,11 +1,16 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
@@ -94,14 +99,33 @@ fun AddStreamerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // 开播自动录制开关
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("开播自动录制", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = autoRecord, onCheckedChange = { autoRecord = it })
+                // 监控触发模式：自动录制 vs 仅检测开播
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("开播触发动作", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = autoRecord,
+                            onClick = { autoRecord = true },
+                            label = { Text("自动录制") },
+                            leadingIcon = if (autoRecord) { { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) } } else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = !autoRecord,
+                            onClick = { autoRecord = false },
+                            label = { Text("仅检测提醒") },
+                            leadingIcon = if (!autoRecord) { { Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(14.dp)) } } else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        text = if (autoRecord) "开播后后台自动抓取视频流并分段落盘" else "持续检测开播状态，开播时发出桌面提示，不自动启动录制",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         },

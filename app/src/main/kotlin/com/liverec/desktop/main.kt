@@ -186,11 +186,15 @@ fun main(args: Array<String>) {
             // 只监控房间的开播提醒。与上面分开：那个只在真正发起录制时触发，
             // 而只监控的房间永远不会走到那一步。去重与撤销由 MonitorHost 里的 liveAlerts 记账。
             MonitorHost.onWatchOnlyLive = { streamer ->
+                // 1. 在所有屏幕的右下方同时弹出悬浮卡片
+                com.liverec.desktop.ui.alert.LiveAlertPopupManager.showAlertOnAllScreens(streamer)
+
+                // 2. Windows 系统托盘气泡通知
                 if (config.desktopNotificationOnLive) {
                     trayState.sendNotification(
                         Notification(
                             title = "【开播提醒】${streamer.label}",
-                            message = "直播中（只监控，未开启自动录制），可在主界面手动开录",
+                            message = "正在直播中！当前设为仅检测提醒，未自动录制",
                             type = Notification.Type.Info,
                         ),
                     )
@@ -317,7 +321,10 @@ private fun startIpcServer() {
                             }
                             line.startsWith("NAV ") -> {
                                 val tabName = line.removePrefix("NAV ").trim()
-                                val item = NavItem.entries.firstOrNull { it.name.equals(tabName, ignoreCase = true) }
+                                val item = when {
+                                    tabName.equals("DASHBOARD", ignoreCase = true) -> NavItem.MONITOR
+                                    else -> NavItem.entries.firstOrNull { it.name.equals(tabName, ignoreCase = true) }
+                                }
                                 if (item != null) {
                                     SwingUtilities.invokeLater { onNavRequested?.invoke(item) }
                                     s.getOutputStream().write("OK NAV $tabName\n".toByteArray())

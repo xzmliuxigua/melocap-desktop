@@ -36,6 +36,7 @@ import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.EditStreamerDialog
 import com.liverec.desktop.ui.components.PlatformBadge
+import com.liverec.desktop.ui.components.PulsingDot
 import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
@@ -320,6 +321,74 @@ fun MonitorScreen() {
         }
 
         // 主播卡片网格 (macOS Widgets 风格，纯白磨砂卡片)
+        val watchOnlyLiveStreamers = remember(streamers, statuses, activeSessions) {
+            streamers.filter { s ->
+                !s.autoRecord && statuses[s.id]?.phase == MonitorPhase.WATCH_ONLY &&
+                    activeSessions.none { it.key == "${s.platform.name}:${s.roomId}" || it.key == s.sessionKey }
+            }
+        }
+
+        if (watchOnlyLiveStreamers.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.8.dp, AppleColors.SystemOrange.copy(alpha = 0.6f), AppDimens.RadiusCard),
+                shape = AppDimens.RadiusCard,
+                colors = CardDefaults.cardColors(containerColor = AppleColors.SystemOrange.copy(alpha = 0.08f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    watchOnlyLiveStreamers.forEach { s ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                PulsingDot(color = AppleColors.SystemOrange, size = 8.dp, pulsing = true)
+                                Text(
+                                    text = "【开播提醒】${s.displayName.ifBlank { s.roomId }} 正在直播中（当前设为仅检测提醒）",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleColors.LabelPrimary,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        RecordingController.start(
+                                            platform = s.platform,
+                                            roomInput = s.roomId,
+                                            key = s.sessionKey,
+                                            streamerId = s.id,
+                                            displayName = s.displayName.ifBlank { s.roomId },
+                                            quality = s.quality,
+                                            perRoomSegmentMinutes = s.segmentMinutes,
+                                            perRoomRecordDanmaku = s.recordDanmaku,
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                                    shape = AppDimens.RadiusControl,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(26.dp),
+                                ) {
+                                    Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (filteredStreamers.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -537,11 +606,14 @@ private fun MacStreamerCard(
                 ContextMenuItem("复制直播间链接") { onCopyLink() },
                 ContextMenuItem("立即检测开播") { MonitorHost.checkNow(streamer.id) },
                 if (isRecording) {
-                    ContextMenuItem("停止监控（本场不再自动续录）") { onPauseMonitor() }
-                } else if (!streamer.autoRecord) {
-                    ContextMenuItem("开启监控（恢复自动录制）") { onResumeMonitor() }
+                    ContextMenuItem("停止录制") { onPauseMonitor() }
                 } else {
                     ContextMenuItem("立即录制") { onStartRecord() }
+                },
+                if (streamer.autoRecord) {
+                    ContextMenuItem("设为「仅检测提醒（不自动录）」") { onPauseMonitor() }
+                } else {
+                    ContextMenuItem("设为「开播自动录制」") { onResumeMonitor() }
                 },
                 ContextMenuItem("编辑主播配置") { onEdit() },
                 ContextMenuItem("删除此主播") { onDelete() },
@@ -634,11 +706,19 @@ private fun MacStreamerCard(
                             )
                         }
                         isLiving -> {
-                            StatusBadgePill(
-                                text = "直播中",
-                                color = AppleColors.SystemGreen,
-                                isPulsing = false,
-                            )
+                            if (streamer.autoRecord) {
+                                StatusBadgePill(
+                                    text = "直播中",
+                                    color = AppleColors.SystemGreen,
+                                    isPulsing = false,
+                                )
+                            } else {
+                                StatusBadgePill(
+                                    text = "直播中 · 仅提醒",
+                                    color = AppleColors.SystemOrange,
+                                    isPulsing = true,
+                                )
+                            }
                         }
                         else -> {
                             Text(
@@ -675,7 +755,7 @@ private fun MacStreamerCard(
                         DANMAKU_OFF -> "弹幕:关"
                         else -> "弹幕:默认"
                     }
-                    val autoText = if (streamer.autoRecord) "自动录制" else "监控已暂停"
+                    val autoText = if (streamer.autoRecord) "自动录制" else "仅检测提醒"
 
                     MacTagBadge(text = autoText, active = streamer.autoRecord)
                     MacTagBadge(text = segText, active = false)
@@ -756,10 +836,10 @@ private fun MacStreamerCard(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("停止监控", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("停止录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     } else if (!streamer.autoRecord) {
-                        // 已停止监控：直播中也必须保留这个恢复入口，否则用户只能去编辑弹窗里改回来
+                        // 设为了「仅检测提醒」：若正在直播，直接给醒目的绿色「立即录制」按钮
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedButton(
                                 onClick = { MonitorHost.checkNow(streamer.id) },
@@ -773,16 +853,29 @@ private fun MacStreamerCard(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text("检测", fontSize = 11.sp, color = AppleColors.LabelPrimary)
                             }
-                            Button(
-                                onClick = onResumeMonitor,
-                                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                shape = AppDimens.RadiusControl,
-                                modifier = Modifier.height(28.dp),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("开启监控", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            if (isLiving) {
+                                Button(
+                                    onClick = onStartRecord,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    shape = AppDimens.RadiusControl,
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onResumeMonitor,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    shape = AppDimens.RadiusControl,
+                                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+                                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text("设为自动录", fontSize = 11.sp, color = AppleColors.LabelSecondary)
+                                }
                             }
                         }
                     } else {
@@ -799,29 +892,15 @@ private fun MacStreamerCard(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text("检测", fontSize = 11.sp, color = AppleColors.LabelPrimary)
                             }
-                            Button(
+                            OutlinedButton(
                                 onClick = onStartRecord,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isLiving) AppleColors.SystemGreen else AppleColors.SurfaceElevated,
-                                    contentColor = if (isLiving) Color.White else AppleColors.LabelPrimary,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
                                 shape = AppDimens.RadiusControl,
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+                                border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
                                 modifier = Modifier.height(28.dp),
                             ) {
-                                Icon(
-                                    Icons.Default.FiberManualRecord,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                    tint = if (isLiving) Color.White else AppleColors.SystemRed,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    if (isLiving) "立即录制" else "开始录制",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isLiving) Color.White else AppleColors.LabelPrimary,
-                                )
+                                Text("手动开录", fontSize = 11.sp, color = AppleColors.LabelPrimary)
                             }
                         }
                     }

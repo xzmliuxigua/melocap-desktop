@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowState
@@ -28,6 +30,7 @@ import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.ui.shouldShowOnboarding
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.components.PulsingDot
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.PlayerScreen
@@ -36,17 +39,18 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.delay
 
 enum class NavItem(
     val title: String,
     val icon: ImageVector,
 ) {
     MONITOR("主播监控", Icons.Default.LiveTv),
-    DASHBOARD("录制大盘", Icons.Default.Sensors),
     LIBRARY("录播媒体库", Icons.Default.VideoLibrary),
     EDITING("剪辑专区", Icons.Default.ContentCut),
     CONVERSION("转码队列", Icons.Default.Autorenew),
     SETTINGS("系统设置", Icons.Default.Settings),
+    ABOUT("关于", Icons.Default.Info),
 }
 
 var onNavRequested: ((NavItem) -> Unit)? = null
@@ -91,6 +95,19 @@ fun MainWindow(
     }
     val recordingCount = sessions.size
     val convertingCount = ConversionController.activeCount
+
+    val totalKbps = sessions.sumOf { it.stats.kbps }
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(sessions.isNotEmpty()) {
+        while (true) {
+            delay(1000L)
+            tick++
+        }
+    }
+    val rootDir = remember { RecordingStorage.root() }
+    val diskFreeBytes = remember(sessions, tick) { rootDir.usableSpace }
+    val diskTotalBytes = remember { rootDir.totalSpace }
+    val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
 
     LiveRecDesktopTheme {
         val current = playback
@@ -144,6 +161,10 @@ fun MainWindow(
                 recordingBadge = recordingCount,
                 convertingBadge = convertingCount,
                 isMonitoring = isMonitoring,
+                totalKbps = totalKbps,
+                diskFreeBytes = diskFreeBytes,
+                diskTotalBytes = diskTotalBytes,
+                isLowDisk = isLowDisk,
                 modifier = Modifier
                     .width(200.dp)
                     .fillMaxHeight(),
@@ -160,7 +181,6 @@ fun MainWindow(
                     true -> UsageScreen(onBack = { usageOpen = false })
                     false -> when (selectedNav) {
                         NavItem.MONITOR -> MonitorScreen()
-                        NavItem.DASHBOARD -> DashboardScreen()
                         NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
                         NavItem.EDITING -> {
                             EditingScreen(
@@ -170,6 +190,7 @@ fun MainWindow(
                         }
                         NavItem.CONVERSION -> ConversionScreen()
                         NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                        NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                     }
                 }
             }
@@ -185,6 +206,10 @@ private fun MacSidebar(
     recordingBadge: Int,
     convertingBadge: Int,
     isMonitoring: Boolean,
+    totalKbps: Int,
+    diskFreeBytes: Long,
+    diskTotalBytes: Long,
+    isLowDisk: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -244,14 +269,12 @@ private fun MacSidebar(
                         val isSelected = selected == item
                         val badge = when (item) {
                             NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge 直播" else null
-                            NavItem.DASHBOARD -> if (recordingBadge > 0) "$recordingBadge 录制" else null
                             NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge 队列" else null
                             else -> null
                         }
 
                         val badgeColor = when (item) {
                             NavItem.MONITOR -> AppleColors.SystemGreen
-                            NavItem.DASHBOARD -> AppleColors.SystemRed
                             NavItem.CONVERSION -> AppleColors.SystemIndigo
                             else -> AppleColors.SystemGreen
                         }
@@ -267,13 +290,14 @@ private fun MacSidebar(
                 }
             }
 
-            // 底部运行心跳胶囊 (纯白磨砂浮层)
+            // 底部运行心跳与微型大盘指示
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                // 1. 运行态胶囊：录制中显示红点与总吞吐，空闲时显示监控状态
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -284,16 +308,80 @@ private fun MacSidebar(
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                         .fillMaxWidth(),
                 ) {
-                    PulsingDot(
-                        color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
-                        size = 6.dp,
-                        pulsing = isMonitoring,
-                    )
-                    Text(
-                        text = if (isMonitoring) "监控调度中" else "监控已暂停",
-                        fontSize = 11.sp,
-                        color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelSecondary,
-                        fontWeight = FontWeight.Medium,
+                    if (recordingBadge > 0) {
+                        PulsingDot(
+                            color = AppleColors.SystemRed,
+                            size = 6.dp,
+                            pulsing = true,
+                        )
+                        val speedText = if (totalKbps > 0) "${Format.formatBytes((totalKbps * 1024L) / 8L)}/s" else ""
+                        Text(
+                            text = "$recordingBadge 路录制中" + (if (speedText.isNotEmpty()) " · $speedText" else ""),
+                            fontSize = 11.sp,
+                            color = AppleColors.SystemRed,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        PulsingDot(
+                            color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
+                            size = 6.dp,
+                            pulsing = isMonitoring,
+                        )
+                        Text(
+                            text = if (isMonitoring) "监控调度中" else "监控已暂停",
+                            fontSize = 11.sp,
+                            color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+
+                // 2. 磁盘微型安全条
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppleColors.CardBackground.copy(alpha = 0.7f))
+                        .border(
+                            0.8.dp,
+                            if (isLowDisk) AppleColors.SystemRed.copy(alpha = 0.6f) else AppleColors.HairlineBorder,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
+                            fontSize = 10.sp,
+                            color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelTertiary,
+                            fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
+                        )
+                        Text(
+                            text = Format.formatBytes(diskFreeBytes),
+                            fontSize = 10.sp,
+                            style = TabularNumberStyle,
+                            color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelSecondary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    val usedFraction = if (diskTotalBytes > 0) {
+                        ((diskTotalBytes - diskFreeBytes).toFloat() / diskTotalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    LinearProgressIndicator(
+                        progress = { usedFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = if (isLowDisk) AppleColors.SystemRed else AppleColors.SystemGreen,
+                        trackColor = AppleColors.HairlineBorder,
                     )
                 }
 
@@ -368,9 +456,6 @@ private fun MacSidebarItem(
                     .border(0.6.dp, badgeColor.copy(alpha = 0.28f), AppDimens.RadiusPill)
                     .padding(horizontal = 7.dp, vertical = 1.5.dp),
             ) {
-                if (item == NavItem.DASHBOARD) {
-                    PulsingDot(color = badgeColor, size = 4.dp)
-                }
                 Text(
                     text = badge,
                     fontSize = 10.sp,
