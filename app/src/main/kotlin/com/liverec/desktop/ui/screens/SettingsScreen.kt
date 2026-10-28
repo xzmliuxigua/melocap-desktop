@@ -800,7 +800,45 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
             }
         }
 
-        // 7. 桌面托盘与系统行为
+        // 7. 界面外观与视觉主题
+        SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Palette) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("主题风格模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (config.themeMode == "dark") "当前为深色模式：剪映/OBS 专业暗黑风，夜间挂机不刺眼"
+                        else "当前为浅色模式：macOS 原生磨砂白，温润通透",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = config.themeMode != "light",
+                        onClick = {
+                            MonitorHost.store.updateConfig { it.copy(themeMode = "dark") }
+                        },
+                        label = { Text("🌙 剪映暗黑") },
+                        shape = AppDimens.RadiusPill,
+                    )
+                    FilterChip(
+                        selected = config.themeMode == "light",
+                        onClick = {
+                            MonitorHost.store.updateConfig { it.copy(themeMode = "light") }
+                        },
+                        label = { Text("☀️ macOS 磨砂白") },
+                        shape = AppDimens.RadiusPill,
+                    )
+                }
+            }
+        }
+
+        // 8. 桌面托盘与系统行为
         SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Default.DesktopWindows) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

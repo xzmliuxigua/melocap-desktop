@@ -82,6 +82,7 @@ data class MonitorConfig(
     val customPlayerPath: String = "", // 自定义播放器路径（如 PotPlayer、VLC），为空时自动探测
     val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
+    val themeMode: String = "dark", // 界面视觉风格：dark (方案A 剪映暗黑风), light (方案B macOS磨砂白)
 ) {
     fun sanitized(): MonitorConfig = copy(
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),

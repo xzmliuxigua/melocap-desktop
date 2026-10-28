@@ -80,6 +80,7 @@ fun MainWindow(
     var onboardingDismissed by remember { mutableStateOf(false) }
     var playback by remember { mutableStateOf(initialPlayback) }
 
+    val config by MonitorHost.config.collectAsState()
     val streamers by MonitorHost.streamers.collectAsState()
     val statuses by MonitorHost.statuses.collectAsState()
     val isMonitoring by MonitorHost.running.collectAsState()
@@ -97,19 +98,19 @@ fun MainWindow(
     val convertingCount = ConversionController.activeCount
 
     val totalKbps = sessions.sumOf { it.stats.kbps }
-    var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(sessions.isNotEmpty()) {
+    val rootDir = remember { RecordingStorage.root() }
+    val diskFreeBytes by produceState(initialValue = rootDir.usableSpace, sessions) {
         while (true) {
-            delay(1000L)
-            tick++
+            value = rootDir.usableSpace
+            delay(10_000L)
         }
     }
-    val rootDir = remember { RecordingStorage.root() }
-    val diskFreeBytes = remember(sessions, tick) { rootDir.usableSpace }
     val diskTotalBytes = remember { rootDir.totalSpace }
     val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
 
-    LiveRecDesktopTheme {
+    val isDark = config.themeMode != "light"
+
+    LiveRecDesktopTheme(isDark = isDark) {
         val current = playback
         if (current != null) {
             PlayerScreen(
@@ -165,6 +166,7 @@ fun MainWindow(
                 diskFreeBytes = diskFreeBytes,
                 diskTotalBytes = diskTotalBytes,
                 isLowDisk = isLowDisk,
+                isDark = isDark,
                 modifier = Modifier
                     .width(200.dp)
                     .fillMaxHeight(),
@@ -210,6 +212,7 @@ private fun MacSidebar(
     diskFreeBytes: Long,
     diskTotalBytes: Long,
     isLowDisk: Boolean,
+    isDark: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -230,20 +233,10 @@ private fun MacSidebar(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(AppDimens.RadiusControl)
-                            .background(Color(0xFFE8F8EE))
-                            .border(1.dp, AppleColors.SystemGreen.copy(alpha = 0.35f), AppDimens.RadiusControl),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PulsingDot(
-                            color = if (recordingBadge > 0) AppleColors.SystemRed else AppleColors.SystemGreen,
-                            size = 8.dp,
-                            pulsing = recordingBadge > 0,
-                        )
-                    }
+                    com.liverec.desktop.ui.components.WatermelonLogo(
+                        size = 36.dp,
+                        drawBackground = true,
+                    )
 
                     Column {
                         Text(
@@ -327,7 +320,7 @@ private fun MacSidebar(
                         PulsingDot(
                             color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
                             size = 6.dp,
-                            pulsing = isMonitoring,
+                            pulsing = false,
                         )
                         Text(
                             text = if (isMonitoring) "监控调度中" else "监控已暂停",
@@ -385,13 +378,37 @@ private fun MacSidebar(
                     )
                 }
 
-                Text(
-                    text = "${AppVersion.display} • Apple White Fluid",
-                    style = TabularNumberStyle,
-                    fontSize = 10.sp,
-                    color = AppleColors.LabelTertiary,
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${AppVersion.display} • ${if (isDark) "剪映暗黑" else "macOS磨砂"}",
+                        style = TabularNumberStyle,
+                        fontSize = 10.sp,
+                        color = AppleColors.LabelTertiary,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(AppDimens.RadiusPill)
+                            .background(AppleColors.SurfaceElevated)
+                            .border(0.6.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
+                            .clickable {
+                                val nextMode = if (isDark) "light" else "dark"
+                                MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (isDark) "🌙 暗黑" else "☀️ 浅色",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppleColors.LabelPrimary,
+                        )
+                    }
+                }
             }
         }
     }

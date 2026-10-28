@@ -407,28 +407,7 @@ private fun acquireSingleInstanceLock(): Boolean {
 }
 
 /**
- * 纯内存绘制的高清应用图标（带西瓜绿底与红心圆点录制徽标）。
+ * 西瓜录制官方应用图标（与手机版 ic_launcher_foreground.xml 100% 对齐）。
  */
-private class AppIconPainter : androidx.compose.ui.graphics.painter.Painter() {
-    override val intrinsicSize: androidx.compose.ui.geometry.Size = androidx.compose.ui.geometry.Size(64f, 64f)
-
-    override fun androidx.compose.ui.graphics.drawscope.DrawScope.onDraw() {
-        // 圆角绿色底板（西瓜绿）
-        drawRoundRect(
-            color = Color(0xFF10B981),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(18f, 18f),
-        )
-        // 内部深色圆环
-        drawCircle(
-            color = Color(0xFF0F172A),
-            radius = size.minDimension * 0.35f,
-        )
-        // 居中鲜红色录制光点
-        drawCircle(
-            color = Color(0xFFEF4444),
-            radius = size.minDimension * 0.2f,
-        )
-    }
-}
-
-private fun createAppIconPainter(): androidx.compose.ui.graphics.painter.Painter = AppIconPainter()
+private fun createAppIconPainter(): androidx.compose.ui.graphics.painter.Painter =
+    com.liverec.desktop.ui.components.WatermelonIcon.asPainter()

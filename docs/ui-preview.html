@@ -1,0 +1,1002 @@
+<title>西瓜录制 UI 风格选型对比</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  :root {
+    --bg-page: #0f1013;
+    --text-primary: #f0f2f5;
+    --text-secondary: #9aa0a6;
+    --text-tertiary: #5f6368;
+    --accent-green: #20b438;
+    --accent-red: #ff453a;
+    --border-subtle: #252830;
+    --card-hover: rgba(255, 255, 255, 0.04);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg-page);
+    color: var(--text-primary);
+    min-height: 100vh;
+    padding-bottom: 60px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 顶部切换导航 */
+  .control-header {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: rgba(18, 19, 23, 0.88);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 16px max(24px, env(safe-area-inset-right));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .control-title h1 {
+    font-size: 18px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .control-title p {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+  .switcher-tabs {
+    display: inline-flex;
+    background: #1e2026;
+    padding: 4px;
+    border-radius: 12px;
+    border: 1px solid #2d3038;
+    gap: 4px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 8px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab-btn:hover {
+    color: #fff;
+    background: rgba(255,255,255,0.06);
+  }
+  .tab-btn.active {
+    background: #2b2e37;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+  }
+  .tab-btn.active.green {
+    background: #20b438;
+    color: #fff;
+  }
+
+  .main-stage {
+    max-width: 1280px;
+    margin: 24px auto;
+    padding: 0 20px;
+  }
+
+  /* 方案介绍面板 */
+  .desc-banner {
+    background: #17181d;
+    border: 1px solid #282a33;
+    border-radius: 14px;
+    padding: 16px 20px;
+    margin-bottom: 20px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+  }
+  .desc-banner h2 {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 4px;
+    color: #fff;
+  }
+  .desc-banner p {
+    font-size: 13px;
+    color: #a0a6b0;
+    line-height: 1.5;
+  }
+  .select-btn {
+    padding: 9px 20px;
+    border-radius: 8px;
+    background: #20b438;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    border: none;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: transform 0.1s, opacity 0.2s;
+  }
+  .select-btn:hover {
+    opacity: 0.92;
+    transform: translateY(-1px);
+  }
+
+  /* 模拟窗口骨架 */
+  .window-mockup {
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.08);
+    display: flex;
+    height: 740px;
+    transition: all 0.25s ease;
+  }
+
+  /* ------------------- 方案 A：剪映/OBS 沉浸暗黑风 ------------------- */
+  .theme-dark {
+    background: #111215;
+    color: #e6e8ec;
+  }
+  .theme-dark .sidebar {
+    width: 210px;
+    background: #17181c;
+    border-right: 1px solid #24262d;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 18px 12px;
+  }
+  .theme-dark .app-logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 14px;
+    border-bottom: 1px solid #24262d;
+  }
+  .theme-dark .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #8f95a0;
+    cursor: pointer;
+    margin-top: 4px;
+    transition: all 0.15s;
+  }
+  .theme-dark .nav-item:hover {
+    background: #1f2026;
+    color: #fff;
+  }
+  .theme-dark .nav-item.active {
+    background: #262831;
+    color: #fff;
+    font-weight: 700;
+  }
+  .theme-dark .side-disk {
+    background: #1a1b20;
+    border: 1px solid #282a32;
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 11px;
+  }
+  .theme-dark .disk-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: #2c2e37;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .theme-dark .disk-fill {
+    width: 68%;
+    height: 100%;
+    background: #20b438;
+  }
+
+  .theme-dark .content-area {
+    flex: 1;
+    background: #111215;
+    padding: 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .theme-dark .card-row {
+    background: #18191f;
+    border: 1px solid #252730;
+    border-radius: 12px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    transition: all 0.18s;
+  }
+  .theme-dark .card-row:hover {
+    background: #1d1f27;
+    border-color: #383b48;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(0,0,0,0.3);
+  }
+  .theme-dark .card-row.recording {
+    border-color: rgba(255, 69, 58, 0.45);
+    background: linear-gradient(90deg, rgba(255,69,58,0.06) 0%, #18191f 40%);
+  }
+  .theme-dark .avatar-box {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid #2e303b;
+    background: #23252d;
+  }
+  .theme-dark .avatar-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .theme-dark .platform-pill {
+    position: absolute;
+    bottom: -1px;
+    right: -1px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: #00aeec;
+    border: 2px solid #18191f;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    font-weight: bold;
+    color: #fff;
+  }
+
+  .theme-dark .badge-cnt {
+    background: #252732;
+    color: #8e95a5;
+    border: 1px solid #323543;
+    padding: 2px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .theme-dark .badge-live {
+    background: rgba(255, 69, 58, 0.15);
+    color: #ff453a;
+    border: 1px solid rgba(255, 69, 58, 0.35);
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pulse-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #ff453a;
+    box-shadow: 0 0 8px #ff453a;
+  }
+
+  /* ------------------- 方案 B：macOS 原生磨砂白风 ------------------- */
+  .theme-macos {
+    background: #f5f5f7;
+    color: #1d1d1f;
+  }
+  .theme-macos .sidebar {
+    width: 210px;
+    background: #e8e8ed;
+    border-right: 1px solid #d2d2d7;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 18px 12px;
+  }
+  .theme-macos .app-logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 14px;
+    border-bottom: 1px solid #d2d2d7;
+  }
+  .theme-macos .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #515154;
+    cursor: pointer;
+    margin-top: 4px;
+    transition: all 0.15s;
+  }
+  .theme-macos .nav-item:hover {
+    background: rgba(0,0,0,0.05);
+    color: #1d1d1f;
+  }
+  .theme-macos .nav-item.active {
+    background: #ffffff;
+    color: #1d1d1f;
+    font-weight: 700;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.08);
+  }
+  .theme-macos .side-disk {
+    background: #ffffff;
+    border: 1px solid #dcdce0;
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 11px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+  }
+  .theme-macos .disk-bar {
+    height: 4px;
+    border-radius: 2px;
+    background: #e5e5ea;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .theme-macos .disk-fill {
+    width: 68%;
+    height: 100%;
+    background: #34c759;
+  }
+
+  .theme-macos .content-area {
+    flex: 1;
+    background: #f5f5f7;
+    padding: 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .theme-macos .card-row {
+    background: #ffffff;
+    border: 1px solid #e5e5ea;
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    transition: all 0.18s;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.03);
+  }
+  .theme-macos .card-row:hover {
+    border-color: #c7c7cc;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(0,0,0,0.06);
+  }
+  .theme-macos .card-row.recording {
+    border-color: rgba(255, 59, 48, 0.4);
+    background: linear-gradient(90deg, rgba(255,59,48,0.04) 0%, #ffffff 40%);
+  }
+  .theme-macos .avatar-box {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid #e5e5ea;
+    background: #f2f2f7;
+  }
+  .theme-macos .avatar-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .theme-macos .platform-pill {
+    position: absolute;
+    bottom: -1px;
+    right: -1px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: #00aeec;
+    border: 2px solid #ffffff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    font-weight: bold;
+    color: #fff;
+  }
+  .theme-macos .badge-cnt {
+    background: #f2f2f7;
+    color: #636366;
+    border: 1px solid #e5e5ea;
+    padding: 2px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .theme-macos .badge-live {
+    background: rgba(255, 59, 48, 0.12);
+    color: #ff3b30;
+    border: 1px solid rgba(255, 59, 48, 0.25);
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* ------------------- 方案 C：手机版双端同构卡片流 ------------------- */
+  .theme-grid {
+    background: #14151a;
+    color: #f0f1f5;
+  }
+  .theme-grid .sidebar {
+    width: 200px;
+    background: #1b1c23;
+    border-right: 1px solid #282a35;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px 12px;
+  }
+  .theme-grid .content-area {
+    flex: 1;
+    background: #14151a;
+    padding: 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .grid-container {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 16px;
+  }
+  .grid-card {
+    background: #1d1e27;
+    border: 1px solid #2b2d3a;
+    border-radius: 14px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  .grid-card:hover {
+    border-color: #20b438;
+    transform: translateY(-2px);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  }
+  .grid-card.recording {
+    border-color: #ff453a;
+  }
+  .grid-top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  /* 搜索与工具条公用 */
+  .toolbar-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .search-input-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 20px;
+    width: 260px;
+  }
+  .filter-pills {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .pill-tag {
+    padding: 5px 12px;
+    border-radius: 14px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  /* SVG 真实西瓜图标 */
+  .wm-icon-svg {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #1a1b22;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+  }
+</style>
+
+<div class="control-header">
+  <div class="control-title">
+    <h1>
+      <div class="wm-icon-svg">
+        <svg viewBox="0 0 108 108" width="28" height="28">
+          <g transform="rotate(-26 54 54)">
+            <path d="M25,44 A29,29 0 0 0 83,44 Z" fill="#20B438"/>
+            <path d="M28.5,44 A25.5,25.5 0 0 0 79.5,44 Z" fill="#FFF2F2F5"/>
+            <path d="M31.5,44 A22.5,22.5 0 0 0 76.5,44 Z" fill="#FFFF453A"/>
+            <ellipse cx="44" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+            <ellipse cx="64" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+            <ellipse cx="54" cy="60.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+          </g>
+        </svg>
+      </div>
+      西瓜录制 PC 端 UI 风格视觉选型
+    </h1>
+    <p>点击下方三个按钮切换对比，找到最适合你的视觉质感与布局形态</p>
+  </div>
+
+  <div class="switcher-tabs">
+    <button class="tab-btn active green" onclick="switchTheme('dark', this)">
+      <span>🌙 方案 A：剪映暗黑风</span>
+    </button>
+    <button class="tab-btn" onclick="switchTheme('macos', this)">
+      <span>☀️ 方案 B：macOS 原生磨砂白</span>
+    </button>
+    <button class="tab-btn" onclick="switchTheme('grid', this)">
+      <span>📱 方案 C：手机同构网格流</span>
+    </button>
+  </div>
+</div>
+
+<div class="main-stage">
+  <!-- 描述与选择栏 -->
+  <div class="desc-banner" id="descBanner">
+    <div>
+      <h2 id="descTitle">方案 A：剪映/OBS 风格深色专业工作室（强烈推荐）</h2>
+      <p id="descText">采用 CapCut / DaVinci Resolve 级别的深空黑底色（#111215），悬浮模块化暗黑卡片，搭配高对比度西瓜绿与荧光录制红。夜间挂机不刺眼，专业沉浸感拉满，最适合多路录播与剪辑操作。</p>
+    </div>
+    <button class="select-btn" onclick="confirmChoice()">选择这个设计方案</button>
+  </div>
+
+  <!-- 模拟窗口 -->
+  <div class="window-mockup theme-dark" id="windowMockup">
+    <!-- 侧边栏 -->
+    <div class="sidebar">
+      <div>
+        <div class="app-logo">
+          <div class="wm-icon-svg">
+            <svg viewBox="0 0 108 108" width="30" height="30">
+              <g transform="rotate(-26 54 54)">
+                <path d="M25,44 A29,29 0 0 0 83,44 Z" fill="#20B438"/>
+                <path d="M28.5,44 A25.5,25.5 0 0 0 79.5,44 Z" fill="#FFF2F2F5"/>
+                <path d="M31.5,44 A22.5,22.5 0 0 0 76.5,44 Z" fill="#FFFF453A"/>
+                <ellipse cx="44" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+                <ellipse cx="64" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+                <ellipse cx="54" cy="60.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+              </g>
+            </svg>
+          </div>
+          <div>
+            <div style="font-weight:700; font-size:14px;">西瓜录制</div>
+            <div style="font-size:11px; opacity:0.6;">LiveRec Desktop</div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px;">
+          <div class="nav-item">
+            <span>📺</span> <span>主播监控</span>
+          </div>
+          <div class="nav-item active">
+            <span>📁</span> <span>录播媒体库</span>
+          </div>
+          <div class="nav-item">
+            <span>✂️</span> <span>剪辑专区</span>
+          </div>
+          <div class="nav-item">
+            <span>🔄</span> <span>转码队列</span>
+          </div>
+          <div class="nav-item">
+            <span>⚙️</span> <span>系统设置</span>
+          </div>
+          <div class="nav-item">
+            <span>ℹ️</span> <span>关于</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部常驻微型监控 -->
+      <div class="side-disk">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="opacity:0.7;">录制盘剩余</span>
+          <span style="font-weight:600; font-family:monospace;">342.1 GB</span>
+        </div>
+        <div class="disk-bar">
+          <div class="disk-fill"></div>
+        </div>
+        <div style="margin-top:8px; display:flex; align-items:center; gap:6px; color:#20b438; font-weight:600; font-size:11px;">
+          <span style="width:6px; height:6px; border-radius:50%; background:#20b438;"></span>
+          <span>监控调度中</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 主工作区：媒体库 -->
+    <div class="content-area" id="contentArea">
+      <!-- 头部统计 -->
+      <div class="toolbar-row">
+        <div>
+          <div style="font-size:22px; font-weight:700; letter-spacing:-0.4px;">录播媒体库</div>
+          <div style="font-size:12px; opacity:0.7; margin-top:3px; display:flex; align-items:center; gap:8px;">
+            <span>3 位主播 · 50 场录播</span>
+            <span>•</span>
+            <span style="color:#20b438; font-weight:700;">落盘占用 36.3 GB</span>
+          </div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button style="background:transparent; border:1px solid currentColor; color:inherit; padding:6px 12px; border-radius:8px; font-size:12px; cursor:pointer;">📁 录制目录</button>
+          <button style="background:transparent; border:1px solid currentColor; color:inherit; padding:6px 12px; border-radius:8px; font-size:12px; cursor:pointer;">🩹 修复分段</button>
+          <button style="background:transparent; border:1px solid currentColor; color:inherit; padding:6px 10px; border-radius:8px; font-size:12px; cursor:pointer;">🔄 刷新</button>
+        </div>
+      </div>
+
+      <!-- 搜索与平台筛选 -->
+      <div class="toolbar-row" style="margin-top:4px;">
+        <div class="search-input-box" id="searchBox" style="background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.1);">
+          <span style="opacity:0.5;">🔍</span>
+          <input type="text" placeholder="搜索主播、房间号或标题…" style="background:transparent; border:none; color:inherit; outline:none; font-size:12px; width:100%;" value="">
+        </div>
+        <div class="filter-pills" id="filterPills">
+          <span class="pill-tag" style="background:#20b438; color:#fff;">全部 3</span>
+          <span class="pill-tag" style="background:rgba(0,174,236,0.18); color:#00aeec; border:1px solid rgba(0,174,236,0.35);">B站 3</span>
+        </div>
+      </div>
+
+      <!-- 主播列表内容（容器会在切换方案 C 时由 JS 动态切换为网格） -->
+      <div id="streamersContainer" style="display:flex; flex-direction:column; gap:10px; margin-top:6px;">
+
+        <!-- 卡片 1: 正在录制 -->
+        <div class="card-row recording">
+          <div class="avatar-box">
+            <!-- 真实模拟主播头像 -->
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#2d5236"/>
+              <circle cx="50" cy="42" r="22" fill="#e0a96d"/>
+              <path d="M20,95 Q50,70 80,95 Z" fill="#28442e"/>
+              <circle cx="43" cy="40" r="3" fill="#333"/>
+              <circle cx="57" cy="40" r="3" fill="#333"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:15px; font-weight:700;">飞天狙想要努力变胖</span>
+              <span class="badge-cnt">46 场</span>
+              <span class="badge-live"><span class="pulse-dot"></span> 正在录制</span>
+            </div>
+            <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+              B站 · 今天极限战场冲第一 · 房间 23197314 · <span style="font-weight:600; color:#20b438;">24.2 GB</span>
+            </div>
+            <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+              最近录播：10-28 17:09 · 时长 2 小时 27 分
+            </div>
+          </div>
+          <div style="font-size:16px; opacity:0.4;">›</div>
+        </div>
+
+        <!-- 卡片 2 -->
+        <div class="card-row">
+          <div class="avatar-box">
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#294668"/>
+              <circle cx="50" cy="42" r="22" fill="#ffd1a4"/>
+              <path d="M18,95 Q50,72 82,95 Z" fill="#22364f"/>
+              <circle cx="43" cy="40" r="3" fill="#333"/>
+              <circle cx="57" cy="40" r="3" fill="#333"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:15px; font-weight:700;">HiiroVTuber</span>
+              <span class="badge-cnt">1 场</span>
+            </div>
+            <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+              B站 · 跟苍蝇玩 · 房间 21919321 · <span style="font-weight:600;">8.9 GB</span>
+            </div>
+            <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+              最近录播：10-28 18:34 · 时长 1 小时 45 分
+            </div>
+          </div>
+          <div style="font-size:16px; opacity:0.4;">›</div>
+        </div>
+
+        <!-- 卡片 3 -->
+        <div class="card-row">
+          <div class="avatar-box">
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#5c382b"/>
+              <circle cx="50" cy="42" r="22" fill="#fcd2b4"/>
+              <path d="M18,95 Q50,72 82,95 Z" fill="#442a20"/>
+              <circle cx="43" cy="40" r="3" fill="#333"/>
+              <circle cx="57" cy="40" r="3" fill="#333"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:15px; font-weight:700;">罗太又破防了</span>
+              <span class="badge-cnt">3 场</span>
+            </div>
+            <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+              B站 · 我 吃 好 了 · 房间 23929781 · <span style="font-weight:600;">3.2 GB</span>
+            </div>
+            <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+              最近录播：10-28 16:21 · 时长 52 分钟
+            </div>
+          </div>
+          <div style="font-size:16px; opacity:0.4;">›</div>
+        </div>
+
+      </div>
+
+      <!-- 底部路径 -->
+      <div style="margin-top:auto; font-size:11px; opacity:0.45; font-family:monospace;">
+        存放位置：E:\aaa录播
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const themes = {
+    dark: {
+      title: "方案 A：剪映/OBS 风格深色专业工作室（强烈推荐）",
+      desc: "采用 CapCut / DaVinci Resolve 级别的深空黑底色（#111215），悬浮模块化暗黑卡片，搭配高对比度西瓜绿与荧光录制红。夜间挂机不刺眼，专业沉浸感拉满，最适合多路录播与剪辑操作。",
+      cls: "theme-dark",
+      btnClass: "active green"
+    },
+    macos: {
+      title: "方案 B：macOS Sequoia 原生磨砂卡片风",
+      desc: "对齐苹果 macOS 原生访达与系统设置质感。告别刺眼纯白，采用温润的微灰白底板（#F5F5F7），配合 14dp 圆角纯白卡片、iOS 风格弥散柔和投影与彩色微胶囊。干净清爽、精致优雅。",
+      cls: "theme-macos",
+      btnClass: "active"
+    },
+    grid: {
+      title: "方案 C：手机版双端同构多列网格展台流",
+      desc: "与西瓜录制手机版（E:\\AI\\record）在视觉布局上 100% 保持一致，充分利用宽屏横向空间展示大卡片展位。每个主播展示独立大头像、大场次胶囊与一键进入回看，双端毫无割裂感。",
+      cls: "theme-grid",
+      btnClass: "active green"
+    }
+  };
+
+  let currentKey = 'dark';
+
+  function switchTheme(key, btn) {
+    currentKey = key;
+    document.querySelectorAll('.tab-btn').forEach(b => {
+      b.className = 'tab-btn';
+    });
+    btn.className = 'tab-btn ' + themes[key].btnClass;
+
+    const mockup = document.getElementById('windowMockup');
+    mockup.className = 'window-mockup ' + themes[key].cls;
+
+    document.getElementById('descTitle').innerText = themes[key].title;
+    document.getElementById('descText').innerText = themes[key].desc;
+
+    // 针对方案 C 切换多列网格布局
+    const container = document.getElementById('streamersContainer');
+    const searchBox = document.getElementById('searchBox');
+    if (key === 'grid') {
+      container.className = 'grid-container';
+      searchBox.style.background = 'rgba(255,255,255,0.06)';
+      searchBox.style.border = '1px solid #2d303b';
+      // 切换卡片内结构展示
+      renderGridCards(container);
+    } else {
+      container.className = '';
+      if (key === 'macos') {
+        searchBox.style.background = '#ffffff';
+        searchBox.style.border = '1px solid #d2d2d7';
+      } else {
+        searchBox.style.background = 'rgba(255,255,255,0.06)';
+        searchBox.style.border = '1px solid rgba(255,255,255,0.1)';
+      }
+      renderRowCards(container, key === 'macos');
+    }
+  }
+
+  function renderRowCards(container, isLight) {
+    container.innerHTML = `
+      <div class="card-row recording">
+        <div class="avatar-box">
+          <svg viewBox="0 0 100 100" width="100%" height="100%">
+            <rect width="100" height="100" fill="${isLight ? '#4ca867' : '#2d5236'}"/>
+            <circle cx="50" cy="42" r="22" fill="#ffd1a4"/>
+            <path d="M20,95 Q50,70 80,95 Z" fill="${isLight ? '#38834f' : '#28442e'}"/>
+            <circle cx="43" cy="40" r="3" fill="#333"/><circle cx="57" cy="40" r="3" fill="#333"/>
+          </svg>
+          <div class="platform-pill">B</div>
+        </div>
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:15px; font-weight:700;">飞天狙想要努力变胖</span>
+            <span class="badge-cnt">46 场</span>
+            <span class="badge-live"><span class="pulse-dot"></span> 正在录制</span>
+          </div>
+          <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+            B站 · 今天极限战场冲第一 · 房间 23197314 · <span style="font-weight:600; color:#20b438;">24.2 GB</span>
+          </div>
+          <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+            最近录播：10-28 17:09 · 时长 2 小时 27 分
+          </div>
+        </div>
+        <div style="font-size:16px; opacity:0.4;">›</div>
+      </div>
+
+      <div class="card-row">
+        <div class="avatar-box">
+          <svg viewBox="0 0 100 100" width="100%" height="100%">
+            <rect width="100" height="100" fill="${isLight ? '#4a7bb5' : '#294668'}"/>
+            <circle cx="50" cy="42" r="22" fill="#ffd1a4"/>
+            <path d="M18,95 Q50,72 82,95 Z" fill="${isLight ? '#365c8a' : '#22364f'}"/>
+            <circle cx="43" cy="40" r="3" fill="#333"/><circle cx="57" cy="40" r="3" fill="#333"/>
+          </svg>
+          <div class="platform-pill">B</div>
+        </div>
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:15px; font-weight:700;">HiiroVTuber</span>
+            <span class="badge-cnt">1 场</span>
+          </div>
+          <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+            B站 · 跟苍蝇玩 · 房间 21919321 · <span style="font-weight:600;">8.9 GB</span>
+          </div>
+          <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+            最近录播：10-28 18:34 · 时长 1 小时 45 分
+          </div>
+        </div>
+        <div style="font-size:16px; opacity:0.4;">›</div>
+      </div>
+
+      <div class="card-row">
+        <div class="avatar-box">
+          <svg viewBox="0 0 100 100" width="100%" height="100%">
+            <rect width="100" height="100" fill="${isLight ? '#8a5946' : '#5c382b'}"/>
+            <circle cx="50" cy="42" r="22" fill="#fcd2b4"/>
+            <path d="M18,95 Q50,72 82,95 Z" fill="${isLight ? '#664031' : '#442a20'}"/>
+            <circle cx="43" cy="40" r="3" fill="#333"/><circle cx="57" cy="40" r="3" fill="#333"/>
+          </svg>
+          <div class="platform-pill">B</div>
+        </div>
+        <div style="flex:1;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span style="font-size:15px; font-weight:700;">罗太又破防了</span>
+            <span class="badge-cnt">3 场</span>
+          </div>
+          <div style="font-size:12px; opacity:0.75; margin-top:4px;">
+            B站 · 我 吃 好 了 · 房间 23929781 · <span style="font-weight:600;">3.2 GB</span>
+          </div>
+          <div style="font-size:11px; opacity:0.5; margin-top:3px; font-family:monospace;">
+            最近录播：10-28 16:21 · 时长 52 分钟
+          </div>
+        </div>
+        <div style="font-size:16px; opacity:0.4;">›</div>
+      </div>
+    `;
+  }
+
+  function renderGridCards(container) {
+    container.innerHTML = `
+      <div class="grid-card recording">
+        <div class="grid-top">
+          <div class="avatar-box" style="width:52px; height:52px;">
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#2d5236"/>
+              <circle cx="50" cy="42" r="22" fill="#e0a96d"/>
+              <path d="M20,95 Q50,70 80,95 Z" fill="#28442e"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-size:15px; font-weight:700;">飞天狙想要努力变胖</span>
+              <span class="badge-live"><span class="pulse-dot"></span> 录制中</span>
+            </div>
+            <div style="font-size:12px; color:#20b438; font-weight:600; margin-top:2px;">46 场 · 24.2 GB</div>
+          </div>
+        </div>
+        <div style="font-size:12px; opacity:0.7; border-top:1px solid #282a35; padding-top:8px;">
+          今天极限战场冲第一 · 房间 23197314
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; opacity:0.5;">
+          <span>最近 10-28 17:09</span>
+          <span style="color:#20b438; font-weight:600;">进入专区 ›</span>
+        </div>
+      </div>
+
+      <div class="grid-card">
+        <div class="grid-top">
+          <div class="avatar-box" style="width:52px; height:52px;">
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#294668"/>
+              <circle cx="50" cy="42" r="22" fill="#ffd1a4"/>
+              <path d="M18,95 Q50,72 82,95 Z" fill="#22364f"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-size:15px; font-weight:700;">HiiroVTuber</span>
+              <span class="badge-cnt">1 场</span>
+            </div>
+            <div style="font-size:12px; opacity:0.75; margin-top:2px;">1 场 · 8.9 GB</div>
+          </div>
+        </div>
+        <div style="font-size:12px; opacity:0.7; border-top:1px solid #282a35; padding-top:8px;">
+          跟苍蝇玩 · 房间 21919321
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; opacity:0.5;">
+          <span>最近 10-28 18:34</span>
+          <span style="opacity:0.8;">进入专区 ›</span>
+        </div>
+      </div>
+
+      <div class="grid-card">
+        <div class="grid-top">
+          <div class="avatar-box" style="width:52px; height:52px;">
+            <svg viewBox="0 0 100 100" width="100%" height="100%">
+              <rect width="100" height="100" fill="#5c382b"/>
+              <circle cx="50" cy="42" r="22" fill="#fcd2b4"/>
+              <path d="M18,95 Q50,72 82,95 Z" fill="#442a20"/>
+            </svg>
+            <div class="platform-pill">B</div>
+          </div>
+          <div style="flex:1;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-size:15px; font-weight:700;">罗太又破防了</span>
+              <span class="badge-cnt">3 场</span>
+            </div>
+            <div style="font-size:12px; opacity:0.75; margin-top:2px;">3 场 · 3.2 GB</div>
+          </div>
+        </div>
+        <div style="font-size:12px; opacity:0.7; border-top:1px solid #282a35; padding-top:8px;">
+          我 吃 好 了 · 房间 23929781
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; opacity:0.5;">
+          <span>最近 10-28 16:21</span>
+          <span style="opacity:0.8;">进入专区 ›</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function confirmChoice() {
+    alert("你选择了：" + themes[currentKey].title + "！直接在终端告诉 AI：「我选" + (currentKey === 'dark' ? '方案A' : currentKey === 'macos' ? '方案B' : '方案C') + "」即可开始改造！");
+  }
+</script>

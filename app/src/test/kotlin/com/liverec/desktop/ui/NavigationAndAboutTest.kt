@@ -72,4 +72,23 @@ class NavigationAndAboutTest {
         assertEquals(360, toast2.width)
         assertEquals(138, toast2.height)
     }
+
+    @Test
+    fun `主题配置序列化与反序列化正常`() {
+        val configDark = com.liverec.desktop.data.MonitorConfig(themeMode = "dark")
+        val jsonDark = com.liverec.desktop.data.ConfigCodec.encodeConfig(configDark)
+        assertEquals("dark", com.liverec.desktop.data.ConfigCodec.decodeConfig(jsonDark).themeMode)
+
+        val configLight = com.liverec.desktop.data.MonitorConfig(themeMode = "light")
+        val jsonLight = com.liverec.desktop.data.ConfigCodec.encodeConfig(configLight)
+        assertEquals("light", com.liverec.desktop.data.ConfigCodec.decodeConfig(jsonLight).themeMode)
+    }
+
+    @Test
+    fun `西瓜录制官方图标Painter正常创建`() {
+        val painter = com.liverec.desktop.ui.components.WatermelonIcon.asPainter()
+        assertNotNull(painter)
+        assertTrue(painter.intrinsicSize.width > 0f)
+        assertTrue(painter.intrinsicSize.height > 0f)
+    }
 }

@@ -38,11 +38,14 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
 import com.liverec.desktop.ui.*
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
 import com.liverec.desktop.ui.components.PlatformBadge
+import com.liverec.desktop.ui.components.StatusBadgePill
+import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -87,6 +90,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
 
     val directory by RoomDirectory.entries.collectAsState()
+    val activeSessions by RecordingController.sessions.collectAsState()
 
     suspend fun reload() {
         sessions = withContext(Dispatchers.IO) { RecordingStorage.sessions() }
@@ -95,11 +99,13 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     LaunchedEffect(refreshTrigger) { reload() }
 
-    // 录制中分段不断增加，5 秒刷一次让用户立刻看到增长
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(5_000)
-            reload()
+    // 仅在有活跃录制流时温和轮询（15秒一次），无录制时不频繁扫盘，彻底消除卡顿
+    LaunchedEffect(activeSessions.isNotEmpty()) {
+        if (activeSessions.isNotEmpty()) {
+            while (true) {
+                kotlinx.coroutines.delay(15_000)
+                reload()
+            }
         }
     }
 
@@ -127,6 +133,17 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
     val groups = remember(visibleSessions) { groupSessions(visibleSessions) }
     val openGroup = openRoomKey?.let { key -> groups.firstOrNull { it.key == key } }
+
+    // 异步补齐库中所有主播的真实网络头像与资料
+    LaunchedEffect(groups) {
+        withContext(Dispatchers.IO) {
+            groups.forEach { g ->
+                if (RoomDirectory.avatarUrlOf(g.key) == null) {
+                    runCatching { RoomDirectory.resolve(g.platformKey, g.roomId) }
+                }
+            }
+        }
+    }
 
     // 第二级里把最后一场删掉之后这个房间就没了 —— 自动退回第一级。
     // `sessions.isNotEmpty()` 不能省：刚进来时扫盘还没回来，这一帧会被误判成「房间没了」
@@ -265,18 +282,20 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 CircularProgressIndicator(color = AppleColors.SystemGreen, strokeWidth = 2.dp)
             }
 
-            sessions.isEmpty() -> EmptyHint("还没有录到任何文件", "去「主播监控」页加一个直播间，或者到「录制大盘」手动录一场。")
+            sessions.isEmpty() -> EmptyHint("还没有录到任何文件", "去「主播监控」页添加直播间，开启录制。")
 
             groups.isEmpty() -> EmptyHint("未匹配到相关录播", "换个关键词，或点上面的「全部」。")
 
             openGroup == null -> LazyColumn(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(groups, key = { it.key }) { group ->
+                    val isLive = activeSessions.any { it.key == group.key || it.key == "${group.platformKey}:${group.roomId}" }
                     RoomGroupRow(
                         group = group,
                         directory = directory,
+                        isLive = isLive,
                         onClick = { openRoomKey = group.key },
                     )
                 }
@@ -438,6 +457,7 @@ private fun ColumnScope.EmptyHint(title: String, body: String) {
 private fun RoomGroupRow(
     group: RoomGroup,
     directory: Map<String, RoomDirectory.Entry>,
+    isLive: Boolean,
     onClick: () -> Unit,
 ) {
     val labels = roomLabelsOf(
@@ -446,52 +466,88 @@ private fun RoomGroupRow(
         displayName = null,
         directory = directory,
     )
-    Row(
-        Modifier
+    val platform = PlatformId.fromKey(group.platformKey)
+
+    Card(
+        modifier = Modifier
             .fillMaxWidth()
-            .clip(AppDimens.RadiusControl)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .border(
+                0.8.dp,
+                if (isLive) AppleColors.SystemRed.copy(alpha = 0.6f) else AppleColors.HairlineBorder,
+                AppDimens.RadiusCard,
+            ),
+        shape = AppDimens.RadiusCard,
+        colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
     ) {
-        StreamerAvatar(name = labels.main, size = 38.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StreamerAvatar(
+                name = labels.main,
+                platformKey = group.platformKey,
+                roomId = group.roomId,
+                size = 46.dp,
+                platform = platform,
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = labels.main,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = AppleColors.LabelPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(AppDimens.RadiusPill)
+                            .background(AppleColors.SurfaceElevated)
+                            .border(0.6.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = roomGroupBadge(group),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleColors.LabelSecondary,
+                            style = TabularNumberStyle,
+                        )
+                    }
+                    if (isLive) {
+                        Spacer(Modifier.width(8.dp))
+                        StatusBadgePill(text = "正在录制", color = AppleColors.SystemRed, isPulsing = true)
+                    }
+                }
                 Text(
-                    text = labels.main,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = "${labels.sub} · ${Format.formatBytes(group.occupiedBytes)}",
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    // 名字可长可短，得让它先让位给后面那个「N 场」
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = AppleColors.LabelPrimary,
                 )
-                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = roomGroupBadge(group),
+                    text = roomGroupRecentLine(group),
                     fontSize = 11.sp,
-                    color = AppleColors.LabelSecondary,
+                    color = AppleColors.LabelTertiary,
                     maxLines = 1,
                     style = TabularNumberStyle,
                 )
             }
-            Text(
-                text = labels.sub + " · " + Format.formatBytes(group.occupiedBytes),
-                fontSize = 11.sp,
-                color = AppleColors.LabelSecondary,
-                maxLines = 1,
-            )
-            Text(
-                text = roomGroupRecentLine(group),
-                fontSize = 11.sp,
-                color = AppleColors.LabelTertiary,
-                maxLines = 1,
-                style = TabularNumberStyle,
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "查看详情",
+                tint = AppleColors.LabelTertiary,
+                modifier = Modifier.size(20.dp),
             )
         }
-        Text(text = "▶", fontSize = 11.sp, color = AppleColors.LabelTertiary)
     }
 }
 
@@ -513,35 +569,61 @@ private fun RoomBackBar(
         displayName = null,
         directory = directory,
     )
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
-            Spacer(Modifier.width(4.dp))
-            Text("返回", fontSize = 12.sp, color = AppleColors.LabelSecondary)
-        }
-        Spacer(Modifier.width(8.dp))
-        StreamerAvatar(name = labels.main, size = 32.dp)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = labels.main,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = AppleColors.LabelPrimary,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(roomGroupBadge(group), fontSize = 11.sp, color = AppleColors.LabelSecondary, style = TabularNumberStyle)
+    val platform = PlatformId.fromKey(group.platformKey)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
+        shape = AppDimens.RadiusCard,
+        colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = onBack,
+                shape = AppDimens.RadiusControl,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(30.dp),
+                border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelPrimary)
+                Spacer(Modifier.width(4.dp))
+                Text("返回房间列表", fontSize = 11.sp, color = AppleColors.LabelPrimary)
             }
-            Text(
-                text = labels.sub + " · " + Format.formatBytes(group.occupiedBytes),
-                fontSize = 11.sp,
-                color = AppleColors.LabelSecondary,
-                maxLines = 1,
+            Spacer(Modifier.width(14.dp))
+            StreamerAvatar(
+                name = labels.main,
+                platformKey = group.platformKey,
+                roomId = group.roomId,
+                size = 36.dp,
+                platform = platform,
             )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = labels.main,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                        color = AppleColors.LabelPrimary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(roomGroupBadge(group), fontSize = 11.sp, color = AppleColors.LabelSecondary, style = TabularNumberStyle)
+                }
+                Text(
+                    text = "${labels.sub} · ${Format.formatBytes(group.occupiedBytes)}",
+                    fontSize = 11.sp,
+                    color = AppleColors.LabelSecondary,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
