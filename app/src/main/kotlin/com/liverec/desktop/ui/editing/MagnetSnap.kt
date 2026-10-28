@@ -43,6 +43,29 @@ object MagnetSnap {
     }
 
     /**
+     * 换位时所有可能的插入接缝。
+     *
+     * 左缘对齐的候选只有这些地方：起点与每个非拖拽片段的右边界（加上间隔的一半）。
+     * 自己的两端不进候选集，否则拖不动。
+     */
+    fun dropSeams(
+        homeX: FloatArray,
+        widthsPx: List<Float>,
+        draggingIndex: Int,
+        gapPx: Float,
+        insetPx: Float,
+    ): List<Float> {
+        val result = ArrayList<Float>(widthsPx.size + 1)
+        result.add(insetPx)
+        widthsPx.forEachIndexed { index, width ->
+            if (index != draggingIndex && index < homeX.size) {
+                result.add(homeX[index] + width + gapPx / 2f)
+            }
+        }
+        return result
+    }
+
+    /**
      * 换位时的落点吸附：把被拖片段的左缘吸到某个接缝上。
      *
      * 与 [TimelineMetrics.calculateDropTarget] 的区别：那个只算「插到第几位」，

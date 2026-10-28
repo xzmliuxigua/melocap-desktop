@@ -597,26 +597,36 @@ private fun TrackContent(
                                         onHorizontalDrag = { change, amount ->
                                             change.consume()
                                             total += amount
-                                            dragOffsetPx = total
+                                            // 磁吸：算落点之前把被拖块左缘吸到最近接缝。
+                                            // 注意：total 必须纯累加手势位移，绝对不能用 snapped 倒写回 total。
+                                            // 否则单帧微小位移（1~2px）永远小于 12px 阈值，片段会陷入磁吸陷阱永远拖不出来。
+                                            val rawLeft = homeX[index] + total
+                                            val effectiveLeft = if (magnetEnabled) {
+                                                MagnetSnap.snapDropX(
+                                                    draggedLeftPx = rawLeft,
+                                                    seams = MagnetSnap.dropSeams(
+                                                        homeX = homeX,
+                                                        widthsPx = widthsPx,
+                                                        draggingIndex = index,
+                                                        gapPx = gapPx,
+                                                        insetPx = insetPx,
+                                                    ),
+                                                )
+                                            } else {
+                                                rawLeft
+                                            }
+                                            val effectiveOffset = effectiveLeft - homeX[index]
+                                            dragOffsetPx = effectiveOffset
                                             val target = TimelineMetrics.calculateDropTarget(
                                                 homeX = homeX,
                                                 widthsPx = widthsPx,
                                                 draggingIndex = index,
-                                                dragOffsetPx = total,
+                                                dragOffsetPx = effectiveOffset,
                                                 gapPx = gapPx,
                                                 insetPx = insetPx,
                                             )
                                             dropSlot = target.slotIndex
-                                            // 磁吸：被拖块的左缘靠近某个接缝时，吸过去，
-                                            // 落点指示线也跟着对齐，不会出现半像素错位。
-                                            dropLineX = if (magnetEnabled) {
-                                                MagnetSnap.snapDropX(
-                                                    draggedLeftPx = homeX[index] + total,
-                                                    seams = target.indicatorX.let { listOf(it) },
-                                                )
-                                            } else {
-                                                target.indicatorX
-                                            }
+                                            dropLineX = target.indicatorX
                                         },
                                         onDragEnd = {
                                             val from = draggingIndex
@@ -796,13 +806,13 @@ private fun TrimHandle(
             .fillMaxHeight()
             .background(EditorColors.ClipStroke.copy(alpha = 0.18f))
             .pointerInput(edge, pxPerSecond, magnetEnabled) {
-                var pendingMs = 0f
+                var totalDragMs = 0f
                 var appliedMs = 0L
                 var edgeStartMillis = 0L
                 var snapCandidates: List<Long> = emptyList()
                 detectHorizontalDragGestures(
                     onDragStart = {
-                        pendingMs = 0f
+                        totalDragMs = 0f
                         appliedMs = 0L
                         val snapshot = magnetSnapshot()
                         edgeStartMillis = snapshot.first
@@ -811,24 +821,21 @@ private fun TrimHandle(
                     },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
-                        pendingMs += amount / pxPerSecond * 1000f
-                        val raw = pendingMs.toLong()
-                        if (raw != 0L) {
-                            // 磁吸要的是「边缘落在哪个绝对时间点」，而 onResize 吃的是增量。
-                            // 所以先把当前边缘算成绝对值，吸附后再差回增量。
-                            val targetEdge = MagnetSnap.snapEdge(
-                                edgeMillis = edgeStartMillis + appliedMs + raw,
+                        totalDragMs += amount / pxPerSecond * 1000f
+                        val rawEdge = edgeStartMillis + totalDragMs.toLong()
+                        val targetEdge = if (magnetEnabled) {
+                            MagnetSnap.snapEdge(
+                                edgeMillis = rawEdge,
                                 candidates = snapCandidates,
                                 pxPerSecond = pxPerSecond,
                             )
-                            val snappedDelta = targetEdge - (edgeStartMillis + appliedMs)
-                            // 无论是否吸低，这一步的 raw 都已经结算过，必须从 pending 里扣掉。
-                            // （原先写在 if 里面，吸附未命中时 pending 只增不减，下一帧会把同一段重复累加。）
-                            if (snappedDelta != 0L) {
-                                onResize(snappedDelta)
-                                appliedMs += snappedDelta
-                            }
-                            pendingMs -= raw
+                        } else {
+                            rawEdge
+                        }
+                        val deltaToApply = targetEdge - (edgeStartMillis + appliedMs)
+                        if (deltaToApply != 0L) {
+                            onResize(deltaToApply)
+                            appliedMs += deltaToApply
                         }
                     },
                     onDragEnd = { onResizeEnd() },
