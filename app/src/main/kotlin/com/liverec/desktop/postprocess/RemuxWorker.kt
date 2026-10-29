@@ -11,6 +11,53 @@ object RemuxWorker {
 
     private const val TAG = "RemuxWorker"
 
+    /**
+     * 输出名是 `xxx.mp4.tmp`——FFmpeg 只看最后一个扩展名，`.tmp` 它不认识，
+     * 会直接报 `Unable to choose an output format` 并以 -22 退出。
+     * 所以每一条输出到 `.tmp` 的命令都必须显式声明 `-f`。
+     */
+    internal fun mp4Args(inputPath: String, outputPath: String): List<String> = listOf(
+        "-y",
+        "-i", inputPath,
+        "-c", "copy",
+        "-movflags", "+faststart",
+        "-f", "mp4",
+        outputPath,
+    )
+
+    internal fun concatMp4Args(concatListPath: String, outputPath: String): List<String> = listOf(
+        "-y",
+        "-f", "concat",
+        "-safe", "0",
+        "-i", concatListPath,
+        "-c", "copy",
+        "-movflags", "+faststart",
+        "-f", "mp4",
+        outputPath,
+    )
+
+    internal fun mkvArgs(inputPath: String, assPath: String?, outputPath: String): List<String> =
+        if (assPath != null) {
+            listOf(
+                "-y",
+                "-i", inputPath,
+                "-i", assPath,
+                "-c", "copy",
+                "-c:s", "ass",
+                "-metadata:s:s:0", "title=Live Danmaku",
+                "-f", "matroska",
+                outputPath,
+            )
+        } else {
+            listOf(
+                "-y",
+                "-i", inputPath,
+                "-c", "copy",
+                "-f", "matroska",
+                outputPath,
+            )
+        }
+
     suspend fun remuxToMp4(
         sessionDir: File,
         ffmpegBin: String = FFmpegEngine.resolveFfmpegPath(),
@@ -34,13 +81,7 @@ object RemuxWorker {
 
         val concatListFile = File(sessionDir, "concat_list.txt")
         val args = if (segments.size == 1) {
-            listOf(
-                "-y",
-                "-i", segments.first().absolutePath,
-                "-c", "copy",
-                "-movflags", "+faststart",
-                tmpMp4.absolutePath,
-            )
+            mp4Args(segments.first().absolutePath, tmpMp4.absolutePath)
         } else {
             // 生成 concat 文本，转义单引号与反斜杠
             val content = segments.joinToString("\n") { seg ->
@@ -48,15 +89,7 @@ object RemuxWorker {
                 "file '$escaped'"
             }
             concatListFile.writeText(content, Charsets.UTF_8)
-            listOf(
-                "-y",
-                "-f", "concat",
-                "-safe", "0",
-                "-i", concatListFile.absolutePath,
-                "-c", "copy",
-                "-movflags", "+faststart",
-                tmpMp4.absolutePath,
-            )
+            concatMp4Args(concatListFile.absolutePath, tmpMp4.absolutePath)
         }
 
         try {
@@ -101,24 +134,11 @@ object RemuxWorker {
 
         val totalDurationMillis = FFmpegEngine.probeDurationMillis(inputSource, ffmpegBin)
 
-        val args = if (assFile.exists()) {
-            listOf(
-                "-y",
-                "-i", inputSource.absolutePath,
-                "-i", assFile.absolutePath,
-                "-c", "copy",
-                "-c:s", "ass",
-                "-metadata:s:s:0", "title=Live Danmaku",
-                tmpMkv.absolutePath,
-            )
-        } else {
-            listOf(
-                "-y",
-                "-i", inputSource.absolutePath,
-                "-c", "copy",
-                tmpMkv.absolutePath,
-            )
-        }
+        val args = mkvArgs(
+            inputPath = inputSource.absolutePath,
+            assPath = assFile.absolutePath.takeIf { assFile.exists() },
+            outputPath = tmpMkv.absolutePath,
+        )
 
         try {
             val success = FFmpegEngine.execute(

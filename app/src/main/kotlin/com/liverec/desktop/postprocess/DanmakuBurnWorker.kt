@@ -12,6 +12,21 @@ object DanmakuBurnWorker {
 
     private const val TAG = "DanmakuBurnWorker"
 
+    /**
+     * 输出名是 `xxx.mp4.tmp`，FFmpeg 认不出 `.tmp` 容器，必须显式给 `-f mp4`。
+     * 详见 [RemuxWorker.mp4Args] 的说明。
+     */
+    internal fun burnArgs(
+        inputPath: String,
+        filter: String,
+        encoderArgs: List<String>,
+        outputPath: String,
+    ): List<String> = buildList {
+        addAll(listOf("-y", "-i", inputPath, "-vf", filter))
+        addAll(encoderArgs)
+        addAll(listOf("-c:a", "copy", "-f", "mp4", outputPath))
+    }
+
     suspend fun burnDanmaku(
         sessionDir: File,
         ffmpegBin: String = FFmpegEngine.resolveFfmpegPath(),
@@ -77,13 +92,12 @@ object DanmakuBurnWorker {
         }
 
         for (enc in encodersToTry) {
-            val args = mutableListOf(
-                "-y",
-                "-i", inputSource.absolutePath,
-                "-vf", vfFilter,
+            val args = burnArgs(
+                inputPath = inputSource.absolutePath,
+                filter = vfFilter,
+                encoderArgs = enc.encoderArgs(),
+                outputPath = tmpFile.absolutePath,
             )
-            args.addAll(enc.encoderArgs())
-            args.addAll(listOf("-c:a", "copy", tmpFile.absolutePath))
 
             val success = FFmpegEngine.execute(
                 args = args,
