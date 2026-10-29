@@ -22,6 +22,34 @@
 3. **FFmpeg 零重编码无损瞬时切片**：基于关键帧索引与时间范围，0 秒导出 `.mp4` 精彩切片；
 4. **跨端配置无缝互通 (`ConfigTransfer.kt`)**：双端采用严格统一的 JSON 格式（`kind="liverec-config"`, `version=1`），实现主播配置、清晰度偏好与分段策略在手机与 PC 之间一键同步。
 
+### C. 与「西瓜翻译」（`E:\翻译`）的联动
+
+`E:\翻译` 是同一家族的第三个成员（源码注释自称「西瓜翻译」，内部大量标注
+「对齐手机端 `AAAtranslator` / `SrtFormatter.kt` / `VideoSubtitleMode`」）。
+它有一条**不依赖 PyQt** 的纯逻辑流水线，桌面端直接复用：
+
+```
+FFmpeg 解码 → Silero VAD 切句 → SenseVoice 识别 → 逐句翻译 → 字幕时间轴 → .srt
+```
+
+**接入方式**：`app/src/main/resources/subtitle_bridge.py` 打进 jar，运行时落到临时目录，
+由 `translate/SubtitleBridge.kt` 用 `build_venv/Scripts/python.exe` 拉起子进程，
+stdout 逐行 JSON 回传进度。触发点在「导出作品」与「媒体库」卡片的右键菜单。
+
+**四条不能踩的线**：
+1. **不改用户的全局配置**。`asr_engine` 配的是 `aliyun_fun_asr`（流式回调式），而批处理
+   流水线要的是同步 `transcribe()`。桥接脚本**只在本次调用内**选本地 `local_sensevoice`
+   （`models/sensevoice_onnx/model.int8.onnx`，228MB），不动 `%APPDATA%\live-translator\config.json`。
+2. **必须用 `build_venv` 的 Python**。系统 `C:\Program Files\Python311` 里 numpy / httpx /
+   sherpa_onnx 一个都没有，只有 venv 装了全套。
+3. **子进程必须带 `-u`**。否则 Python 块缓冲，进度要等进程结束才一次性吐出来，
+   进度条全程不动。
+4. **`burn_subtitles` 用 `cwd=work_dir` + 相对路径**。Windows 盘符里的冒号会被
+   ffmpeg 的滤镜语法当成参数分隔符 —— 这个坑上游已经踩过并绕开了，别改回绝对路径。
+
+> 契约对齐的是**产物**（与视频同名的 `.srt`，双语时原文在上、译文在下），不是进程间协议。
+> 这和移动端 ↔ 桌面端的做法一致：各自独立实现，产物互通。
+
 ---
 
 ## 2. 编译构建环境与工具链
