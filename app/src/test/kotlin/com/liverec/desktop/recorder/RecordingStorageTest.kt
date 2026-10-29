@@ -18,15 +18,33 @@ class RecordingStorageTest {
     @Test
     fun testRoomDirAndSessionDirPlanning() {
         val rootDir = tempFolder.newFolder("recordings_root")
-        val roomDir = RecordingStorage.roomDir(PlatformId.BILIBILI, "21452505", rootDir)
+        val roomDir = RecordingStorage.roomDir(PlatformId.BILIBILI, "21452505", rootDir = rootDir)
 
         assertEquals("bilibili_21452505", roomDir.name)
         assertEquals(rootDir.absolutePath, roomDir.parentFile.absolutePath)
 
-        val sessionDir = RecordingStorage.newSessionDir(PlatformId.BILIBILI, "21452505", rootDir)
+        val sessionDir = RecordingStorage.newSessionDir(PlatformId.BILIBILI, "21452505", rootDir = rootDir)
         assertTrue(sessionDir.exists())
         assertTrue(sessionDir.isDirectory)
         assertEquals(roomDir.absolutePath, sessionDir.parentFile.absolutePath)
+
+        // 指定主播名称时以主播名称命名
+        val streamerDir = RecordingStorage.roomDir(
+            PlatformId.BILIBILI,
+            "21452505",
+            streamerName = "飞天狙想要努力变胖",
+            rootDir = rootDir,
+        )
+        assertEquals("飞天狙想要努力变胖", streamerDir.name)
+
+        // 主播名称含有非法文件路径字符时自动清洗
+        val dirtyStreamerDir = RecordingStorage.roomDir(
+            PlatformId.BILIBILI,
+            "21452505",
+            streamerName = "飞天狙/努力:变胖?* ",
+            rootDir = rootDir,
+        )
+        assertEquals("飞天狙_努力_变胖", dirtyStreamerDir.name)
     }
 
     @Test
@@ -69,5 +87,22 @@ class RecordingStorageTest {
         assertEquals(42, RecordingStorage.clipIndexOf("clip_042.mp4"))
         assertEquals(0, RecordingStorage.clipIndexOf("random_video.mp4"))
         assertEquals(0, RecordingStorage.clipIndexOf("clip_abc.mp4"))
+    }
+
+    @Test
+    fun testMigrateLegacyRoomDirs() {
+        val rootDir = tempFolder.newFolder("migrate_root")
+        val legacyDir = File(rootDir, "bilibili_23197314")
+        val sessionDir = File(legacyDir, "20261029_100000").apply { mkdirs() }
+        File(sessionDir, "session.json").writeText(
+            """{"platform":"bilibili","roomId":"23197314","anchorName":"飞天狙想要努力变胖"}"""
+        )
+
+        val migrated = RecordingStorage.migrateLegacyRoomDirs(rootDir)
+        assertEquals(1, migrated)
+        assertFalse(legacyDir.exists())
+        val targetDir = File(rootDir, "飞天狙想要努力变胖")
+        assertTrue(targetDir.exists())
+        assertTrue(File(targetDir, "20261029_100000/session.json").exists())
     }
 }

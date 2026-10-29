@@ -115,7 +115,7 @@ fun ManualRecordDialog(
                                 roomInput = normalizedId,
                                 key = "${selectedPlatform.key}:$normalizedId",
                                 streamerId = null,
-                                displayName = normalizedId,
+                                displayName = null,
                                 automatic = false,
                                 quality = QUALITY_AUTO,
                             )

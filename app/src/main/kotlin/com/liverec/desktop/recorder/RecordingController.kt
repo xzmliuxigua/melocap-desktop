@@ -251,8 +251,19 @@ object RecordingController {
 
             RecordingStorage.recoverOrphans()
 
-            mutate(key) { it.copy(message = "正在取流…") }
-            val dir = RecordingStorage.newSessionDir(platform, roomId)
+            val anchorName = displayName?.takeIf { it.isNotBlank() && it != roomId && it != roomInput }
+                ?: RoomDirectory.anchorOf(directoryKey)?.takeIf { it.isNotBlank() }
+                ?: runCatching { live.roomInfo(roomId)?.anchorName }.getOrNull()?.takeIf { it.isNotBlank() }
+
+            if (anchorName != null) {
+                RoomDirectory.remember(directoryKey, RoomInfo(anchorName = anchorName))
+                if (meta.displayName.isNullOrBlank()) {
+                    meta = meta.copy(displayName = anchorName)
+                }
+            }
+
+            mutate(key) { it.copy(message = "正在取流…", anchorName = anchorName ?: it.anchorName) }
+            val dir = RecordingStorage.newSessionDir(platform, roomId, streamerName = anchorName)
             sessionDir = dir
             AppLog.i(TAG, "会话目录 ${dir.absolutePath}")
 

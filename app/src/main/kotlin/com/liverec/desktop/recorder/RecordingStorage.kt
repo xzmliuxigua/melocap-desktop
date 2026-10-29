@@ -52,26 +52,84 @@ object RecordingStorage {
     private fun titleStamp(millis: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(millis))
 
-    fun roomDir(platform: PlatformId, roomId: String, rootDir: File = root()): File =
-        File(rootDir, "${platform.key}_${sanitize(roomId)}")
+    fun roomDir(
+        platform: PlatformId,
+        roomId: String,
+        streamerName: String? = null,
+        rootDir: File = root(),
+    ): File {
+        val cleanStreamer = streamerName?.trim()?.takeIf { it.isNotBlank() }?.let { sanitize(it) }
+        val folderName = cleanStreamer ?: "${platform.key}_${sanitize(roomId)}"
+        val target = File(rootDir, folderName)
 
-    fun newSessionDir(platform: PlatformId, roomId: String, rootDir: File = root()): File {
-        val dir = File(roomDir(platform, roomId, rootDir), sessionStamp())
+        // 兜底兼容与平滑迁移：若存在旧格式目录 "${platform.key}_${roomId}" 且目标主播名目录尚不存在，平滑重命名
+        val fallback = File(rootDir, "${platform.key}_${sanitize(roomId)}")
+        if (folderName != fallback.name && fallback.exists() && !target.exists()) {
+            runCatching {
+                if (fallback.renameTo(target)) {
+                    AppLog.i(TAG, "已自动将旧房间目录 ${fallback.name} 重命名为主播名：${target.name}")
+                    return target
+                }
+            }
+        }
+        return target
+    }
+
+    fun newSessionDir(
+        platform: PlatformId,
+        roomId: String,
+        streamerName: String? = null,
+        rootDir: File = root(),
+    ): File {
+        val dir = File(roomDir(platform, roomId, streamerName, rootDir), sessionStamp())
         dir.mkdirs()
         return dir
     }
 
     /**
-     * 把崩溃残留的 `.part` 救成可播文件。
+     * 把崩溃残留的 `.part` 救成可播文件，并顺带将遗留的房间目录迁移为主播名。
      */
     fun recoverOrphans(rootDir: File = root(), minAgeMillis: Long = DEFAULT_MIN_AGE_MILLIS): Int {
         if (!rootDir.exists()) return 0
+        migrateLegacyRoomDirs(rootDir)
         return try {
             sweep(rootDir, System.currentTimeMillis() - minAgeMillis)
         } catch (e: Exception) {
             AppLog.e(TAG, "扫描崩溃残留分段失败：${e.message}", e)
             0
         }
+    }
+
+    /**
+     * 将形如 bilibili_123456 的遗留旧目录自动迁移为主播真实名称目录。
+     */
+    fun migrateLegacyRoomDirs(rootDir: File = root()): Int {
+        if (!rootDir.exists()) return 0
+        var migrated = 0
+        rootDir.listFiles { f -> f.isDirectory }?.forEach { dir ->
+            val name = dir.name
+            val (platformKey, roomId) = splitRoomDirName(name)
+            if (platformKey.isNotBlank() && roomId.isNotBlank()) {
+                val anchorName = dir.listFiles { f -> f.isDirectory }
+                    ?.asSequence()
+                    ?.mapNotNull { SessionMetaStore.read(it)?.anchorName?.takeIf { a -> a.isNotBlank() } }
+                    ?.firstOrNull()
+
+                if (!anchorName.isNullOrBlank()) {
+                    val targetName = sanitize(anchorName)
+                    if (targetName != name) {
+                        val targetDir = File(rootDir, targetName)
+                        if (!targetDir.exists()) {
+                            if (dir.renameTo(targetDir)) {
+                                migrated++
+                                AppLog.i(TAG, "已自动将历史遗留目录 $name 迁移为主播名：$targetName")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return migrated
     }
 
     private fun sweep(rootDir: File, cutoffMillis: Long): Int {
@@ -254,13 +312,23 @@ object RecordingStorage {
         else -> "$bytes B"
     }
 
-    private fun splitRoomDirName(name: String): Pair<String, String> {
+    internal fun splitRoomDirName(name: String): Pair<String, String> {
         val index = name.indexOf('_')
-        return if (index < 0) name to "" else name.substring(0, index) to name.substring(index + 1)
+        if (index > 0) {
+            val prefix = name.substring(0, index).lowercase()
+            if (PlatformId.fromKey(prefix) != null) {
+                return prefix to name.substring(index + 1)
+            }
+        }
+        return "" to name
     }
 
-    private fun sanitize(raw: String): String =
-        raw.replace(Regex("""[\\/:*?"<>|\s]"""), "_").take(48).ifEmpty { "unknown" }
+    internal fun sanitize(raw: String): String =
+        raw.trim()
+            .replace(Regex("""[\\/:*?"<>|\x00-\x1f]+"""), "_")
+            .trimEnd('.', ' ', '_')
+            .take(64)
+            .ifEmpty { "unknown" }
 
     private const val TAG = "RecordingStorage"
     private const val FLV_HEADER_BYTES = 13L
