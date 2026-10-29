@@ -51,6 +51,12 @@ data class LiveAlerts(
  * 只有**真的下播**（相位不再是 `WATCH_ONLY`）才会把它移出 [LiveAlerts.notified]，
  * 于是下次开播会重新通知一次 —— 那才是这条通知存在的意义。
  *
+ * ## 为什么 `CHECKING` 不算下播
+ *
+ * 引擎每轮 `checkOne` 都先把相位写成 `CHECKING`、查完再写回 `WATCH_ONLY`，
+ * 这两帧都会推到这里。`CHECKING` 只意味着「还不知道」，它是一个瞬时的中间态。
+ * 把它当成下播的后果：同一场直播**每个轮询周期都重新通知一次**（默认 30 秒）。
+ *
  * @param notified 上一帧返回的集合，第一帧传空集。
  * @param streamers 当前的监控列表。
  * @param statuses [MonitorHost.statuses]，按 streamer id 索引。
@@ -66,13 +72,22 @@ internal fun liveAlerts(
     val liveWatchOnly = streamers.filter {
         !it.autoRecord && statuses[it.id]?.phase == MonitorPhase.WATCH_ONLY
     }
-    val liveIds = liveWatchOnly.mapTo(mutableSetOf()) { it.id }
+
+    // 检测中的过渡帧。引擎每轮 checkOne 都先写 CHECKING、查完再写回 WATCH_ONLY，
+    // 两帧都会推到这里。它只意味着「还不知道」，不是下播：
+    // 当成下播的话，同一场直播每个轮询周期都会重新通知一次
+    val checkingIds = streamers.filter {
+        !it.autoRecord && statuses[it.id]?.phase == MonitorPhase.CHECKING
+    }.mapTo(mutableSetOf()) { it.id }
+
+    // 仍然当作「还在播」的：已确认在播 + 检测中
+    val liveIds = liveWatchOnly.mapTo(mutableSetOf()) { it.id } + checkingIds
 
     // 「这一帧该有通知」的集合：在播、只监控、**没在录**
     val wantAlert = liveWatchOnly.filterNot { it.sessionKey in recordingKeys }
 
     val fresh = wantAlert.filterNot { it.id in notified }
-    // 从这一帧起算的「已通知过」：只保留还在只监控且在播的。
+    // 从这一帧起算的「已通知过」：只保留还在只监控且在播（或检测中）的。
     // 正在录的那些**留在这里**（虽然通知已经撤了），见上面的说明
     val notifiedNext = (notified + fresh.map { it.id }).intersect(liveIds)
     val wantIds = wantAlert.mapTo(mutableSetOf()) { it.id }
@@ -80,6 +95,7 @@ internal fun liveAlerts(
     return LiveAlerts(
         notified = notifiedNext,
         fresh = fresh,
-        settled = (notified + fresh.map { it.id }).filterNot { it in wantIds },
+        // 检测中不撤通知：下一帧就知道结果了，中间闪一下只会让弹窗反复关了又开
+        settled = (notified + fresh.map { it.id }).filterNot { it in wantIds || it in checkingIds },
     )
 }

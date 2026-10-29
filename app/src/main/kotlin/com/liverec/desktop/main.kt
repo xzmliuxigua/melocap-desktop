@@ -183,6 +183,13 @@ fun main(args: Array<String>) {
                 }
             }
 
+            // 这些房间已经不该再挂着开播通知了：清掉「用户已点 ×」的场次记账。
+            // 否则抖音/虎牙/斗鱼/快手（开播时间恒为 0）点过一次就永不再提醒，
+            // B 站每场新增的键也会一直堆着。
+            MonitorHost.onAlertsSettled = { streamerIds ->
+                com.liverec.desktop.ui.alert.LiveAlertPopupManager.forgetDismissals(streamerIds)
+            }
+
             // 只监控房间的开播提醒。与上面分开：那个只在真正发起录制时触发，
             // 而只监控的房间永远不会走到那一步。去重与撤销由 MonitorHost 里的 liveAlerts 记账。
             MonitorHost.onWatchOnlyLive = { streamer ->

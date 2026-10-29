@@ -63,6 +63,13 @@ object MonitorHost {
      */
     var onWatchOnlyLive: ((Streamer) -> Unit)? = null
 
+    /**
+     * 这些房间已经不该再挂着开播通知了（下播 / 开录 / 改设置 / 删除）。
+     *
+     * 调用方应据此清掉「用户已点 ×」的场次记账，否则下一场直播不会再提醒。
+     */
+    var onAlertsSettled: ((List<String>) -> Unit)? = null
+
     /** 上一帧开播提醒的记账，见 [liveAlerts]。只活在内存里。 */
     private var liveAlertState = LiveAlerts.NONE
 
@@ -137,6 +144,9 @@ object MonitorHost {
                 result.fresh.forEach { streamer ->
                     AppLog.i(TAG, "开播提醒（只监控）：${streamer.label}")
                     runCatching { onWatchOnlyLive?.invoke(streamer) }
+                }
+                if (result.settled.isNotEmpty()) {
+                    runCatching { onAlertsSettled?.invoke(result.settled) }
                 }
             }
         }

@@ -55,8 +55,35 @@ object LiveAlertPopupManager {
     /** 针对同一个主播，在多个屏幕上弹出的所有 JDialog 实例集合 */
     private val activePopups = ConcurrentHashMap<String, MutableList<JDialog>>()
 
-    /** 已经由用户手动点 × 或操作关闭过的直播场次（streamerId:lastLiveStartAtMillis），本场不再重复弹窗 */
+    /**
+     * 已经由用户手动点 × 或操作关闭过的直播场次（`streamerId:lastLiveStartAtMillis`）。
+     *
+     * **必须在下播时清掉**：只有 B 站会填开播时间，抖音/虎牙/斗鱼/快手
+     * 的场次键恒为 `id:0` —— 不清的话，用户点过一次 × 之后，
+     * 这个房间本次运行内再也不会提醒。B 站每场都新增一个键，
+     * 不清还会无界增长。清理入口是 [forgetDismissals]。
+     */
     private val dismissedLiveKeys = ConcurrentHashMap.newKeySet<String>()
+
+    private fun sessionKeyOf(streamer: Streamer): String =
+        "${streamer.id}:${streamer.lastLiveStartAtMillis}"
+
+    internal fun markSessionDismissed(streamer: Streamer) {
+        dismissedLiveKeys.add(sessionKeyOf(streamer))
+    }
+
+    internal fun isSessionDismissed(streamer: Streamer): Boolean =
+        sessionKeyOf(streamer) in dismissedLiveKeys
+
+    /**
+     * 忘掉这些房间的已关闭记账。当它们不再处于「正该挂着开播通知」的状态时调用
+     * （见 [com.liverec.desktop.monitor.LiveAlerts.settled]），下一场直播才能重新提醒。
+     */
+    fun forgetDismissals(streamerIds: Collection<String>) {
+        if (streamerIds.isEmpty()) return
+        val ids = streamerIds.toSet()
+        dismissedLiveKeys.removeAll { key -> key.substringBefore(':') in ids }
+    }
 
     /**
      * 计算某个屏幕右下角的弹窗坐标与尺寸。
@@ -80,9 +107,8 @@ object LiveAlertPopupManager {
      */
     fun showAlertOnAllScreens(streamer: Streamer) {
         SwingUtilities.invokeLater {
-            val liveKey = "${streamer.id}:${streamer.lastLiveStartAtMillis}"
             // 1. 如果当前场次已经被用户手动点 × 关掉了，本场直播不再重复弹窗打扰（只提醒一次）
-            if (dismissedLiveKeys.contains(liveKey)) return@invokeLater
+            if (isSessionDismissed(streamer)) return@invokeLater
             // 2. 如果当前弹窗已经在屏幕上展示着，不重复创建
             if (activePopups.containsKey(streamer.id)) return@invokeLater
 
@@ -106,7 +132,7 @@ object LiveAlertPopupManager {
                     val toastBounds = calculateToastBounds(bounds, insets, toastWidth, toastHeight, margin)
 
                     val closeAction = {
-                        dismiss(streamer.id, liveKey)
+                        dismiss(streamer)
                     }
 
                     val dialog = JDialog().apply {
@@ -125,7 +151,7 @@ object LiveAlertPopupManager {
                                     LiveAlertPopupCard(
                                         streamer = streamer,
                                         onRecord = {
-                                            dismiss(streamer.id, liveKey)
+                                            dismiss(streamer)
                                             RecordingController.start(
                                                 platform = streamer.platform,
                                                 roomInput = streamer.roomId,
@@ -138,7 +164,7 @@ object LiveAlertPopupManager {
                                             )
                                         },
                                         onOpenBrowser = {
-                                            dismiss(streamer.id, liveKey)
+                                            dismiss(streamer)
                                             val webUrl = when (streamer.platform) {
                                                 PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
                                                 PlatformId.DOUYIN -> "https://live.douyin.com/${streamer.roomId}"
@@ -178,14 +204,21 @@ object LiveAlertPopupManager {
     }
 
     /**
+     * 关闭指定主播在所有屏幕上的弹窗，并记下本场已被用户关掉。
+     */
+    fun dismiss(streamer: Streamer) {
+        dismiss(streamer.id, streamer.lastLiveStartAtMillis)
+    }
+
+    /**
      * 关闭指定主播在所有屏幕上的弹窗。
      *
-     * @param liveKey 若传入（表示用户点 × 或操作关闭），本场直播将记入已关闭集合，不再重复弹窗。
+     * @param liveStartAtMillis 传非空表示用户点 × 或操作关闭，本场直播将记入已关闭集合。
      */
-    fun dismiss(streamerId: String, liveKey: String? = null) {
+    private fun dismiss(streamerId: String, liveStartAtMillis: Long?) {
         SwingUtilities.invokeLater {
-            if (liveKey != null) {
-                dismissedLiveKeys.add(liveKey)
+            if (liveStartAtMillis != null) {
+                dismissedLiveKeys.add("$streamerId:$liveStartAtMillis")
             }
             val dialogs = activePopups.remove(streamerId) ?: return@invokeLater
             dialogs.forEach { dialog ->

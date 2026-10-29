@@ -63,6 +63,46 @@ class LiveAlertsTest {
     }
 
     @Test
+    fun `轮询期间的检测中过渡帧不算下播 不会重复通知`() {
+        // 引擎每轮 checkOne 都先把相位写成 CHECKING、查完再写回 WATCH_ONLY，
+        // 这两帧都会推给 liveAlerts。若把 CHECKING 当成「下播」，
+        // 同一场直播每个轮询周期（默认 30 秒）都会重新通知一次
+        val a = streamer("a")
+        val live = statuses("a" to MonitorPhase.WATCH_ONLY)
+        val checking = statuses("a" to MonitorPhase.CHECKING)
+
+        var state = next(LiveAlerts.NONE, listOf(a), live)
+        assertEquals(listOf("a"), state.fresh.map { it.id })
+
+        repeat(3) {
+            state = next(state, listOf(a), checking)
+            assertTrue("检测中的过渡帧被当成了下播，通知被撤掉", state.settled.isEmpty())
+            assertEquals("检测中的过渡帧把已通知记账清了", setOf("a"), state.notified)
+
+            state = next(state, listOf(a), live)
+            assertTrue("每轮轮询又通知了一次", state.fresh.isEmpty())
+            assertEquals(setOf("a"), state.notified)
+        }
+    }
+
+    @Test
+    fun `检测中查出来真的下播了 下一帧仍然撤通知`() {
+        // 过渡帧只是「还不知道」，一旦拿到下播结论就该照常撤掉，
+        // 不能因为放过 CHECKING 就把真正的下播也吞了
+        val a = streamer("a")
+        val live = statuses("a" to MonitorPhase.WATCH_ONLY)
+        val checking = statuses("a" to MonitorPhase.CHECKING)
+        val offline = statuses("a" to MonitorPhase.WAITING)
+
+        var state = next(LiveAlerts.NONE, listOf(a), live)
+        state = next(state, listOf(a), checking)
+        state = next(state, listOf(a), offline)
+
+        assertEquals(listOf("a"), state.settled)
+        assertTrue(state.notified.isEmpty())
+    }
+
+    @Test
     fun `自动录的房间不走这条通知`() {
         // 它自己就录上了，再弹一条「要不要录制」是多余的
         val a = streamer("a", autoRecord = true)
