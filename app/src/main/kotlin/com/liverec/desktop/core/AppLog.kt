@@ -8,6 +8,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 录制内核的可观测性。
@@ -19,7 +20,21 @@ object AppLog {
     private const val MAX_LINES = 600
     private const val MAX_STACK_LINES = 80
 
-    private fun stamp(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+    private fun stamp(): String = formatStamp(System.currentTimeMillis())
+
+    /**
+     * 日志行的时间戳，**带日期**。
+     *
+     * 只写 `HH:mm:ss.SSS` 的话，跨午夜后日志里会出现 `23:59:11` 后面
+     * 跟着 `13:28:54` —— 看起来就是时间倒退。排查时会把两天的事件当成同一天的乱序，
+     * 而“日志乱序”这个结论会把人往错的方向带。
+     *
+     * 日期在前的好处：字典序就是时间序，`sort` / `grep` 都能直接用。
+     */
+    internal fun formatStamp(millis: Long, zone: TimeZone = TimeZone.getDefault()): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            .apply { timeZone = zone }
+            .format(Date(millis))
 
     private val _lines = MutableStateFlow<List<String>>(emptyList())
     val lines: StateFlow<List<String>> = _lines.asStateFlow()

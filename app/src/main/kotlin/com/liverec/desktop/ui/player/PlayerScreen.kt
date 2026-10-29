@@ -70,8 +70,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppLog
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.data.PlaybackHistoryStore
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.DanmakuArea
@@ -92,6 +95,7 @@ import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.player.formatAbRepeatButtonLabel
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.player.formatSpeedLabel
+import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.Dispatchers
@@ -172,6 +176,8 @@ fun PlayerScreen(
 
     // ---- 弹幕 ----
     var danmaku by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    // 表情图：url -> 位图。空表表示这批弹幕没有表情，或者一张都没取到。
+    var emoteBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     LaunchedEffect(sessionDir) {
         val dir = sessionDir ?: return@LaunchedEffect
         danmaku = withContext(Dispatchers.IO) {
@@ -183,6 +189,17 @@ fun PlayerScreen(
             }
         }
         if (danmaku.isEmpty()) danmakuOn = false
+
+        // 表情图要在弹幕读完之后单独取：B站 的小表情和房间大表情都只给一个 URL，
+        // 图不在磁盘上就得先下载。取不到的那些会退回画文字（`[大笑]`），不影响播放。
+        emoteBitmaps = withContext(Dispatchers.IO) {
+            runCatching {
+                EmoteImages.preload(danmaku).mapValues { it.value.toComposeImageBitmap() }
+            }.getOrElse { e ->
+                AppLog.w("PlayerScreen", "加载弹幕表情失败：${e.message}")
+                emptyMap()
+            }
+        }
     }
 
     // ---- 打开 / 关闭 ----
@@ -319,6 +336,7 @@ fun PlayerScreen(
             media = state.media,
             positionMillis = state.positionMillis,
             danmaku = danmaku,
+            emoteBitmaps = emoteBitmaps,
             danmakuEnabled = danmakuOn,
             danmakuOpacity = danmakuOpacity,
             danmakuArea = danmakuArea,
@@ -636,6 +654,7 @@ fun PlayerScreen(
                             }
                             if (targetVideo != null) {
                                 var successCount = 0
+                                var archivedCount = 0
                                 withContext(Dispatchers.IO) {
                                     clipPicker.ranges.forEach { range ->
                                         val nextIndex = RecordingStorage.nextClipIndexIn(dir)
@@ -648,10 +667,25 @@ fun PlayerScreen(
                                             startSeconds = startSec,
                                             durationSeconds = durSec,
                                         )
-                                        if (ok) successCount++
+                                        if (ok) {
+                                            successCount++
+                                            // 归档到统一导出目录，名字用**源直播时刻**（开录 + 片内偏移）。
+                                            // 归档失败时切片原地不动，不影响已成功的导出
+                                            if (ExportLibrary.archiveClip(
+                                                    clipFile = outputFile,
+                                                    sessionDir = dir,
+                                                    offsetInVideoMillis = range.startMillis,
+                                                    fallbackAnchorName = title,
+                                                ) != null
+                                            ) archivedCount++
+                                        }
                                     }
                                 }
-                                hudText = "已成功导出 $successCount 个切片至 clips/ 目录"
+                                hudText = when {
+                                    successCount == 0 -> "切片导出失败，详情见日志"
+                                    archivedCount == successCount -> "已导出 $successCount 个切片至「导出作品」"
+                                    else -> "已导出 $successCount 个切片（$archivedCount 个已归档）"
+                                }
                             } else {
                                 hudText = "未找到可供截取的视频源文件"
                             }

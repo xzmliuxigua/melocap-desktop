@@ -286,10 +286,23 @@ object FFmpegEngine {
         )
         try {
             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            // 必须把 stderr 读干净：不读的话管道写满，FFmpeg 会阻塞在写日志上永远退不出去
+            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val exitCode = proc.waitFor()
-            exitCode == 0 && outputFile.exists() && outputFile.length() > 0
+            val produced = outputFile.exists() && outputFile.length() > 0
+            if (exitCode != 0 || !produced) {
+                // 静默失败是这里最糟的形态：界面上只看到「已成功导出 0 个切片」，
+                // 不知道是源文件没找到、关键帧对不上还是编码器炸了
+                AppLog.w(
+                    TAG,
+                    "切片导出失败：exit=$exitCode 产物=${if (produced) outputFile.length() else 0}B " +
+                        "- ${startSeconds}s+${durationSeconds}s 输出=${outputFile.name}\n" +
+                        output.lines().takeLast(6).joinToString("\n"),
+                )
+            }
+            exitCode == 0 && produced
         } catch (e: Exception) {
-            AppLog.w(TAG, "截取视频切片失败：${e.message}")
+            AppLog.w(TAG, "截取视频切片失败：${e.message}", e)
             false
         }
     }

@@ -48,6 +48,7 @@ enum class NavItem(
     MONITOR("主播监控", Icons.Default.LiveTv),
     LIBRARY("录播媒体库", Icons.Default.VideoLibrary),
     EDITING("剪辑专区", Icons.Default.ContentCut),
+    EXPORT("导出作品", Icons.Default.MovieFilter),
     CONVERSION("转码队列", Icons.Default.Autorenew),
     SETTINGS("系统设置", Icons.Default.Settings),
     ABOUT("关于", Icons.Default.Info),
@@ -111,21 +112,6 @@ fun MainWindow(
     val isDark = config.themeMode != "light"
 
     LiveRecDesktopTheme(isDark = isDark) {
-        val current = playback
-        if (current != null) {
-            PlayerScreen(
-                files = current.files,
-                sessionDir = current.sessionDir,
-                title = current.title,
-                subtitle = current.subtitle,
-                startAtMillis = current.startAtMillis,
-                initialClipping = current.isClipping,
-                windowState = windowState,
-                onBack = { playback = null },
-            )
-            return@LiveRecDesktopTheme
-        }
-
         // 剪辑工作台整窗铺满：窗口最小 980dp，减掉 200dp 侧栏后按 40/32/28 分三栏，
         // 预览只剩两百多，撑不起剪映那样的开阔感。剪映本身也没有全局侧栏。
         if (selectedNav == NavItem.EDITING) {
@@ -149,6 +135,11 @@ fun MainWindow(
             return@LiveRecDesktopTheme
         }
 
+        // 播放器是**叠在上面的一层**，不是整窗替换。
+        // 早先写成「playback != null 就渲染 PlayerScreen 并 return」，会把整个主工作区从
+        // composition 里抽掉 —— 媒体库里点进某个房间再打开视频，退出时
+        // 房间选中态与列表滚动位置全部丢失，只剩一个顶层。
+        Box(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -190,12 +181,29 @@ fun MainWindow(
                                 onRequestPlay = { playback = it },
                             )
                         }
+                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
                         NavItem.CONVERSION -> ConversionScreen()
                         NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
                         NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                     }
                 }
             }
+        }
+
+        // 播放器叠在主工作区之上。它自己是不透明的全屏黑底，
+        // 底下的页面还在 composition 里 —— 返回时房间选中态与滚动位置原样还在。
+        playback?.let { current ->
+            PlayerScreen(
+                files = current.files,
+                sessionDir = current.sessionDir,
+                title = current.title,
+                subtitle = current.subtitle,
+                startAtMillis = current.startAtMillis,
+                initialClipping = current.isClipping,
+                windowState = windowState,
+                onBack = { playback = null },
+            )
+        }
         }
     }
 }

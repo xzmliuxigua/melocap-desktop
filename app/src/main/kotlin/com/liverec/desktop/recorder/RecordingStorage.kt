@@ -91,7 +91,13 @@ object RecordingStorage {
      */
     fun recoverOrphans(rootDir: File = root(), minAgeMillis: Long = DEFAULT_MIN_AGE_MILLIS): Int {
         if (!rootDir.exists()) return 0
-        migrateLegacyRoomDirs(rootDir)
+        // 迁移必须在**任何扫描之前**完成。Windows 下只要目录里有一个文件句柄开着
+        // （启动时 `RoomDirectory.seedFrom(sessions())` 就在读 session.json），
+        // 整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。
+        val migrated = migrateLegacyRoomDirs(rootDir)
+        if (migrated > 0) {
+            AppLog.i(TAG, "启动迁移：$migrated 个历史目录已改为主播名")
+        }
         return try {
             sweep(rootDir, System.currentTimeMillis() - minAgeMillis)
         } catch (e: Exception) {
@@ -123,6 +129,20 @@ object RecordingStorage {
                             if (dir.renameTo(targetDir)) {
                                 migrated++
                                 AppLog.i(TAG, "已自动将历史遗留目录 $name 迁移为主播名：$targetName")
+                            } else {
+                                // Windows 下只要目录里有一个文件句柄开着（比如启动时
+                                // 的 `sessions()` 扫描正在读 session.json），整个目录就改不了名。
+                                // 这个失败不能静默：用户会发现“迁移功能没生效”，却找不到任何线索。
+                                AppLog.w(TAG, "历史目录迁移失败（可能有文件正被读取）：$name -> $targetName")
+                            }
+                        } else {
+                            // 目标目录已存在（新版录制已先建了主播名目录）。
+                            // 改名必然失败，但不能就此放弃 —— 要把旧场次并进去。
+                            if (mergeInto(dir, targetDir)) {
+                                migrated++
+                                AppLog.i(TAG, "已将历史目录 $name 合并进主播名目录：$targetName")
+                            } else {
+                                AppLog.w(TAG, "历史目录合并失败：$name -> $targetName")
                             }
                         }
                     }
@@ -130,6 +150,41 @@ object RecordingStorage {
             }
         }
         return migrated
+    }
+
+    /**
+     * 把 [source] 里的场次并进 [target]，并删掉空了的 [source]。
+     *
+     * 同名场次**绝不覆盖**：两边都叫 `20261020_100000` 时，后来的那份改名成
+     * `..._2`、`..._3` 落地。覆盖的话会静默地丢掉一场录播 —— 而这个函数
+     * 跑在启动时，用户不会知道发生了什么。
+     *
+     * 返回 true 表示至少有一场被并过去且 source 已清空。
+     */
+    private fun mergeInto(source: File, target: File): Boolean {
+        val sessions = source.listFiles { f -> f.isDirectory } ?: return false
+        if (sessions.isEmpty()) return false
+
+        var moved = 0
+        sessions.forEach { session ->
+            var dest = File(target, session.name)
+            var n = 2
+            while (dest.exists()) {
+                dest = File(target, "${session.name}_$n")
+                n++
+            }
+            if (runCatching { session.renameTo(dest) }.getOrDefault(false)) {
+                moved++
+            } else {
+                AppLog.w(TAG, "场次合并失败：${session.name}")
+            }
+        }
+
+        if (moved == 0) return false
+        // 全部搬完才删旧目录；没搬完就留着，下次启动再试
+        val leftover = source.listFiles()?.any { it.isDirectory } == true
+        if (!leftover) runCatching { source.delete() }
+        return true
     }
 
     private fun sweep(rootDir: File, cutoffMillis: Long): Int {
@@ -221,10 +276,25 @@ object RecordingStorage {
 
         return rootDir.listFiles { f -> f.isDirectory }
             ?.flatMap { roomDir ->
-                val (platformKey, roomId) = splitRoomDirName(roomDir.name)
-                roomDir.listFiles { f -> f.isDirectory }
-                    ?.mapNotNull { summarize(it, platformKey, roomId) }
-                    ?: emptyList()
+                // 目录名优先：新格式是纯主播名（`飞天狙想要努力变胖`），
+                // 名字里根本没有平台和房间号。认不出时就从场次的
+                // `session.json` 里读 —— 那才是真正的事实来源，目录名只是一个便利键。
+                val fromName = splitRoomDirName(roomDir.name)
+                val sessionDirs = roomDir.listFiles { f -> f.isDirectory } ?: return@flatMap emptyList()
+
+                val fallback: Pair<String, String>? =
+                    if (fromName.first.isBlank() || fromName.second.isBlank()) {
+                        sessionDirs.firstNotNullOfOrNull { session ->
+                            SessionMetaStore.read(session)
+                                ?.let { meta -> meta.platform.key to meta.roomId }
+                                ?.takeIf { it.first.isNotBlank() && it.second.isNotBlank() }
+                        }
+                    } else null
+
+                val platformKey = fromName.first.takeIf { it.isNotBlank() } ?: fallback?.first.orEmpty()
+                val roomId = fromName.second.takeIf { it.isNotBlank() } ?: fallback?.second.orEmpty()
+
+                sessionDirs.mapNotNull { summarize(it, platformKey, roomId) }
             }
             ?.sortedByDescending { it.startedAtMillis }
             ?: emptyList()

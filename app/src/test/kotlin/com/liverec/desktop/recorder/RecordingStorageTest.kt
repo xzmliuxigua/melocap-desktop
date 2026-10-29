@@ -90,6 +90,54 @@ class RecordingStorageTest {
     }
 
     @Test
+    fun testSessionsReadsPlatformFromSessionJsonWhenDirIsStreamerName() {
+        // 新格式目录名是纯主播名，名字里没有平台和房间号。
+        // 认不出目录名时必须从 session.json 读，否则 55 场录播会从「B站」分类里消失。
+        val rootDir = tempFolder.newFolder("streamer_named_root")
+        val sessionDir = File(rootDir, "飞天狙想要努力变胖/20261029_100000").apply { mkdirs() }
+        File(sessionDir, "session.json").writeText(
+            """{"platform":"bilibili","roomId":"23197314","startedAtMillis":1793268000000}"""
+        )
+        File(sessionDir, "seg_000.flv").writeBytes(ByteArray(1024))
+
+        val sessions = RecordingStorage.sessions(rootDir)
+
+        assertEquals(1, sessions.size)
+        assertEquals("bilibili", sessions[0].platformKey)
+        assertEquals("23197314", sessions[0].roomId)
+    }
+
+    @Test
+    fun testSessionsKeepsLegacyDirNameAuthoritative() {
+        // 目录名能认出来时以目录名为准，不被 session.json 里过时的房间号带跑
+        val rootDir = tempFolder.newFolder("legacy_name_root")
+        val sessionDir = File(rootDir, "douyu_999/20261029_100000").apply { mkdirs() }
+        File(sessionDir, "session.json").writeText(
+            """{"platform":"douyu","roomId":"999","startedAtMillis":1793268000000}"""
+        )
+        File(sessionDir, "seg_000.flv").writeBytes(ByteArray(1024))
+
+        val sessions = RecordingStorage.sessions(rootDir)
+
+        assertEquals(1, sessions.size)
+        assertEquals("douyu", sessions[0].platformKey)
+        assertEquals("999", sessions[0].roomId)
+    }
+
+    @Test
+    fun testSessionsToleratesDirWithoutSessionJson() {
+        // 认不出平台又没有 session.json：不能崩，也不能把整棵树吞掉
+        val rootDir = tempFolder.newFolder("unknown_root")
+        val sessionDir = File(rootDir, "Apex Legends/20261029_100000").apply { mkdirs() }
+        File(sessionDir, "seg_000.flv").writeBytes(ByteArray(1024))
+
+        val sessions = RecordingStorage.sessions(rootDir)
+
+        assertEquals(1, sessions.size)
+        assertEquals("", sessions[0].platformKey)
+    }
+
+    @Test
     fun testMigrateLegacyRoomDirs() {
         val rootDir = tempFolder.newFolder("migrate_root")
         val legacyDir = File(rootDir, "bilibili_23197314")

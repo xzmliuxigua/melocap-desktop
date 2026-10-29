@@ -65,6 +65,7 @@ import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPhase
@@ -294,7 +295,9 @@ fun ClipEditorScreen(
                 projectId = projectId,
                 projectName = current.name,
                 plan = plan,
-                filmsDir = EditingStorage.filmsRoot(),
+                // 成片与高光切片汇到**同一个**导出目录：用户要的是一个
+                // 「导出作品」页，不是两个地方各看一半
+                filmsDir = ExportLibrary.root(),
             )
             if (id == null) message = "这份剪辑导不出来，先检查上面的提示"
             else if (plan.notes.isNotEmpty()) message = plan.notes.joinToString("\n")

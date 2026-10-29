@@ -7,12 +7,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,11 +45,14 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
+import com.liverec.desktop.translate.SubtitleBridge
+import com.liverec.desktop.translate.SubtitleJob
 import com.liverec.desktop.ui.*
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.StreamerAvatar
+import com.liverec.desktop.ui.components.SubtitleTranslateDialog
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -81,6 +88,13 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     // 存对象的话第二级会永远停在进房那一刻的快照上
     var selectedPlatformKey by remember { mutableStateOf<String?>(null) }
     var openRoomKey by remember { mutableStateOf<String?>(null) }
+
+    // 两级列表的滚动位置。上一级是主播列表（LazyColumn），
+    // 下一级是房间里的录播网格（LazyVerticalGrid）。
+    // 存在这一层而不是各自的子 composable 里：两级会互相切换，
+    // 放在子组件里的话切走一次就重置了。
+    val roomListState = rememberLazyListState()
+    val sessionGridState = rememberLazyGridState()
 
     var searchQuery by remember { mutableStateOf("") }
     var sessionToDelete by remember { mutableStateOf<SessionSummary?>(null) }
@@ -133,6 +147,13 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
     val groups = remember(visibleSessions) { groupSessions(visibleSessions) }
     val openGroup = openRoomKey?.let { key -> groups.firstOrNull { it.key == key } }
+
+    // 进的是另一个房间时，网格回到顶部。不重置的话，从 A 房间（滚到很深）
+    // 返回列表再进 B 房间，会停在上一个房间滚到的那个位置。
+    // 从播放器返回同一房间不算「换房间」，位置保留 —— 那正是本次要修的体验。
+    LaunchedEffect(openRoomKey) {
+        if (openRoomKey != null) sessionGridState.scrollToItem(0)
+    }
 
     // 异步补齐库中所有主播的真实网络头像与资料
     LaunchedEffect(groups) {
@@ -287,6 +308,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             groups.isEmpty() -> EmptyHint("未匹配到相关录播", "换个关键词，或点上面的「全部」。")
 
             openGroup == null -> LazyColumn(
+                state = roomListState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -308,6 +330,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     directory = directory,
                     onPlay = onRequestPlay,
                     onOpenDetail = { detailPath = it },
+                    state = sessionGridState,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -641,6 +664,7 @@ private fun RoomSessionsGrid(
     directory: Map<String, RoomDirectory.Entry>,
     onPlay: (PlaybackRequest) -> Unit,
     onOpenDetail: (String) -> Unit,
+    state: LazyGridState,
     modifier: Modifier = Modifier,
 ) {
     val zone = remember { TimeZone.getDefault() }
@@ -650,8 +674,12 @@ private fun RoomSessionsGrid(
     // 预览图和时长按场次缓存在这一层：格子滚出屏幕之后 Compose 会丢掉它的状态，
     // 没有这份缓存的话滚回来要重读一遍
     val mediaCache = remember(group.key) { mutableStateMapOf<String, SessionMedia>() }
+    val subtitleJobs by SubtitleBridge.running.collectAsState()
+    var translatingSession by remember { mutableStateOf<SessionSummary?>(null) }
+    val scope = rememberCoroutineScope()
 
     LazyVerticalGrid(
+        state = state,
         modifier = modifier,
         columns = GridCells.Fixed(2),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -678,14 +706,33 @@ private fun RoomSessionsGrid(
                 ) {
                     value = mediaCache[path] ?: loadSessionMedia(summary).also { mediaCache[path] = it }
                 }
+                val video = RecordingStorage.bestVideoIn(summary.dir)
                 SessionGridCard(
                     summary = summary,
                     media = media,
                     directory = directory,
+                    job = video?.let { subtitleJobs[SubtitleBridge.jobKey(it)] },
                     onPlay = { onPlay(playbackRequestOf(summary)) },
                     onOpenDetail = { onOpenDetail(path) },
+                    onTranslate = video?.let { v -> { translatingSession = summary } },
                 )
             }
+        }
+    }
+
+    translatingSession?.let { summary ->
+        val video = RecordingStorage.bestVideoIn(summary.dir)
+        if (video == null) {
+            translatingSession = null
+        } else {
+            SubtitleTranslateDialog(
+                video = video,
+                onDismiss = { translatingSession = null },
+                onConfirm = { burn ->
+                    translatingSession = null
+                    scope.launch { SubtitleBridge.launch(video, burn = burn) }
+                },
+            )
         }
     }
 }
@@ -730,8 +777,10 @@ private fun SessionGridCard(
     summary: SessionSummary,
     media: SessionMedia?,
     directory: Map<String, RoomDirectory.Entry>,
+    job: SubtitleJob?,
     onPlay: () -> Unit,
     onOpenDetail: () -> Unit,
+    onTranslate: (() -> Unit)?,
 ) {
     val labels = roomLabelsOf(summary, directory)
     val zone = remember { TimeZone.getDefault() }
@@ -750,11 +799,14 @@ private fun SessionGridCard(
 
     ContextMenuArea(
         items = {
-            listOf(
+            listOfNotNull(
                 ContextMenuItem("播放该场录播") { onPlay() },
                 ContextMenuItem("查看详情与导出") { onOpenDetail() },
                 if (hasDanmaku) ContextMenuItem("检视弹幕波形") { onOpenDetail() } else null,
-            ).filterNotNull()
+                // 只有已经有成片（mp4/mkv）时才给这个入口：翻译流水线吃的是
+                // 单个视频文件，而一场录播可能是好几个 .flv 分段。
+                onTranslate?.let { ContextMenuItem("生成翻译字幕") { it() } },
+            )
         },
     ) {
         Card(
@@ -842,6 +894,10 @@ private fun SessionGridCard(
                         if (summary.incomplete) GridBadge("⚠ 有问题", Color(0xCCB3261E))
                         if (summary.hasMp4) GridBadge("MP4", Color(0xCC2E7D32))
                     }
+
+                    // 字幕任务浮层。和导出作品页同一套呈现：进度就贴在这一格上，
+                    // 用户不必去别处找「我刚才点的那条跑到哪了」。
+                    job?.let { SubtitleJobOverlay(it) }
                 }
 
                 Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
@@ -896,6 +952,53 @@ private fun GridBadge(text: String, background: Color) {
 /** 时长徽标。读不出来时**不写 `0:00`**（那是句假话），也不留空。 */
 private fun durationBadge(durationMillis: Long): String =
     if (durationMillis > 0L) Format.formatClock(durationMillis) else "时长未知"
+
+/**
+ * 卡片封面上的字幕任务浮层。和导出作品页同一套。
+ */
+@Composable
+private fun BoxScope.SubtitleJobOverlay(job: SubtitleJob) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = if (job.finished) {
+                    if (job.outcome?.ok == true) "✓ ${job.stage}" else "✕ ${job.outcome?.error ?: job.stage}"
+                } else {
+                    job.stage
+                },
+                fontSize = 11.sp,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+            if (!job.finished) {
+                LinearProgressIndicator(
+                    progress = { job.fraction },
+                    modifier = Modifier.width(120.dp).height(3.dp),
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                )
+                if (job.segments > 0) {
+                    Text(
+                        text = "已翻译 ${job.segments} 句",
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = TabularNumberStyle,
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * 点开一格之后的详情与操作弹层。

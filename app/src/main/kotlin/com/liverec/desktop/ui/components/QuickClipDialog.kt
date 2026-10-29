@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
@@ -169,7 +170,19 @@ fun QuickClipDialog(
 
                                 exporting = false
                                 if (ok && outputClipFile.exists()) {
-                                    resultMessage = "切片导出成功：${outputClipFile.name} (${Format.formatBytes(outputClipFile.length())})"
+                                    val archived = withContext(Dispatchers.IO) {
+                                        ExportLibrary.archiveClip(
+                                            clipFile = outputClipFile,
+                                            sessionDir = sessionSummary.dir,
+                                            offsetInVideoMillis = startSec * 1000L,
+                                            fallbackAnchorName = sessionSummary.meta?.anchorName,
+                                        )
+                                    }
+                                    resultMessage = if (archived != null) {
+                                        "切片已归档至「导出作品」：${archived.name} (${Format.formatBytes(archived.length())})"
+                                    } else {
+                                        "切片导出成功：${outputClipFile.name} (${Format.formatBytes(outputClipFile.length())})"
+                                    }
                                     isError = false
                                     existingClips = RecordingStorage.clipsIn(sessionSummary.dir)
                                     onClipGenerated()

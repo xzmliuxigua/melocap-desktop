@@ -87,6 +87,12 @@ object MonitorHost {
             },
         )
 
+        // 迁移必须跑在下面那个扫描**启动之前**，而且要同步完成。
+        // Windows 下只要目录里有一个文件句柄开着（`sessions()` 正在读
+        // session.json），整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。
+        // 放在 `scope.launch` 里也不行：两个协程在 IO 池里的执行顺序不可预测。
+        RecordingStorage.migrateLegacyRoomDirs()
+
         // 恢复房间目录缓存并从现有录制目录回填资料
         scope.launch(Dispatchers.IO) {
             val directoryStore = RoomDirectoryStore()

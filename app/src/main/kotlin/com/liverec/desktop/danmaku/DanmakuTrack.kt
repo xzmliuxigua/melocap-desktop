@@ -138,12 +138,18 @@ internal class DanmakuTrack private constructor(
     val dropped: Int,
     val emoteStats: EmoteStats,
 ) {
+    /** 弹幕条数（不含空文本的那些）。 */
+    val size: Int get() = times.size
+
     fun timeAt(index: Int): Long = times[index]
     fun laneAt(index: Int): Int = lanes[index]
     fun widthAt(index: Int): Float = widths[index]
     fun textAt(index: Int): String = texts[index]
     fun segmentCountAt(index: Int): Int = segTo[index] - segFrom[index]
     fun segmentAt(index: Int, s: Int): Segment = segments[segFrom[index] + s]
+
+    /** 第 index 条弹幕的第 s 段在全局分段数组里的下标，用于复用已排版的文字结果。 */
+    fun segmentIndexAt(index: Int, s: Int): Int = segFrom[index] + s
 
     fun segmentXAt(index: Int, s: Int, itemX: Float): Float =
         itemX + segOffset[segFrom[index] + s]

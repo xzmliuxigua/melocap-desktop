@@ -459,7 +459,7 @@ fun ClipConfirmDialog(
                 }
 
                 Text(
-                    text = "无损切片将按关键帧秒级瞬时导出至录像目录下的 clips/ 文件夹中。",
+                    text = "无损切片将按关键帧秒级瞬时导出至录像目录（clip_001.mp4、clip_002.mp4…）。",
                     fontSize = 11.sp,
                     color = AppleColors.LabelSecondary,
                 )

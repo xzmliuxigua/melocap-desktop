@@ -62,6 +62,7 @@ import com.liverec.desktop.editing.FilmEntry
 import com.liverec.desktop.editing.FilmExporter
 import com.liverec.desktop.editing.cleanProjectName
 import com.liverec.desktop.editing.listFilms
+import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.AppDimens
@@ -113,7 +114,9 @@ fun EditingScreen(
         loading = true
         val (loadedProjects, loadedFilms) = withContext(Dispatchers.IO) {
             val store = EditingStorage.projects()
-            val filmsDir = EditingStorage.filmsRoot().apply { mkdirs() }
+            // 成片现在落在**统一导出目录**（和高光切片同住一屋），
+            // 这一页要跟着改，否则这里会一直空着
+            val filmsDir = ExportLibrary.root().apply { mkdirs() }
             // 上一次被杀进程留下的半截成片，趁进页面时清掉
             runCatching { FilmExporter.sweepFilms(filmsDir) }
             store.list() to listFilms(filmsDir)
