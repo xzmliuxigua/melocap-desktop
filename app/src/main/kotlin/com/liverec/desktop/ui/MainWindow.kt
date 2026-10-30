@@ -1,18 +1,9 @@
 package com.liverec.desktop.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -89,10 +80,6 @@ fun MainWindow(
     val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
     var playback by remember { mutableStateOf(initialPlayback) }
-    var lastPlayback by remember { mutableStateOf(initialPlayback) }
-    LaunchedEffect(playback) {
-        if (playback != null) lastPlayback = playback
-    }
 
     val config by MonitorHost.config.collectAsState()
     val streamers by MonitorHost.streamers.collectAsState()
@@ -176,64 +163,46 @@ fun MainWindow(
                     .fillMaxHeight(),
             )
 
-            // 主工作区内容页面 (纯白磨砂画布，平滑淡入位移切页过渡)
+            // 主工作区内容页面 (纯白磨砂画布)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .background(AppleColors.WindowBackground),
             ) {
-                AnimatedContent(
-                    targetState = usageOpen to selectedNav,
-                    transitionSpec = {
-                        (fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)) +
-                            slideInVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) { (it * 0.02f).toInt() })
-                            .togetherWith(fadeOut(animationSpec = tween(140, easing = LinearOutSlowInEasing)))
-                    },
-                    label = "main_content_transition",
-                ) { (isUsage, nav) ->
-                    if (isUsage) {
-                        UsageScreen(onBack = { usageOpen = false })
-                    } else {
-                        when (nav) {
-                            NavItem.MONITOR -> MonitorScreen()
-                            NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
-                            NavItem.EDITING -> {
-                                EditingScreen(
-                                    onOpenEditor = { editingProjectId = it },
-                                    onRequestPlay = { playback = it },
-                                )
-                            }
-                            NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                            NavItem.CONVERSION -> ConversionScreen()
-                            NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
-                            NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
+                when (usageOpen) {
+                    true -> UsageScreen(onBack = { usageOpen = false })
+                    false -> when (selectedNav) {
+                        NavItem.MONITOR -> MonitorScreen()
+                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                        NavItem.EDITING -> {
+                            EditingScreen(
+                                onOpenEditor = { editingProjectId = it },
+                                onRequestPlay = { playback = it },
+                            )
                         }
+                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                        NavItem.CONVERSION -> ConversionScreen()
+                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                        NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                     }
                 }
             }
         }
 
-        // 播放器叠在主工作区之上（影院级 0.96x 缩放与平滑淡入淡出）。
+        // 播放器叠在主工作区之上。它自己是不透明的全屏黑底，
         // 底下的页面还在 composition 里 —— 返回时房间选中态与滚动位置原样还在。
-        AnimatedVisibility(
-            visible = playback != null,
-            enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
-            exit = fadeOut(animationSpec = tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
-        ) {
-            val current = playback ?: lastPlayback
-            if (current != null) {
-                PlayerScreen(
-                    files = current.files,
-                    sessionDir = current.sessionDir,
-                    title = current.title,
-                    subtitle = current.subtitle,
-                    startAtMillis = current.startAtMillis,
-                    initialClipping = current.isClipping,
-                    windowState = windowState,
-                    onBack = { playback = null },
-                )
-            }
+        playback?.let { current ->
+            PlayerScreen(
+                files = current.files,
+                sessionDir = current.sessionDir,
+                title = current.title,
+                subtitle = current.subtitle,
+                startAtMillis = current.startAtMillis,
+                initialClipping = current.isClipping,
+                windowState = windowState,
+                onBack = { playback = null },
+            )
         }
         }
     }
@@ -461,16 +430,16 @@ private fun MacSidebarItem(
     badgeColor: Color,
     onClick: () -> Unit,
 ) {
-    // 选中时为悬浮卡片，带细边框；未选中时纯净透明，不在鼠标滑动时进行多余的颜色频闪
+    // 选中时为纯白浮层卡片，带微妙边界线；未选中时透明，悬停时为轻灰
     val targetBgColor = if (selected) AppleColors.CardBackground else Color.Transparent
     val targetBorderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
     val targetTextColor = if (selected) AppleColors.LabelPrimary else AppleColors.LabelSecondary
     val targetIconColor = if (selected) AppleColors.SystemGreen else AppleColors.LabelSecondary
 
-    val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(120), label = "item_bg")
-    val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(120), label = "item_border")
-    val textColor by animateColorAsState(targetTextColor, animationSpec = tween(120), label = "item_text")
-    val iconColor by animateColorAsState(targetIconColor, animationSpec = tween(120), label = "item_icon")
+    val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(140), label = "item_bg")
+    val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(140), label = "item_border")
+    val textColor by animateColorAsState(targetTextColor, animationSpec = tween(140), label = "item_text")
+    val iconColor by animateColorAsState(targetIconColor, animationSpec = tween(140), label = "item_icon")
 
     Row(
         modifier = Modifier

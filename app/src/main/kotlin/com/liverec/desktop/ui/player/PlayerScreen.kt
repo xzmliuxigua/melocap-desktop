@@ -1,12 +1,5 @@
 package com.liverec.desktop.ui.player
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -413,15 +406,10 @@ fun PlayerScreen(
             }
         }
 
-        // ---- 顶部栏（浮现/隐退动效） ----
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180, easing = FastOutSlowInEasing)) { -it / 2 },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { -it / 2 },
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
+        // ---- 顶部栏 ----
+        if (controlsVisible) {
             PlayerScrim(
-                modifier = Modifier.fillMaxWidth().height(96.dp),
+                modifier = Modifier.fillMaxWidth().height(96.dp).align(Alignment.TopCenter),
                 top = true,
             ) {
                 Row(
@@ -477,16 +465,12 @@ fun PlayerScreen(
             }
         }
 
-        // ---- 底部控制栏（呼吸式浮现/隐退动效） ----
-        AnimatedVisibility(
-            visible = controlsVisible,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 },
-            exit = fadeOut(tween(200)) + slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 2 },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
+        // ---- 底部控制栏 ----
+        if (controlsVisible) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
                     .background(
                         androidx.compose.ui.graphics.Brush.verticalGradient(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f)),

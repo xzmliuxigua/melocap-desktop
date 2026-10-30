@@ -1,13 +1,5 @@
 package com.liverec.desktop.ui.screens
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -305,7 +297,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             }
         }
 
-        // ---------------- 两级内容（相册级水平滑动钻取动效） ----------------
+        // ---------------- 两级内容 ----------------
         when {
             !loaded -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = AppleColors.SystemGreen, strokeWidth = 2.dp)
@@ -315,64 +307,32 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
             groups.isEmpty() -> EmptyHint("未匹配到相关录播", "换个关键词，或点上面的「全部」。")
 
-            else -> {
-                AnimatedContent(
-                    targetState = openGroup,
-                    transitionSpec = {
-                        if (targetState != null) {
-                            // 钻取进入第二级：单主播网格向左滑入，原列表向左微量淡出
-                            (slideInHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { it / 5 } +
-                                fadeIn(animationSpec = tween(180)))
-                                .togetherWith(
-                                    slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { -it / 5 } +
-                                        fadeOut(animationSpec = tween(150))
-                                )
-                        } else {
-                            // 返回第一级：主播列表向右滑入，网格向右滑出
-                            (slideInHorizontally(animationSpec = tween(220, easing = FastOutSlowInEasing)) { -it / 5 } +
-                                fadeIn(animationSpec = tween(180)))
-                                .togetherWith(
-                                    slideOutHorizontally(animationSpec = tween(180, easing = FastOutSlowInEasing)) { it / 5 } +
-                                        fadeOut(animationSpec = tween(150))
-                                )
-                        }
-                    },
-                    modifier = Modifier.weight(1f),
-                    label = "library_level_transition",
-                ) { currentGroup ->
-                    if (currentGroup == null) {
-                        LazyColumn(
-                            state = roomListState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(groups, key = { it.key }) { group ->
-                                val isLive = activeSessions.any { it.key == group.key || it.key == "${group.platformKey}:${group.roomId}" }
-                                RoomGroupRow(
-                                    group = group,
-                                    directory = directory,
-                                    isLive = isLive,
-                                    onClick = { openRoomKey = group.key },
-                                )
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            RoomBackBar(group = currentGroup, directory = directory, onBack = { openRoomKey = null })
-                            RoomSessionsGrid(
-                                group = currentGroup,
-                                directory = directory,
-                                onPlay = onRequestPlay,
-                                onOpenDetail = { detailPath = it },
-                                state = sessionGridState,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+            openGroup == null -> LazyColumn(
+                state = roomListState,
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(groups, key = { it.key }) { group ->
+                    val isLive = activeSessions.any { it.key == group.key || it.key == "${group.platformKey}:${group.roomId}" }
+                    RoomGroupRow(
+                        group = group,
+                        directory = directory,
+                        isLive = isLive,
+                        onClick = { openRoomKey = group.key },
+                    )
                 }
+            }
+
+            else -> {
+                RoomBackBar(group = openGroup, directory = directory, onBack = { openRoomKey = null })
+                RoomSessionsGrid(
+                    group = openGroup,
+                    directory = directory,
+                    onPlay = onRequestPlay,
+                    onOpenDetail = { detailPath = it },
+                    state = sessionGridState,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
