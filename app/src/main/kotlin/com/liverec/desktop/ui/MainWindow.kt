@@ -1,9 +1,15 @@
 package com.liverec.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -165,28 +171,39 @@ fun MainWindow(
                     .fillMaxHeight(),
             )
 
-            // 主工作区内容页面 (纯白磨砂画布)
+            // 主工作区内容页面 (纯白磨砂画布，平滑淡入位移切页过渡)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .background(AppleColors.WindowBackground),
             ) {
-                when (usageOpen) {
-                    true -> UsageScreen(onBack = { usageOpen = false })
-                    false -> when (selectedNav) {
-                        NavItem.MONITOR -> MonitorScreen()
-                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
-                        NavItem.EDITING -> {
-                            EditingScreen(
-                                onOpenEditor = { editingProjectId = it },
-                                onRequestPlay = { playback = it },
-                            )
+                AnimatedContent(
+                    targetState = usageOpen to selectedNav,
+                    transitionSpec = {
+                        (fadeIn(animationSpec = tween(200, easing = FastOutSlowInEasing)) +
+                            slideInVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) { (it * 0.02f).toInt() })
+                            .togetherWith(fadeOut(animationSpec = tween(140, easing = LinearOutSlowInEasing)))
+                    },
+                    label = "main_content_transition",
+                ) { (isUsage, nav) ->
+                    if (isUsage) {
+                        UsageScreen(onBack = { usageOpen = false })
+                    } else {
+                        when (nav) {
+                            NavItem.MONITOR -> MonitorScreen()
+                            NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                            NavItem.EDITING -> {
+                                EditingScreen(
+                                    onOpenEditor = { editingProjectId = it },
+                                    onRequestPlay = { playback = it },
+                                )
+                            }
+                            NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                            NavItem.CONVERSION -> ConversionScreen()
+                            NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                            NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                         }
-                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                        NavItem.CONVERSION -> ConversionScreen()
-                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
-                        NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                     }
                 }
             }
