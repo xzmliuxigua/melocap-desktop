@@ -16,8 +16,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -463,35 +461,16 @@ private fun MacSidebarItem(
     badgeColor: Color,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
+    // 选中时为悬浮卡片，带细边框；未选中时纯净透明，不在鼠标滑动时进行多余的颜色频闪
+    val targetBgColor = if (selected) AppleColors.CardBackground else Color.Transparent
+    val targetBorderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
+    val targetTextColor = if (selected) AppleColors.LabelPrimary else AppleColors.LabelSecondary
+    val targetIconColor = if (selected) AppleColors.SystemGreen else AppleColors.LabelSecondary
 
-    // 选中时为悬浮卡片；未选中时透明，鼠标悬停时为轻灰微高亮反馈
-    val targetBgColor = when {
-        selected -> AppleColors.CardBackground
-        isHovered -> AppleColors.SurfaceHover
-        else -> Color.Transparent
-    }
-    val targetBorderColor = when {
-        selected -> AppleColors.HairlineBorder
-        isHovered -> AppleColors.HairlineBorder.copy(alpha = 0.5f)
-        else -> Color.Transparent
-    }
-    val targetTextColor = when {
-        selected -> AppleColors.LabelPrimary
-        isHovered -> AppleColors.LabelPrimary
-        else -> AppleColors.LabelSecondary
-    }
-    val targetIconColor = when {
-        selected -> AppleColors.SystemGreen
-        isHovered -> AppleColors.LabelPrimary
-        else -> AppleColors.LabelSecondary
-    }
-
-    val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(140), label = "item_bg")
-    val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(140), label = "item_border")
-    val textColor by animateColorAsState(targetTextColor, animationSpec = tween(140), label = "item_text")
-    val iconColor by animateColorAsState(targetIconColor, animationSpec = tween(140), label = "item_icon")
+    val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(120), label = "item_bg")
+    val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(120), label = "item_border")
+    val textColor by animateColorAsState(targetTextColor, animationSpec = tween(120), label = "item_text")
+    val iconColor by animateColorAsState(targetIconColor, animationSpec = tween(120), label = "item_icon")
 
     Row(
         modifier = Modifier
@@ -499,11 +478,7 @@ private fun MacSidebarItem(
             .clip(AppDimens.RadiusControl)
             .background(bgColor)
             .border(0.8.dp, borderColor, AppDimens.RadiusControl)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,

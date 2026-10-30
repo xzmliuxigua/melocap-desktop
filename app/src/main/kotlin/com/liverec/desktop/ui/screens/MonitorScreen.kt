@@ -1,16 +1,11 @@
 package com.liverec.desktop.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -590,19 +585,11 @@ private fun MacStreamerCard(
         avatarBitmap = AvatarCache.getOrFetch(streamer.sessionKey, avatarUrl)
     }
 
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-
-    val targetBorderColor = when {
-        isRecording -> AppleColors.SystemRed.copy(alpha = 0.85f)
-        isLiving -> AppleColors.SystemGreen.copy(alpha = 0.75f)
-        isHovered -> AppleColors.HairlineBorderLight
-        else -> AppleColors.HairlineBorder
+    val cardBorder = when {
+        isRecording -> Modifier.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.8f), AppDimens.RadiusCard)
+        isLiving -> Modifier.border(1.dp, AppleColors.SystemGreen.copy(alpha = 0.7f), AppDimens.RadiusCard)
+        else -> Modifier.border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
     }
-    val animatedBorderColor by animateColorAsState(targetBorderColor, animationSpec = tween(140), label = "streamer_card_border")
-    val borderWidth = if (isRecording || isLiving || isHovered) 1.dp else 0.8.dp
-
-    val cardBorder = Modifier.border(borderWidth, animatedBorderColor, AppDimens.RadiusCard)
 
     val webUrl = when (streamer.platform) {
         PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
@@ -636,7 +623,6 @@ private fun MacStreamerCard(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .hoverable(interactionSource = interactionSource)
                 .then(cardBorder),
             shape = AppDimens.RadiusCard,
             colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
