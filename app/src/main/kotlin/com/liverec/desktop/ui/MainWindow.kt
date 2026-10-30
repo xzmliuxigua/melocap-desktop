@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -8,6 +9,8 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
@@ -88,6 +91,10 @@ fun MainWindow(
     val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
     var playback by remember { mutableStateOf(initialPlayback) }
+    var lastPlayback by remember { mutableStateOf(initialPlayback) }
+    LaunchedEffect(playback) {
+        if (playback != null) lastPlayback = playback
+    }
 
     val config by MonitorHost.config.collectAsState()
     val streamers by MonitorHost.streamers.collectAsState()
@@ -209,19 +216,26 @@ fun MainWindow(
             }
         }
 
-        // 播放器叠在主工作区之上。它自己是不透明的全屏黑底，
+        // 播放器叠在主工作区之上（影院级 0.96x 缩放与平滑淡入淡出）。
         // 底下的页面还在 composition 里 —— 返回时房间选中态与滚动位置原样还在。
-        playback?.let { current ->
-            PlayerScreen(
-                files = current.files,
-                sessionDir = current.sessionDir,
-                title = current.title,
-                subtitle = current.subtitle,
-                startAtMillis = current.startAtMillis,
-                initialClipping = current.isClipping,
-                windowState = windowState,
-                onBack = { playback = null },
-            )
+        AnimatedVisibility(
+            visible = playback != null,
+            enter = fadeIn(animationSpec = tween(180)) + scaleIn(initialScale = 0.96f, animationSpec = tween(200, easing = FastOutSlowInEasing)),
+            exit = fadeOut(animationSpec = tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(180, easing = FastOutSlowInEasing)),
+        ) {
+            val current = playback ?: lastPlayback
+            if (current != null) {
+                PlayerScreen(
+                    files = current.files,
+                    sessionDir = current.sessionDir,
+                    title = current.title,
+                    subtitle = current.subtitle,
+                    startAtMillis = current.startAtMillis,
+                    initialClipping = current.isClipping,
+                    windowState = windowState,
+                    onBack = { playback = null },
+                )
+            }
         }
         }
     }
