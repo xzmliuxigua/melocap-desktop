@@ -7,6 +7,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -430,11 +432,30 @@ private fun MacSidebarItem(
     badgeColor: Color,
     onClick: () -> Unit,
 ) {
-    // 选中时为纯白浮层卡片，带微妙边界线；未选中时透明，悬停时为轻灰
-    val targetBgColor = if (selected) AppleColors.CardBackground else Color.Transparent
-    val targetBorderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
-    val targetTextColor = if (selected) AppleColors.LabelPrimary else AppleColors.LabelSecondary
-    val targetIconColor = if (selected) AppleColors.SystemGreen else AppleColors.LabelSecondary
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    // 选中时为悬浮卡片；未选中时透明，鼠标悬停时为轻灰微高亮反馈
+    val targetBgColor = when {
+        selected -> AppleColors.CardBackground
+        isHovered -> AppleColors.SurfaceHover
+        else -> Color.Transparent
+    }
+    val targetBorderColor = when {
+        selected -> AppleColors.HairlineBorder
+        isHovered -> AppleColors.HairlineBorder.copy(alpha = 0.5f)
+        else -> Color.Transparent
+    }
+    val targetTextColor = when {
+        selected -> AppleColors.LabelPrimary
+        isHovered -> AppleColors.LabelPrimary
+        else -> AppleColors.LabelSecondary
+    }
+    val targetIconColor = when {
+        selected -> AppleColors.SystemGreen
+        isHovered -> AppleColors.LabelPrimary
+        else -> AppleColors.LabelSecondary
+    }
 
     val bgColor by animateColorAsState(targetBgColor, animationSpec = tween(140), label = "item_bg")
     val borderColor by animateColorAsState(targetBorderColor, animationSpec = tween(140), label = "item_border")
@@ -447,7 +468,11 @@ private fun MacSidebarItem(
             .clip(AppDimens.RadiusControl)
             .background(bgColor)
             .border(0.8.dp, borderColor, AppDimens.RadiusControl)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
