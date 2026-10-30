@@ -472,13 +472,7 @@ fun MonitorScreen() {
                         onPauseMonitor = { MonitorHost.pauseAutoRecord(streamer.id) },
                         onResumeMonitor = { MonitorHost.resumeAutoRecord(streamer.id) },
                         onCopyLink = {
-                            val webUrl = when (streamer.platform) {
-                                PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
-                                PlatformId.DOUYIN -> "https://live.douyin.com/${streamer.roomId}"
-                                PlatformId.HUYA -> "https://www.huya.com/${streamer.roomId}"
-                                PlatformId.DOUYU -> "https://www.douyu.com/${streamer.roomId}"
-                                PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/${streamer.roomId}"
-                            }
+                            val webUrl = com.liverec.desktop.platform.webUrlOf(streamer.platform, streamer.roomId)
                             try {
                                 Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(webUrl), null)
                                 snackbarMessage = "已复制 ${streamer.displayName.ifBlank { streamer.roomId }} 的直播间网址"
@@ -591,13 +585,7 @@ private fun MacStreamerCard(
         else -> Modifier.border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
     }
 
-    val webUrl = when (streamer.platform) {
-        PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
-        PlatformId.DOUYIN -> "https://live.douyin.com/${streamer.roomId}"
-        PlatformId.HUYA -> "https://www.huya.com/${streamer.roomId}"
-        PlatformId.DOUYU -> "https://www.douyu.com/${streamer.roomId}"
-        PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/${streamer.roomId}"
-    }
+    val webUrl = com.liverec.desktop.platform.webUrlOf(streamer.platform, streamer.roomId)
 
     ContextMenuArea(
         items = {

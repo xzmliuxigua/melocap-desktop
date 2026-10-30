@@ -74,6 +74,16 @@ fun ManualRecordDialog(
                     }
                 }
 
+                val roomPlaceholder = when (selectedPlatform) {
+                    PlatformId.BILIBILI -> "例如 21452505 或 https://live.bilibili.com/21452505"
+                    PlatformId.DOUYIN -> "例如 738123456 或 https://live.douyin.com/xxx"
+                    PlatformId.KUAISHOU -> "例如 5529681094 或 https://live.kuaishou.com/u/xxx"
+                    PlatformId.HUYA -> "例如 991111 或 https://www.huya.com/xxx"
+                    PlatformId.DOUYU -> "例如 123456 或 https://www.douyu.com/xxx"
+                    PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
+                    PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
+                }
+
                 OutlinedTextField(
                     value = roomInput,
                     onValueChange = {
@@ -81,7 +91,7 @@ fun ManualRecordDialog(
                         errorMessage = null
                     },
                     label = { Text("房间号 / 链接") },
-                    placeholder = { Text("21452505 或 https://live.bilibili.com/21452505") },
+                    placeholder = { Text(roomPlaceholder) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

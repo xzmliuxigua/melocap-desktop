@@ -74,6 +74,16 @@ fun AddStreamerDialog(
                     }
                 }
 
+                val roomPlaceholder = when (selectedPlatform) {
+                    PlatformId.BILIBILI -> "例如 21452505 或 live.bilibili.com/21452505"
+                    PlatformId.DOUYIN -> "例如 738123456 或 live.douyin.com/xxx"
+                    PlatformId.KUAISHOU -> "例如 5529681094 或 live.kuaishou.com/u/xxx"
+                    PlatformId.HUYA -> "例如 991111 或 huya.com/xxx"
+                    PlatformId.DOUYU -> "例如 123456 或 douyu.com/xxx"
+                    PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
+                    PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
+                }
+
                 // 房间号/链接
                 OutlinedTextField(
                     value = roomInput,
@@ -82,7 +92,7 @@ fun AddStreamerDialog(
                         errorMessage = null
                     },
                     label = { Text("房间号或直播间分享链接") },
-                    placeholder = { Text("例如 21452505 或完整分享网址") },
+                    placeholder = { Text(roomPlaceholder) },
                     singleLine = true,
                     isError = errorMessage != null,
                     supportingText = errorMessage?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },

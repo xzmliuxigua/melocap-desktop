@@ -165,13 +165,7 @@ object LiveAlertPopupManager {
                                         },
                                         onOpenBrowser = {
                                             dismiss(streamer)
-                                            val webUrl = when (streamer.platform) {
-                                                PlatformId.BILIBILI -> "https://live.bilibili.com/${streamer.roomId}"
-                                                PlatformId.DOUYIN -> "https://live.douyin.com/${streamer.roomId}"
-                                                PlatformId.HUYA -> "https://www.huya.com/${streamer.roomId}"
-                                                PlatformId.DOUYU -> "https://www.douyu.com/${streamer.roomId}"
-                                                PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/${streamer.roomId}"
-                                            }
+                                            val webUrl = com.liverec.desktop.platform.webUrlOf(streamer.platform, streamer.roomId)
                                             DesktopUtils.openUrl(webUrl)
                                         },
                                         onClose = closeAction,

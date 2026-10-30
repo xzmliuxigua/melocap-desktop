@@ -8,11 +8,23 @@ enum class PlatformId(val displayName: String, val key: String) {
     DOUYU("斗鱼", "douyu"),
     KUAISHOU("快手", "kuaishou"),
     DOUYIN("抖音", "douyin"),
+    XIAOHONGSHU("小红书", "xiaohongshu"),
+    CHANNELS("视频号", "channels"),
     ;
 
     companion object {
         fun fromKey(key: String): PlatformId? = entries.firstOrNull { it.key == key }
     }
+}
+
+fun webUrlOf(platform: PlatformId, roomId: String): String = when (platform) {
+    PlatformId.BILIBILI -> "https://live.bilibili.com/$roomId"
+    PlatformId.DOUYIN -> "https://live.douyin.com/$roomId"
+    PlatformId.HUYA -> "https://www.huya.com/$roomId"
+    PlatformId.DOUYU -> "https://www.douyu.com/$roomId"
+    PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/$roomId"
+    PlatformId.XIAOHONGSHU -> if (roomId.startsWith("http")) roomId else "https://www.xiaohongshu.com"
+    PlatformId.CHANNELS -> if (roomId.startsWith("http")) roomId else "https://channels.weixin.qq.com"
 }
 
 enum class StreamFormat { FLV, TS }
