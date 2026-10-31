@@ -247,6 +247,24 @@ object RecordingController {
         keys.forEach(::stop)
     }
 
+    /**
+     * 退出应用时的完整收尾：停录制 → **同步等待字幕跑完** → 合并 SRT。
+     *
+     * 不能只调 [stopAll] 就算完：它的 `job.cancel()` 会把字幕的等待逻辑一起取消掉，
+     * 而字幕子进程本身还在跑。必须在 JVM 关闭前把它等完。
+     */
+    fun stopAllAndAwaitSubtitles(timeoutMillis: Long = 30_000L) {
+        // 先拿快照：job 被取消后会从 _sessions 里移除，晚了就找不到目录了。
+        val dirs = _sessions.value.mapNotNull { it.sessionDir }.distinct()
+        stopAll()
+        // 不能用全局开关判断：房间级覆盖可能让某个房间单独开着字幕，
+        // 而全局是关的。对没开字幕的目录多等一会儿也无害——
+        // finishSessionBlocking 只读已落盘的 subtitles.jsonl，没有就直接返回。
+        dirs.forEach { dir ->
+            runCatching { AutoSubtitleService.finishSessionBlocking(dir, timeoutMillis) }
+        }
+    }
+
     private suspend fun runSession(
         key: String,
         platform: PlatformId,

@@ -161,24 +161,30 @@ object SubtitleBridge {
         val cueList = mutableListOf<Cue>()
 
         try {
-            // PYTHONIOENCODING 与脚本里的 reconfigure 是双保险：
-            // Windows 上 Python 走管道默认 cp936，回传的中文路径会变成乱码。
+            // ⚠ 为什么要落盘而不走管道
+            //
+            // 应用是 javaw（GUI 子系统）启动的。用户在录制中点退出时，
+            // 字幕子进程恰好在 JVM 关闭路径上启动。若 stdout 走匿名管道，
+            // JVM 一退出，管道句柄就被 OS 回收，Python 下次往 stdout 写就撞
+            // 断管，被 Windows 以 0xC000013A (STATUS_CONTROL_C_EXIT) 终止 ——
+            // 脚本启动后第一行就是 emit("stage")，所以 87ms 就死。
+            // 改成文件重定向后，子进程拿的是文件句柄，父进程死不死都能写完。
+            // 实测对照：同一份脚本、同样 halt(0)，文件模式 5 条字幕正常落盘，
+            // 管道模式一条都没有。
+            val stdoutFile = File.createTempFile("liverec-bridge-", ".out")
+            val stderrFile = File.createTempFile("liverec-bridge-", ".err")
             val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(false)
+                .redirectOutput(stdoutFile)
+                .redirectError(stderrFile)
                 .also { it.environment()["PYTHONIOENCODING"] = "utf-8" }
                 .start()
 
-            // stderr 单开一个线程读：不读的话管道满了子进程会卡死。
-            // 这些行只进日志，不影响结果。
-            val stderrThread = Thread({
-                runCatching {
-                    proc.errorStream.bufferedReader(Charsets.UTF_8).forEachLine { line ->
-                        if (line.isNotBlank()) AppLog.i("$TAG/py", line)
-                    }
-                }
-            }, "SubtitleBridgeStderr").apply { isDaemon = true; start() }
+            val code = proc.waitFor()
 
-            BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).useLines { lines ->
+            // 进程结束后才读：这样不需要任何读取线程，
+            // 也就不会因为父进程死了而丢失中间事件。
+            stdoutFile.useLines(Charsets.UTF_8) { lines ->
                 lines.forEach { line ->
                     val event = SubtitleBridgeEvent.parse(line) ?: return@forEach
                     onEvent?.invoke(event)
@@ -212,8 +218,15 @@ object SubtitleBridge {
                 }
             }
 
-            val code = proc.waitFor()
-            stderrThread.join(2_000)
+            // stderr 只进日志；读它不影响结果。
+            runCatching {
+                stderrFile.forEachLine(Charsets.UTF_8) { line ->
+                    if (line.isNotBlank()) AppLog.i("$TAG/py", line)
+                }
+            }
+            stdoutFile.delete()
+            stderrFile.delete()
+
             if (code != 0 && outcome.error == null) {
                 outcome = outcome.copy(error = "子进程退出码 $code")
             }

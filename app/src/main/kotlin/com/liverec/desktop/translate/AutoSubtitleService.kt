@@ -42,6 +42,15 @@ object AutoSubtitleService {
     private val queue = Channel<Job>(QUEUE_CAPACITY)
     private val dropped = AtomicInteger(0)
 
+    /**
+     * 已入队但尚未处理完的作业数。
+     *
+     * 不能用 `queue.isEmpty` 判空闲：`trySend` 入队到 worker 取走之间
+     * 有一个窗口，那会儿队列看着是空的，但作业还没开始。
+     * 计数器在入队前就加一，处理完才减一，不会误判。
+     */
+    private val pending = AtomicInteger(0)
+
     private data class Job(
         val sessionDir: File,
         val segment: File,
@@ -85,8 +94,10 @@ object AutoSubtitleService {
     ) {
         ensureStarted()
         val job = Job(sessionDir, segment, startMillis, engine, translate, language)
+        pending.incrementAndGet()
         val result = queue.trySend(job)
         if (result.isFailure) {
+            pending.decrementAndGet()
             dropped.incrementAndGet()
             AppLog.w(TAG, "字幕队列已满，跳过 ${segment.name}（累计丢弃 ${dropped.get()} 个）")
         }
@@ -116,6 +127,7 @@ object AutoSubtitleService {
             AppLog.w(TAG, "${job.segment.name} 字幕异常：${e.message}", e)
         } finally {
             currentSegment.set(null)
+            pending.decrementAndGet()
         }
     }
 
@@ -149,13 +161,40 @@ object AutoSubtitleService {
      */
     suspend fun finishSession(sessionDir: File) = withContext(Dispatchers.IO) {
         withTimeoutOrNull(DRAIN_TIMEOUT_MILLIS) {
-            // 等待已入队的处理完。队列不可能“空”可查，
-            // 所以用“当前没有正在识别的分段”作为空闲信号。
-            while (currentSegment.get() != null) {
-                kotlinx.coroutines.delay(200)
+            awaitIdle()
+        }
+        mergeToSrt(sessionDir)
+    }
+
+    /**
+     * 同步等待队列排空并合并 SRT。**不受协程取消影响**，专供退出路径。
+     *
+     * 为什么不能用 [finishSession]：它是挂起函数，而录制会话跑在一个会被
+     * `stopAll()` 取消的协程里。协程一取消，`withContext` 里的 `delay` 立刻抛
+     * `CancellationException`，等待被直接跳过，字幕没跑完就退了。
+     *
+     * 这里用纯 Java 线程睡眠，不受任何协程状态影响。
+     */
+    fun finishSessionBlocking(sessionDir: File, timeoutMillis: Long = DRAIN_TIMEOUT_MILLIS) {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (!isIdle() && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(200)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
             }
         }
         mergeToSrt(sessionDir)
+    }
+
+    /** 没有排队中、也没有正在识别的分段。 */
+    private fun isIdle(): Boolean = pending.get() <= 0
+
+    private suspend fun awaitIdle() {
+        while (!isIdle()) {
+            kotlinx.coroutines.delay(200)
+        }
     }
 
     private fun mergeToSrt(sessionDir: File) {
