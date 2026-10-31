@@ -20,6 +20,7 @@ import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.platform.StreamInfo
+import com.liverec.desktop.translate.AutoSubtitleService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,6 +80,10 @@ object RecordingController {
 
     private var segmentMinutesProvider: () -> Int = { MonitorConfig.DEFAULT_SEGMENT_MINUTES }
     private var recordDanmakuProvider: () -> Boolean = { true }
+    private var autoSubtitleProvider: () -> Boolean = { false }
+    private var subtitleEngineProvider: () -> String = { "local_sensevoice" }
+    private var subtitleTranslateProvider: () -> Boolean = { false }
+    private var subtitleLanguageProvider: () -> String = { "" }
     private var onLostContent: (Long) -> Unit = {}
 
     /**
@@ -94,10 +99,18 @@ object RecordingController {
         segmentMinutes: () -> Int,
         recordDanmaku: () -> Boolean,
         onLostContent: (Long) -> Unit = {},
+        autoSubtitle: () -> Boolean = { false },
+        subtitleEngine: () -> String = { "local_sensevoice" },
+        subtitleTranslate: () -> Boolean = { false },
+        subtitleLanguage: () -> String = { "" },
     ) {
         segmentMinutesProvider = segmentMinutes
         recordDanmakuProvider = recordDanmaku
         this.onLostContent = onLostContent
+        autoSubtitleProvider = autoSubtitle
+        subtitleEngineProvider = subtitleEngine
+        subtitleTranslateProvider = subtitleTranslate
+        subtitleLanguageProvider = subtitleLanguage
     }
 
     val activeCount: Int
@@ -308,6 +321,24 @@ object RecordingController {
                 }
             }
 
+            // 录制期自动字幕：每个分段正式落盘后入队识别。
+            // 开关与引擎取自当前配置；关着时不挂回调，零开销。
+            if (autoSubtitleProvider()) {
+                val engine = subtitleEngineProvider()
+                val translate = subtitleTranslateProvider()
+                val language = subtitleLanguageProvider()
+                recorder.onSegmentClosed = { file, startMillis ->
+                    AutoSubtitleService.onSegmentClosed(
+                        sessionDir = dir,
+                        segment = file,
+                        startMillis = startMillis,
+                        engine = engine,
+                        translate = translate,
+                        language = language,
+                    )
+                }
+            }
+
             val recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
             if (recordDanmaku) {
                 danmaku = scope.launch { collectDanmaku(recorder, dir, platform, roomId) }
@@ -354,8 +385,14 @@ object RecordingController {
                     ),
                     qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
                     cleanEnd = cleanEnd,
+                    segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                 )
                 SessionMetaStore.write(dir, finalMeta)
+
+                // 等待尚未识别完的分段（有超时），再合并成 session.srt。
+                if (autoSubtitleProvider()) {
+                    runCatching { AutoSubtitleService.finishSession(dir) }
+                }
 
                 // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
                 runCatching {

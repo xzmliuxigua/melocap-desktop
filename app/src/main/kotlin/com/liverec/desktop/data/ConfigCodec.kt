@@ -42,6 +42,12 @@ internal object ConfigCodec {
         put("autoLoadDanmaku", config.autoLoadDanmaku)
         put("preventSleepWhileRecording", config.preventSleepWhileRecording)
         put("themeMode", config.themeMode)
+        put("autoSubtitle", config.autoSubtitle)
+        put("subtitleEngine", config.subtitleEngine)
+        put("subtitleTranslate", config.subtitleTranslate)
+        put("subtitleSourceLanguage", config.subtitleSourceLanguage)
+        put("aiBaseUrl", config.aiBaseUrl)
+        put("aiModel", config.aiModel)
     }
 
     fun decodeConfig(json: JSONObject) = MonitorConfig(
@@ -78,6 +84,12 @@ internal object ConfigCodec {
         autoLoadDanmaku = json.optBoolean("autoLoadDanmaku", true),
         preventSleepWhileRecording = json.optBoolean("preventSleepWhileRecording", true),
         themeMode = json.optString("themeMode", "dark"),
+        autoSubtitle = json.optBoolean("autoSubtitle", false),
+        subtitleEngine = json.optString("subtitleEngine", "local_sensevoice"),
+        subtitleTranslate = json.optBoolean("subtitleTranslate", false),
+        subtitleSourceLanguage = json.optString("subtitleSourceLanguage", ""),
+        aiBaseUrl = json.optString("aiBaseUrl", "https://api.deepseek.com/v1"),
+        aiModel = json.optString("aiModel", "deepseek-chat"),
     ).sanitized()
 
     // ------------------------------------------------------------------ 主播

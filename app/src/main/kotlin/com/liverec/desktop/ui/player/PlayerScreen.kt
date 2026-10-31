@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -34,6 +36,8 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
@@ -72,7 +76,18 @@ import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppLog
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import com.liverec.desktop.analysis.AiClient
+import com.liverec.desktop.analysis.HighlightSuggestion
+import com.liverec.desktop.analysis.buildPrompt
+import com.liverec.desktop.analysis.buildTimelineDigest
+import com.liverec.desktop.analysis.decodeHighlights
+import com.liverec.desktop.analysis.encodeHighlights
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.translate.AutoSubtitleService
+import com.liverec.desktop.translate.SubtitleBridge
+import com.liverec.desktop.translate.loadCuesFor
+import com.liverec.desktop.ui.components.HighlightPanel
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.data.PlaybackHistoryStore
@@ -159,6 +174,22 @@ fun PlayerScreen(
     var settingsOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
+    // 弹幕密度条展开状态。与下面的自动隐藏判断、`danmakuInset` 都有关系。
+    var densityOpen by remember { mutableStateOf(false) }
+
+    // 字幕：没有字幕时不出开关，否则点了也是一片空白。
+    var subtitleOn by remember { mutableStateOf(true) }
+    var subtitleCues by remember { mutableStateOf<List<SubtitleBridge.Cue>>(emptyList()) }
+    LaunchedEffect(sessionDir, files) {
+        val video = files.firstOrNull()
+        subtitleCues = withContext(Dispatchers.IO) { loadCuesFor(video, sessionDir) }
+    }
+
+    // AI 爆点分析
+    var highlightOpen by remember { mutableStateOf(false) }
+    var highlights by remember { mutableStateOf<List<HighlightSuggestion>>(emptyList()) }
+    var highlightLoading by remember { mutableStateOf(false) }
+    var highlightError by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var hudText by remember { mutableStateOf<String?>(null) }
@@ -263,9 +294,51 @@ fun PlayerScreen(
 
     // ---- 控制栏自动隐藏 ----
     LaunchedEffect(controlsVisible, state.isPlaying) {
-        if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen && !bookmarkMenuOpen) {
+        if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
+            !bookmarkMenuOpen && !densityOpen && !highlightOpen
+        ) {
             delay(2_500)
             controlsVisible = false
+        }
+    }
+
+    // AI 分析：先读缓存（highlights.json），没有再跑模型。
+    val runHighlightAnalysis: () -> Unit = {
+        val dir = sessionDir
+        if (dir == null) {
+            highlightError = "当前不是录制会话，无法分析"
+        } else if (highlightLoading) {
+            // 已在跑，忽略重复点击
+        } else {
+            highlightLoading = true
+            highlightError = null
+            coroutineScope.launch {
+                val total = state.durationMillis
+                val subtitleCues = AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
+                val danmakuTimes = danmaku.map { it.atMillis }
+                val digest = buildTimelineDigest(subtitleCues, danmakuTimes, total)
+                val prompt = buildPrompt(title, digest, subtitleCues.isNotEmpty(), total)
+                when (
+                    val result = AiClient.analyze(
+                        baseUrl = config.aiBaseUrl,
+                        model = config.aiModel,
+                        prompt = prompt,
+                        totalMillis = total,
+                    )
+                ) {
+                    is AiClient.Result.Ok -> {
+                        highlights = result.items
+                        runCatching {
+                            File(dir, "highlights.json")
+                                .writeText(encodeHighlights(config.aiModel, result.items), Charsets.UTF_8)
+                        }
+                    }
+                    is AiClient.Result.Failed -> {
+                        highlightError = result.message
+                    }
+                }
+                highlightLoading = false
+            }
         }
     }
 
@@ -274,7 +347,12 @@ fun PlayerScreen(
 
     // 控制栏可见时把弹幕整体下压，避免压在标题上
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val danmakuInset = if (controlsVisible) with(density) { 66.dp.toPx() } else 0f
+    // 密度条展开时再多让出它的高度，否则弹幕会盖在密度条上。
+    val danmakuInset = when {
+        !controlsVisible -> 0f
+        densityOpen -> with(density) { (66 + 52).dp.toPx() }
+        else -> with(density) { 66.dp.toPx() }
+    }
 
     Box(
         modifier = Modifier
@@ -348,6 +426,8 @@ fun PlayerScreen(
             resizeMode = resizeMode,
             modifier = Modifier.fillMaxSize(),
             danmakuTopInset = danmakuInset,
+            subtitleCues = subtitleCues,
+            subtitleEnabled = subtitleOn,
         )
 
         // 点击画面：切播放/暂停 + 唤出控制栏
@@ -456,6 +536,32 @@ fun PlayerScreen(
                         contentDescription = "弹幕",
                     )
                     Spacer(modifier = Modifier.width(4.dp))
+                    // 字幕开关。没有字幕时不出现。
+                    if (subtitleCues.isNotEmpty()) {
+                        PlayerIconButton(
+                            icon = if (subtitleOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
+                            onClick = { subtitleOn = !subtitleOn },
+                            active = subtitleOn,
+                            contentDescription = if (subtitleOn) "关闭字幕" else "显示字幕",
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
+                    // AI 爆点分析。仅录制会话可用。
+                    if (sessionDir != null) {
+                        PlayerIconButton(
+                            icon = Icons.Default.AutoAwesome,
+                            onClick = {
+                                highlightOpen = true
+                                if (highlights.isEmpty() && highlightError == null) {
+                                    highlights = decodeHighlights(File(sessionDir, "highlights.json"))
+                                    if (highlights.isEmpty()) runHighlightAnalysis()
+                                }
+                            },
+                            active = highlightOpen,
+                            contentDescription = "AI 爆点分析",
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     PlayerIconButton(
                         icon = Icons.Default.Settings,
                         onClick = { settingsOpen = true },
@@ -478,6 +584,18 @@ fun PlayerScreen(
                     )
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
+                // 弹幕密度条：放在进度条**上方**，两者同宽同坐标系，点哪儿跳哪儿。
+                if (densityOpen && danmaku.isNotEmpty()) {
+                    DanmakuDensityStrip(
+                        timestamps = remember(danmaku) { danmaku.map { it.atMillis } },
+                        totalMillis = state.durationMillis,
+                        height = 40.dp,
+                        playheadMillis = state.positionMillis,
+                        onSeek = { controller.seekTo(it) },
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                }
+
                 if (isClipping) {
                     ClipMarkBar(
                         picker = clipPicker,
@@ -524,6 +642,16 @@ fun PlayerScreen(
                     )
 
                     Spacer(modifier = Modifier.weight(1f))
+
+                    // 弹幕密度下拉图。没弹幕时不出现，否则点了也是一片空白。
+                    if (danmaku.isNotEmpty()) {
+                        PlayerIconButton(
+                            icon = Icons.Default.BarChart,
+                            onClick = { densityOpen = !densityOpen },
+                            contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度",
+                            active = densityOpen,
+                        )
+                    }
 
                     // 倍速
                     Box {
@@ -710,6 +838,18 @@ fun PlayerScreen(
             ) {
                 Text(text = text, color = Color.White, fontSize = 12.sp)
             }
+        }
+
+        // ---- AI 爆点建议 ----
+        if (highlightOpen) {
+            HighlightPanel(
+                items = highlights,
+                loading = highlightLoading,
+                error = highlightError,
+                onAnalyze = runHighlightAnalysis,
+                onPreview = { controller.seekTo(it.startMillis) },
+                onDismiss = { highlightOpen = false },
+            )
         }
 
         // ---- 设置菜单 ----

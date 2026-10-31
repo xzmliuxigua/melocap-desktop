@@ -104,6 +104,8 @@ object SubtitleBridge {
         val failedTranslations: Int = 0,
         val warnings: List<String> = emptyList(),
         val error: String? = null,
+        /** 逐句字幕。录制期自动字幕靠它累加，不靠 SRT 反解析。 */
+        val cueList: List<Cue> = emptyList(),
     ) {
         val ok: Boolean get() = error == null && srt != null
     }
@@ -113,10 +115,21 @@ object SubtitleBridge {
      *
      * @param onEvent 逐条回调，用于实时更新进度；传 null 则只等结果。
      */
+    /** 一句字幕。与 Python 侧 `srt_formatter.Cue` 字段对应。 */
+    data class Cue(
+        val startMillis: Long,
+        val endMillis: Long,
+        val source: String,
+        val translation: String,
+    )
+
     fun run(
         video: File,
         burn: Boolean = false,
         mode: String = "both",
+        asrEngine: String = "",
+        asrOnly: Boolean = false,
+        outFile: File? = null,
         onEvent: ((SubtitleBridgeEvent) -> Unit)? = null,
     ): Outcome {
         if (!video.isFile) return Outcome(error = "视频不存在：${video.absolutePath}")
@@ -135,6 +148,9 @@ object SubtitleBridge {
             add("--project"); add(projectRoot.absolutePath)
             add("--video"); add(video.absolutePath)
             add("--mode"); add(mode)
+            if (asrEngine.isNotBlank()) { add("--asr-engine"); add(asrEngine) }
+            if (asrOnly) add("--asr-only")
+            outFile?.let { add("--out"); add(it.absolutePath) }
             if (burn) add("--burn")
         }
 
@@ -142,10 +158,14 @@ object SubtitleBridge {
 
         var outcome = Outcome()
         val warnings = mutableListOf<String>()
+        val cueList = mutableListOf<Cue>()
 
         try {
+            // PYTHONIOENCODING 与脚本里的 reconfigure 是双保险：
+            // Windows 上 Python 走管道默认 cp936，回传的中文路径会变成乱码。
             val proc = ProcessBuilder(cmd)
                 .redirectErrorStream(false)
+                .also { it.environment()["PYTHONIOENCODING"] = "utf-8" }
                 .start()
 
             // stderr 单开一个线程读：不读的话管道满了子进程会卡死。
@@ -163,6 +183,15 @@ object SubtitleBridge {
                     val event = SubtitleBridgeEvent.parse(line) ?: return@forEach
                     onEvent?.invoke(event)
                     outcome = when (event) {
+                        is SubtitleBridgeEvent.Segment -> {
+                            cueList += Cue(
+                                startMillis = event.startMs,
+                                endMillis = event.endMs,
+                                source = event.source,
+                                translation = event.translation,
+                            )
+                            outcome.copy(cueList = cueList.toList())
+                        }
                         is SubtitleBridgeEvent.SrtWritten -> outcome.copy(
                             srt = File(event.path),
                             cues = event.cues,

@@ -55,6 +55,16 @@ object Credentials {
     }
 
     fun maskedFor(platform: PlatformId): String? = cookieFor(platform)?.let(::masked)
+
+    /** AI 分析用的 API Key。与平台 Cookie 分开存，但同一个文件。 */
+    fun aiKey(): String? = store?.aiKey()
+
+    fun setAiKey(raw: String) {
+        val current = store ?: return
+        if (!current.setAiKey(raw)) return
+        AppLog.i(TAG, "已保存 AI API Key")
+        _revision.value += 1
+    }
 }
 
 internal fun masked(cookie: String): String {
@@ -77,6 +87,19 @@ internal class CredentialStore(private val file: File) {
 
     @Volatile
     private var cookies: Map<PlatformId, String> = emptyMap()
+
+    @Volatile
+    private var aiKeyValue: String = ""
+
+    fun aiKey(): String? = aiKeyValue.takeIf { it.isNotBlank() }
+
+    fun setAiKey(raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (aiKeyValue == cleaned) return false
+        aiKeyValue = cleaned
+        writeToDisk()
+        return true
+    }
 
     fun cookieFor(platform: PlatformId): String? = cookies[platform]
 
@@ -105,6 +128,7 @@ internal class CredentialStore(private val file: File) {
         if (!file.exists()) return
         try {
             val root = JSONObject(file.readText())
+            aiKeyValue = root.optString("aiApiKey").trim()
             val map = root.optJSONObject("cookies") ?: JSONObject()
             cookies = buildMap {
                 map.keys().forEach { key ->
@@ -124,6 +148,7 @@ internal class CredentialStore(private val file: File) {
         try {
             val json = JSONObject().apply {
                 put("version", SCHEMA_VERSION)
+                if (aiKeyValue.isNotBlank()) put("aiApiKey", aiKeyValue)
                 put(
                     "cookies",
                     JSONObject().apply {

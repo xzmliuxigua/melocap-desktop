@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.liverec.desktop.danmaku.densityBuckets
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -113,25 +114,19 @@ fun DanmakuInspectorDialog(
             .entries.sortedByDescending { it.value }.take(5)
     }
 
-    // 按分钟分桶计算热度（最多取前 60 个桶或根据时长自适应）
+    // 按分钟分桶计算热度。分桶算法与播放器/剪辑页共用 densityBuckets，
+    // 这里只是把桶宽固定成 60 秒并保留「分钟序号」以便点击跳转。
     val minuteBuckets = remember(danmakuList, maxTimestampMs) {
         if (danmakuList.isEmpty()) emptyList()
         else {
             val totalMinutes = ((maxTimestampMs / 60000L) + 1).coerceAtLeast(1L).toInt().coerceAtMost(120)
-            val counts = IntArray(totalMinutes)
-            danmakuList.forEach { item ->
-                val min = (item.atMillis / 60000L).toInt()
-                if (min in 0 until totalMinutes) {
-                    counts[min]++
-                }
-            }
-            val maxCount = counts.maxOrNull()?.coerceAtLeast(1) ?: 1
-            counts.mapIndexed { index, count ->
-                MinuteDensity(
-                    minute = index,
-                    count = count,
-                    ratio = count.toFloat() / maxCount,
-                )
+            densityBuckets(
+                timestamps = danmakuList.map { it.atMillis },
+                totalMillis = totalMinutes * 60_000L,
+                targetBucketCount = totalMinutes,
+                maxBuckets = 120,
+            ).mapIndexed { index, bucket ->
+                MinuteDensity(minute = index, count = bucket.count, ratio = bucket.ratio)
             }
         }
     }

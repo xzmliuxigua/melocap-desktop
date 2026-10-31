@@ -42,6 +42,26 @@ class FlvRecorder(
     private val _stats = MutableStateFlow(RecorderStats())
     val stats: StateFlow<RecorderStats> = _stats.asStateFlow()
 
+    /**
+     * 每个已完成分段的时长（文件名 → 毫秒）。
+     *
+     * 用 `maxOutputTs` 差值而不是 `SegmentWriter.durationMillis()`：后者是 `last-first`，
+     * 每段会丢一个帧间隔，长场次累计下来会漂出几百毫秒，
+     * 字幕与密度图都会跟着错位。
+     */
+    private val finishedSpans = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Long>>())
+
+    /**
+     * 一个分段正式落盘后回调（文件，该段在整场时间轴上的起点）。
+     * 录制期自动字幕挂在这里；不设回调时什么都不发生。
+     * **回调必须非阻塞** —— 它在录制主循环的收尾路径上。
+     */
+    @Volatile
+    var onSegmentClosed: ((File, Long) -> Unit)? = null
+
+    /** 拷一份已完成分段的「文件名 → 时长」，按完成顺序。 */
+    fun segmentDurations(): List<Pair<String, Long>> = synchronized(finishedSpans) { finishedSpans.toList() }
+
     @Volatile
     private var stopped = false
 
@@ -317,8 +337,14 @@ class FlvRecorder(
     private fun closeSegment() {
         val seg = segment ?: return
         segment = null
+        // 时长必须在 finish() 之前取，而且用整场输出时间轴的差值
+        val spanEnd = maxOutputTs
+        val spanStart = segmentStartOutTs
         val finished = seg.finish()
         if (finished != null) {
+            val span = (spanEnd - spanStart).coerceAtLeast(0L)
+            synchronized(finishedSpans) { finishedSpans.add(finished.name to span) }
+            runCatching { onSegmentClosed?.invoke(finished, spanStart) }
             _stats.update { it.copy(segmentsFinished = it.segmentsFinished + 1, currentSegmentBytes = 0L) }
             AppLog.i(
                 TAG,

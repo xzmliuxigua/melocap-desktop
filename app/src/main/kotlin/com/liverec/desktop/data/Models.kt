@@ -83,6 +83,16 @@ data class MonitorConfig(
     val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
     val themeMode: String = "dark", // 界面视觉风格：dark (方案A 剪映暗黑风), light (方案B macOS磨砂白)
+
+    // 录制期自动字幕（依赖本机西瓜翻译）
+    val autoSubtitle: Boolean = false, // 默认关：识别占 CPU，由用户显式打开
+    val subtitleEngine: String = "local_sensevoice", // local_sensevoice | generic_openai(Whisper)
+    val subtitleTranslate: Boolean = false, // 识别后是否顺带翻译
+    val subtitleSourceLanguage: String = "", // 空 = 用翻译器配置
+
+    // AI 爆点分析（标准 OpenAI 兼容接口）
+    val aiBaseUrl: String = "https://api.deepseek.com/v1",
+    val aiModel: String = "deepseek-chat",
 ) {
     fun sanitized(): MonitorConfig = copy(
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),

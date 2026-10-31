@@ -18,12 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,7 +66,18 @@ import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.analysis.AiClient
+import com.liverec.desktop.analysis.HighlightSuggestion
+import com.liverec.desktop.analysis.buildPrompt
+import com.liverec.desktop.analysis.buildTimelineDigest
+import com.liverec.desktop.analysis.encodeHighlights
+import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.editing.ClipSourceKind
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.translate.AutoSubtitleService
+import com.liverec.desktop.ui.components.HighlightPanel
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
@@ -80,13 +93,13 @@ import com.liverec.desktop.editing.deleteSegment
 import com.liverec.desktop.editing.importExternalMedia
 import com.liverec.desktop.editing.insertAtTime
 import com.liverec.desktop.editing.planExport
+import com.liverec.desktop.editing.projectDanmakuTimestamps
 import com.liverec.desktop.editing.reorderSegments
 import com.liverec.desktop.editing.resizeSegment
 import com.liverec.desktop.editing.resolvePlayheadSegment
 import com.liverec.desktop.editing.splitSegment
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
-import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.editing.EditorShortcut
@@ -178,6 +191,17 @@ fun ClipEditorScreen(
     var mediaVersion by remember { mutableIntStateOf(0) }
 
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
+    // 项目时间轴上的弹幕时间戳。只在切片结构变化时重算，
+    // 不跟着播放头或缩放重算 —— 重算要重读整个弹幕文件。
+    var danmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
+
+    val config by MonitorHost.config.collectAsState()
+
+    // AI 爆点分析
+    var highlightOpen by remember(projectId) { mutableStateOf(false) }
+    var highlights by remember(projectId) { mutableStateOf<List<HighlightSuggestion>>(emptyList()) }
+    var highlightLoading by remember(projectId) { mutableStateOf(false) }
+    var highlightError by remember(projectId) { mutableStateOf<String?>(null) }
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
     val tailPaddingPx = with(LocalDensity.current) { 240.dp.toPx() }
@@ -401,6 +425,64 @@ fun ClipEditorScreen(
         }
     }
 
+    // AI 分析读的是**当前项目第一段的源场次**。多来源项目的每一段各自分析没意义，
+    // 而且建议里的时间是“源场次时间”，只有单源项目能直接当剪辑区间用。
+    val primarySessionDir: File? = remember(project?.segments) {
+        project?.segments?.firstOrNull { it is ClipSegment.Video && it.source.kind == ClipSourceKind.SESSION }
+            ?.let { seg ->
+                RecordingStorage.resolveRelative(RecordingStorage.root(), (seg as ClipSegment.Video).source.ref)
+            }
+    }
+
+    val runHighlightAnalysis: () -> Unit = {
+        val dir = primarySessionDir
+        if (dir == null) {
+            highlightError = "这个项目的素材不是录制会话，无法分析"
+        } else if (!highlightLoading) {
+            highlightLoading = true
+            highlightError = null
+            scope.launch {
+                val cues = withContext(Dispatchers.IO) {
+                    AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
+                }
+                val danmakuTimes = withContext(Dispatchers.IO) {
+                    if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir).map { it.atMillis } else emptyList()
+                }
+                val total = cues.maxOfOrNull { it.endMillis }
+                    ?: danmakuTimes.maxOrNull()
+                    ?: 0L
+                val digest = buildTimelineDigest(cues, danmakuTimes, total)
+                val prompt = buildPrompt(project?.name, digest, cues.isNotEmpty(), total)
+                when (
+                    val result = AiClient.analyze(
+                        baseUrl = config.aiBaseUrl,
+                        model = config.aiModel,
+                        prompt = prompt,
+                        totalMillis = total,
+                    )
+                ) {
+                    is AiClient.Result.Ok -> {
+                        highlights = result.items
+                        runCatching {
+                            File(dir, "highlights.json")
+                                .writeText(encodeHighlights(config.aiModel, result.items), Charsets.UTF_8)
+                        }
+                    }
+                    is AiClient.Result.Failed -> highlightError = result.message
+                }
+                highlightLoading = false
+            }
+        }
+    }
+
+    // 弹幕时间戳只在切片结构变化时重算。跨源场次的时间映射见 projectDanmakuTimestamps。
+    LaunchedEffect(segmentsKey) {
+        val snapshot = project?.segments.orEmpty()
+        danmakuTimestamps = withContext(Dispatchers.IO) {
+            projectDanmakuTimestamps(snapshot)
+        }
+    }
+
     val current = project
     val segments = current?.segments.orEmpty()
     val selectedSegment = segments.getOrNull(selectedIndex)
@@ -572,6 +654,19 @@ fun ClipEditorScreen(
                     )
                 }
 
+                OutlinedButton(
+                    onClick = {
+                        highlightOpen = true
+                        if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis()
+                    },
+                    enabled = current != null && segments.isNotEmpty(),
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("分析爆点")
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Button(
                     onClick = { exportNow() },
                     enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
@@ -580,6 +675,30 @@ fun ClipEditorScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片")
                 }
+            }
+
+            if (highlightOpen) {
+                HighlightPanel(
+                    items = highlights,
+                    loading = highlightLoading,
+                    error = highlightError,
+                    onAnalyze = runHighlightAnalysis,
+                    onPreview = { seekTo(it.startMillis) },
+                    onDismiss = { highlightOpen = false },
+                    onAddToEditing = { item ->
+                        val dir = primarySessionDir
+                        if (dir != null && current != null) {
+                            val ref = RecordingStorage.root().toPath()
+                                .relativize(dir.toPath()).toString().replace('\\', '/')
+                            val segment = ClipSegment.Video(
+                                source = ClipSource.session(ref),
+                                inMillis = item.startMillis,
+                                outMillis = item.endMillis,
+                            )
+                            mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
+                        }
+                    },
+                )
             }
 
             job?.let {
@@ -738,6 +857,7 @@ fun ClipEditorScreen(
                     canSplit = canSplitAt(segments, playheadMs),
                     segmentCovers = segmentCovers,
                     coverCache = coverCache,
+                    danmakuTimestamps = danmakuTimestamps,
                     onSelect = { index ->
                         selectedIndex = index
                     },

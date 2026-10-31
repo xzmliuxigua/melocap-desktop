@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.totalDurationMs
@@ -122,6 +123,8 @@ fun TimelineView(
     onRedo: () -> Unit,
     onTrackBounds: (Rect) -> Unit,
     modifier: Modifier = Modifier,
+    danmakuTimestamps: List<Long> = emptyList(),
+    danmakuCacheKey: String = "",
 ) {
     val density = LocalDensity.current
     val scroll = rememberScrollState()
@@ -202,6 +205,19 @@ fun TimelineView(
                                     })
                                 },
                             )
+
+                            // 弹幕密度条。放在刻度与轨道之间、同一个滚动内容里，
+                            // 所以它会跟着缩放与横向滚动自然对齐。
+                            if (danmakuTimestamps.isNotEmpty()) {
+                                DanmakuDensityStrip(
+                                    timestamps = danmakuTimestamps,
+                                    totalMillis = totalMs,
+                                    height = 26.dp,
+                                    playheadMillis = playheadMs,
+                                    onSeek = { onSeek(it) },
+                                    modifier = Modifier.width(contentWidth).padding(horizontal = 1.dp),
+                                )
+                            }
                             Box(modifier = Modifier.width(contentWidth).height(76.dp)) {
                                 TrackContent(
                                     segments = segments,

@@ -27,6 +27,8 @@ data class SessionMeta(
     val totalBytes: Long = 0L,
     val cleanEnd: Boolean = false,
     val videoDurationMillis: Long = 0L,
+    /** 各分段在整场视频时间轴上的位置。老会话为空。 */
+    val segments: List<com.liverec.desktop.recorder.SegmentSpan> = emptyList(),
 ) {
     val durationMillis: Long
         get() = videoDurationMillis.takeIf { it > 0L }
@@ -74,6 +76,9 @@ object SessionMetaStore {
                 totalBytes = json.optLong("totalBytes"),
                 cleanEnd = json.optBoolean("cleanEnd", false),
                 videoDurationMillis = json.optLong("videoDurationMillis", 0L),
+                segments = com.liverec.desktop.recorder.decodeSegmentSpans(
+                    json.optJSONArray("segments"),
+                ),
             )
         } catch (e: Exception) {
             AppLog.w(TAG, "${sessionDir.name} 的 session.json 读不出来：${e.message}")
@@ -98,6 +103,9 @@ object SessionMetaStore {
                 put("totalBytes", meta.totalBytes)
                 put("cleanEnd", meta.cleanEnd)
                 if (meta.videoDurationMillis > 0L) put("videoDurationMillis", meta.videoDurationMillis)
+                if (meta.segments.isNotEmpty()) {
+                    put("segments", com.liverec.desktop.recorder.encodeSegmentSpans(meta.segments))
+                }
             }
             sessionDir.mkdirs()
             fileIn(sessionDir).writeText(json.toString(2))

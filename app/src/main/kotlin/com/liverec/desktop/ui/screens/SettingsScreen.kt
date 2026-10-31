@@ -46,6 +46,45 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 import javax.swing.JFileChooser
 
+/** AI API Key 输入框。与平台 Cookie 分开存在 credentials.json，不进导出的配置。 */
+@Composable
+private fun AiKeyField() {
+    val revision by com.liverec.desktop.data.Credentials.revision.collectAsState()
+    var draft by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(false) }
+    val existing = remember(revision) { com.liverec.desktop.data.Credentials.aiKey() }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = draft,
+            onValueChange = {
+                draft = it
+                saved = false
+            },
+            label = { Text("API Key") },
+            placeholder = {
+                Text(if (existing != null) "已保存一个 Key，输入新值可替换" else "sk-...")
+            },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        Button(
+            onClick = {
+                com.liverec.desktop.data.Credentials.setAiKey(draft)
+                draft = ""
+                saved = true
+            },
+            enabled = draft.isNotBlank(),
+        ) {
+            Text(if (saved) "已保存" else "保存")
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
@@ -839,6 +878,131 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         }
 
         // 8. 桌面托盘与系统行为
+        // 7.5 录制期自动字幕
+        SettingsSection(title = "录制期自动字幕（西瓜翻译联动）", icon = Icons.Default.Subtitles) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("录制时自动识别字幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "每完成一个分段就调本机西瓜翻译识别该段，录完即有 session.srt。" +
+                            "不阻塞录制，但占 CPU。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.autoSubtitle,
+                    onCheckedChange = { v ->
+                        MonitorHost.store.updateConfig { it.copy(autoSubtitle = v) }
+                    },
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("识别引擎", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "本地 SenseVoice 离线、零流量；Whisper 走当前翻译器配置的兼容接口",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = config.subtitleEngine != "generic_openai",
+                        onClick = {
+                            MonitorHost.store.updateConfig { it.copy(subtitleEngine = "local_sensevoice") }
+                        },
+                        label = { Text("本地 SenseVoice") },
+                        shape = AppDimens.RadiusPill,
+                    )
+                    FilterChip(
+                        selected = config.subtitleEngine == "generic_openai",
+                        onClick = {
+                            MonitorHost.store.updateConfig { it.copy(subtitleEngine = "generic_openai") }
+                        },
+                        label = { Text("Whisper") },
+                        shape = AppDimens.RadiusPill,
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("识别后顺带翻译", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "开启后走翻译引擎出双语字幕，关掉更快。引擎未配置时自动降为原文。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.subtitleTranslate,
+                    onCheckedChange = { v ->
+                        MonitorHost.store.updateConfig { it.copy(subtitleTranslate = v) }
+                    },
+                )
+            }
+        }
+
+        // 7.6 AI 爆点分析
+        SettingsSection(title = "AI 爆点与切片建议", icon = Icons.Default.AutoAwesome) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("接入模型分析弹幕与字幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "标准 OpenAI 兼容接口。与西瓜翻译共用同一套 Key，填 DeepSeek / 硅基流动都行。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = config.aiBaseUrl,
+                onValueChange = { v ->
+                    MonitorHost.store.updateConfig { it.copy(aiBaseUrl = v) }
+                },
+                label = { Text("Base URL") },
+                placeholder = { Text("https://api.deepseek.com/v1") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = config.aiModel,
+                onValueChange = { v ->
+                    MonitorHost.store.updateConfig { it.copy(aiModel = v) }
+                },
+                label = { Text("模型名") },
+                placeholder = { Text("deepseek-chat") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            AiKeyField()
+        }
+
         SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Default.DesktopWindows) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

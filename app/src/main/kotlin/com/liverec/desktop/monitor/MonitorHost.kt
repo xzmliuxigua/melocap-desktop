@@ -85,6 +85,10 @@ object MonitorHost {
             onLostContent = { lost ->
                 AppLog.w(TAG, "检测到录制内容严重丢失：${lost / 1000}s，可能网络发生长时间中断")
             },
+            autoSubtitle = { storeInstance.config.value.autoSubtitle },
+            subtitleEngine = { storeInstance.config.value.subtitleEngine },
+            subtitleTranslate = { storeInstance.config.value.subtitleTranslate },
+            subtitleLanguage = { storeInstance.config.value.subtitleSourceLanguage },
         )
 
         // 迁移必须跑在下面那个扫描**启动之前**，而且要同步完成。
