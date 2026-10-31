@@ -7,6 +7,24 @@ import java.util.regex.Pattern
 
 private val XHS_LIVESTREAM_PATH_PATTERN = Pattern.compile("""/livestream(?:/[^/?#]+)*/([^/?#]+)""")
 private val XHS_ROOM_ID_PARAM_PATTERN = Pattern.compile("""[?&]room_id=([^&#]+)""")
+private val XHS_STATE_PATTERN = Pattern.compile("""window\.__INITIAL_STATE__=(\{.*?)</script>""", Pattern.DOTALL)
+
+/**
+ * 小红书直播取流的真实数据在 SSR 页面的 `window.__INITIAL_STATE__` 里。
+ *
+ * 早年接的 `redelight.cn/api/.../share_info` 是第三方站点，需要登录态，
+ * 一直返回 `{"code":-101,"msg":"无登录信息"}` —— 那个接口从来没能用过。
+ * 现在改成直接抓直播间页面的 SSR 数据，不需要任何登录。
+ *
+ * 实测页面结构（2026-10-31）：
+ * ```
+ * liveStream.pageStatus = "success" | "error"
+ * liveStream.roomData.roomInfo.pullConfig = "{\"h264\":[{\"master_url\":\"...\"}]}"
+ * liveStream.roomData.roomInfo.roomTitle / .roomId / .status
+ * liveStream.roomData.hostInfo.nickName
+ * ```
+ * 未开播时 `pageStatus="error"`、`roomData.roomInfo` 缺失。
+ */
 
 fun isXhsShortLink(input: String): Boolean {
     val trimmed = input.trim()
@@ -17,94 +35,113 @@ fun extractXhsRoomId(input: String): String? {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return null
 
-    // 1. 如果是短链格式，短链本身无法静态正则取到真实 roomId，返回 null 或短链等待解析
-    if (isXhsShortLink(trimmed)) {
-        return null
-    }
+    // 短链本身无法静态正则取到真实 roomId，必须先跟随重定向。
+    if (isXhsShortLink(trimmed)) return null
 
-    // 2. 从 URL 路径提取，如 /hina/livestream/{roomId} 或 /livestream/xxx/{roomId}
+    // 1. 从 URL 路径提取，如 /livestream/{shareId}/{roomId} 或 /livestream/{roomId}
+    // 注意：路径里可能有 shareId 那一段，取**最后**一段才是 roomId。
     val pathMatcher = XHS_LIVESTREAM_PATH_PATTERN.matcher(trimmed)
-    if (pathMatcher.find()) {
+    var lastPathId: String? = null
+    while (pathMatcher.find()) {
         val id = pathMatcher.group(1)
-        if (!id.isNullOrBlank()) return id
+        if (!id.isNullOrBlank()) lastPathId = id
     }
+    if (lastPathId != null) return lastPathId
 
-    // 3. 从 Query 参数提取，如 ?room_id={roomId}
+    // 2. 从 Query 参数提取，如 ?room_id={roomId}
     val paramMatcher = XHS_ROOM_ID_PARAM_PATTERN.matcher(trimmed)
     if (paramMatcher.find()) {
         val id = paramMatcher.group(1)
         if (!id.isNullOrBlank()) return id
     }
 
-    // 4. 如果是包含 / 的非直播间 URL，不作为合法纯 ID
-    if (trimmed.contains("/") || trimmed.contains("?")) {
-        return null
-    }
+    // 3. 包含 / 或 ? 但没匹配上，说明不是可识别的直播间 URL
+    if (trimmed.contains("/") || trimmed.contains("?")) return null
 
-    // 5. 纯字符 ID (如 65b1234abcd，字母数字组合或纯数字)
-    if (trimmed.matches(Regex("^[a-zA-Z0-9_-]{4,64}$"))) {
-        return trimmed
-    }
+    // 4. 纯 ID
+    if (trimmed.matches(Regex("^[a-zA-Z0-9_-]{4,64}$"))) return trimmed
 
     return null
 }
 
-fun buildXhsShareInfoUrl(roomId: String): String {
-    return "https://www.redelight.cn/api/sns/red/live/app/v1/ecology/outside/share_info?room_id=$roomId"
+/**
+ * 从 SSR 页面 HTML 里抽出 `window.__INITIAL_STATE__` 对象。
+ *
+ * 那个对象是 JS 字面量而非严格 JSON：里面会有裸 `undefined`，
+ * 直接喂给 `JSONObject` 会炸。这里先做最小替换。
+ */
+fun extractXhsInitialState(html: String): JSONObject? {
+    val m = XHS_STATE_PATTERN.matcher(html)
+    if (!m.find()) return null
+    val raw = m.group(1) ?: return null
+    // JS 的 undefined 不是合法 JSON；只替换「键值位置上的」，不动字符串里的字面量。
+    val normalized = raw.replace(Regex(""":\\s*undefined"""), ":null")
+    return runCatching { JSONObject(normalized) }.getOrNull()
 }
 
-fun parseXhsStreamInfo(jsonText: String, roomId: String): StreamInfo? {
-    val root = try {
-        JSONObject(jsonText)
-    } catch (_: Exception) {
-        return null
-    }
+/**
+ * 从 SSR 页面解析直播流。未开播 / 页面无效一律返回 null。
+ */
+fun parseXhsPageStream(html: String, roomId: String): StreamInfo? {
+    val root = extractXhsInitialState(html) ?: return null
+    val live = root.optJSONObject("liveStream") ?: return null
 
-    val data = root.optJSONObject("data") ?: return null
+    // pageStatus 是「页面本身是否取到直播间」；liveStatus 是「直播业务状态」。
+    // 实测未开播时 pageStatus=error 且 roomData 缺失。
+    if (live.optString("pageStatus") == "error") return null
 
-    // 检查开播状态：live_status == 1 为开播中
-    val liveStatus = data.optInt("live_status", -1)
-    if (liveStatus == 0) {
-        return null
-    }
+    val roomData = live.optJSONObject("roomData") ?: return null
+    val roomInfo = roomData.optJSONObject("roomInfo") ?: return null
 
-    // 寻找流地址（优先 FLV，次选 HLS/m3u8）
-    val mediaUrl = data.optString("media_url").takeIf { it.isNotBlank() }
-    val flvUrl = data.optString("flv_url").takeIf { it.isNotBlank() }
-    val hlsUrl = data.optString("hls_url").takeIf { it.isNotBlank() }
+    val streamUrl = pickXhsStreamUrl(roomInfo) ?: return null
 
-    val streamUrl = mediaUrl ?: flvUrl ?: hlsUrl ?: run {
-        // 尝试从 play_urls 数组寻找
-        val playUrls = data.optJSONArray("play_urls") ?: data.optJSONArray("playUrls")
-        if (playUrls != null && playUrls.length() > 0) {
-            val first = playUrls.optJSONObject(0)
-            first?.optString("url")?.takeIf { it.isNotBlank() }
-        } else null
-    } ?: return null
-
-    val hostInfo = data.optJSONObject("host_info")
-    val anchorName = hostInfo?.optString("nickname")?.takeIf { it.isNotBlank() }
-        ?: data.optString("anchor_name").takeIf { it.isNotBlank() }
+    val hostInfo = roomData.optJSONObject("hostInfo")
+    val anchorName = hostInfo?.optString("nickName")?.takeIf { it.isNotBlank() }
         ?: "小红书主播"
 
-    val roomTitle = data.optString("title").takeIf { it.isNotBlank() }
-        ?: data.optString("room_title").takeIf { it.isNotBlank() }
-        ?: anchorName
+    val roomTitle = roomInfo.optString("roomTitle").takeIf { it.isNotBlank() } ?: anchorName
 
-    val format = if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-        StreamFormat.TS
-    } else {
-        StreamFormat.FLV
-    }
+    val format = if (streamUrl.contains(".m3u8", ignoreCase = true)) StreamFormat.TS else StreamFormat.FLV
 
     return StreamInfo(
         url = streamUrl,
         format = format,
         headers = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:122.0) Gecko/20100101 Firefox/122.0",
-            "Referer" to "https://www.redelight.cn/hina/livestream/$roomId",
+            "User-Agent" to XHS_MOBILE_UA,
+            "Referer" to "https://www.xiaohongshu.com/livestream/$roomId",
         ),
         roomTitle = roomTitle,
         anchorName = anchorName,
     )
 }
+
+/**
+ * 从 `pullConfig` 里挑一条流地址。优先 FLV —— 录制器就是按 FLV 写的，
+ * 拿 m3u8 还得走另一条解封装路径。
+ */
+private fun pickXhsStreamUrl(roomInfo: JSONObject): String? {
+    val pullConfigRaw = roomInfo.optString("pullConfig")
+    if (pullConfigRaw.isBlank()) return null
+
+    val pullConfig = runCatching { JSONObject(pullConfigRaw) }.getOrNull() ?: return null
+
+    for (codec in listOf("h264", "h265")) {
+        val arr = pullConfig.optJSONArray(codec) ?: continue
+        // 第一遍找 FLV：录制器原生按 FLV 处理，无需转封装。
+        for (i in 0 until arr.length()) {
+            val url = arr.optJSONObject(i)?.optString("master_url").orEmpty()
+            if (url.contains(".flv", ignoreCase = true)) return url
+        }
+        // 没有 FLV 就退回第一个可用地址（通常是 m3u8）。
+        for (i in 0 until arr.length()) {
+            val url = arr.optJSONObject(i)?.optString("master_url").orEmpty()
+            if (url.isNotBlank()) return url
+        }
+    }
+    return null
+}
+
+/** 抓 SSR 页面时用的 UA。桌面 UA 会拿到空壳 SPA，必须用移动端 UA。 */
+internal const val XHS_MOBILE_UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
+        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
