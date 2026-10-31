@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -611,8 +612,11 @@ fun ClipEditorScreen(
                 }
                 .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
         ) {
+        // 爆点面板出现时挤占宽度，而不是浮在工作区上面压暗它。
+        // 见 HighlightPanel 顶部那段「为什么是停靠而不是浮层」。
+        Row(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.weight(1f).fillMaxHeight(),
         ) {
             // ── 顶栏 ──
             Row(
@@ -655,14 +659,18 @@ fun ClipEditorScreen(
 
                 OutlinedButton(
                     onClick = {
-                        highlightOpen = true
-                        if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis()
+                        if (highlightOpen) {
+                            highlightOpen = false
+                        } else {
+                            highlightOpen = true
+                            if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis()
+                        }
                     },
                     enabled = current != null && segments.isNotEmpty(),
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("分析爆点")
+                    Text(if (highlightOpen) "收起爆点" else "分析爆点")
                 }
                 Spacer(modifier = Modifier.width(8.dp))
 
@@ -674,30 +682,6 @@ fun ClipEditorScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片")
                 }
-            }
-
-            if (highlightOpen) {
-                HighlightPanel(
-                    items = highlights,
-                    loading = highlightLoading,
-                    error = highlightError,
-                    onAnalyze = runHighlightAnalysis,
-                    onPreview = { seekTo(it.startMillis) },
-                    onDismiss = { highlightOpen = false },
-                    onAddToEditing = { item ->
-                        val dir = primarySessionDir
-                        if (dir != null && current != null) {
-                            val ref = RecordingStorage.root().toPath()
-                                .relativize(dir.toPath()).toString().replace('\\', '/')
-                            val segment = ClipSegment.Video(
-                                source = ClipSource.session(ref),
-                                inMillis = item.startMillis,
-                                outMillis = item.endMillis,
-                            )
-                            mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
-                        }
-                    },
-                )
             }
 
             job?.let {
@@ -913,6 +897,34 @@ fun ClipEditorScreen(
                 )
             }
         }
+
+        // ---- AI 爆点建议 ----
+        // 放在 Row 里、Column 之外：它占真实宽度，工作区自动让出一块。
+        if (highlightOpen) {
+            HighlightPanel(
+                items = highlights,
+                loading = highlightLoading,
+                error = highlightError,
+                onAnalyze = runHighlightAnalysis,
+                onPreview = { seekTo(it.startMillis) },
+                onDismiss = { highlightOpen = false },
+                onAddToEditing = { item ->
+                    val dir = primarySessionDir
+                    if (dir != null && current != null) {
+                        val ref = RecordingStorage.root().toPath()
+                            .relativize(dir.toPath()).toString().replace('\\', '/')
+                        val segment = ClipSegment.Video(
+                            source = ClipSource.session(ref),
+                            inMillis = item.startMillis,
+                            outMillis = item.endMillis,
+                        )
+                        mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
+                        message = "已添加爆点切片「${item.title}」至时间线末尾"
+                    }
+                },
+            )
+        }
+    }
 
             // 素材拖到轨道时的跟随卡片：让用户看清正在拖什么、落点在哪
             dragGhost?.let { (item, position) ->

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -353,10 +354,13 @@ fun PlayerScreen(
         else -> with(density) { 66.dp.toPx() }
     }
 
+    // 外层 Row：爆点面板出现时**挤占**画面宽度，而不是浮在画面上压暗它。
+    // 见 HighlightPanel 顶部那段「为什么是停靠而不是浮层」。
+    Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
     Box(
         modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
+            .weight(1f)
+            .fillMaxHeight()
             .focusRequester(focusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Move) { controlsVisible = true }
@@ -550,14 +554,18 @@ fun PlayerScreen(
                         PlayerIconButton(
                             icon = Icons.Default.AutoAwesome,
                             onClick = {
-                                highlightOpen = true
-                                if (highlights.isEmpty() && highlightError == null) {
-                                    highlights = decodeHighlights(File(sessionDir, "highlights.json"))
-                                    if (highlights.isEmpty()) runHighlightAnalysis()
+                                if (highlightOpen) {
+                                    highlightOpen = false
+                                } else {
+                                    highlightOpen = true
+                                    if (highlights.isEmpty() && highlightError == null) {
+                                        highlights = decodeHighlights(File(sessionDir, "highlights.json"))
+                                        if (highlights.isEmpty()) runHighlightAnalysis()
+                                    }
                                 }
                             },
                             active = highlightOpen,
-                            contentDescription = "AI 爆点分析",
+                            contentDescription = if (highlightOpen) "收起 AI 爆点" else "AI 爆点分析",
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                     }
@@ -839,18 +847,6 @@ fun PlayerScreen(
             }
         }
 
-        // ---- AI 爆点建议 ----
-        if (highlightOpen) {
-            HighlightPanel(
-                items = highlights,
-                loading = highlightLoading,
-                error = highlightError,
-                onAnalyze = runHighlightAnalysis,
-                onPreview = { controller.seekTo(it.startMillis) },
-                onDismiss = { highlightOpen = false },
-            )
-        }
-
         // ---- 设置菜单 ----
         if (settingsOpen) {
             PlayerSettingsSheet(
@@ -881,6 +877,23 @@ fun PlayerScreen(
                 onSleepTimer = { sleepTimer = it },
                 onClearAbRepeat = { controller.clearAbRepeat() },
                 onDismiss = { settingsOpen = false },
+            )
+        }
+    }
+
+        // ---- AI 爆点建议 ----
+        // 放在 Row 里、Box 之外：它占真实宽度，画面自动让出一块。
+        if (highlightOpen) {
+            HighlightPanel(
+                items = highlights,
+                loading = highlightLoading,
+                error = highlightError,
+                onAnalyze = runHighlightAnalysis,
+                onPreview = {
+                    controller.seekTo(it.startMillis)
+                    runCatching { focusRequester.requestFocus() }
+                },
+                onDismiss = { highlightOpen = false },
             )
         }
     }
