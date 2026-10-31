@@ -46,13 +46,315 @@ import java.awt.datatransfer.StringSelection
 import java.io.File
 import javax.swing.JFileChooser
 
-/** AI API Key 输入框。与平台 Cookie 分开存在 credentials.json，不进导出的配置。 */
+/**
+ * AI 接口区。多套配置 + 协议选择 + 连接测试。
+ *
+ * 为什么要多套：用户手上往往同时有几度 Key。单套时每次想换
+ * 都要重填 URL / 模型 / Key 三个字段——上一版就是卡在这里：
+ * 用户只填了 Key，而 Base URL 与模型名是空串（界面上显示的是
+ * placeholder 灰字，看着像已经填好），请求必然被拒。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AiKeyField() {
+private fun AiSettingsSection(config: MonitorConfig) {
+    val revision by com.liverec.desktop.data.Credentials.revision.collectAsState()
+    val scope = rememberCoroutineScope()
+    val profiles = config.aiProfiles
+    val active = config.activeAiProfile
+
+    var testState by remember { mutableStateOf<AiTestState>(AiTestState.Idle) }
+
+    // 切换/编辑配置后，上一次的测试结论就不再可信。
+    LaunchedEffect(active?.id, active?.baseUrl, active?.model, active?.protocol) {
+        if (testState !is AiTestState.Idle) testState = AiTestState.Idle
+    }
+
+    fun updateActive(transform: (AiProfile) -> AiProfile) {
+        val current = active ?: return
+        val next = transform(current).sanitized()
+        MonitorHost.store.updateConfig { cfg ->
+            cfg.copy(aiProfiles = cfg.aiProfiles.map { if (it.id == current.id) next else it })
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "接入模型分析弹幕与字幕",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                "可存多套配置随时切换；支持 OpenAI 兼容、Anthropic、Gemini 与自定义请求头。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(
+            onClick = {
+                val created = AiProfile(name = "新配置 ${profiles.size + 1}").sanitized()
+                MonitorHost.store.updateConfig { cfg ->
+                    cfg.copy(
+                        aiProfiles = cfg.aiProfiles + created,
+                        aiActiveProfileId = created.id,
+                    )
+                }
+            },
+        ) { Text("新增") }
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // 配置下拉
+    var profileExpanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = profileExpanded,
+        onExpandedChange = { profileExpanded = !profileExpanded },
+    ) {
+        OutlinedTextField(
+            value = active?.let { "${it.displayName} · ${it.summary}" } ?: "尚未配置",
+            onValueChange = {},
+            readOnly = true,
+            label = { Text("当前配置") },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = profileExpanded) },
+            modifier = Modifier.menuAnchor().fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = profileExpanded,
+            onDismissRequest = { profileExpanded = false },
+        ) {
+            profiles.forEach { p ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(p.displayName, fontSize = 13.sp)
+                            Text(
+                                p.summary,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = {
+                        MonitorHost.store.updateConfig { it.copy(aiActiveProfileId = p.id) }
+                        profileExpanded = false
+                    },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("删除当前配置", color = MaterialTheme.colorScheme.error) },
+                enabled = profiles.size > 1,
+                onClick = {
+                    val target = active ?: return@DropdownMenuItem
+                    com.liverec.desktop.data.Credentials.clearAiKeyFor(target.id)
+                    MonitorHost.store.updateConfig { cfg ->
+                        val remaining = cfg.aiProfiles.filterNot { it.id == target.id }
+                        cfg.copy(
+                            aiProfiles = remaining,
+                            aiActiveProfileId = remaining.firstOrNull()?.id.orEmpty(),
+                        )
+                    }
+                    profileExpanded = false
+                },
+            )
+        }
+    }
+
+    if (active == null) return
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // 名称 + 协议
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = active.name,
+            onValueChange = { v -> updateActive { it.copy(name = v) } },
+            label = { Text("名称") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        var protocolExpanded by remember { mutableStateOf(false) }
+        ExposedDropdownMenuBox(
+            expanded = protocolExpanded,
+            onExpandedChange = { protocolExpanded = !protocolExpanded },
+            modifier = Modifier.weight(1f),
+        ) {
+            OutlinedTextField(
+                value = active.protocol.label,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("协议") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = protocolExpanded) },
+                modifier = Modifier.menuAnchor().fillMaxWidth(),
+            )
+            ExposedDropdownMenu(
+                expanded = protocolExpanded,
+                onDismissRequest = { protocolExpanded = false },
+            ) {
+                AiProtocol.entries.forEach { p ->
+                    DropdownMenuItem(
+                        text = { Text(p.label) },
+                        onClick = {
+                            // 切协议时把空着的地方补上该协议的默认值，
+                            // 否则用户切完仍然是空的。
+                            updateActive {
+                                it.copy(
+                                    protocol = p,
+                                    baseUrl = it.baseUrl.trim().ifBlank { p.defaultBaseUrl },
+                                    model = it.model.trim().ifBlank { p.defaultModel },
+                                )
+                            }
+                            protocolExpanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    OutlinedTextField(
+        value = active.baseUrl,
+        onValueChange = { v -> updateActive { it.copy(baseUrl = v) } },
+        label = { Text("Base URL") },
+        placeholder = { Text(active.protocol.defaultBaseUrl.ifBlank { "https://..." }) },
+        singleLine = true,
+        isError = active.baseUrl.isBlank(),
+        supportingText = if (active.baseUrl.isBlank()) {
+            { Text("必填：服务地址，如 https://api.deepseek.com/v1") }
+        } else null,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    OutlinedTextField(
+        value = active.model,
+        onValueChange = { v -> updateActive { it.copy(model = v) } },
+        label = { Text("模型名") },
+        placeholder = { Text(active.protocol.defaultModel.ifBlank { "如 deepseek-chat" }) },
+        singleLine = true,
+        isError = active.model.isBlank(),
+        supportingText = if (active.model.isBlank()) {
+            { Text("必填：模型标识，如 deepseek-chat、gpt-4o-mini") }
+        } else null,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    if (active.protocol == AiProtocol.CUSTOM) {
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = active.customHeaders,
+            onValueChange = { v -> updateActive { it.copy(customHeaders = v) } },
+            label = { Text("自定义请求头") },
+            placeholder = { Text("X-Api-Key: {key}\nX-Custom: value") },
+            minLines = 2,
+            maxLines = 5,
+            supportingText = {
+                Text("每行一个 Header: 值；值里的 {key} 会被替换成下面的 API Key。留空则默认用 Bearer。")
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    Spacer(modifier = Modifier.height(8.dp))
+
+    AiKeyField(profileId = active.id)
+
+    // 本地模型不需要 Key
+    if (active.protocol == AiProtocol.OPENAI || active.protocol == AiProtocol.CUSTOM) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("本地模型（不需要 Key）", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Ollama / vLLM / LM Studio 等本机服务，如 http://127.0.0.1:11434/v1",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = active.localNoKey,
+                onCheckedChange = { v -> updateActive { it.copy(localNoKey = v) } },
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // 测试连接
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Button(
+            onClick = {
+                if (testState is AiTestState.Running) return@Button
+                testState = AiTestState.Running
+                scope.launch {
+                    val result = com.liverec.desktop.analysis.AiClient.testConnection(active)
+                    testState = when (result) {
+                        is com.liverec.desktop.analysis.AiClient.TestResult.Ok ->
+                            AiTestState.Ok(result.reply, result.latencyMillis)
+                        is com.liverec.desktop.analysis.AiClient.TestResult.Failed ->
+                            AiTestState.Failed(result.message, result.raw)
+                    }
+                }
+            },
+            enabled = testState !is AiTestState.Running && active.baseUrl.isNotBlank() && active.model.isNotBlank(),
+        ) {
+            Text(if (testState is AiTestState.Running) "测试中…" else "测试连接")
+        }
+        when (val s = testState) {
+            is AiTestState.Ok -> Text(
+                "连通 · ${s.latencyMillis} ms · 回复「${s.reply}」",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF10B981),
+            )
+            is AiTestState.Failed -> Text(
+                "失败：${s.message}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+            else -> Text(
+                "先测一下，能通再去分析。模型名错了也会在这里报。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** 测试连接的 UI 状态。 */
+private sealed interface AiTestState {
+    data object Idle : AiTestState
+    data object Running : AiTestState
+    data class Ok(val reply: String, val latencyMillis: Long) : AiTestState
+    data class Failed(val message: String, val raw: String = "") : AiTestState
+}
+
+/** 按配置 id 存的 API Key 输入框。与平台 Cookie 分开存在 credentials.json。 */
+@Composable
+private fun AiKeyField(profileId: String) {
     val revision by com.liverec.desktop.data.Credentials.revision.collectAsState()
     var draft by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
-    val existing = remember(revision) { com.liverec.desktop.data.Credentials.aiKey() }
+    val existing = remember(revision, profileId) {
+        com.liverec.desktop.data.Credentials.aiKeyFor(profileId)
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -67,20 +369,30 @@ private fun AiKeyField() {
             },
             label = { Text("API Key") },
             placeholder = {
-                Text(if (existing != null) "已保存一个 Key，输入新值可替换" else "sk-...")
+                Text(
+                    when {
+                        existing != null -> "已保存（${existing.takeLast(4)}），输入新值可替换"
+                        else -> "粘贴 Key"
+                    },
+                )
             },
             singleLine = true,
             modifier = Modifier.weight(1f),
         )
         Button(
             onClick = {
-                com.liverec.desktop.data.Credentials.setAiKey(draft)
+                com.liverec.desktop.data.Credentials.setAiKeyFor(profileId, draft)
                 draft = ""
                 saved = true
             },
             enabled = draft.isNotBlank(),
         ) {
             Text(if (saved) "已保存" else "保存")
+        }
+        if (existing != null) {
+            TextButton(
+                onClick = { com.liverec.desktop.data.Credentials.clearAiKeyFor(profileId) },
+            ) { Text("清除") }
         }
     }
 }
@@ -963,44 +1275,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
 
         // 7.6 AI 爆点分析
         SettingsSection(title = "AI 爆点与切片建议", icon = Icons.Default.AutoAwesome) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                    Text("接入模型分析弹幕与字幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        "标准 OpenAI 兼容接口。与西瓜翻译共用同一套 Key，填 DeepSeek / 硅基流动都行。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = config.aiBaseUrl,
-                onValueChange = { v ->
-                    MonitorHost.store.updateConfig { it.copy(aiBaseUrl = v) }
-                },
-                label = { Text("Base URL") },
-                placeholder = { Text("https://api.deepseek.com/v1") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = config.aiModel,
-                onValueChange = { v ->
-                    MonitorHost.store.updateConfig { it.copy(aiModel = v) }
-                },
-                label = { Text("模型名") },
-                placeholder = { Text("deepseek-chat") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            AiKeyField()
+            AiSettingsSection(config)
         }
 
         SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Default.DesktopWindows) {

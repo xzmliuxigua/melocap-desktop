@@ -320,8 +320,7 @@ fun PlayerScreen(
                 val prompt = buildPrompt(title, digest, subtitleCues.isNotEmpty(), total)
                 when (
                     val result = AiClient.analyze(
-                        baseUrl = config.aiBaseUrl,
-                        model = config.aiModel,
+                        profile = config.activeAiProfile,
                         prompt = prompt,
                         totalMillis = total,
                     )
@@ -330,7 +329,7 @@ fun PlayerScreen(
                         highlights = result.items
                         runCatching {
                             File(dir, "highlights.json")
-                                .writeText(encodeHighlights(config.aiModel, result.items), Charsets.UTF_8)
+                                .writeText(encodeHighlights(config.activeAiProfile?.model.orEmpty(), result.items), Charsets.UTF_8)
                         }
                     }
                     is AiClient.Result.Failed -> {

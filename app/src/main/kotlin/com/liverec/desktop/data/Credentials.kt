@@ -59,10 +59,26 @@ object Credentials {
     /** AI 分析用的 API Key。与平台 Cookie 分开存，但同一个文件。 */
     fun aiKey(): String? = store?.aiKey()
 
+    /** 按配置 id 取 Key。每套配置各自一把。 */
+    fun aiKeyFor(profileId: String): String? = store?.aiKeyFor(profileId)
+
     fun setAiKey(raw: String) {
         val current = store ?: return
         if (!current.setAiKey(raw)) return
         AppLog.i(TAG, "已保存 AI API Key")
+        _revision.value += 1
+    }
+
+    fun setAiKeyFor(profileId: String, raw: String) {
+        val current = store ?: return
+        if (!current.setAiKeyFor(profileId, raw)) return
+        AppLog.i(TAG, "已保存配置的 AI API Key")
+        _revision.value += 1
+    }
+
+    fun clearAiKeyFor(profileId: String) {
+        val current = store ?: return
+        if (!current.setAiKeyFor(profileId, "")) return
         _revision.value += 1
     }
 }
@@ -91,12 +107,34 @@ internal class CredentialStore(private val file: File) {
     @Volatile
     private var aiKeyValue: String = ""
 
+    /** 按配置 id 存的 Key。旧版单套 [aiKeyValue] 作为兼容保留。 */
+    @Volatile
+    private var aiKeysByProfile: Map<String, String> = emptyMap()
+
     fun aiKey(): String? = aiKeyValue.takeIf { it.isNotBlank() }
+
+    fun aiKeyFor(profileId: String): String? =
+        aiKeysByProfile[profileId]?.takeIf { it.isNotBlank() }
+            ?: aiKeyValue.takeIf { profileId.isBlank() && it.isNotBlank() }
 
     fun setAiKey(raw: String): Boolean {
         val cleaned = raw.trim()
         if (aiKeyValue == cleaned) return false
         aiKeyValue = cleaned
+        writeToDisk()
+        return true
+    }
+
+    fun setAiKeyFor(profileId: String, raw: String): Boolean {
+        if (profileId.isBlank()) return setAiKey(raw)
+        val cleaned = raw.trim()
+        val next = if (cleaned.isEmpty()) {
+            aiKeysByProfile - profileId
+        } else {
+            aiKeysByProfile + (profileId to cleaned)
+        }
+        if (next == aiKeysByProfile) return false
+        aiKeysByProfile = next
         writeToDisk()
         return true
     }
@@ -129,6 +167,15 @@ internal class CredentialStore(private val file: File) {
         try {
             val root = JSONObject(file.readText())
             aiKeyValue = root.optString("aiApiKey").trim()
+            val keyMap = root.optJSONObject("aiKeys")
+            aiKeysByProfile = buildMap {
+                if (keyMap != null) {
+                    keyMap.keys().forEach { id ->
+                        val value = keyMap.optString(id).trim()
+                        if (value.isNotEmpty()) put(id, value)
+                    }
+                }
+            }
             val map = root.optJSONObject("cookies") ?: JSONObject()
             cookies = buildMap {
                 map.keys().forEach { key ->
@@ -149,6 +196,15 @@ internal class CredentialStore(private val file: File) {
             val json = JSONObject().apply {
                 put("version", SCHEMA_VERSION)
                 if (aiKeyValue.isNotBlank()) put("aiApiKey", aiKeyValue)
+                if (aiKeysByProfile.isNotEmpty()) {
+                    put(
+                        "aiKeys",
+                        JSONObject().apply {
+                            aiKeysByProfile.entries.sortedBy { it.key }
+                                .forEach { (id, value) -> put(id, value) }
+                        },
+                    )
+                }
                 put(
                     "cookies",
                     JSONObject().apply {

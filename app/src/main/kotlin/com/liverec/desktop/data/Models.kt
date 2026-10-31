@@ -10,6 +10,11 @@ const val DANMAKU_INHERIT = -1
 const val DANMAKU_OFF = 0
 const val DANMAKU_ON = 1
 
+/** 房间级开关的「跟随全局」哨兵值。 */
+const val INHERIT_SWITCH = -1
+const val SWITCH_OFF = 0
+const val SWITCH_ON = 1
+
 data class Streamer(
     val id: String,
     val platform: PlatformId,
@@ -25,6 +30,16 @@ data class Streamer(
     val segmentMinutes: Int = SEGMENT_INHERIT,
     val autoRecord: Boolean = true,
     val recordDanmaku: Int = DANMAKU_INHERIT,
+    /** 录完自动转封装 MP4；INHERIT_SWITCH = 跟随全局。 */
+    val autoConvertToMp4: Int = INHERIT_SWITCH,
+    /** 转封装后删掉 FLV 源分段；INHERIT_SWITCH = 跟随全局。 */
+    val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
+    /** 录制期自动字幕；INHERIT_SWITCH = 跟随全局。 */
+    val autoSubtitle: Int = INHERIT_SWITCH,
+    /** 字幕是否顺带翻译；INHERIT_SWITCH = 跟随全局。 */
+    val subtitleTranslate: Int = INHERIT_SWITCH,
+    /** 识别引擎；空串 = 跟随全局。 */
+    val subtitleEngine: String = "",
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
@@ -34,6 +49,11 @@ data class Streamer(
         quality = sanitizeQuality(platform, quality),
         segmentMinutes = sanitizePerRoomSegmentMinutes(segmentMinutes),
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
+        autoConvertToMp4 = sanitizePerRoomSwitch(autoConvertToMp4),
+        deleteSourceAfterConvert = sanitizePerRoomSwitch(deleteSourceAfterConvert),
+        autoSubtitle = sanitizePerRoomSwitch(autoSubtitle),
+        subtitleTranslate = sanitizePerRoomSwitch(subtitleTranslate),
+        subtitleEngine = sanitizePerRoomSubtitleEngine(subtitleEngine),
     )
 }
 
@@ -90,10 +110,23 @@ data class MonitorConfig(
     val subtitleTranslate: Boolean = false, // 识别后是否顺带翻译
     val subtitleSourceLanguage: String = "", // 空 = 用翻译器配置
 
-    // AI 爆点分析（标准 OpenAI 兼容接口）
+    // AI 爆点分析（多套配置，可切换不同厂商）
+    val aiProfiles: List<AiProfile> = listOf(AiProfile.default()),
+    val aiActiveProfileId: String = "",
+    /**
+     * 旧版单套字段，仅供升级迁移使用。
+     *
+     * 为什么不直接删：用户的 `monitor.json` 里可能还存着一套
+     * 已填好的 URL / 模型，直接丢掉会让他重填一次。
+     * 读取时若 `aiProfiles` 缺失而旧字段有值，就地升级成一套配置。
+     */
     val aiBaseUrl: String = "https://api.deepseek.com/v1",
     val aiModel: String = "deepseek-chat",
 ) {
+    /** 当前生效的配置。`aiActiveProfileId` 为空或指向已删除的 id 时，回退到第一套。 */
+    val activeAiProfile: AiProfile?
+        get() = aiProfiles.firstOrNull { it.id == aiActiveProfileId } ?: aiProfiles.firstOrNull()
+
     fun sanitized(): MonitorConfig = copy(
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
         maxConcurrentRecordings = maxConcurrentRecordings.coerceIn(1, MAX_CONCURRENT_LIMIT),
@@ -103,6 +136,10 @@ data class MonitorConfig(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
             maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
         ),
+        aiProfiles = aiProfiles.ifEmpty { listOf(AiProfile.default()) }.map { it.sanitized() },
+        aiActiveProfileId = aiActiveProfileId.let { id ->
+            if (aiProfiles.any { it.id == id }) id else aiProfiles.firstOrNull()?.id.orEmpty()
+        },
     )
 
     companion object {
@@ -157,3 +194,26 @@ internal fun effectiveRecordDanmaku(perRoom: Int, global: Boolean): Boolean =
         DANMAKU_INHERIT -> global
         else -> room == DANMAKU_ON
     }
+
+internal fun sanitizePerRoomSwitch(value: Int): Int = when (value) {
+    SWITCH_OFF -> SWITCH_OFF
+    SWITCH_ON -> SWITCH_ON
+    else -> INHERIT_SWITCH
+}
+
+/** 房间级开关的生效值：房间没设就跟全局。 */
+internal fun effectiveSwitch(perRoom: Int, global: Boolean): Boolean =
+    when (sanitizePerRoomSwitch(perRoom)) {
+        SWITCH_ON -> true
+        SWITCH_OFF -> false
+        else -> global
+    }
+
+/** 空字符串表示跟随全局；其余只允许两个已知引擎。 */
+internal fun sanitizePerRoomSubtitleEngine(value: String): String = when (value.trim()) {
+    "local_sensevoice", "generic_openai" -> value.trim()
+    else -> ""
+}
+
+internal fun effectiveSubtitleEngine(perRoom: String, global: String): String =
+    sanitizePerRoomSubtitleEngine(perRoom).ifEmpty { global }

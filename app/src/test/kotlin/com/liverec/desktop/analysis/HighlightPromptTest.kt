@@ -104,8 +104,22 @@ class HighlightPromptTest {
 
     @Test
     fun `endpoint 补齐`() {
-        assertEquals("https://api.deepseek.com/v1/chat/completions", AiClient.buildEndpoint("https://api.deepseek.com/v1"))
-        assertEquals("https://api.deepseek.com/v1/chat/completions", AiClient.buildEndpoint("https://api.deepseek.com/v1/"))
-        assertEquals("https://x/chat/completions", AiClient.buildEndpoint("https://x/chat/completions"))
+        val openAi = com.liverec.desktop.data.AiProfile(
+            protocol = com.liverec.desktop.data.AiProtocol.OPENAI,
+            baseUrl = "https://api.deepseek.com/v1",
+            model = "deepseek-chat",
+        )
+        assertEquals(
+            "https://api.deepseek.com/v1/chat/completions",
+            AiClient.buildEndpoint(openAi),
+        )
+        assertEquals(
+            "https://api.deepseek.com/v1/chat/completions",
+            AiClient.buildEndpoint(openAi.copy(baseUrl = "https://api.deepseek.com/v1/")),
+        )
+        assertEquals(
+            "https://x/chat/completions",
+            AiClient.buildEndpoint(openAi.copy(baseUrl = "https://x/chat/completions")),
+        )
     }
 }

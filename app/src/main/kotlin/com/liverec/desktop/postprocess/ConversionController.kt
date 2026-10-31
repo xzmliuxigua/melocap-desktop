@@ -3,9 +3,11 @@ package com.liverec.desktop.postprocess
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.ConcurrencyGate
 import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.recorder.RoomOverrides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,8 @@ data class ConvertTask(
     val message: String? = null,
     val startedAtMillis: Long = System.currentTimeMillis(),
     val outputFile: File? = null,
+    /** 本场录制带来的房间级覆盖项；手动发起的转换用默认（全继承）。 */
+    val overrides: RoomOverrides = RoomOverrides(),
 )
 
 object ConversionController {
@@ -65,17 +69,17 @@ object ConversionController {
 
     init {
         // 挂载到 RecordingController 的录制结束回调
-        RecordingController.onSessionFinished = { finishedDir ->
-            maybeAutoStart(finishedDir)
+        RecordingController.onSessionFinished = { finishedDir, overrides ->
+            maybeAutoStart(finishedDir, overrides)
         }
     }
 
     val activeCount: Int
         get() = _tasks.value.count { it.phase == ConvertPhase.RUNNING || it.phase == ConvertPhase.QUEUED }
 
-    fun maybeAutoStart(sessionDir: File) {
+    fun maybeAutoStart(sessionDir: File, overrides: RoomOverrides = RoomOverrides()) {
         val config = runCatching { MonitorHost.store.config.value }.getOrNull() ?: return
-        if (!config.autoConvertToMp4) return
+        if (!effectiveSwitch(overrides.autoConvertToMp4, config.autoConvertToMp4)) return
 
         val targetMp4 = File(sessionDir, RecordingStorage.MP4_NAME)
         if (targetMp4.exists() && targetMp4.length() > 0L) {
@@ -84,10 +88,10 @@ object ConversionController {
         }
 
         AppLog.i(TAG, "录制完成，自动触发无损转封装 MP4：${sessionDir.name}")
-        enqueue(sessionDir, ConvertMode.TRANSMUX)
+        enqueue(sessionDir, ConvertMode.TRANSMUX, overrides)
     }
 
-    fun enqueue(sessionDir: File, mode: ConvertMode): String {
+    fun enqueue(sessionDir: File, mode: ConvertMode, overrides: RoomOverrides = RoomOverrides()): String {
         val id = UUID.randomUUID().toString()
         val meta = SessionMetaStore.read(sessionDir)
         val label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name
@@ -97,6 +101,7 @@ object ConversionController {
             sessionDir = sessionDir,
             mode = mode,
             label = label,
+            overrides = overrides,
         )
 
         _tasks.update { it + task }
@@ -181,7 +186,10 @@ object ConversionController {
                 AppLog.i(TAG, "转换任务完成：${task.label} -> ${resultFile.name}")
 
                 // 若开启了“转封装后删除 FLV 原文件”
-                if (task.mode == ConvertMode.TRANSMUX && config?.deleteSourceAfterConvert == true) {
+                if (
+                    task.mode == ConvertMode.TRANSMUX &&
+                    effectiveSwitch(task.overrides.deleteSourceAfterConvert, config?.deleteSourceAfterConvert == true)
+                ) {
                     val segments = RecordingStorage.segments(task.sessionDir)
                     var deletedBytes = 0L
                     segments.forEach { seg ->

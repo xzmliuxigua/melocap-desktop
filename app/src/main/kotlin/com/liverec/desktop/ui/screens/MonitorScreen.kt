@@ -371,6 +371,7 @@ fun MonitorScreen() {
                                             quality = s.quality,
                                             perRoomSegmentMinutes = s.segmentMinutes,
                                             perRoomRecordDanmaku = s.recordDanmaku,
+                                            overrides = com.liverec.desktop.recorder.RoomOverrides.of(s),
                                         )
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
@@ -467,6 +468,7 @@ fun MonitorScreen() {
                                 quality = streamer.quality,
                                 perRoomSegmentMinutes = streamer.segmentMinutes,
                                 perRoomRecordDanmaku = streamer.recordDanmaku,
+                                overrides = com.liverec.desktop.recorder.RoomOverrides.of(streamer),
                             )
                         },
                         onPauseMonitor = { MonitorHost.pauseAutoRecord(streamer.id) },

@@ -5,12 +5,16 @@ import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.data.DANMAKU_INHERIT
+import com.liverec.desktop.data.INHERIT_SWITCH
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SEGMENT_INHERIT
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveSegmentMinutes
+import com.liverec.desktop.data.effectiveSubtitleEngine
+import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.data.resolveSegmentMillis
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.LivePlatform
@@ -62,6 +66,31 @@ data class RecordingSession(
 }
 
 /**
+ * 房间级的录制覆盖项。
+ *
+ * 为什么打成一个包：[start] 已经有八个参数了，再加五个会让所有调用点
+ * 都变成一屏字符串。合起来只需一个可选参数，且默认全部继承全局。
+ * 所有字段都用 [INHERIT_SWITCH] / 空串表示「跟随全局」。
+ */
+data class RoomOverrides(
+    val autoConvertToMp4: Int = INHERIT_SWITCH,
+    val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
+    val autoSubtitle: Int = INHERIT_SWITCH,
+    val subtitleTranslate: Int = INHERIT_SWITCH,
+    val subtitleEngine: String = "",
+) {
+    companion object {
+        fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
+            autoConvertToMp4 = streamer.autoConvertToMp4,
+            deleteSourceAfterConvert = streamer.deleteSourceAfterConvert,
+            autoSubtitle = streamer.autoSubtitle,
+            subtitleTranslate = streamer.subtitleTranslate,
+            subtitleEngine = streamer.subtitleEngine,
+        )
+    }
+}
+
+/**
  * 桌面端录制控制器：单例对象，调度多路手动或自动录制会话。
  */
 object RecordingController {
@@ -88,8 +117,11 @@ object RecordingController {
 
     /**
      * 录制完成回调钩子，供转换引擎或桌面通知监听。
+     *
+     * 第二个参数带上本场的房间级覆盖项：后处理要据此决定转不转、
+     * 转完删不删源文件，而这些值只有开始录制时才知道。
      */
-    var onSessionFinished: ((File) -> Unit)? = null
+    var onSessionFinished: ((File, RoomOverrides) -> Unit)? = null
 
     init {
         RecordingCleaner.registerActivePathsProvider { activeSessionPaths() }
@@ -135,6 +167,7 @@ object RecordingController {
         quality: Int = QUALITY_AUTO,
         perRoomSegmentMinutes: Int = SEGMENT_INHERIT,
         perRoomRecordDanmaku: Int = DANMAKU_INHERIT,
+        overrides: RoomOverrides = RoomOverrides(),
     ): Boolean {
         val job = synchronized(lock) {
             if (jobs.containsKey(key)) {
@@ -159,7 +192,7 @@ object RecordingController {
                 runSession(
                     key, platform, roomInput,
                     streamerId, displayName, automatic, quality,
-                    perRoomSegmentMinutes, perRoomRecordDanmaku,
+                    perRoomSegmentMinutes, perRoomRecordDanmaku, overrides,
                 )
             }.also { jobs[key] = it }
         }
@@ -169,7 +202,7 @@ object RecordingController {
             synchronized(lock) { jobs.remove(key) }
             _sessions.update { current -> current.filterNot { it.key == key } }
             if (finishedDir != null) {
-                runCatching { onSessionFinished?.invoke(finishedDir) }
+                runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
             }
         }
         return true
@@ -184,12 +217,14 @@ object RecordingController {
         perRoomSegmentMinutes: Int,
         perRoomRecordDanmaku: Int,
         quality: Int = QUALITY_AUTO,
+        overrides: RoomOverrides = RoomOverrides(),
     ) {
         if (!start(
                 platform, roomInput, key, streamerId, displayName,
                 automatic = true, quality = quality,
                 perRoomSegmentMinutes = perRoomSegmentMinutes,
                 perRoomRecordDanmaku = perRoomRecordDanmaku,
+                overrides = overrides,
             )
         ) {
             return
@@ -222,6 +257,7 @@ object RecordingController {
         quality: Int,
         perRoomSegmentMinutes: Int,
         perRoomRecordDanmaku: Int,
+        overrides: RoomOverrides = RoomOverrides(),
     ) {
         var sessionDir: File? = null
         var cleanEnd = false
@@ -237,6 +273,9 @@ object RecordingController {
             automatic = automatic,
         )
         var persistKey: String? = null
+        // 字幕开关在这里就定下来：下面不仅要决定挂不挂回调，
+        // 收尾时还要据此决定要不要等待合并。放在 try 内部的 if 里会超出作用域。
+        val subtitleOn = effectiveSwitch(overrides.autoSubtitle, autoSubtitleProvider())
 
         try {
             val live: LivePlatform = Platforms.get(platform)
@@ -323,9 +362,9 @@ object RecordingController {
 
             // 录制期自动字幕：每个分段正式落盘后入队识别。
             // 开关与引擎取自当前配置；关着时不挂回调，零开销。
-            if (autoSubtitleProvider()) {
-                val engine = subtitleEngineProvider()
-                val translate = subtitleTranslateProvider()
+            if (subtitleOn) {
+                val engine = effectiveSubtitleEngine(overrides.subtitleEngine, subtitleEngineProvider())
+                val translate = effectiveSwitch(overrides.subtitleTranslate, subtitleTranslateProvider())
                 val language = subtitleLanguageProvider()
                 recorder.onSegmentClosed = { file, startMillis ->
                     AutoSubtitleService.onSegmentClosed(
@@ -390,7 +429,7 @@ object RecordingController {
                 SessionMetaStore.write(dir, finalMeta)
 
                 // 等待尚未识别完的分段（有超时），再合并成 session.srt。
-                if (autoSubtitleProvider()) {
+                if (subtitleOn) {
                     runCatching { AutoSubtitleService.finishSession(dir) }
                 }
 

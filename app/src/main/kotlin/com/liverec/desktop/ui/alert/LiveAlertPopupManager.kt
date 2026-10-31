@@ -161,6 +161,7 @@ object LiveAlertPopupManager {
                                                 quality = streamer.quality,
                                                 perRoomSegmentMinutes = streamer.segmentMinutes,
                                                 perRoomRecordDanmaku = streamer.recordDanmaku,
+                                                overrides = com.liverec.desktop.recorder.RoomOverrides.of(streamer),
                                             )
                                         },
                                         onOpenBrowser = {

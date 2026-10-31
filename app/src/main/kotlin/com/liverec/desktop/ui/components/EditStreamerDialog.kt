@@ -1,6 +1,8 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -18,6 +20,51 @@ import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.labelOf
 import kotlinx.coroutines.launch
 
+/**
+ * 三态开关：跟随全局 / 开 / 关。
+ *
+ * 为什么不用普通 Switch：普通 Switch 只有两个状态，无法表达
+ * 「这个房间没有自己的主意，跟全局走」。用户改了全局设置后，
+ * 那些没单独设过的房间应该跟着变，而不是被锤死在旧值上。
+ */
+@Composable
+private fun InheritSwitchRow(
+    label: String,
+    hint: String,
+    value: Int,
+    onChange: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                hint,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        FilterChip(
+            selected = value == INHERIT_SWITCH,
+            onClick = { onChange(INHERIT_SWITCH) },
+            label = { Text("跟随全局", fontSize = 11.sp) },
+        )
+        FilterChip(
+            selected = value == SWITCH_ON,
+            onClick = { onChange(SWITCH_ON) },
+            label = { Text("开", fontSize = 11.sp) },
+        )
+        FilterChip(
+            selected = value == SWITCH_OFF,
+            onClick = { onChange(SWITCH_OFF) },
+            label = { Text("关", fontSize = 11.sp) },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditStreamerDialog(
@@ -29,10 +76,16 @@ fun EditStreamerDialog(
     var selectedQuality by remember { mutableStateOf(streamer.quality) }
     var segmentMinutes by remember { mutableStateOf(streamer.segmentMinutes) }
     var recordDanmaku by remember { mutableStateOf(streamer.recordDanmaku) }
+    var autoConvertToMp4 by remember { mutableStateOf(streamer.autoConvertToMp4) }
+    var deleteSourceAfterConvert by remember { mutableStateOf(streamer.deleteSourceAfterConvert) }
+    var autoSubtitle by remember { mutableStateOf(streamer.autoSubtitle) }
+    var subtitleTranslate by remember { mutableStateOf(streamer.subtitleTranslate) }
+    var subtitleEngine by remember { mutableStateOf(streamer.subtitleEngine) }
 
     var qualityExpanded by remember { mutableStateOf(false) }
     var segmentExpanded by remember { mutableStateOf(false) }
     var danmakuExpanded by remember { mutableStateOf(false) }
+    var engineExpanded by remember { mutableStateOf(false) }
 
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
@@ -58,6 +111,8 @@ fun EditStreamerDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -231,6 +286,76 @@ fun EditStreamerDialog(
                     }
                 }
 
+                // 录制完后的自动处理（房间级）
+                Text("录制后处理", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                InheritSwitchRow(
+                    label = "录完自动转封装 MP4",
+                    hint = "FLV 无损转成 MP4，不重新编码",
+                    value = autoConvertToMp4,
+                    onChange = { autoConvertToMp4 = it },
+                )
+                InheritSwitchRow(
+                    label = "转完删掉 FLV 源文件",
+                    hint = "只在转封装成功后才删，节省磁盘",
+                    value = deleteSourceAfterConvert,
+                    onChange = { deleteSourceAfterConvert = it },
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // 录制期自动字幕（房间级）
+                Text("录制期自动字幕", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                InheritSwitchRow(
+                    label = "边录边识别字幕",
+                    hint = "每个分段封口后交给本机西瓜翻译识别，占 CPU",
+                    value = autoSubtitle,
+                    onChange = { autoSubtitle = it },
+                )
+                InheritSwitchRow(
+                    label = "字幕顺带翻译",
+                    hint = "识别后再翻成目标语言，双语字幕",
+                    value = subtitleTranslate,
+                    onChange = { subtitleTranslate = it },
+                )
+
+                // 识别引擎
+                ExposedDropdownMenuBox(
+                    expanded = engineExpanded,
+                    onExpandedChange = { engineExpanded = !engineExpanded },
+                ) {
+                    val engineLabel = when (subtitleEngine) {
+                        "local_sensevoice" -> "本地 SenseVoice"
+                        "generic_openai" -> "Whisper / 通用 OpenAI"
+                        else -> "跟随全局默认"
+                    }
+                    OutlinedTextField(
+                        value = engineLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("字幕识别引擎") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = engineExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = engineExpanded,
+                        onDismissRequest = { engineExpanded = false },
+                    ) {
+                        listOf(
+                            "" to "跟随全局默认",
+                            "local_sensevoice" to "本地 SenseVoice",
+                            "generic_openai" to "Whisper / 通用 OpenAI",
+                        ).forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    subtitleEngine = value
+                                    engineExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
                 // 监控触发模式：自动录制 vs 仅检测开播
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("开播触发动作", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -271,6 +396,11 @@ fun EditStreamerDialog(
                             segmentMinutes = segmentMinutes,
                             recordDanmaku = recordDanmaku,
                             autoRecord = autoRecord,
+                            autoConvertToMp4 = autoConvertToMp4,
+                            deleteSourceAfterConvert = deleteSourceAfterConvert,
+                            autoSubtitle = autoSubtitle,
+                            subtitleTranslate = subtitleTranslate,
+                            subtitleEngine = subtitleEngine,
                         ),
                     )
                     onDismissRequest()
