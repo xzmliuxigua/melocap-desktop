@@ -891,8 +891,8 @@ private fun SessionGridCard(
                         Modifier.align(Alignment.TopStart).padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (summary.incomplete) GridBadge("⚠ 有问题", Color(0xCCB3261E))
-                        if (summary.hasMp4) GridBadge("MP4", Color(0xCC2E7D32))
+                        if (summary.incomplete) GridBadge("⚠ 有问题", AppleColors.SystemRed.copy(alpha = 0.85f))
+                        if (summary.hasMp4) GridBadge("MP4", AppleColors.SystemGreen.copy(alpha = 0.85f))
                     }
 
                     // 字幕任务浮层。和导出作品页同一套呈现：进度就贴在这一格上，

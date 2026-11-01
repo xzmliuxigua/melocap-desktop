@@ -107,63 +107,71 @@ fun MonitorScreen() {
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 顶部工具栏 (macOS Toolbar 风格)
+        // 顶部工具栏 (标题与统计 + 快捷操作按钮组同行)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column {
                 Text(
                     text = "主播监控中心",
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
                     letterSpacing = (-0.3).sp,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "共监控 ${streamers.size} 位主播",
-                        fontSize = 13.sp,
-                        color = Color(0xFF4A4B50),
-                        fontWeight = FontWeight.Medium,
+                        text = "共监控 ${streamers.size} 位",
+                        fontSize = 12.sp,
+                        color = AppleColors.LabelSecondary,
                         style = TabularNumberStyle,
                     )
-                    Text(text = "•", color = AppleColors.LabelTertiary)
-                    Text(
-                        text = "直播中 $liveCount",
-                        fontSize = 13.sp,
-                        color = if (liveCount > 0) AppleColors.SystemGreen else Color(0xFF4A4B50),
-                        fontWeight = if (liveCount > 0) FontWeight.Bold else FontWeight.Normal,
-                        style = TabularNumberStyle,
-                    )
-                    Text(text = "•", color = AppleColors.LabelTertiary)
-                    Text(
-                        text = "录制中 $recordingCount",
-                        fontSize = 13.sp,
-                        color = if (recordingCount > 0) AppleColors.SystemRed else Color(0xFF4A4B50),
-                        fontWeight = if (recordingCount > 0) FontWeight.Bold else FontWeight.Normal,
-                        style = TabularNumberStyle,
-                    )
+                    if (liveCount > 0) {
+                        Text(text = "•", color = AppleColors.LabelTertiary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PulsingDot(color = AppleColors.SystemGreen, size = 5.dp, pulsing = true)
+                            Text(
+                                text = "$liveCount 直播中",
+                                fontSize = 12.sp,
+                                color = AppleColors.SystemGreen,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TabularNumberStyle,
+                            )
+                        }
+                    }
+                    if (recordingCount > 0) {
+                        Text(text = "•", color = AppleColors.LabelTertiary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            PulsingDot(color = AppleColors.SystemRed, size = 5.dp, pulsing = true)
+                            Text(
+                                text = "$recordingCount 录制中",
+                                fontSize = 12.sp,
+                                color = AppleColors.SystemRed,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TabularNumberStyle,
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-        }
-
-        // 操作按钮单独占一行。
-        //
-        // 之前它和标题块挤在同一个 Row 里靠 Spacer(weight(1f)) 顶开，右侧按钮组拿到的
-        // 是「标题块之后剩下的宽度」。Windows 150% 缩放下那个余量不够，Compose 会静默
-        // 把超出部分裁掉（不报错、也不换行），表现是「按钮凭空消失了」—— 而且只在
-        // 低分辨率 + 高 DPI 的组合下复现。独立成行之后按钮组总是拿到整行宽度。
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-        ) {
+            // 操作按钮组
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 // 一键全检
                 OutlinedButton(
                     onClick = {
@@ -177,71 +185,81 @@ fun MonitorScreen() {
                     shape = AppDimens.RadiusControl,
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
                     border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelSecondary)
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("一键全检", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
 
-                // 手动录制：不需要先添加到监控列表
+                // 手动录制
                 OutlinedButton(
                     onClick = { showManualRecordDialog = true },
                     shape = AppDimens.RadiusControl,
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
                     border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    Icon(imageVector = Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(imageVector = Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("手动录制", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
 
                 // 开启/暂停监控
-                Button(
+                OutlinedButton(
                     onClick = {
                         if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isMonitoring) AppleColors.SurfaceElevated else AppleColors.SystemGreen,
-                        contentColor = if (isMonitoring) AppleColors.LabelPrimary else Color.White,
-                    ),
                     shape = AppDimens.RadiusControl,
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isMonitoring) AppleColors.SurfaceElevated else AppleColors.CardBackground,
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        0.8.dp,
+                        if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
+                    ),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
                     Icon(
                         imageVector = if (isMonitoring) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(14.dp),
+                        tint = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelSecondary,
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(if (isMonitoring) "暂停调度" else "启动调度", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        if (isMonitoring) "暂停调度" else "启动调度",
+                        fontSize = 12.sp,
+                        color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelPrimary,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
 
-                // 添加主播
+                // 添加主播 (主 CTA 按钮)
                 Button(
                     onClick = { showAddDialog = true },
                     shape = AppDimens.RadiusControl,
                     colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                    modifier = Modifier.height(34.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
                 ) {
                     Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("添加主播", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 }
+            }
         }
 
-        // 筛选工具栏第 1 行：搜索胶囊与状态分段选择器
-        Row(
+        // 筛选工具栏：搜索、状态分段与全平台标签高效聚合
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 搜索胶囊
+            // 搜索输入框
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -255,7 +273,7 @@ fun MonitorScreen() {
                     }
                 },
                 singleLine = true,
-                shape = AppDimens.RadiusPill,
+                shape = AppDimens.RadiusControl,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = AppleColors.SurfaceElevated,
                     unfocusedContainerColor = AppleColors.SurfaceElevated,
@@ -264,26 +282,28 @@ fun MonitorScreen() {
                     focusedTextColor = AppleColors.LabelPrimary,
                     unfocusedTextColor = AppleColors.LabelPrimary,
                 ),
-                modifier = Modifier.width(260.dp).height(38.dp),
+                modifier = Modifier.width(240.dp).height(38.dp),
             )
 
             // 状态分段选择器 (Segmented Capsule)
             Row(
                 modifier = Modifier
-                    .clip(AppDimens.RadiusPill)
+                    .height(38.dp)
+                    .clip(AppDimens.RadiusControl)
                     .background(AppleColors.SurfaceElevated)
-                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
+                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
                     .padding(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 StreamerStatusFilter.entries.forEach { filter ->
                     val isSel = selectedStatusFilter == filter
                     Box(
                         modifier = Modifier
-                            .clip(AppDimens.RadiusPill)
+                            .clip(AppDimens.RadiusControl)
                             .background(if (isSel) AppleColors.CardBackground else Color.Transparent)
                             .clickable { selectedStatusFilter = filter }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -295,28 +315,26 @@ fun MonitorScreen() {
                     }
                 }
             }
-        }
 
-        // 筛选工具栏第 2 行：全平台标签 (独立整行 FlowRow，绝无裁切挤压)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+            // 全平台标签
             FilterChip(
                 selected = selectedPlatformFilter == null,
                 onClick = { selectedPlatformFilter = null },
                 label = { Text("全部 (${streamers.size})", fontSize = 11.sp) },
-                shape = AppDimens.RadiusPill,
+                shape = AppDimens.RadiusControl,
+                modifier = Modifier.height(38.dp),
             )
             PlatformId.entries.forEach { p ->
                 val count = streamers.count { it.platform == p }
-                FilterChip(
-                    selected = selectedPlatformFilter == p,
-                    onClick = { selectedPlatformFilter = if (selectedPlatformFilter == p) null else p },
-                    label = { Text("${p.displayName} ($count)", fontSize = 11.sp) },
-                    shape = AppDimens.RadiusPill,
-                )
+                if (count > 0 || selectedPlatformFilter == p) {
+                    FilterChip(
+                        selected = selectedPlatformFilter == p,
+                        onClick = { selectedPlatformFilter = if (selectedPlatformFilter == p) null else p },
+                        label = { Text("${p.displayName} ($count)", fontSize = 11.sp) },
+                        shape = AppDimens.RadiusControl,
+                        modifier = Modifier.height(38.dp),
+                    )
+                }
             }
         }
 
@@ -582,8 +600,8 @@ private fun MacStreamerCard(
     }
 
     val cardBorder = when {
-        isRecording -> Modifier.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.8f), AppDimens.RadiusCard)
-        isLiving -> Modifier.border(1.dp, AppleColors.SystemGreen.copy(alpha = 0.7f), AppDimens.RadiusCard)
+        isRecording -> Modifier.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.5f), AppDimens.RadiusCard)
+        isLiving -> Modifier.border(1.dp, AppleColors.SystemGreen.copy(alpha = 0.4f), AppDimens.RadiusCard)
         else -> Modifier.border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
     }
 
@@ -641,7 +659,7 @@ private fun MacStreamerCard(
 
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(42.dp)
                                 .then(avatarBorder)
                                 .clip(CircleShape)
                                 .background(AppleColors.SurfaceElevated),
@@ -714,8 +732,8 @@ private fun MacStreamerCard(
                             Text(
                                 text = "未开播",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF6E6E73),
+                                fontWeight = FontWeight.Medium,
+                                color = AppleColors.LabelTertiary,
                             )
                         }
                     }
@@ -902,25 +920,22 @@ private fun MacStreamerCard(
 
 @Composable
 private fun MacTagBadge(text: String, active: Boolean) {
+    val bg = if (active) AppleColors.SystemGreen.copy(alpha = 0.12f) else AppleColors.SurfaceElevated
+    val border = if (active) AppleColors.SystemGreen.copy(alpha = 0.35f) else AppleColors.HairlineBorder
+    val textCol = if (active) AppleColors.SystemGreen else AppleColors.LabelSecondary
+
     Box(
         modifier = Modifier
             .clip(AppDimens.RadiusPill)
-            .background(
-                if (active) Color(0xFFE8F8EE)
-                else Color(0xFFF0F0F4),
-            )
-            .border(
-                0.8.dp,
-                if (active) AppleColors.SystemGreen.copy(alpha = 0.35f) else Color(0xFFE0E0E6),
-                AppDimens.RadiusPill,
-            )
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .background(bg)
+            .border(0.6.dp, border, AppDimens.RadiusPill)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
-            fontSize = 10.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (active) Color(0xFF135A28) else Color(0xFF3A3B40),
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = textCol,
         )
     }
 }

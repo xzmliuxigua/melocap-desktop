@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -160,7 +161,7 @@ fun MainWindow(
                 isLowDisk = isLowDisk,
                 isDark = isDark,
                 modifier = Modifier
-                    .width(200.dp)
+                    .width(216.dp)
                     .fillMaxHeight(),
             )
 
@@ -431,15 +432,25 @@ private fun MacSidebarItem(
     badgeColor: Color,
     onClick: () -> Unit,
 ) {
-    // 选中时为悬浮卡片；未选中时纯净透明。
-    // 严禁在此处对 Color.Transparent 进行 animateColorAsState 补间插值：
-    // Compose 的 Color.Transparent 本质为 #00000000（带黑色通道），与纯白/浅色底板插值会经过
-    // 半透明灰黑色中间态，导致切换选项时两个按钮同时变黑闪烁（黑闪故障）。
-    // 桌面端选项切换必须瞬间锁定状态，零延迟、零发黑、零频闪。
-    val bgColor = if (selected) AppleColors.CardBackground else Color.Transparent
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    val bgColor = when {
+        selected -> AppleColors.CardBackground
+        isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
+        else -> Color.Transparent
+    }
     val borderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
-    val textColor = if (selected) AppleColors.LabelPrimary else AppleColors.LabelSecondary
-    val iconColor = if (selected) AppleColors.SystemGreen else AppleColors.LabelSecondary
+    val textColor = when {
+        selected -> AppleColors.LabelPrimary
+        isHovered -> AppleColors.LabelPrimary
+        else -> AppleColors.LabelSecondary
+    }
+    val iconColor = when {
+        selected -> AppleColors.SystemGreen
+        isHovered -> AppleColors.LabelPrimary
+        else -> AppleColors.LabelSecondary
+    }
 
     Row(
         modifier = Modifier
@@ -448,7 +459,7 @@ private fun MacSidebarItem(
             .background(bgColor)
             .border(0.8.dp, borderColor, AppDimens.RadiusControl)
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             )
