@@ -81,11 +81,13 @@ fun EditStreamerDialog(
     var autoSubtitle by remember { mutableStateOf(streamer.autoSubtitle) }
     var subtitleTranslate by remember { mutableStateOf(streamer.subtitleTranslate) }
     var subtitleEngine by remember { mutableStateOf(streamer.subtitleEngine) }
+    var subtitleLanguage by remember { mutableStateOf(streamer.subtitleLanguage) }
 
     var qualityExpanded by remember { mutableStateOf(false) }
     var segmentExpanded by remember { mutableStateOf(false) }
     var danmakuExpanded by remember { mutableStateOf(false) }
     var engineExpanded by remember { mutableStateOf(false) }
+    var languageExpanded by remember { mutableStateOf(false) }
 
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
@@ -307,15 +309,9 @@ fun EditStreamerDialog(
                 Text("录制期自动字幕", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 InheritSwitchRow(
                     label = "边录边识别字幕",
-                    hint = "每个分段封口后交给本机西瓜翻译识别，占 CPU",
+                    hint = "每个分段封口后自动进行语音识别，占 CPU",
                     value = autoSubtitle,
                     onChange = { autoSubtitle = it },
-                )
-                InheritSwitchRow(
-                    label = "字幕顺带翻译",
-                    hint = "识别后再翻成目标语言，双语字幕",
-                    value = subtitleTranslate,
-                    onChange = { subtitleTranslate = it },
                 )
 
                 // 识别引擎
@@ -350,6 +346,52 @@ fun EditStreamerDialog(
                                 onClick = {
                                     subtitleEngine = value
                                     engineExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // 识别语言
+                ExposedDropdownMenuBox(
+                    expanded = languageExpanded,
+                    onExpandedChange = { languageExpanded = !languageExpanded },
+                ) {
+                    val languageLabel = when (subtitleLanguage) {
+                        "auto" -> "自动检测"
+                        "zh" -> "中文 (普通话)"
+                        "en" -> "英语"
+                        "ja" -> "日语"
+                        "ko" -> "韩语"
+                        "yue" -> "粤语"
+                        else -> "跟随全局默认"
+                    }
+                    OutlinedTextField(
+                        value = languageLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("字幕识别语言") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = languageExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = languageExpanded,
+                        onDismissRequest = { languageExpanded = false },
+                    ) {
+                        listOf(
+                            "" to "跟随全局默认",
+                            "auto" to "自动检测",
+                            "zh" to "中文 (普通话)",
+                            "en" to "英语",
+                            "ja" to "日语",
+                            "ko" to "韩语",
+                            "yue" to "粤语",
+                        ).forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    subtitleLanguage = value
+                                    languageExpanded = false
                                 },
                             )
                         }
@@ -401,6 +443,7 @@ fun EditStreamerDialog(
                             autoSubtitle = autoSubtitle,
                             subtitleTranslate = subtitleTranslate,
                             subtitleEngine = subtitleEngine,
+                            subtitleLanguage = subtitleLanguage,
                         ),
                     )
                     onDismissRequest()

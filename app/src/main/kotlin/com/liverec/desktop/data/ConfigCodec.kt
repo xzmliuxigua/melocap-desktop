@@ -180,6 +180,7 @@ internal object ConfigCodec {
         put("autoSubtitle", streamer.autoSubtitle)
         put("subtitleTranslate", streamer.subtitleTranslate)
         put("subtitleEngine", streamer.subtitleEngine)
+        put("subtitleLanguage", streamer.subtitleLanguage)
     }
 
     fun decodeStreamer(json: JSONObject, retired: Set<PlatformId> = Platforms.retired): Streamer? {
@@ -209,6 +210,7 @@ internal object ConfigCodec {
             autoSubtitle = json.optInt("autoSubtitle", INHERIT_SWITCH),
             subtitleTranslate = json.optInt("subtitleTranslate", INHERIT_SWITCH),
             subtitleEngine = json.optString("subtitleEngine", ""),
+            subtitleLanguage = json.optString("subtitleLanguage", ""),
         ).sanitized()
     }
 

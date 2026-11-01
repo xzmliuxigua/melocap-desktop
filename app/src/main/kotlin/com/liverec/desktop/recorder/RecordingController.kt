@@ -14,6 +14,7 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveSegmentMinutes
 import com.liverec.desktop.data.effectiveSubtitleEngine
+import com.liverec.desktop.data.effectiveSubtitleLanguage
 import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.data.resolveSegmentMillis
 import com.liverec.desktop.monitor.RoomDirectory
@@ -78,6 +79,7 @@ data class RoomOverrides(
     val autoSubtitle: Int = INHERIT_SWITCH,
     val subtitleTranslate: Int = INHERIT_SWITCH,
     val subtitleEngine: String = "",
+    val subtitleLanguage: String = "",
 ) {
     companion object {
         fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
@@ -86,6 +88,7 @@ data class RoomOverrides(
             autoSubtitle = streamer.autoSubtitle,
             subtitleTranslate = streamer.subtitleTranslate,
             subtitleEngine = streamer.subtitleEngine,
+            subtitleLanguage = streamer.subtitleLanguage,
         )
     }
 }
@@ -383,7 +386,7 @@ object RecordingController {
             if (subtitleOn) {
                 val engine = effectiveSubtitleEngine(overrides.subtitleEngine, subtitleEngineProvider())
                 val translate = effectiveSwitch(overrides.subtitleTranslate, subtitleTranslateProvider())
-                val language = subtitleLanguageProvider()
+                val language = effectiveSubtitleLanguage(overrides.subtitleLanguage, subtitleLanguageProvider())
                 recorder.onSegmentClosed = { file, startMillis ->
                     AutoSubtitleService.onSegmentClosed(
                         sessionDir = dir,

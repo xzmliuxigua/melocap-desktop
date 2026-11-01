@@ -65,6 +65,7 @@ fun PlayerSettingsSheet(
     nudgeStep: PlaybackNudgeStep,
     sleepTimer: PlaybackSleepTimer,
     abRepeatActive: Boolean,
+    subtitleStyle: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
     onResizeMode: (PlaybackResizeMode) -> Unit,
     onRotation: (PlaybackRotation) -> Unit,
     onMirror: (PlaybackMirrorMode) -> Unit,
@@ -74,6 +75,7 @@ fun PlayerSettingsSheet(
     onDanmakuOn: (Boolean) -> Unit,
     onDanmakuOpacity: (DanmakuOpacity) -> Unit,
     onDanmakuArea: (DanmakuArea) -> Unit,
+    onSubtitleStyleChange: (com.liverec.desktop.translate.SubtitleStyle) -> Unit = {},
     onTimeDisplay: (PlaybackTimeDisplayMode) -> Unit,
     onNudgeStep: (PlaybackNudgeStep) -> Unit,
     onSleepTimer: (PlaybackSleepTimer) -> Unit,
@@ -187,6 +189,32 @@ fun PlayerSettingsSheet(
                 items = DanmakuArea.entries.map { it.label },
                 selectedIndex = danmakuArea.ordinal,
                 onPick = { onDanmakuArea(DanmakuArea.entries[it]) },
+            )
+
+            SectionTitle("字幕样式")
+            OptionRow(
+                title = "字号大小",
+                items = com.liverec.desktop.translate.SubtitleStyle.SIZE_OPTIONS,
+                selectedIndex = subtitleStyle.sizeIndex,
+                onPick = { onSubtitleStyleChange(subtitleStyle.copy(sizeIndex = it)) },
+            )
+            OptionRow(
+                title = "字体颜色",
+                items = com.liverec.desktop.translate.SubtitleStyle.COLOR_OPTIONS,
+                selectedIndex = subtitleStyle.colorIndex,
+                onPick = { onSubtitleStyleChange(subtitleStyle.copy(colorIndex = it)) },
+            )
+            OptionRow(
+                title = "背景衬底",
+                items = com.liverec.desktop.translate.SubtitleStyle.BG_OPTIONS,
+                selectedIndex = subtitleStyle.bgIndex,
+                onPick = { onSubtitleStyleChange(subtitleStyle.copy(bgIndex = it)) },
+            )
+            OptionRow(
+                title = "垂直位置",
+                items = com.liverec.desktop.translate.SubtitleStyle.POSITION_OPTIONS,
+                selectedIndex = subtitleStyle.positionIndex,
+                onPick = { onSubtitleStyleChange(subtitleStyle.copy(positionIndex = it)) },
             )
 
             SectionTitle("操作")

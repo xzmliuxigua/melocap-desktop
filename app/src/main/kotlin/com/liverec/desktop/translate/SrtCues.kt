@@ -71,3 +71,43 @@ fun loadCuesFor(video: File?, sessionDir: File?): List<SubtitleBridge.Cue> {
         ?.let { runCatching { parseSrt(it.readText(Charsets.UTF_8)) }.getOrElse { emptyList() } }
         ?: emptyList()
 }
+
+/**
+ * 将字幕句列表格式化为标准 SRT 文本格式。
+ */
+fun formatSrt(cues: List<SubtitleBridge.Cue>): String = buildString {
+    cues.forEachIndexed { index, cue ->
+        appendLine(index + 1)
+        appendLine("${formatSrtTimestamp(cue.startMillis)} --> ${formatSrtTimestamp(cue.endMillis)}")
+        if (cue.source.isNotBlank()) appendLine(cue.source)
+        if (cue.translation.isNotBlank()) appendLine(cue.translation)
+        appendLine()
+    }
+}
+
+fun formatSrtTimestamp(millis: Long): String {
+    val ms = millis % 1000
+    val s = (millis / 1000) % 60
+    val m = (millis / 60000) % 60
+    val h = millis / 3600000
+    return String.format("%02d:%02d:%02d,%03d", h, m, s, ms)
+}
+
+/**
+ * 为切片提取指定时间范围内的字幕，并将时间戳重新平移对齐归零（从 0 开始）。
+ */
+fun sliceCuesForClip(
+    cues: List<SubtitleBridge.Cue>,
+    startMillis: Long,
+    durationMillis: Long,
+): List<SubtitleBridge.Cue> {
+    val endMillis = startMillis + durationMillis
+    return cues.filter { it.endMillis > startMillis && it.startMillis < endMillis }
+        .map { cue ->
+            cue.copy(
+                startMillis = (cue.startMillis - startMillis).coerceAtLeast(0L),
+                endMillis = (cue.endMillis - startMillis).coerceAtMost(durationMillis),
+            )
+        }
+}
+

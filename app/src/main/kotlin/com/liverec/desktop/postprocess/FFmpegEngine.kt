@@ -262,28 +262,73 @@ object FFmpegEngine {
     }
 
     /**
-     * 无损截取视频切片（毫秒级极速导出，不重新编解码）
+     * 截取视频切片（支持无损秒级提取或硬压制字幕/弹幕）
      */
     suspend fun cutClip(
         inputFile: File,
         outputFile: File,
         startSeconds: Long,
         durationSeconds: Long,
+        burnSubtitleFile: File? = null,
+        burnDanmakuFile: File? = null,
+        subtitleStyle: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
         ffmpegBin: String = resolveFfmpegPath(),
     ): Boolean = withContext(Dispatchers.IO) {
         if (!inputFile.exists()) return@withContext false
         outputFile.parentFile?.mkdirs()
-        val cmd = listOf(
-            ffmpegBin,
-            "-nostdin",
-            "-ss", startSeconds.toString(),
-            "-i", inputFile.absolutePath,
-            "-t", durationSeconds.toString(),
-            "-c", "copy",
-            "-avoid_negative_ts", "make_zero",
-            "-y",
-            outputFile.absolutePath,
-        )
+
+        val needBurn = (burnSubtitleFile != null && burnSubtitleFile.exists()) ||
+            (burnDanmakuFile != null && burnDanmakuFile.exists())
+
+        val cmd = if (!needBurn) {
+            listOf(
+                ffmpegBin,
+                "-nostdin",
+                "-ss", startSeconds.toString(),
+                "-i", inputFile.absolutePath,
+                "-t", durationSeconds.toString(),
+                "-c", "copy",
+                "-avoid_negative_ts", "make_zero",
+                "-y",
+                outputFile.absolutePath,
+            )
+        } else {
+            val filters = mutableListOf<String>()
+            if (burnSubtitleFile != null && burnSubtitleFile.exists()) {
+                val escapedSub = burnSubtitleFile.absolutePath
+                    .replace("\\", "/")
+                    .replace(":", "\\:")
+                    .replace("'", "'\\''")
+                val forceStyle = "FontSize=${subtitleStyle.assFontSize},PrimaryColour=${subtitleStyle.assPrimaryColour},Outline=1,Shadow=1,MarginV=${subtitleStyle.assMarginV}"
+                filters += "subtitles='$escapedSub':force_style='$forceStyle'"
+            }
+            if (burnDanmakuFile != null && burnDanmakuFile.exists()) {
+                val escapedDanmaku = burnDanmakuFile.absolutePath
+                    .replace("\\", "/")
+                    .replace(":", "\\:")
+                    .replace("'", "'\\''")
+                filters += "ass='$escapedDanmaku'"
+            }
+            val vfString = filters.joinToString(",")
+
+            val encoder = detectEncoder(ffmpegBin)
+            val encArgs = encoder.encoderArgs()
+
+            buildList {
+                add(ffmpegBin)
+                add("-nostdin")
+                add("-ss"); add(startSeconds.toString())
+                add("-i"); add(inputFile.absolutePath)
+                add("-t"); add(durationSeconds.toString())
+                add("-vf"); add(vfString)
+                addAll(encArgs)
+                add("-c:a"); add("aac")
+                add("-b:a"); add("192k")
+                add("-f"); add("mp4")
+                add("-y")
+                add(outputFile.absolutePath)
+            }
+        }
         try {
             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
             // 必须把 stderr 读干净：不读的话管道写满，FFmpeg 会阻塞在写日志上永远退不出去

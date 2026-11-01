@@ -110,10 +110,11 @@ object AutoSubtitleService {
             val outcome = SubtitleBridge.run(
                 video = job.segment,
                 burn = false,
-                mode = "both",
+                mode = "source",
                 asrEngine = job.engine,
-                asrOnly = !job.translate,
+                asrOnly = true,
                 outFile = out,
+                language = job.language,
             )
             out.delete()
 

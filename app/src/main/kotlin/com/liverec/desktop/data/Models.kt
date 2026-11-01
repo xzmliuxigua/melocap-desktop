@@ -40,6 +40,8 @@ data class Streamer(
     val subtitleTranslate: Int = INHERIT_SWITCH,
     /** 识别引擎；空串 = 跟随全局。 */
     val subtitleEngine: String = "",
+    /** 识别语言；空串 = 跟随全局。 */
+    val subtitleLanguage: String = "",
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
@@ -54,6 +56,7 @@ data class Streamer(
         autoSubtitle = sanitizePerRoomSwitch(autoSubtitle),
         subtitleTranslate = sanitizePerRoomSwitch(subtitleTranslate),
         subtitleEngine = sanitizePerRoomSubtitleEngine(subtitleEngine),
+        subtitleLanguage = sanitizePerRoomSubtitleLanguage(subtitleLanguage),
     )
 }
 
@@ -217,3 +220,13 @@ internal fun sanitizePerRoomSubtitleEngine(value: String): String = when (value.
 
 internal fun effectiveSubtitleEngine(perRoom: String, global: String): String =
     sanitizePerRoomSubtitleEngine(perRoom).ifEmpty { global }
+
+/** 空字符串表示跟随全局；其余只允许已知语言代码。 */
+internal fun sanitizePerRoomSubtitleLanguage(value: String): String = when (val trimmed = value.trim()) {
+    "auto", "zh", "en", "ja", "ko", "yue" -> trimmed
+    else -> ""
+}
+
+internal fun effectiveSubtitleLanguage(perRoom: String, global: String): String =
+    sanitizePerRoomSubtitleLanguage(perRoom).ifEmpty { global }
+

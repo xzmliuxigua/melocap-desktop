@@ -29,6 +29,7 @@ class RoomOverridesTest {
                 "autoSubtitle" -> s.copy(autoSubtitle = value as Int)
                 "subtitleTranslate" -> s.copy(subtitleTranslate = value as Int)
                 "subtitleEngine" -> s.copy(subtitleEngine = value as String)
+                "subtitleLanguage" -> s.copy(subtitleLanguage = value as String)
                 else -> error("unknown field $field")
             }
         }
@@ -43,6 +44,15 @@ class RoomOverridesTest {
         assertEquals(INHERIT_SWITCH, s.autoSubtitle)
         assertEquals(INHERIT_SWITCH, s.subtitleTranslate)
         assertEquals("", s.subtitleEngine)
+        assertEquals("", s.subtitleLanguage)
+    }
+
+    @Test
+    fun `识别语言跟随全局与房间覆盖`() {
+        assertEquals("zh", effectiveSubtitleLanguage("", "zh"))
+        assertEquals("auto", effectiveSubtitleLanguage("", "auto"))
+        assertEquals("en", effectiveSubtitleLanguage("en", "zh"))
+        assertEquals("ja", effectiveSubtitleLanguage("ja", "auto"))
     }
 
     @Test

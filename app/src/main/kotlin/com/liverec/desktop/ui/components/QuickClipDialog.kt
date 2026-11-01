@@ -2,6 +2,7 @@ package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,6 +44,8 @@ fun QuickClipDialog(
     var exporting by remember { mutableStateOf(false) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+    var burnSubtitles by remember { mutableStateOf(false) }
+    var burnDanmaku by remember { mutableStateOf(false) }
 
     var existingClips by remember {
         mutableStateOf(RecordingStorage.clipsIn(sessionSummary.dir))
@@ -51,6 +54,13 @@ fun QuickClipDialog(
     val targetVideo = remember(sessionSummary) {
         RecordingStorage.bestVideoIn(sessionSummary.dir)
             ?: RecordingStorage.segments(sessionSummary.dir).firstOrNull()
+    }
+
+    val cues = remember(sessionSummary, targetVideo) {
+        com.liverec.desktop.translate.loadCuesFor(targetVideo, sessionSummary.dir)
+    }
+    val hasDanmaku = remember(sessionSummary) {
+        com.liverec.desktop.danmaku.DanmakuStore.hasDanmaku(sessionSummary.dir)
     }
 
     Dialog(onDismissRequest = onDismissRequest) {
@@ -141,6 +151,37 @@ fun QuickClipDialog(
                         }
                     }
 
+                    // 画面压制选项
+                    if (cues.isNotEmpty() || hasDanmaku) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "画面压制选项",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (cues.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable { burnSubtitles = !burnSubtitles },
+                                ) {
+                                    Checkbox(checked = burnSubtitles, onCheckedChange = { burnSubtitles = it })
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("将同期字幕硬压制烧录进画面 (${cues.size} 句字幕)", fontSize = 12.sp)
+                                }
+                            }
+                            if (hasDanmaku) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable { burnDanmaku = !burnDanmaku },
+                                ) {
+                                    Checkbox(checked = burnDanmaku, onCheckedChange = { burnDanmaku = it })
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("将同期弹幕硬压制烧录进画面", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
                     // 导出操作
                     Button(
                         onClick = {
@@ -160,12 +201,39 @@ fun QuickClipDialog(
                                 val outputClipFile = RecordingStorage.clipIn(sessionSummary.dir, nextIndex)
 
                                 val ok = withContext(Dispatchers.IO) {
-                                    FFmpegEngine.cutClip(
+                                    val tempSub = if (burnSubtitles && cues.isNotEmpty()) {
+                                        val sliced = com.liverec.desktop.translate.sliceCuesForClip(
+                                            cues,
+                                            startSec * 1000L,
+                                            durationSeconds * 1000L,
+                                        )
+                                        File.createTempFile("liverec-clip-sub-", ".srt").apply {
+                                            writeText(com.liverec.desktop.translate.formatSrt(sliced), Charsets.UTF_8)
+                                        }
+                                    } else null
+
+                                    val tempDanmaku = if (burnDanmaku && hasDanmaku) {
+                                        val items = com.liverec.desktop.danmaku.DanmakuStore.read(sessionSummary.dir)
+                                        val startMs = startSec * 1000L
+                                        val endMs = startMs + durationSeconds * 1000L
+                                        val filtered = items.filter { it.atMillis >= startMs && it.atMillis < endMs }
+                                            .map { it.copy(atMillis = it.atMillis - startMs) }
+                                        File.createTempFile("liverec-clip-danmaku-", ".ass").apply {
+                                            writeText(com.liverec.desktop.danmaku.DanmakuExport.toAss(filtered, 1920, 1080), Charsets.UTF_8)
+                                        }
+                                    } else null
+
+                                    val success = FFmpegEngine.cutClip(
                                         inputFile = targetVideo,
                                         outputFile = outputClipFile,
                                         startSeconds = startSec,
                                         durationSeconds = durationSeconds,
+                                        burnSubtitleFile = tempSub,
+                                        burnDanmakuFile = tempDanmaku,
                                     )
+                                    tempSub?.delete()
+                                    tempDanmaku?.delete()
+                                    success
                                 }
 
                                 exporting = false

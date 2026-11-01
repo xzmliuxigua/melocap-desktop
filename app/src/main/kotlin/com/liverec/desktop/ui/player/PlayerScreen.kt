@@ -181,6 +181,7 @@ fun PlayerScreen(
     // 字幕：没有字幕时不出开关，否则点了也是一片空白。
     var subtitleOn by remember { mutableStateOf(true) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleBridge.Cue>>(emptyList()) }
+    var subtitleStyle by remember { mutableStateOf(com.liverec.desktop.translate.SubtitleStyle.DEFAULT) }
     LaunchedEffect(sessionDir, files) {
         val video = files.firstOrNull()
         subtitleCues = withContext(Dispatchers.IO) { loadCuesFor(video, sessionDir) }
@@ -199,6 +200,7 @@ fun PlayerScreen(
     var isClipping by remember(initialClipping) { mutableStateOf(initialClipping) }
     var clipConfirm by remember { mutableStateOf(false) }
     var clipBurn by remember { mutableStateOf(false) }
+    var clipBurnSubtitle by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
     val clipPicker = rememberClipPicker(
@@ -431,6 +433,7 @@ fun PlayerScreen(
             danmakuTopInset = danmakuInset,
             subtitleCues = subtitleCues,
             subtitleEnabled = subtitleOn,
+            subtitleStyle = subtitleStyle,
         )
 
         // 点击画面：切播放/暂停 + 唤出控制栏
@@ -776,6 +779,9 @@ fun PlayerScreen(
                 burnDanmaku = clipBurn,
                 hasDanmaku = danmaku.isNotEmpty(),
                 onBurnChange = { clipBurn = it },
+                burnSubtitle = clipBurnSubtitle,
+                hasSubtitle = subtitleCues.isNotEmpty(),
+                onBurnSubtitleChange = { clipBurnSubtitle = it },
                 onRemove = { idx -> clipPicker.onRemoveAt(idx) },
                 onDismiss = { clipConfirm = false },
                 onStart = {
@@ -796,12 +802,40 @@ fun PlayerScreen(
                                         val outputFile = RecordingStorage.clipIn(dir, nextIndex)
                                         val startSec = range.startMillis / 1000L
                                         val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
+
+                                        val tempSub = if (clipBurnSubtitle && subtitleCues.isNotEmpty()) {
+                                            val sliced = com.liverec.desktop.translate.sliceCuesForClip(
+                                                subtitleCues,
+                                                range.startMillis,
+                                                durSec * 1000L,
+                                            )
+                                            File.createTempFile("liverec-clip-sub-", ".srt").apply {
+                                                writeText(com.liverec.desktop.translate.formatSrt(sliced), Charsets.UTF_8)
+                                            }
+                                        } else null
+
+                                        val tempDanmaku = if (clipBurn && danmaku.isNotEmpty()) {
+                                            val startMs = range.startMillis
+                                            val endMs = range.endMillis
+                                            val filtered = danmaku.filter { it.atMillis >= startMs && it.atMillis < endMs }
+                                                .map { it.copy(atMillis = it.atMillis - startMs) }
+                                            File.createTempFile("liverec-clip-danmaku-", ".ass").apply {
+                                                writeText(com.liverec.desktop.danmaku.DanmakuExport.toAss(filtered, 1920, 1080), Charsets.UTF_8)
+                                            }
+                                        } else null
+
                                         val ok = FFmpegEngine.cutClip(
                                             inputFile = targetVideo,
                                             outputFile = outputFile,
                                             startSeconds = startSec,
                                             durationSeconds = durSec,
+                                            burnSubtitleFile = tempSub,
+                                            burnDanmakuFile = tempDanmaku,
+                                            subtitleStyle = subtitleStyle,
                                         )
+                                        tempSub?.delete()
+                                        tempDanmaku?.delete()
+
                                         if (ok) {
                                             successCount++
                                             // 归档到统一导出目录，名字用**源直播时刻**（开录 + 片内偏移）。
@@ -863,6 +897,7 @@ fun PlayerScreen(
                 nudgeStep = nudgeStep,
                 sleepTimer = sleepTimer,
                 abRepeatActive = state.abRepeat.isActive,
+                subtitleStyle = subtitleStyle,
                 onResizeMode = { resizeMode = it },
                 onRotation = { rotation = it },
                 onMirror = { mirror = it },
@@ -872,6 +907,7 @@ fun PlayerScreen(
                 onDanmakuOn = { danmakuOn = it },
                 onDanmakuOpacity = { danmakuOpacity = it },
                 onDanmakuArea = { danmakuArea = it },
+                onSubtitleStyleChange = { subtitleStyle = it },
                 onTimeDisplay = { timeDisplay = it },
                 onNudgeStep = { nudgeStep = it },
                 onSleepTimer = { sleepTimer = it },

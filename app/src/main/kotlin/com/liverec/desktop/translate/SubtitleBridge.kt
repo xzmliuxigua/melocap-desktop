@@ -130,6 +130,7 @@ object SubtitleBridge {
         asrEngine: String = "",
         asrOnly: Boolean = false,
         outFile: File? = null,
+        language: String = "",
         onEvent: ((SubtitleBridgeEvent) -> Unit)? = null,
     ): Outcome {
         if (!video.isFile) return Outcome(error = "视频不存在：${video.absolutePath}")
@@ -150,6 +151,7 @@ object SubtitleBridge {
             add("--mode"); add(mode)
             if (asrEngine.isNotBlank()) { add("--asr-engine"); add(asrEngine) }
             if (asrOnly) add("--asr-only")
+            if (language.isNotBlank()) { add("--language"); add(language) }
             outFile?.let { add("--out"); add(it.absolutePath) }
             if (burn) add("--burn")
         }

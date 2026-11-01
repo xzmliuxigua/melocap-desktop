@@ -84,6 +84,7 @@ fun PlayerSurface(
     /** 字幕句。空表或 subtitleEnabled=false 时不画。 */
     subtitleCues: List<SubtitleBridge.Cue> = emptyList(),
     subtitleEnabled: Boolean = true,
+    subtitleStyle: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -175,6 +176,7 @@ fun PlayerSurface(
                     cue = active,
                     widthPx = widthPx,
                     heightPx = heightPx,
+                    style = subtitleStyle,
                 )
             }
         }
@@ -206,13 +208,14 @@ private fun SubtitleOverlay(
     cue: SubtitleBridge.Cue,
     widthPx: Float,
     heightPx: Float,
+    style: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
 ) {
     val density = LocalDensity.current
-    val fontPx = (heightPx * 0.045f).coerceIn(14f, 40f)
+    val fontPx = (heightPx * style.fontHeightRatio).coerceIn(12f, 60f)
     val fontSp = with(density) { fontPx.toSp() }
-    val style = remember(fontSp) {
+    val textStyle = remember(fontSp, style.composeColor) {
         TextStyle(
-            color = Color.White,
+            color = style.composeColor,
             fontSize = fontSp,
             fontWeight = FontWeight.SemiBold,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -221,12 +224,12 @@ private fun SubtitleOverlay(
     val textMeasurer = rememberTextMeasurer()
 
     // 双语时两行：原文在上、译文在下（与 `formatSrt` 一致）。
-    val body = remember(cue, style) {
+    val body = remember(cue, textStyle) {
         val lines = buildList {
             if (cue.source.isNotBlank()) add(cue.source.trim())
             if (cue.translation.isNotBlank()) add(cue.translation.trim())
         }
-        if (lines.isEmpty()) null else textMeasurer.measure(lines.joinToString("\n"), style)
+        if (lines.isEmpty()) null else textMeasurer.measure(lines.joinToString("\n"), textStyle)
     }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -234,18 +237,20 @@ private fun SubtitleOverlay(
         val textWidth = layout.size.width.toFloat()
         val textHeight = layout.size.height.toFloat()
         val left = (widthPx - textWidth) / 2f
-        // 底边距离：比控制栏的高度稍高，避开进度条。
-        val bottom = heightPx - heightPx * 0.14f
+        // 底边距离：根据用户配置的位置偏移
+        val bottom = heightPx - heightPx * style.bottomOffsetRatio
         val top = bottom - textHeight
         if (top < 0f) return@Canvas
 
-        // 先画一层半透明底，避免白字落在亮画面上看不清。
-        drawRoundRect(
-            color = Color.Black.copy(alpha = 0.35f),
-            topLeft = Offset(left - fontPx * 0.4f, top - fontPx * 0.18f),
-            size = Size(textWidth + fontPx * 0.8f, textHeight + fontPx * 0.36f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(fontPx * 0.3f),
-        )
+        // 半透明衬底
+        if (style.bgAlpha > 0f) {
+            drawRoundRect(
+                color = Color.Black.copy(alpha = style.bgAlpha),
+                topLeft = Offset(left - fontPx * 0.4f, top - fontPx * 0.18f),
+                size = Size(textWidth + fontPx * 0.8f, textHeight + fontPx * 0.36f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(fontPx * 0.3f),
+            )
+        }
         drawText(layout, topLeft = Offset(left, top))
     }
 }
