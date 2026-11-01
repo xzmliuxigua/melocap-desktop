@@ -63,6 +63,10 @@ class AudioOutput(
     @Volatile
     private var speed: Float = 1f
 
+    /** 暂停位。pump 看到它就不再读取与写入，避免把 ffmpeg 管道堵死。 */
+    @Volatile
+    private var paused: Boolean = false
+
     /** 已经播到第几毫秒。没有声卡时返回 seek 起点，由上层兜底。 */
     val positionMillis: Long
         get() {
@@ -82,6 +86,9 @@ class AudioOutput(
     fun start(startMillis: Long, playbackSpeed: Float) {
         stopProcess()
         closed = false
+        // 新进程不继承上一个的暂停位：否则在暂停状态下 seek 后，
+        // pump 会一直空转不读数据，恢复也没声音。
+        paused = false
         baseMillis = startMillis.coerceAtLeast(0L)
         speed = playbackSpeed
 
@@ -145,11 +152,28 @@ class AudioOutput(
         val line = line ?: return
         try {
             while (running && !closed) {
+                // 暂停时**必须停止读取**。
+                //
+                // 旧实现只调 `line.stop()`，而这里还在往 `line.write()` 写 ——
+                // 声卡不消费了，write 就阻塞，ffmpeg 的管道随即被填满，
+                // ffmpeg 自己也卡住。恢复时只能播完积压的那几百毫秒，
+                // 之后没有新数据了 —— 听起来就是“暂停后没声音”。
+                // 卡在 `read` 上时不会阻塞声卡（反正没数据），
+                // 卡在 `write` 前也不会—— 因为我们根本不去 write。
+                while (paused && !closed) {
+                    Thread.sleep(10)
+                }
+                if (closed) break
+
                 val read = stream.read(chunk)
                 if (read <= 0) break
                 val usable = read - (read % frameSize)
                 if (usable <= 0) continue
                 applyVolume(chunk, usable)
+                // 暂停可能刚好落在 read 与 write 之间。此时声卡已停，
+                // 再 write 会阻塞在这一块上（要等恢复才解开）。丢掉这一块
+                // 最多 21ms 的音频，比让 pump 卡死在 write 里划算。
+                if (paused) continue
                 line.write(chunk, 0, usable)
             }
         } catch (e: Exception) {
@@ -174,16 +198,30 @@ class AudioOutput(
     }
 
     fun pause() {
-        runCatching { line?.stop() }
+        // 先置位，pump 下一轮就不再读、不再写；再停声卡。
+        // 顺序不能反：先 stop 声卡的话，pump 可能正好在 write 里阻塞，
+        // 那一块数据就丢了。
+        paused = true
+        runCatching {
+            // flush 是这里的关键：stop() 只是停止消费，缓冲区里还压着最多 400ms
+            // 的数据。不丢掉的话，恢复时先灌出来的是暂停前那一段，听感就是
+            // “恢复后声音对不上 / 像是没声”。flush 同时会把阻塞中的 write 解开。
+            line?.stop()
+            line?.flush()
+        }
     }
 
     fun resume() {
+        if (!running || closed) return
+        paused = false
         runCatching { line?.start() }
     }
 
     fun stop() {
         closed = true
         running = false
+        // 叫醒可能还在暂停空转的 pump 线程，否则它要等 10ms 才能看到 closed。
+        paused = false
         stopProcess()
         runCatching {
             line?.stop()

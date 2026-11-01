@@ -125,6 +125,35 @@ fun main(args: Array<String>) {
         runCatching { lockFileChannel?.close() }
     })
 
+    // 4.5 修正 AWT 菜单字体（托盘右键菜单中文乱码）
+    //
+    // Compose Desktop 的 Tray / Item 底层是 java.awt.PopupMenu，它用
+    // UIManager 里的 "MenuItem.font" 渲染文字。Windows 上这个默认值是
+    // 字体名 + 固定字号的字符串（如 "Segoe UI 12"），而 Segoe UI 没有中文字形，
+    // Java2D 的字体回退在菜单这条路径上又不生效 —— 于是中文变成乱码。
+    //
+    // 强制改成带中文字形的字体。用 Font 对象而不是字符串：字符串形式下
+    // UIManager 会自己去解析“名字 + 字号”，遇到带空格的字体名会解错。
+    runCatching {
+        val uiFont = javax.swing.UIManager.getFont("MenuItem.font")
+            ?: java.awt.Font("Microsoft YaHei UI", java.awt.Font.PLAIN, 12)
+        val cjkFont = java.awt.Font("Microsoft YaHei UI", uiFont.style, uiFont.size)
+        for (key in listOf(
+            "MenuItem.font",
+            "Menu.font",
+            "PopupMenu.font",
+            "CheckBoxMenuItem.font",
+            "RadioButtonMenuItem.font",
+            "Label.font",
+            "ToolTip.font",
+        )) {
+            javax.swing.UIManager.put(key, cjkFont)
+        }
+        AppLog.i(TAG, "AWT 菜单字体已设为 ${cjkFont.family} ${cjkFont.size}")
+    }.onFailure {
+        AppLog.w(TAG, "设置 AWT 菜单字体失败：${it.message}")
+    }
+
     // 5. 启动 Compose Desktop 应用程序
     application {
         var isOpen by remember { mutableStateOf(true) }
@@ -140,8 +169,16 @@ fun main(args: Array<String>) {
         val isMonitoring by MonitorHost.running.collectAsState()
         val sessions by RecordingController.sessions.collectAsState()
 
-        val trayState = rememberTrayState()
         val appIconPainter = remember { createAppIconPainter() }
+        // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
+        val awtTray = remember { com.liverec.desktop.ui.AwtTray(
+            com.liverec.desktop.ui.AwtTray.watermelonIcon(64),
+            "西瓜录制 LiveRec Desktop",
+            onActivate = {
+                isOpen = true
+                windowState.isMinimized = false
+            },
+        ) }
         var pendingUpdateInfo by remember { mutableStateOf<com.liverec.desktop.core.RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
@@ -175,13 +212,7 @@ fun main(args: Array<String>) {
                 if (config.desktopNotificationOnLive) {
                     val title = "【开播通知】${streamer.displayName.ifBlank { streamer.roomId }}"
                     val desc = if (streamer.autoRecord) "已触发自动开录流…" else "开播中，未设置自动录制"
-                    trayState.sendNotification(
-                        Notification(
-                            title = title,
-                            message = desc,
-                            type = Notification.Type.Info,
-                        ),
-                    )
+                    awtTray.notify(title, desc)
                 }
             }
 
@@ -200,58 +231,39 @@ fun main(args: Array<String>) {
 
                 // 2. Windows 系统托盘气泡通知
                 if (config.desktopNotificationOnLive) {
-                    trayState.sendNotification(
-                        Notification(
-                            title = "【开播提醒】${streamer.label}",
-                            message = "正在直播中！当前设为仅检测提醒，未自动录制",
-                            type = Notification.Type.Info,
-                        ),
-                    )
+                    awtTray.notify("【开播提醒】${streamer.label}", "正在直播中！当前设为仅检测提醒，未自动录制")
                 }
             }
         }
 
-        // 系统托盘支持
-        Tray(
-            state = trayState,
-            icon = appIconPainter,
-            tooltip = "西瓜录制 LiveRec Desktop" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
-            onAction = {
-                isOpen = true
-                windowState.isMinimized = false
-            },
-            menu = {
-                Item(
-                    text = "显示主窗口",
-                    onClick = {
+        LaunchedEffect(sessions.size, isMonitoring) {
+            awtTray.update(
+                tooltip = "西瓜录制 LiveRec Desktop" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
+                items = listOf(
+                    "显示主窗口" to {
                         isOpen = true
                         windowState.isMinimized = false
                     },
-                )
-                Item(
-                    text = if (isMonitoring) "暂停监控" else "启动监控",
-                    onClick = {
+                    (if (isMonitoring) "暂停监控" else "启动监控") to {
                         if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
                     },
-                )
-                Item(
-                    text = "活跃录制 (${sessions.size} 路)",
-                    onClick = {
+                    "活跃录制 (${sessions.size} 路)" to {
                         isOpen = true
                         windowState.isMinimized = false
                     },
-                )
-                Separator()
-                Item(
-                    text = "退出程序",
-                    onClick = {
+                    null,
+                    "退出程序" to {
                         RecordingController.stopAllAndAwaitSubtitles()
                         MonitorHost.stop()
                         exitApplication()
                     },
-                )
-            },
-        )
+                ),
+            )
+        }
+
+        DisposableEffect(Unit) {
+            onDispose { awtTray.remove() }
+        }
 
         if (isOpen) {
             Window(

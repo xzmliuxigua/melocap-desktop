@@ -148,6 +148,16 @@ class PlaybackController(
     @Volatile
     private var audioProbeNanos: Long = 0L
 
+    /**
+     * 连续多少次探测失败才判定声卡没在真播。
+     *
+     * 声卡缓冲区是 400ms 的音频，刚开始播时 `longFramePosition` 会先停在 0
+     * 直到缓冲区填满才开始推进。一次探测失败就降级，会把正常启动误判成故障，
+     * 而降级是**永久**的（`audioClockUsable` 不再恢复）。
+     */
+    @Volatile
+    private var audioProbeStrikes: Int = 0
+
     /** 时钟基准的墙钟时刻，用于把「媒体时间」换算成「什么时候该上屏」。 */
     @Volatile
     private var wallStartNanos: Long = 0L
@@ -398,9 +408,15 @@ class PlaybackController(
         }
 
         audio?.release()
+        AppLog.i(
+            TAG,
+            "prepareSegment #$index：hasVideo=${info.hasVideo} hasAudio=${info.hasAudio} " +
+                "v=${info.videoCodec} a=${info.audioCodec} fps=${info.fps} dur=${info.durationMillis}",
+        )
         audio = if (info.hasAudio) {
             AudioOutput(ffmpegPath, file).also { it.start(localMillis, speed) }
         } else {
+            AppLog.w(TAG, "这一段没有音轨，不建 AudioOutput（hasAudio=false）")
             null
         }
         // 新音频进程重新获得一次机会，健康检查从头开始
@@ -547,6 +563,9 @@ class PlaybackController(
         resetClockAt(globalBaseMillis)
         audioProbePos = -1L
         audioProbeNanos = 0L
+        // 每一段 / 每一次 seek 都是新的声卡生命周期，失败计数必须归零。
+        // 不然上一段攒下的 2 次失败会让这一段第一次探测就判死。
+        audioProbeStrikes = 0
     }
 
     /** 把系统时钟的基准挪到 [globalMillis]，用于音频降级时的无缝接管。 */
@@ -631,17 +650,28 @@ class PlaybackController(
         }
 
         val wallElapsed = (now - audioProbeNanos) / 1_000_000L
-        if (wallElapsed >= 1_500L) {
+        if (wallElapsed >= AUDIO_PROBE_WINDOW_MILLIS) {
             val advanced = local - audioProbePos
+            // 声卡缓冲区是 400ms 的音频（见 AudioOutput.ensureLine）。刚开始播时
+            // 缓冲区还没填满，`longFramePosition` 会先停在 0 一段时间 ——
+            // 那不是“声卡没在真播”，只是还没开始消费。
+            // 所以要**连续多次**都不正常才能判死；一次就降级会把
+            // 正常启动误判成故障，而且降级是永久的。
             if (advanced < wallElapsed / 3) {
-                audioClockUsable = false
-                AppLog.w(
-                    TAG,
-                    "音频时钟 ${wallElapsed}ms 只前进 ${advanced}ms，声卡没在真播，改用系统时钟",
-                )
-                // 用系统时钟续上，避免位置倒退回 0
-                resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local)
-                return null
+                audioProbeStrikes++
+                if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
+                    audioClockUsable = false
+                    AppLog.w(
+                        TAG,
+                        "音频时钟连续 ${audioProbeStrikes} 次只前进 ${advanced}ms / ${wallElapsed}ms，" +
+                            "声卡确实没在真播，改用系统时钟",
+                    )
+                    // 用系统时钟续上，避免位置倒退回 0
+                    resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local)
+                    return null
+                }
+            } else {
+                audioProbeStrikes = 0
             }
             audioProbePos = local
             audioProbeNanos = now
@@ -679,5 +709,17 @@ class PlaybackController(
 
     private companion object {
         const val TAG = "PlaybackController"
+
+        /**
+         * 音频时钟健康探测的窗口。
+         *
+         * 旧值 1500ms 太短：声卡缓冲区本身就有 400ms，加上 ffmpeg 子进程启动
+         * 到吐出第一块 PCM 的 100~300ms，1.5 秒内看到的“只前进 400ms”
+         * 是**正常启动**，不是故障。拉到 3 秒能跨过这段。
+         */
+        const val AUDIO_PROBE_WINDOW_MILLIS = 3_000L
+
+        /** 连续多少次探测失败才判死。一次就判会把正常启动误判成故障。 */
+        const val AUDIO_PROBE_STRIKES_TO_FAIL = 3
     }
 }
