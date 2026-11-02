@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.MediaProbe
@@ -45,6 +46,7 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
+import com.liverec.desktop.translate.AutoSubtitleService
 import com.liverec.desktop.translate.SubtitleBridge
 import com.liverec.desktop.translate.SubtitleJob
 import com.liverec.desktop.ui.*
@@ -101,6 +103,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var inspectingDanmakuSession by remember { mutableStateOf<SessionSummary?>(null) }
     var clippingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var detailPath by remember { mutableStateOf<String?>(null) }
+    var translatingSession by remember { mutableStateOf<SessionSummary?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
 
     val directory by RoomDirectory.entries.collectAsState()
@@ -330,6 +333,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     directory = directory,
                     onPlay = onRequestPlay,
                     onOpenDetail = { detailPath = it },
+                    onTriggerTranslate = { translatingSession = it },
                     state = sessionGridState,
                     modifier = Modifier.weight(1f),
                 )
@@ -376,6 +380,10 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     ConversionController.enqueueBurnDanmaku(target.dir)
                     snackbarMessage = "已加入弹幕硬压制转码队列"
                 },
+                onTriggerSubtitles = {
+                    detailPath = null
+                    translatingSession = target
+                },
                 onDelete = {
                     detailPath = null
                     sessionToDelete = target
@@ -386,6 +394,32 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     inspectingDanmakuSession?.let { session ->
         DanmakuInspectorDialog(sessionDir = session.dir, onDismissRequest = { inspectingDanmakuSession = null })
+    }
+
+    translatingSession?.let { summary ->
+        val video = RecordingStorage.bestVideoIn(summary.dir) ?: RecordingStorage.segments(summary.dir).firstOrNull()
+        if (video == null) {
+            translatingSession = null
+        } else {
+            SubtitleTranslateDialog(
+                video = video,
+                onDismiss = { translatingSession = null },
+                onConfirm = { burn ->
+                    translatingSession = null
+                    val cfg = MonitorHost.config.value
+                    coroutineScope.launch {
+                        SubtitleBridge.launch(
+                            video = video,
+                            burn = burn,
+                            mode = "source",
+                            asrEngine = cfg.subtitleEngine,
+                            asrOnly = true,
+                            language = cfg.subtitleSourceLanguage,
+                        )
+                    }
+                },
+            )
+        }
     }
 
     sessionToDelete?.let { summary ->
@@ -664,6 +698,7 @@ private fun RoomSessionsGrid(
     directory: Map<String, RoomDirectory.Entry>,
     onPlay: (PlaybackRequest) -> Unit,
     onOpenDetail: (String) -> Unit,
+    onTriggerTranslate: (SessionSummary) -> Unit,
     state: LazyGridState,
     modifier: Modifier = Modifier,
 ) {
@@ -675,8 +710,6 @@ private fun RoomSessionsGrid(
     // 没有这份缓存的话滚回来要重读一遍
     val mediaCache = remember(group.key) { mutableStateMapOf<String, SessionMedia>() }
     val subtitleJobs by SubtitleBridge.running.collectAsState()
-    var translatingSession by remember { mutableStateOf<SessionSummary?>(null) }
-    val scope = rememberCoroutineScope()
 
     LazyVerticalGrid(
         state = state,
@@ -714,25 +747,9 @@ private fun RoomSessionsGrid(
                     job = video?.let { subtitleJobs[SubtitleBridge.jobKey(it)] },
                     onPlay = { onPlay(playbackRequestOf(summary)) },
                     onOpenDetail = { onOpenDetail(path) },
-                    onTranslate = video?.let { v -> { translatingSession = summary } },
+                    onTranslate = video?.let { v -> { onTriggerTranslate(summary) } },
                 )
             }
-        }
-    }
-
-    translatingSession?.let { summary ->
-        val video = RecordingStorage.bestVideoIn(summary.dir)
-        if (video == null) {
-            translatingSession = null
-        } else {
-            SubtitleTranslateDialog(
-                video = video,
-                onDismiss = { translatingSession = null },
-                onConfirm = { burn ->
-                    translatingSession = null
-                    scope.launch { SubtitleBridge.launch(video, burn = burn) }
-                },
-            )
         }
     }
 }
@@ -893,6 +910,12 @@ private fun SessionGridCard(
                     ) {
                         if (summary.incomplete) GridBadge("⚠ 有问题", AppleColors.SystemRed.copy(alpha = 0.85f))
                         if (summary.hasMp4) GridBadge("MP4", AppleColors.SystemGreen.copy(alpha = 0.85f))
+                        val cardSrt = File(summary.dir, "session.srt").exists() || File(summary.dir, AutoSubtitleService.FILE_NAME).exists()
+                        if (job != null && !job.finished) {
+                            GridBadge("生成字幕中 ${(job.fraction * 100).toInt()}%", AppleColors.SystemOrange.copy(alpha = 0.85f))
+                        } else if (cardSrt) {
+                            GridBadge("已生成字幕", AppleColors.SystemIndigo.copy(alpha = 0.85f))
+                        }
                     }
 
                     // 字幕任务浮层。和导出作品页同一套呈现：进度就贴在这一格上，
@@ -1019,12 +1042,24 @@ private fun SessionDetailSheet(
     onRemuxMp4: () -> Unit,
     onRemuxMkv: () -> Unit,
     onBurnDanmaku: () -> Unit,
+    onTriggerSubtitles: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val labels = roomLabelsOf(summary, directory)
     val platform = PlatformId.fromKey(summary.platformKey) ?: PlatformId.BILIBILI
     val hasDanmaku = remember(summary) { File(summary.dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(summary.dir).exists() }
     val existingClips = remember(summary) { RecordingStorage.clipsIn(summary.dir) }
+
+    val targetVideo = remember(summary) {
+        RecordingStorage.bestVideoIn(summary.dir) ?: RecordingStorage.segments(summary.dir).firstOrNull()
+    }
+    val subtitleJobs by SubtitleBridge.running.collectAsState()
+    val activeJob = targetVideo?.let { subtitleJobs[SubtitleBridge.jobKey(it)] }
+    val hasSrt = remember(summary, targetVideo) {
+        File(summary.dir, "session.srt").takeIf { it.isFile && it.length() > 0 } != null ||
+            File(summary.dir, AutoSubtitleService.FILE_NAME).takeIf { it.isFile && it.length() > 0 } != null ||
+            (targetVideo != null && File(targetVideo.parentFile, targetVideo.nameWithoutExtension + ".srt").exists())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1054,6 +1089,18 @@ private fun SessionDetailSheet(
                 if (summary.hasDanmakuMp4) DetailRow("硬压制 MP4", Format.formatBytes(summary.danmakuMp4Bytes))
                 if (existingClips.isNotEmpty()) DetailRow("高光切片", "${existingClips.size} 个")
 
+                when {
+                    activeJob != null && !activeJob.finished -> {
+                        DetailRow("AI 语音字幕", "正在生成 (${(activeJob.fraction * 100).toInt()}%) - ${activeJob.stage}")
+                    }
+                    hasSrt -> {
+                        DetailRow("AI 语音字幕", "已生成 (session.srt)")
+                    }
+                    else -> {
+                        DetailRow("AI 语音字幕", "未生成")
+                    }
+                }
+
                 if (summary.incomplete) {
                     Text("⚠ 含残留分段，末尾可能有几秒缺失", fontSize = 11.sp, color = AppleColors.SystemRed)
                 }
@@ -1073,6 +1120,19 @@ private fun SessionDetailSheet(
                         Text("播放", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                     DetailAction("目录", Icons.Default.FolderOpen, onOpenFolder)
+
+                    when {
+                        activeJob != null && !activeJob.finished -> {
+                            DetailAction("生成中 ${(activeJob.fraction * 100).toInt()}%", Icons.Default.HourglassTop, onClick = {}, enabled = false)
+                        }
+                        hasSrt -> {
+                            DetailAction("已生成字幕", Icons.Default.Subtitles, onTriggerSubtitles)
+                        }
+                        else -> {
+                            DetailAction("生成字幕", Icons.Default.Subtitles, onTriggerSubtitles)
+                        }
+                    }
+
                     if (hasDanmaku) DetailAction("检视弹幕", Icons.Default.Timeline, onInspectDanmaku)
                     DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4)
                     DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
@@ -1103,9 +1163,11 @@ private fun DetailAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
     danger: Boolean = false,
+    enabled: Boolean = true,
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         shape = AppDimens.RadiusControl,
         colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
         border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),

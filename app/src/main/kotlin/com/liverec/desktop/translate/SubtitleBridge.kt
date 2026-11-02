@@ -93,6 +93,40 @@ object SubtitleBridge {
     fun burnedFor(video: File): File =
         File(video.parentFile, video.nameWithoutExtension + ".翻译.mp4")
 
+    /**
+     * 检测本地 SenseVoice 离线模型文件大小（bytes）。
+     */
+    fun getSenseVoiceModelSize(): Long {
+        val root = resolveProjectRoot() ?: return 0L
+        val onnxDir = File(root, "models/sensevoice_onnx")
+        val torchDir = File(root, "models/SenseVoiceSmall")
+        var total = 0L
+        if (onnxDir.isDirectory) {
+            total += onnxDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        if (torchDir.isDirectory) {
+            total += torchDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        return total
+    }
+
+    /**
+     * 删除本地 SenseVoice 模型文件以释放磁盘空间。
+     */
+    fun deleteSenseVoiceModels(): Boolean {
+        val root = resolveProjectRoot() ?: return false
+        var ok = true
+        val onnxDir = File(root, "models/sensevoice_onnx")
+        if (onnxDir.exists()) {
+            ok = ok && onnxDir.deleteRecursively()
+        }
+        val torchDir = File(root, "models/SenseVoiceSmall")
+        if (torchDir.exists()) {
+            ok = ok && torchDir.deleteRecursively()
+        }
+        return ok
+    }
+
     // ──────────────────── 运行 ────────────────────
 
     /** 一次运行的结果。 */
@@ -263,7 +297,10 @@ object SubtitleBridge {
     suspend fun launch(
         video: File,
         burn: Boolean = false,
-        mode: String = "both",
+        mode: String = "source",
+        asrEngine: String = "",
+        asrOnly: Boolean = true,
+        language: String = "",
     ): Boolean = withContext(Dispatchers.IO) {
         val key = jobKey(video)
         var started = false
@@ -278,7 +315,14 @@ object SubtitleBridge {
         if (!started) return@withContext false
 
         try {
-            val outcome = run(video, burn, mode) { event ->
+            val outcome = run(
+                video = video,
+                burn = burn,
+                mode = mode,
+                asrEngine = asrEngine,
+                asrOnly = asrOnly,
+                language = language,
+            ) { event ->
                 _running.update { current ->
                     val job = current[key] ?: return@update current
                     val next = when (event) {

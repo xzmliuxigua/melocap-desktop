@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.layout.*
@@ -37,6 +38,7 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.translate.SubtitleBridge
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.BilibiliQrDialog
 import com.liverec.desktop.ui.theme.AppleColors
@@ -439,66 +441,67 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         }
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .background(AppleColors.WindowBackground),
     ) {
-        // 标题区
-        Column {
-            Text(
-                text = "系统与参数设置",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = AppleColors.LabelPrimary,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "管理监控轮询、存储目录规划、FFmpeg 硬件加速与平台登录凭据",
-                style = MaterialTheme.typography.bodyMedium,
-                color = AppleColors.LabelSecondary,
-            )
-        }
-
-        // 5 大设置专区分段切换胶囊
-        Row(
+        // 左侧二级子菜单导航
+        Column(
             modifier = Modifier
-                .clip(AppDimens.RadiusPill)
-                .background(AppleColors.SurfaceElevated)
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .width(190.dp)
+                .fillMaxHeight()
+                .background(AppleColors.SidebarBackground)
+                .border(width = 0.8.dp, color = AppleColors.HairlineBorder)
+                .padding(vertical = 20.dp, horizontal = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            SettingsTab.entries.forEach { tab ->
-                val isSelected = selectedTab == tab
-                Box(
-                    modifier = Modifier
-                        .clip(AppDimens.RadiusPill)
-                        .background(if (isSelected) AppleColors.CardBackground else Color.Transparent)
-                        .border(
-                            0.8.dp,
-                            if (isSelected) AppleColors.HairlineBorder else Color.Transparent,
-                            AppDimens.RadiusPill,
-                        )
-                        .clickable { selectedTab = tab }
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "系统设置",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppleColors.LabelPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                Spacer(Modifier.height(4.dp))
+
+                SettingsTab.entries.forEach { tab ->
+                    val isSelected = selectedTab == tab
+                    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    val isHovered by interactionSource.collectIsHoveredAsState()
+                    val bg = when {
+                        isSelected -> AppleColors.CardBackground
+                        isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
+                        else -> Color.Transparent
+                    }
+                    val border = if (isSelected) AppleColors.HairlineBorder else Color.Transparent
+
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AppDimens.RadiusControl)
+                            .background(bg)
+                            .border(0.8.dp, border, AppDimens.RadiusControl)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { selectedTab = tab },
+                            )
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = null,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(17.dp),
                             tint = if (isSelected) AppleColors.SystemGreen else AppleColors.LabelSecondary,
                         )
                         Text(
                             text = tab.title,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                         )
@@ -506,6 +509,37 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                 }
             }
         }
+
+        // 右侧详情独立滚动区
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // 右侧标题条
+            Column {
+                Text(
+                    text = selectedTab.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = AppleColors.LabelPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = when (selectedTab) {
+                        SettingsTab.RECORDING -> "配置自动录制轮询周期、分段时长与录制并发限制"
+                        SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
+                        SettingsTab.AI_SUBTITLES -> "配置 AI 爆点分析模型接口与录制期自动语音识别字幕"
+                        SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
+                        SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
 
         when (selectedTab) {
             SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
@@ -563,6 +597,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
             )
         }
     }
+}
 
 // 扫码弹窗
     if (showBilibiliQrDialog) {
@@ -1196,6 +1231,151 @@ SettingsSection(title = "录制期自动字幕", icon = Icons.Default.Subtitles)
                         shape = AppDimens.RadiusPill,
                     )
                 }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            // 全局默认字幕样式
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("全局默认字幕样式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "设置播放器与切片导出硬压制时默认的字幕字号、颜色与背景衬底",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                // 字号选项
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("字号大小", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.liverec.desktop.translate.SubtitleStyle.SIZE_OPTIONS.forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = config.subtitleSizeIndex == idx,
+                                onClick = {
+                                    MonitorHost.store.updateConfig {
+                                        it.withSubtitleStyle(it.subtitleStyle.copy(sizeIndex = idx))
+                                    }
+                                },
+                                label = { Text(label, fontSize = 11.sp) },
+                                shape = AppDimens.RadiusPill,
+                            )
+                        }
+                    }
+                }
+
+                // 颜色选项
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("字体颜色", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.liverec.desktop.translate.SubtitleStyle.COLOR_OPTIONS.forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = config.subtitleColorIndex == idx,
+                                onClick = {
+                                    MonitorHost.store.updateConfig {
+                                        it.withSubtitleStyle(it.subtitleStyle.copy(colorIndex = idx))
+                                    }
+                                },
+                                label = { Text(label, fontSize = 11.sp) },
+                                shape = AppDimens.RadiusPill,
+                            )
+                        }
+                    }
+                }
+
+                // 衬底选项
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("背景衬底", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.liverec.desktop.translate.SubtitleStyle.BG_OPTIONS.forEachIndexed { idx, label ->
+                            FilterChip(
+                                selected = config.subtitleBgIndex == idx,
+                                onClick = {
+                                    MonitorHost.store.updateConfig {
+                                        it.withSubtitleStyle(it.subtitleStyle.copy(bgIndex = idx))
+                                    }
+                                },
+                                label = { Text(label, fontSize = 11.sp) },
+                                shape = AppDimens.RadiusPill,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            // 本地 SenseVoice 离线模型管理
+            var modelSize by remember { mutableLongStateOf(SubtitleBridge.getSenseVoiceModelSize()) }
+            var showDeleteModelDialog by remember { mutableStateOf(false) }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("本地 SenseVoice 离线模型", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (modelSize > 0) "已就绪，占用 ${Format.formatBytes(modelSize)} 磁盘空间"
+                        else "本地模型未安装或已删除（当前将通过云端 Whisper 接口识别）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (modelSize > 0) AppleColors.SystemGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (modelSize > 0) {
+                    OutlinedButton(
+                        onClick = { showDeleteModelDialog = true },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AppleColors.SystemRed),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.SystemRed.copy(alpha = 0.5f)),
+                        shape = AppDimens.RadiusControl,
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.SystemRed)
+                        Spacer(Modifier.width(4.dp))
+                        Text("删除模型释放空间", fontSize = 12.sp, color = AppleColors.SystemRed)
+                    }
+                }
+            }
+
+            if (showDeleteModelDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteModelDialog = false },
+                    title = { Text("确认删除 SenseVoice 本地模型") },
+                    text = {
+                        Text(
+                            "删除后将立即释放 ${Format.formatBytes(modelSize)} 磁盘空间。\n" +
+                                "删除后如需使用本地识别需手动重新放置模型文件，或切换为云端 Whisper 接口。确定删除吗？",
+                            color = AppleColors.LabelSecondary,
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                SubtitleBridge.deleteSenseVoiceModels()
+                                modelSize = SubtitleBridge.getSenseVoiceModelSize()
+                                showDeleteModelDialog = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
+                        ) {
+                            Text("确定删除")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteModelDialog = false }) { Text("取消") }
+                    },
+                )
             }
         }
 }
