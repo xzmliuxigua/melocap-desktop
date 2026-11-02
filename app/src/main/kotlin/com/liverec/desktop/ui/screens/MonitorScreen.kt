@@ -62,6 +62,7 @@ fun MonitorScreen() {
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showManualRecordDialog by remember { mutableStateOf(false) }
+    var showSnifferDialog by remember { mutableStateOf(false) }
     var editingStreamer by remember { mutableStateOf<Streamer?>(null) }
     var streamerToDelete by remember { mutableStateOf<Streamer?>(null) }
 
@@ -205,6 +206,20 @@ fun MonitorScreen() {
                     Icon(imageVector = Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("手动录制", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+
+                // 资源嗅探与下载
+                OutlinedButton(
+                    onClick = { showSnifferDialog = true },
+                    shape = AppDimens.RadiusControl,
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.CardBackground),
+                    border = androidx.compose.foundation.BorderStroke(0.8.dp, AppleColors.HairlineBorder),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelSecondary)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("嗅探下载", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
 
                 // 开启/暂停监控
@@ -512,6 +527,12 @@ fun MonitorScreen() {
         com.liverec.desktop.ui.components.ManualRecordDialog(
             onDismissRequest = { showManualRecordDialog = false },
             onStarted = { message -> snackbarMessage = message },
+        )
+    }
+
+    if (showSnifferDialog) {
+        com.liverec.desktop.ui.components.ResourceSnifferDialog(
+            onDismissRequest = { showSnifferDialog = false },
         )
     }
 
