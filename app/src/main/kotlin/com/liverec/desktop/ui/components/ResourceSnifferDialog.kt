@@ -20,6 +20,7 @@ import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.Http
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.sniffer.ResourceSnifferEngine
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
@@ -129,7 +130,7 @@ fun ResourceSnifferDialog(
                     OutlinedButton(
                         onClick = {
                             val target = urlInput.trim()
-                            if (!target.startsWith("http://", ignoreCase = true) && !target.startsWith("https://", ignoreCase = true)) {
+                            if (!ResourceSnifferEngine.isValidUrl(target)) {
                                 errorMessage = "请输入合法的 http:// 或 https:// 协议网络链接"
                                 return@OutlinedButton
                             }
@@ -141,14 +142,9 @@ fun ResourceSnifferDialog(
                                     runCatching {
                                         val req = Request.Builder().url(target).head().build()
                                         Http.client.newCall(req).execute().use { resp ->
-                                            val cType = resp.header("Content-Type") ?: "未知"
+                                            val cType = resp.header("Content-Type")
                                             val cLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                                            val format = when {
-                                                target.contains(".m3u8", ignoreCase = true) || cType.contains("mpegurl", ignoreCase = true) -> "HLS / M3U8 流媒体"
-                                                target.contains(".flv", ignoreCase = true) || cType.contains("flv", ignoreCase = true) -> "HTTP-FLV 流媒体"
-                                                target.contains(".mp4", ignoreCase = true) || cType.contains("mp4", ignoreCase = true) -> "MP4 视频文件"
-                                                else -> "未知媒体流"
-                                            }
+                                            val format = ResourceSnifferEngine.inferFormat(target, cType)
                                             val sizeText = if (cLen > 0) Format.formatBytes(cLen) else "直播持续流"
                                             "探测成功：$format · 容量/状态：$sizeText (HTTP ${resp.code})"
                                         }
@@ -333,20 +329,25 @@ fun ResourceSnifferDialog(
 
                                     val ok = withContext(Dispatchers.IO) {
                                         val ffmpegBin = FFmpegEngine.resolveFfmpegPath()
-                                        val cmd = listOf(
-                                            ffmpegBin,
-                                            "-nostdin",
-                                            "-y",
-                                            "-i", target,
-                                            "-c", "copy",
-                                            "-bsf:a", "aac_adtstoasc",
-                                            "-f", "mp4",
-                                            outputFile.absolutePath,
+                                        val cmd = listOf(ffmpegBin) + ResourceSnifferEngine.buildFfmpegArgs(
+                                            targetUrl = target,
+                                            outputPath = outputFile.absolutePath,
                                         )
                                         try {
                                             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
                                             activeProcess.value = proc
+                                            val drainThread = Thread {
+                                                runCatching {
+                                                    proc.inputStream.bufferedReader().useLines { lines ->
+                                                        lines.forEach { /* Drain continuous pipe output so buffer never fills */ }
+                                                    }
+                                                }
+                                            }.apply {
+                                                isDaemon = true
+                                                start()
+                                            }
                                             val code = proc.waitFor()
+                                            drainThread.join(500)
                                             code == 0 || (isCancelled.get() && outputFile.exists() && outputFile.length() > 0)
                                         } catch (e: Exception) {
                                             false
