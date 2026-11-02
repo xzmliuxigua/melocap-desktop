@@ -882,6 +882,110 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                     },
                 )
             }
+
+            if (config.recordDanmaku) {
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                // 录制醒目留言 (SC)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text("录制醒目留言 (SC / SuperChat)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "抓取付费高亮置顶留言，导出 ASS 字幕时以橙珊瑚色醒目标注，并在 AI 分析中重点识别",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = config.recordDanmakuSuperChat,
+                        onCheckedChange = { v ->
+                            MonitorHost.store.updateConfig { it.copy(recordDanmakuSuperChat = v) }
+                        },
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                // 礼物打赏录制开关
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text("录制送礼打赏信息", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "默认关闭以防止免费小心心/辣条刷屏撑爆磁盘；开启后金黄色高亮显示打赏",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = config.recordDanmakuGift,
+                        onCheckedChange = { v ->
+                            MonitorHost.store.updateConfig { it.copy(recordDanmakuGift = v) }
+                        },
+                    )
+                }
+
+                if (config.recordDanmakuGift) {
+                    // 最低礼物价值门槛
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("最低礼物价值门槛", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "低于该金额（元）的小额免费礼物将自动忽略，仅保留大额打赏",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0, 1, 5, 10, 50).forEach { price ->
+                                FilterChip(
+                                    selected = config.minGiftPriceRmb == price,
+                                    onClick = {
+                                        MonitorHost.store.updateConfig { it.copy(minGiftPriceRmb = price) }
+                                    },
+                                    label = { Text(if (price == 0) "全收" else "≥${price}元", fontSize = 11.sp) },
+                                    shape = AppDimens.RadiusPill,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                // 弹幕同词折叠去重
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                        Text("弹幕滑动窗口同词折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "3 秒内连续相同弹幕合并折叠为一条并标注次数 (如 \"666 (x15)\")，大幅提升观感",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = config.filterDuplicateDanmaku,
+                        onCheckedChange = { v ->
+                            MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
+                        },
+                    )
+                }
+            }
         }
 }
 

@@ -46,6 +46,8 @@ data class Streamer(
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     /** 醒目留言录制；INHERIT_SWITCH = 跟随全局。 */
     val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
+    /** 豁免自动清理策略，永久保留本主播录像。 */
+    val keepForever: Boolean = false,
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
@@ -63,6 +65,7 @@ data class Streamer(
         subtitleLanguage = sanitizePerRoomSubtitleLanguage(subtitleLanguage),
         recordDanmakuGift = sanitizePerRoomSwitch(recordDanmakuGift),
         recordDanmakuSuperChat = sanitizePerRoomSwitch(recordDanmakuSuperChat),
+        keepForever = keepForever,
     )
 }
 

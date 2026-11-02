@@ -1,6 +1,9 @@
 package com.liverec.desktop.danmaku
 
+import com.liverec.desktop.danmaku.bilibili.DanmakuParser
+import com.liverec.desktop.danmaku.bilibili.Parsed
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DanmakuFilterTest {
@@ -48,5 +51,31 @@ class DanmakuFilterTest {
             }
         }
         assertEquals(3, min10.size) // 普通弹幕 + 大火箭 + 醒目留言
+    }
+
+    @Test
+    fun `bilibili parseSuperChat and parseGift normalize prices to RMB`() {
+        val scJson = """{"cmd":"SUPER_CHAT_MESSAGE","data":{"message":"打call！","user_info":{"uname":"舰长用户"},"uid":1001,"price":30}}"""
+        val scParsed = DanmakuParser.parse(scJson, 1000L)
+        assertTrue(scParsed is Parsed.Item)
+        val scItem = (scParsed as Parsed.Item).value
+        assertEquals(DanmakuKind.SUPER_CHAT, scItem.kind)
+        assertEquals("打call！", scItem.text)
+        assertEquals(30, scItem.price)
+
+        val giftJson = """{"cmd":"SEND_GIFT","data":{"giftName":"小心心","uname":"粉丝","uid":1002,"num":1,"coin_type":"silver","price":100}}"""
+        val giftParsed = DanmakuParser.parse(giftJson, 2000L)
+        assertTrue(giftParsed is Parsed.Item)
+        val freeGift = (giftParsed as Parsed.Item).value
+        assertEquals(DanmakuKind.GIFT, freeGift.kind)
+        assertEquals(0, freeGift.price) // silver coin gift = 0 RMB
+
+        val goldGiftJson = """{"cmd":"SEND_GIFT","data":{"giftName":"冰红茶","uname":"粉丝","uid":1002,"num":2,"coin_type":"gold","price":1000}}"""
+        val goldParsed = DanmakuParser.parse(goldGiftJson, 3000L)
+        assertTrue(goldParsed is Parsed.Item)
+        val paidGift = (goldParsed as Parsed.Item).value
+        assertEquals(DanmakuKind.GIFT, paidGift.kind)
+        assertEquals("冰红茶 ×2", paidGift.text)
+        assertEquals(2, paidGift.price) // 1000 * 2 = 2000 gold seeds = 2 RMB
     }
 }

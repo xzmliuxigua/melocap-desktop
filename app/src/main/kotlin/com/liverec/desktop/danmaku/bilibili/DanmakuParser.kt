@@ -131,13 +131,16 @@ internal object DanmakuParser {
         val d = obj.optJSONObject("data") ?: return null
         val name = d.optString("giftName", "").takeIf { it.isNotEmpty() } ?: return null
         val num = d.optInt("num", 1).coerceAtLeast(1)
+        val coinType = d.optString("coin_type", "gold")
+        val rawPrice = if (coinType.equals("silver", ignoreCase = true)) 0 else d.optInt("price", 0) * num
+        val priceRmb = rawPrice / 1000 // 1000 金瓜子 = 1 元
         return DanmakuItem(
             atMillis = atMillis,
             text = if (num > 1) "$name ×$num" else name,
             user = d.optString("uname", ""),
             uid = d.optLong("uid", 0L),
             kind = DanmakuKind.GIFT,
-            price = d.optInt("price", 0) * num,
+            price = priceRmb,
         )
     }
 
@@ -151,7 +154,7 @@ internal object DanmakuParser {
             uid = d.optLong("uid", 0L),
             kind = DanmakuKind.MEMBER,
             medalLevel = d.optInt("guard_level", 0),
-            price = d.optInt("price", 0),
+            price = d.optInt("price", 0) / 1000,
         )
     }
 

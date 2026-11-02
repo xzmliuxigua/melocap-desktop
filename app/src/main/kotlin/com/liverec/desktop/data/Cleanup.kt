@@ -10,6 +10,7 @@ data class CleanupCandidate(
     val sizeBytes: Long,
     val active: Boolean,
     val hasClips: Boolean = false,
+    val keepForever: Boolean = false,
 )
 
 /** 一次清理的完整决策结果。UI 用它做预览，执行方用它去真删。 */
@@ -45,7 +46,7 @@ object CleanupPlanner {
         policy: CleanupPolicy,
         nowMillis: Long,
     ): CleanupPlan {
-        val protectedBytes = candidates.filter { it.active }.sumOf { it.sizeBytes }
+        val protectedBytes = candidates.filter { it.active || it.keepForever }.sumOf { it.sizeBytes }
         val totalBytes = candidates.sumOf { it.sizeBytes }
 
         if (!policy.effective) {
@@ -60,7 +61,7 @@ object CleanupPlanner {
             )
         }
 
-        val deletable = candidates.filterNot { it.active }.sortedBy { it.startedAtMillis }
+        val deletable = candidates.filterNot { it.active || it.keepForever }.sortedBy { it.startedAtMillis }
         val doomed = ArrayList<CleanupCandidate>()
 
         // ---- 第一轮：按时间 ----
@@ -68,7 +69,7 @@ object CleanupPlanner {
             val cutoff = nowMillis - policy.maxAgeDays * DAY_MILLIS
             deletable.forEach { candidate ->
                 if (candidate.startedAtMillis <= 0) return@forEach
-                if (candidate.hasClips) return@forEach
+                if (candidate.hasClips || candidate.keepForever) return@forEach
                 if (candidate.startedAtMillis < cutoff) doomed += candidate
             }
         }

@@ -94,6 +94,15 @@ object MonitorHost {
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
         )
 
+        // 注册自动清理的主播永久保留解析器
+        RecordingCleaner.registerKeepForeverResolver { summary ->
+            val platformKey = summary.meta?.platform?.key ?: summary.platformKey
+            val roomId = summary.meta?.roomId ?: summary.roomId
+            storeInstance.streamers.value.any { s ->
+                s.platform.key == platformKey && s.roomId == roomId && s.keepForever
+            }
+        }
+
         // 迁移必须跑在下面那个扫描**启动之前**，而且要同步完成。
         // Windows 下只要目录里有一个文件句柄开着（`sessions()` 正在读
         // session.json），整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。

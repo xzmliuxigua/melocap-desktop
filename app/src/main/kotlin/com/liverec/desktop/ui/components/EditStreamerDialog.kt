@@ -84,6 +84,7 @@ fun EditStreamerDialog(
     var subtitleLanguage by remember { mutableStateOf(streamer.subtitleLanguage) }
     var recordDanmakuGift by remember { mutableStateOf(streamer.recordDanmakuGift) }
     var recordDanmakuSuperChat by remember { mutableStateOf(streamer.recordDanmakuSuperChat) }
+    var keepForever by remember { mutableStateOf(streamer.keepForever) }
 
     var qualityExpanded by remember { mutableStateOf(false) }
     var segmentExpanded by remember { mutableStateOf(false) }
@@ -443,6 +444,28 @@ fun EditStreamerDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                // 免清理保护 / 永久保留
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("免清理保护 / 永久保留", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "开启后，磁盘自动清理策略（按容量或按天数）将永久豁免本主播的录像，绝不自动删除",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = keepForever,
+                            onCheckedChange = { keepForever = it },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -463,6 +486,7 @@ fun EditStreamerDialog(
                             subtitleLanguage = subtitleLanguage,
                             recordDanmakuGift = recordDanmakuGift,
                             recordDanmakuSuperChat = recordDanmakuSuperChat,
+                            keepForever = keepForever,
                         ),
                     )
                     onDismissRequest()

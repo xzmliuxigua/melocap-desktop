@@ -127,6 +127,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 
     val totalOccupiedBytes = remember(sessions) { sessions.sumOf { it.occupiedBytes } }
+    val streamers by MonitorHost.streamers.collectAsState()
 
     // 平台标签。计数是**主播数**（= 第一级画出来的行数），不是场次数
     val tabs = remember(sessions) {
@@ -317,10 +318,14 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             ) {
                 items(groups, key = { it.key }) { group ->
                     val isLive = activeSessions.any { it.key == group.key || it.key == "${group.platformKey}:${group.roomId}" }
+                    val isKeepForever = MonitorHost.store.streamers.value.any { s ->
+                        s.platform.key == group.platformKey && s.roomId == group.roomId && s.keepForever
+                    }
                     RoomGroupRow(
                         group = group,
                         directory = directory,
                         isLive = isLive,
+                        isKeepForever = isKeepForever,
                         onClick = { openRoomKey = group.key },
                     )
                 }
@@ -515,6 +520,7 @@ private fun RoomGroupRow(
     group: RoomGroup,
     directory: Map<String, RoomDirectory.Entry>,
     isLive: Boolean,
+    isKeepForever: Boolean = false,
     onClick: () -> Unit,
 ) {
     val labels = roomLabelsOf(
@@ -577,6 +583,23 @@ private fun RoomGroupRow(
                             color = AppleColors.LabelSecondary,
                             style = TabularNumberStyle,
                         )
+                    }
+                    if (isKeepForever) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(AppDimens.RadiusPill)
+                                .background(AppleColors.SystemTeal.copy(alpha = 0.15f))
+                                .border(0.6.dp, AppleColors.SystemTeal.copy(alpha = 0.4f), AppDimens.RadiusPill)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "永久保留",
+                                fontSize = 10.sp,
+                                color = AppleColors.SystemTeal,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
                     }
                     if (isLive) {
                         Spacer(Modifier.width(8.dp))
@@ -710,6 +733,8 @@ private fun RoomSessionsGrid(
     // 没有这份缓存的话滚回来要重读一遍
     val mediaCache = remember(group.key) { mutableStateMapOf<String, SessionMedia>() }
     val subtitleJobs by SubtitleBridge.running.collectAsState()
+    val streamers by MonitorHost.streamers.collectAsState()
+    val isKeepForever = streamers.any { it.platform.key == group.platformKey && it.roomId == group.roomId && it.keepForever }
 
     LazyVerticalGrid(
         state = state,
@@ -745,6 +770,7 @@ private fun RoomSessionsGrid(
                     media = media,
                     directory = directory,
                     job = video?.let { subtitleJobs[SubtitleBridge.jobKey(it)] },
+                    isKeepForever = isKeepForever,
                     onPlay = { onPlay(playbackRequestOf(summary)) },
                     onOpenDetail = { onOpenDetail(path) },
                     onTranslate = video?.let { v -> { onTriggerTranslate(summary) } },
@@ -795,6 +821,7 @@ private fun SessionGridCard(
     media: SessionMedia?,
     directory: Map<String, RoomDirectory.Entry>,
     job: SubtitleJob?,
+    isKeepForever: Boolean = false,
     onPlay: () -> Unit,
     onOpenDetail: () -> Unit,
     onTranslate: (() -> Unit)?,
@@ -908,6 +935,7 @@ private fun SessionGridCard(
                         Modifier.align(Alignment.TopStart).padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (isKeepForever) GridBadge("永久保留", AppleColors.SystemTeal.copy(alpha = 0.85f))
                         if (summary.incomplete) GridBadge("⚠ 有问题", AppleColors.SystemRed.copy(alpha = 0.85f))
                         if (summary.hasMp4) GridBadge("MP4", AppleColors.SystemGreen.copy(alpha = 0.85f))
                         val cardSrt = File(summary.dir, "session.srt").exists() || File(summary.dir, AutoSubtitleService.FILE_NAME).exists()
@@ -1084,6 +1112,12 @@ private fun SessionDetailSheet(
                 DetailRow("分段数", "${summary.segmentCount} 个")
                 DetailRow("录制大小", Format.formatBytes(summary.totalBytes))
                 DetailRow("目录占用", Format.formatBytes(summary.occupiedBytes))
+                val isKeepForever = MonitorHost.store.streamers.value.any {
+                    it.platform.key == summary.platformKey && it.roomId == summary.roomId && it.keepForever
+                }
+                if (isKeepForever) {
+                    DetailRow("自动清理保护", "永久保留（豁免容量与时长自动清理）")
+                }
                 if (summary.hasMp4) DetailRow("MP4", Format.formatBytes(summary.mp4Bytes))
                 if (summary.hasMkv) DetailRow("MKV 软字幕", Format.formatBytes(summary.mkvBytes))
                 if (summary.hasDanmakuMp4) DetailRow("硬压制 MP4", Format.formatBytes(summary.danmakuMp4Bytes))

@@ -72,9 +72,14 @@ object RecordingCleaner {
         }
 
     private var activePathsProvider: () -> Set<String> = { emptySet() }
+    private var keepForeverResolver: (SessionSummary) -> Boolean = { false }
 
     fun registerActivePathsProvider(provider: () -> Set<String>) {
         activePathsProvider = provider
+    }
+
+    fun registerKeepForeverResolver(resolver: (SessionSummary) -> Boolean) {
+        keepForeverResolver = resolver
     }
 
     private fun activeSessionPaths(): Set<String> = activePathsProvider()
@@ -84,6 +89,7 @@ object RecordingCleaner {
         activePaths: Set<String>,
         nowMillis: Long = System.currentTimeMillis(),
         lastActivityMillis: (File) -> Long = ::lastActivityMillis,
+        isKeepForever: (SessionSummary) -> Boolean = keepForeverResolver,
     ): List<CleanupCandidate> = sessions.map { summary ->
         val path = summary.dir.absolutePath
         CleanupCandidate(
@@ -93,6 +99,7 @@ object RecordingCleaner {
             active = path in activePaths ||
                 nowMillis - lastActivityMillis(summary.dir) < ACTIVE_GRACE_MILLIS,
             hasClips = summary.clips.isNotEmpty(),
+            keepForever = isKeepForever(summary),
         )
     }
 

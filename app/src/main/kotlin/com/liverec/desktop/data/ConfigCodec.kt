@@ -199,6 +199,7 @@ internal object ConfigCodec {
         put("subtitleLanguage", streamer.subtitleLanguage)
         put("recordDanmakuGift", streamer.recordDanmakuGift)
         put("recordDanmakuSuperChat", streamer.recordDanmakuSuperChat)
+        put("keepForever", streamer.keepForever)
     }
 
     fun decodeStreamer(json: JSONObject, retired: Set<PlatformId> = Platforms.retired): Streamer? {
@@ -231,6 +232,7 @@ internal object ConfigCodec {
             subtitleLanguage = json.optString("subtitleLanguage", ""),
             recordDanmakuGift = json.optInt("recordDanmakuGift", INHERIT_SWITCH),
             recordDanmakuSuperChat = json.optInt("recordDanmakuSuperChat", INHERIT_SWITCH),
+            keepForever = json.optBoolean("keepForever", false),
         ).sanitized()
     }
 
