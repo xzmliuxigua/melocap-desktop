@@ -18,8 +18,54 @@ data class MinuteDigest(
     val minute: Int,
     val danmakuCount: Int,
     val topDanmaku: List<String>,
+    val superChatText: String = "",
     val subtitleText: String,
 )
+
+/**
+ * AI 爆点与切片风格模板。
+ */
+enum class HighlightTemplate(
+    val key: String,
+    val title: String,
+    val description: String,
+    val promptInstruction: String,
+) {
+    DEFAULT(
+        key = "default",
+        title = "通用高能",
+        description = "综合考量弹幕峰值、金句与笑点",
+        promptInstruction = "请找出 3 到 8 个最适合剪成精彩短视频的高光片段（每段 45 秒到 3 分钟）。综合参考观众弹幕热词（如哈哈哈、起哄、问号、精彩操作讨论）、醒目留言以及字幕里的情绪变化，找出全场最具代表性的名场面。",
+    ),
+    FUNNY(
+        key = "funny",
+        title = "搞笑翻车",
+        description = "主播破防、口误、失误与爆笑段落",
+        promptInstruction = "请重点找出 3 到 8 个主播翻车、破防、口误、失误、被戏弄或全场满屏哈哈哈爆笑的名场面（每段 30 秒到 2 分钟）。结合弹幕中的笑点词、问号与主播破防情绪。",
+    ),
+    CLUTCH(
+        key = "clutch",
+        title = "极限高光操作",
+        description = "击杀、翻盘、极限操作与高燃时刻",
+        promptInstruction = "请重点找出 3 到 8 个游戏/比赛中的极限操作、反杀、翻盘、连杀、关键局获胜等高燃竞技时刻（每段 45 秒到 3 分钟）。结合观众疯狂刷 666、牛逼、问号与主播高昂情绪。",
+    ),
+    QUOTES(
+        key = "quotes",
+        title = "金句锐评",
+        description = "深度发言、犀利吐槽、情感共鸣与名言",
+        promptInstruction = "请重点找出 3 到 8 个主播深度发言、犀利锐评、社会吐槽、观点输出或情感共鸣的语言段落（每段 1 到 4 分钟）。重点结合语音字幕语义与弹幕探讨共鸣。",
+    ),
+    SHORT_VIRAL(
+        key = "viral",
+        title = "30s短视频爆款",
+        description = "前 3 秒有悬念反转，适合短视频快节奏发布",
+        promptInstruction = "请严格挑选 3 到 8 个时长在 30 秒到 60 秒之间的极速爆款短视频黄金片段。要求开头前 3 秒有极强的冲突、笑点或悬念，节奏极快，适合直接剪裁发布到短视频平台。",
+    );
+
+    companion object {
+        fun fromKey(key: String): HighlightTemplate = entries.firstOrNull { it.key == key } ?: DEFAULT
+    }
+}
 
 /**
  * 把弹幕与字幕压成一份紧凑的时间线摘要，喂给模型。
@@ -35,6 +81,7 @@ fun buildTimelineDigest(
     subtitles: List<SubtitleBridge.Cue>,
     danmakuTimes: List<Long>,
     totalMillis: Long,
+    danmakuItems: List<com.liverec.desktop.danmaku.DanmakuItem> = emptyList(),
     maxChars: Int = 12_000,
 ): String {
     if (totalMillis <= 0L) return ""
@@ -44,6 +91,15 @@ fun buildTimelineDigest(
     for (t in danmakuTimes) {
         val minute = (t / 60_000L).toInt()
         if (minute in 0 until totalMinutes) danmakuCounts[minute]++
+    }
+
+    // 弹幕内容与 SC 按分钟归集
+    val danmakuByMinute = Array(totalMinutes) { mutableListOf<com.liverec.desktop.danmaku.DanmakuItem>() }
+    for (item in danmakuItems) {
+        val minute = (item.atMillis / 60_000L).toInt()
+        if (minute in 0 until totalMinutes) {
+            danmakuByMinute[minute].add(item)
+        }
     }
 
     val subtitleByMinute = Array(totalMinutes) { StringBuilder() }
@@ -61,20 +117,45 @@ fun buildTimelineDigest(
 
     val peakThreshold = (danmakuCounts.maxOrNull() ?: 0) * 0.6
     val rows = (0 until totalMinutes).map { minute ->
+        val mItems = danmakuByMinute[minute]
+        val scText = mItems.firstOrNull { it.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT }?.text ?: ""
+        val freqMap = mutableMapOf<String, Int>()
+        for (it in mItems) {
+            val t = it.text.trim()
+            if (t.isNotBlank() && t.length in 2..30) {
+                freqMap[t] = (freqMap[t] ?: 0) + 1
+            }
+        }
+        val topWords = freqMap.entries
+            .sortedByDescending { it.value }
+            .take(4)
+            .map { it.key }
+
         MinuteDigest(
             minute = minute,
             danmakuCount = danmakuCounts[minute],
-            topDanmaku = emptyList(),
+            topDanmaku = topWords,
+            superChatText = scText,
             subtitleText = subtitleByMinute[minute].toString(),
         )
     }
 
     fun render(d: MinuteDigest): String {
-        // 按分钟编号直接出现，不拆成时:分。一场 100 分钟的直播里，
-        // 第 50 分钟就是 [50:00]，而不是 [00:50]—— 后者会让模型误以为是开头。
         val stamp = String.format(java.util.Locale.ROOT, "%02d:00", d.minute)
         val sub = if (d.subtitleText.isBlank()) "（无字幕）" else d.subtitleText
-        return "[$stamp] 弹幕 ${d.danmakuCount} 条 | $sub"
+        val hot = buildString {
+            if (d.topDanmaku.isNotEmpty()) {
+                append("（热词: ")
+                append(d.topDanmaku.joinToString(", ") { "\"$it\"" })
+                if (d.superChatText.isNotBlank()) {
+                    append(" | SC: \"${d.superChatText}\"")
+                }
+                append("）")
+            } else if (d.superChatText.isNotBlank()) {
+                append("（SC: \"${d.superChatText}\"）")
+            }
+        }
+        return "[$stamp] 弹幕 ${d.danmakuCount} 条$hot | $sub"
     }
 
     // 超预算时按峰值优先保留
@@ -104,22 +185,23 @@ fun buildPrompt(
     digest: String,
     hasSubtitles: Boolean,
     totalMillis: Long,
+    template: HighlightTemplate = HighlightTemplate.DEFAULT,
 ): String {
     val hours = totalMillis / 3_600_000
     val minutes = (totalMillis % 3_600_000) / 60_000
     val length = if (hours > 0) "${hours} 小时 ${minutes} 分" else "${minutes} 分钟"
     val subtitleNote = if (hasSubtitles) {
-        "下面同时给出了逐分钟的语音字幕。"
+        "下面同时给出了逐分钟的语音字幕与弹幕高频热词。"
     } else {
         "本场没有字幕，只能凭弹幕密度与弹幕内容判断，请在理由里说明依据仅为弹幕。"
     }
     return buildString {
-        appendLine("你是一位直播内容编辑。下面是一场时长 $length 的直播录像的逐分钟摘要。")
+        appendLine("你是一位直播内容编辑与短视频爆款创作者。下面是一场时长 $length 的直播录像的逐分钟摘要。")
         appendLine(subtitleNote)
         if (!roomTitle.isNullOrBlank()) appendLine("房间标题：$roomTitle")
         appendLine()
-        appendLine("请找出 3 到 8 个最适合剪成短视频的片段，每段 30 秒到 5 分钟。")
-        appendLine("判断依据：弹幕密度峰值、字幕里的情绪与事件、主播的金句或笑点。")
+        appendLine("【当前切片风格模板】：${template.title}（${template.description}）")
+        appendLine(template.promptInstruction)
         appendLine("不要选没有任何互动的平淡段。时间必须落在 0 到 ${totalMillis / 1000} 秒内。")
         appendLine()
         appendLine("严格只输出一个 JSON 数组，不要任何其他文字：")

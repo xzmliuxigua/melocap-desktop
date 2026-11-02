@@ -46,6 +46,14 @@ internal object ConfigCodec {
         put("subtitleEngine", config.subtitleEngine)
         put("subtitleTranslate", config.subtitleTranslate)
         put("subtitleSourceLanguage", config.subtitleSourceLanguage)
+        put("subtitleSizeIndex", config.subtitleSizeIndex)
+        put("subtitleColorIndex", config.subtitleColorIndex)
+        put("subtitleBgIndex", config.subtitleBgIndex)
+        put("subtitlePositionIndex", config.subtitlePositionIndex)
+        put("recordDanmakuGift", config.recordDanmakuGift)
+        put("minGiftPriceRmb", config.minGiftPriceRmb)
+        put("recordDanmakuSuperChat", config.recordDanmakuSuperChat)
+        put("filterDuplicateDanmaku", config.filterDuplicateDanmaku)
         put("aiBaseUrl", config.aiBaseUrl)
         put("aiModel", config.aiModel)
         put("aiActiveProfileId", config.aiActiveProfileId)
@@ -107,6 +115,14 @@ internal object ConfigCodec {
         subtitleEngine = json.optString("subtitleEngine", "local_sensevoice"),
         subtitleTranslate = json.optBoolean("subtitleTranslate", false),
         subtitleSourceLanguage = json.optString("subtitleSourceLanguage", ""),
+        subtitleSizeIndex = json.optInt("subtitleSizeIndex", 1),
+        subtitleColorIndex = json.optInt("subtitleColorIndex", 0),
+        subtitleBgIndex = json.optInt("subtitleBgIndex", 0),
+        subtitlePositionIndex = json.optInt("subtitlePositionIndex", 0),
+        recordDanmakuGift = json.optBoolean("recordDanmakuGift", false),
+        minGiftPriceRmb = json.optInt("minGiftPriceRmb", 1),
+        recordDanmakuSuperChat = json.optBoolean("recordDanmakuSuperChat", true),
+        filterDuplicateDanmaku = json.optBoolean("filterDuplicateDanmaku", true),
         aiProfiles = decodeAiProfiles(json),
         aiActiveProfileId = json.optString("aiActiveProfileId", ""),
         aiBaseUrl = json.optString("aiBaseUrl", "https://api.deepseek.com/v1"),
@@ -181,6 +197,8 @@ internal object ConfigCodec {
         put("subtitleTranslate", streamer.subtitleTranslate)
         put("subtitleEngine", streamer.subtitleEngine)
         put("subtitleLanguage", streamer.subtitleLanguage)
+        put("recordDanmakuGift", streamer.recordDanmakuGift)
+        put("recordDanmakuSuperChat", streamer.recordDanmakuSuperChat)
     }
 
     fun decodeStreamer(json: JSONObject, retired: Set<PlatformId> = Platforms.retired): Streamer? {
@@ -211,6 +229,8 @@ internal object ConfigCodec {
             subtitleTranslate = json.optInt("subtitleTranslate", INHERIT_SWITCH),
             subtitleEngine = json.optString("subtitleEngine", ""),
             subtitleLanguage = json.optString("subtitleLanguage", ""),
+            recordDanmakuGift = json.optInt("recordDanmakuGift", INHERIT_SWITCH),
+            recordDanmakuSuperChat = json.optInt("recordDanmakuSuperChat", INHERIT_SWITCH),
         ).sanitized()
     }
 

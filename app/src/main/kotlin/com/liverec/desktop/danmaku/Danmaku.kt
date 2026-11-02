@@ -62,6 +62,46 @@ data class DanmakuItem(
 )
 
 /**
+ * 弹幕精简去重算法：在指定滑动窗口（默认 3 秒）内将连续相同的弹幕合并折叠为一条，
+ * 并标记折叠次数（例如 "666 (x15)"），既避免同屏严重遮挡，又保留了密集度信息。
+ */
+fun collapseDuplicateDanmaku(
+    items: List<DanmakuItem>,
+    windowMillis: Long = 3000L,
+): List<DanmakuItem> {
+    if (items.isEmpty()) return emptyList()
+    val result = mutableListOf<DanmakuItem>()
+    var currentGroup = mutableListOf<DanmakuItem>()
+
+    for (item in items) {
+        if (currentGroup.isEmpty()) {
+            currentGroup.add(item)
+        } else {
+            val first = currentGroup.first()
+            if (item.text == first.text && item.kind == first.kind && (item.atMillis - first.atMillis) <= windowMillis) {
+                currentGroup.add(item)
+            } else {
+                val count = currentGroup.size
+                result.add(
+                    if (count > 1) first.copy(text = "${first.text} (x$count)")
+                    else first,
+                )
+                currentGroup = mutableListOf(item)
+            }
+        }
+    }
+    if (currentGroup.isNotEmpty()) {
+        val first = currentGroup.first()
+        val count = currentGroup.size
+        result.add(
+            if (count > 1) first.copy(text = "${first.text} (x$count)")
+            else first,
+        )
+    }
+    return result
+}
+
+/**
  * 弹幕抓取客户端统一契约。每个平台各自实现。
  *
  * [run] 是挂起函数，调用方在独立的协程里起它，被取消时负责优雅断开底层连接。

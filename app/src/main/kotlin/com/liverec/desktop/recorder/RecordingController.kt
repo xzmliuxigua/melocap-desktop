@@ -80,6 +80,8 @@ data class RoomOverrides(
     val subtitleTranslate: Int = INHERIT_SWITCH,
     val subtitleEngine: String = "",
     val subtitleLanguage: String = "",
+    val recordDanmakuGift: Int = INHERIT_SWITCH,
+    val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
 ) {
     companion object {
         fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
@@ -89,6 +91,8 @@ data class RoomOverrides(
             subtitleTranslate = streamer.subtitleTranslate,
             subtitleEngine = streamer.subtitleEngine,
             subtitleLanguage = streamer.subtitleLanguage,
+            recordDanmakuGift = streamer.recordDanmakuGift,
+            recordDanmakuSuperChat = streamer.recordDanmakuSuperChat,
         )
     }
 }
@@ -116,6 +120,9 @@ object RecordingController {
     private var subtitleEngineProvider: () -> String = { "local_sensevoice" }
     private var subtitleTranslateProvider: () -> Boolean = { false }
     private var subtitleLanguageProvider: () -> String = { "" }
+    private var recordDanmakuGiftProvider: () -> Boolean = { false }
+    private var minGiftPriceRmbProvider: () -> Int = { 1 }
+    private var recordDanmakuSuperChatProvider: () -> Boolean = { true }
     private var onLostContent: (Long) -> Unit = {}
 
     /**
@@ -138,6 +145,9 @@ object RecordingController {
         subtitleEngine: () -> String = { "local_sensevoice" },
         subtitleTranslate: () -> Boolean = { false },
         subtitleLanguage: () -> String = { "" },
+        recordDanmakuGift: () -> Boolean = { false },
+        minGiftPriceRmb: () -> Int = { 1 },
+        recordDanmakuSuperChat: () -> Boolean = { true },
     ) {
         segmentMinutesProvider = segmentMinutes
         recordDanmakuProvider = recordDanmaku
@@ -146,6 +156,9 @@ object RecordingController {
         subtitleEngineProvider = subtitleEngine
         subtitleTranslateProvider = subtitleTranslate
         subtitleLanguageProvider = subtitleLanguage
+        recordDanmakuGiftProvider = recordDanmakuGift
+        minGiftPriceRmbProvider = minGiftPriceRmb
+        recordDanmakuSuperChatProvider = recordDanmakuSuperChat
     }
 
     val activeCount: Int
@@ -401,7 +414,7 @@ object RecordingController {
 
             val recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
             if (recordDanmaku) {
-                danmaku = scope.launch { collectDanmaku(recorder, dir, platform, roomId) }
+                danmaku = scope.launch { collectDanmaku(recorder, dir, platform, roomId, overrides) }
             } else {
                 AppLog.i(TAG, "房间 $roomId 关闭了弹幕采集，本场只录视频")
             }
@@ -496,6 +509,7 @@ object RecordingController {
         sessionDir: File,
         platform: PlatformId,
         roomId: String,
+        overrides: RoomOverrides = RoomOverrides(),
     ) {
         recorder.stats.first { it.firstTagAtMillis > 0L }
 
@@ -505,9 +519,15 @@ object RecordingController {
             return
         }
 
+        val allowGift = effectiveSwitch(overrides.recordDanmakuGift, recordDanmakuGiftProvider())
+        val allowSc = effectiveSwitch(overrides.recordDanmakuSuperChat, recordDanmakuSuperChatProvider())
+        val minPrice = minGiftPriceRmbProvider()
+
         val store = DanmakuStore.open(sessionDir)
         try {
             client.run(roomId) { item ->
+                if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT && (!allowGift || item.price < minPrice)) return@run
+                if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT && !allowSc) return@run
                 store.append(item)
                 store.syncIfDue()
             }

@@ -89,6 +89,9 @@ object MonitorHost {
             subtitleEngine = { storeInstance.config.value.subtitleEngine },
             subtitleTranslate = { storeInstance.config.value.subtitleTranslate },
             subtitleLanguage = { storeInstance.config.value.subtitleSourceLanguage },
+            recordDanmakuGift = { storeInstance.config.value.recordDanmakuGift },
+            minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
+            recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
         )
 
         // 迁移必须跑在下面那个扫描**启动之前**，而且要同步完成。

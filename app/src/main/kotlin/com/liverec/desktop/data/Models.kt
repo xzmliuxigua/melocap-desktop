@@ -42,6 +42,10 @@ data class Streamer(
     val subtitleEngine: String = "",
     /** 识别语言；空串 = 跟随全局。 */
     val subtitleLanguage: String = "",
+    /** 礼物录制；INHERIT_SWITCH = 跟随全局。 */
+    val recordDanmakuGift: Int = INHERIT_SWITCH,
+    /** 醒目留言录制；INHERIT_SWITCH = 跟随全局。 */
+    val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
@@ -57,6 +61,8 @@ data class Streamer(
         subtitleTranslate = sanitizePerRoomSwitch(subtitleTranslate),
         subtitleEngine = sanitizePerRoomSubtitleEngine(subtitleEngine),
         subtitleLanguage = sanitizePerRoomSubtitleLanguage(subtitleLanguage),
+        recordDanmakuGift = sanitizePerRoomSwitch(recordDanmakuGift),
+        recordDanmakuSuperChat = sanitizePerRoomSwitch(recordDanmakuSuperChat),
     )
 }
 
@@ -113,6 +119,18 @@ data class MonitorConfig(
     val subtitleTranslate: Boolean = false, // 识别后是否顺带翻译
     val subtitleSourceLanguage: String = "", // 空 = 用翻译器配置
 
+    // 全局字幕样式偏好
+    val subtitleSizeIndex: Int = 1,
+    val subtitleColorIndex: Int = 0,
+    val subtitleBgIndex: Int = 0,
+    val subtitlePositionIndex: Int = 0,
+
+    // 弹幕录制高级偏好
+    val recordDanmakuGift: Boolean = false, // 礼物录制（默认关，避免小礼物刷屏）
+    val minGiftPriceRmb: Int = 1,           // 最低礼物价值门槛（元）
+    val recordDanmakuSuperChat: Boolean = true, // 醒目留言录制（默认开）
+    val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
+
     // AI 爆点分析（多套配置，可切换不同厂商）
     val aiProfiles: List<AiProfile> = listOf(AiProfile.default()),
     val aiActiveProfileId: String = "",
@@ -129,6 +147,21 @@ data class MonitorConfig(
     /** 当前生效的配置。`aiActiveProfileId` 为空或指向已删除的 id 时，回退到第一套。 */
     val activeAiProfile: AiProfile?
         get() = aiProfiles.firstOrNull { it.id == aiActiveProfileId } ?: aiProfiles.firstOrNull()
+
+    val subtitleStyle: com.liverec.desktop.translate.SubtitleStyle
+        get() = com.liverec.desktop.translate.SubtitleStyle(
+            sizeIndex = subtitleSizeIndex,
+            colorIndex = subtitleColorIndex,
+            bgIndex = subtitleBgIndex,
+            positionIndex = subtitlePositionIndex,
+        )
+
+    fun withSubtitleStyle(style: com.liverec.desktop.translate.SubtitleStyle): MonitorConfig = copy(
+        subtitleSizeIndex = style.sizeIndex,
+        subtitleColorIndex = style.colorIndex,
+        subtitleBgIndex = style.bgIndex,
+        subtitlePositionIndex = style.positionIndex,
+    )
 
     fun sanitized(): MonitorConfig = copy(
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),

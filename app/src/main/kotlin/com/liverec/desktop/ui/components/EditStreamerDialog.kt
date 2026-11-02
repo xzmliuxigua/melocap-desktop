@@ -82,6 +82,8 @@ fun EditStreamerDialog(
     var subtitleTranslate by remember { mutableStateOf(streamer.subtitleTranslate) }
     var subtitleEngine by remember { mutableStateOf(streamer.subtitleEngine) }
     var subtitleLanguage by remember { mutableStateOf(streamer.subtitleLanguage) }
+    var recordDanmakuGift by remember { mutableStateOf(streamer.recordDanmakuGift) }
+    var recordDanmakuSuperChat by remember { mutableStateOf(streamer.recordDanmakuSuperChat) }
 
     var qualityExpanded by remember { mutableStateOf(false) }
     var segmentExpanded by remember { mutableStateOf(false) }
@@ -288,6 +290,21 @@ fun EditStreamerDialog(
                     }
                 }
 
+                if (recordDanmaku != DANMAKU_OFF) {
+                    InheritSwitchRow(
+                        label = "录制礼物消息",
+                        hint = "是否将送礼消息记录进弹幕文件",
+                        value = recordDanmakuGift,
+                        onChange = { recordDanmakuGift = it },
+                    )
+                    InheritSwitchRow(
+                        label = "录制醒目留言 (SC)",
+                        hint = "是否录制观众醒目留言/打赏留言",
+                        value = recordDanmakuSuperChat,
+                        onChange = { recordDanmakuSuperChat = it },
+                    )
+                }
+
                 // 录制完后的自动处理（房间级）
                 Text("录制后处理", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                 InheritSwitchRow(
@@ -444,6 +461,8 @@ fun EditStreamerDialog(
                             subtitleTranslate = subtitleTranslate,
                             subtitleEngine = subtitleEngine,
                             subtitleLanguage = subtitleLanguage,
+                            recordDanmakuGift = recordDanmakuGift,
+                            recordDanmakuSuperChat = recordDanmakuSuperChat,
                         ),
                     )
                     onDismissRequest()
