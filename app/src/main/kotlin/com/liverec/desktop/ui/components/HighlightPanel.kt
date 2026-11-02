@@ -1,10 +1,13 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.analysis.HighlightSuggestion
+import com.liverec.desktop.analysis.HighlightTemplate
 import com.liverec.desktop.ui.Format
 
 /** 面板宽度。调用方要在它出现时让出这么多宽度，所以对外公开。 */
@@ -60,16 +64,19 @@ val HIGHLIGHT_PANEL_WIDTH = 360.dp
  * @param onPreview 试看：跳到起点
  * @param onAddToEditing 加入剪辑；为 null 时不显示该按钮（播放页就是这种情况）
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HighlightPanel(
     items: List<HighlightSuggestion>,
     loading: Boolean,
     error: String?,
-    onAnalyze: () -> Unit,
+    onAnalyze: (HighlightTemplate) -> Unit,
     onPreview: (HighlightSuggestion) -> Unit,
     onDismiss: () -> Unit,
     onAddToEditing: ((HighlightSuggestion) -> Unit)? = null,
 ) {
+    var selectedTemplate by remember { mutableStateOf(HighlightTemplate.DEFAULT) }
+
     Column(
         modifier = Modifier
             .width(HIGHLIGHT_PANEL_WIDTH)
@@ -95,7 +102,7 @@ fun HighlightPanel(
                     fontSize = 12.sp,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable(enabled = !loading, onClick = onAnalyze)
+                        .clickable(enabled = !loading) { onAnalyze(selectedTemplate) }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
                 Spacer(modifier = Modifier.width(4.dp))
@@ -109,10 +116,48 @@ fun HighlightPanel(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "关闭",
-                        tint = Color.White.copy(alpha = 0.7f),
+                        contentDescription = "收起",
+                        tint = Color.White.copy(alpha = 0.65f),
                         modifier = Modifier.size(16.dp),
                     )
+                }
+            }
+        }
+
+        // 视频风格模板选择器
+        Column(modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+            Text(
+                text = "切片视频风格模板：",
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.6f),
+            )
+            Spacer(Modifier.height(4.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                HighlightTemplate.entries.forEach { tmpl ->
+                    val isSel = selectedTemplate == tmpl
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSel) Color(0xFF6366F1).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
+                            .border(
+                                0.6.dp,
+                                if (isSel) Color(0xFF6366F1) else Color.Transparent,
+                                RoundedCornerShape(6.dp),
+                            )
+                            .clickable { selectedTemplate = tmpl }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = tmpl.title,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSel) Color(0xFF818CF8) else Color.White.copy(alpha = 0.7f),
+                        )
+                    }
                 }
             }
         }

@@ -141,7 +141,8 @@ fun TimelineBar(
     var pending by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(playheadMillis) {
-        if (pending != null && playheadMillis == pending) {
+        val target = pending
+        if (target != null && kotlin.math.abs(playheadMillis - target) <= 2000L) {
             pending = null
         }
     }

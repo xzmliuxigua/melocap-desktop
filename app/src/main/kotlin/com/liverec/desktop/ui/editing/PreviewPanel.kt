@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -26,6 +27,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -48,6 +50,7 @@ fun PreviewPanel(
     totalMs: Long,
     hasContent: Boolean,
     onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(color = EditorColors.Panel, shape = AppDimens.RadiusCard, modifier = modifier.fillMaxSize()) {
@@ -82,8 +85,33 @@ fun PreviewPanel(
                 }
             }
 
+            // 播放器预览进度条（可拖拽 / 可点击跳转）
+            if (totalMs > 0L) {
+                val progressFraction = (playheadMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .height(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    androidx.compose.material3.Slider(
+                        value = progressFraction,
+                        onValueChange = { frac ->
+                            onSeek((frac * totalMs).toLong().coerceIn(0L, totalMs))
+                        },
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = EditorColors.Accent,
+                            activeTrackColor = EditorColors.Accent,
+                            inactiveTrackColor = AppleColors.SurfaceHover,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(14.dp),
+                    )
+                }
+            }
+
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {

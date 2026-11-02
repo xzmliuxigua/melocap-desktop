@@ -181,7 +181,7 @@ fun PlayerScreen(
     // 字幕：没有字幕时不出开关，否则点了也是一片空白。
     var subtitleOn by remember { mutableStateOf(true) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleBridge.Cue>>(emptyList()) }
-    var subtitleStyle by remember { mutableStateOf(com.liverec.desktop.translate.SubtitleStyle.DEFAULT) }
+    val subtitleStyle = config.subtitleStyle
     LaunchedEffect(sessionDir, files) {
         val video = files.firstOrNull()
         subtitleCues = withContext(Dispatchers.IO) { loadCuesFor(video, sessionDir) }
@@ -306,7 +306,7 @@ fun PlayerScreen(
     }
 
     // AI 分析：先读缓存（highlights.json），没有再跑模型。
-    val runHighlightAnalysis: () -> Unit = {
+    val runHighlightAnalysis: (com.liverec.desktop.analysis.HighlightTemplate) -> Unit = { template ->
         val dir = sessionDir
         if (dir == null) {
             highlightError = "当前不是录制会话，无法分析"
@@ -319,8 +319,13 @@ fun PlayerScreen(
                 val total = state.durationMillis
                 val subtitleCues = AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
                 val danmakuTimes = danmaku.map { it.atMillis }
-                val digest = buildTimelineDigest(subtitleCues, danmakuTimes, total)
-                val prompt = buildPrompt(title, digest, subtitleCues.isNotEmpty(), total)
+                val digest = buildTimelineDigest(
+                    subtitles = subtitleCues,
+                    danmakuTimes = danmakuTimes,
+                    totalMillis = total,
+                    danmakuItems = danmaku,
+                )
+                val prompt = buildPrompt(title, digest, subtitleCues.isNotEmpty(), total, template = template)
                 when (
                     val result = AiClient.analyze(
                         profile = config.activeAiProfile,
@@ -563,7 +568,7 @@ fun PlayerScreen(
                                     highlightOpen = true
                                     if (highlights.isEmpty() && highlightError == null) {
                                         highlights = decodeHighlights(File(sessionDir, "highlights.json"))
-                                        if (highlights.isEmpty()) runHighlightAnalysis()
+                                        if (highlights.isEmpty()) runHighlightAnalysis(com.liverec.desktop.analysis.HighlightTemplate.DEFAULT)
                                     }
                                 }
                             },
@@ -907,7 +912,9 @@ fun PlayerScreen(
                 onDanmakuOn = { danmakuOn = it },
                 onDanmakuOpacity = { danmakuOpacity = it },
                 onDanmakuArea = { danmakuArea = it },
-                onSubtitleStyleChange = { subtitleStyle = it },
+                onSubtitleStyleChange = {
+                    MonitorHost.store.updateConfig { cfg -> cfg.withSubtitleStyle(it) }
+                },
                 onTimeDisplay = { timeDisplay = it },
                 onNudgeStep = { nudgeStep = it },
                 onSleepTimer = { sleepTimer = it },

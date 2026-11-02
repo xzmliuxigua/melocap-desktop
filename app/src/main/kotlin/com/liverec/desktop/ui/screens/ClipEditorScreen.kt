@@ -435,7 +435,7 @@ fun ClipEditorScreen(
             }
     }
 
-    val runHighlightAnalysis: () -> Unit = {
+    val runHighlightAnalysis: (com.liverec.desktop.analysis.HighlightTemplate) -> Unit = { template ->
         val dir = primarySessionDir
         if (dir == null) {
             highlightError = "这个项目的素材不是录制会话，无法分析"
@@ -446,14 +446,20 @@ fun ClipEditorScreen(
                 val cues = withContext(Dispatchers.IO) {
                     AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
                 }
-                val danmakuTimes = withContext(Dispatchers.IO) {
-                    if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir).map { it.atMillis } else emptyList()
+                val danmakuItems = withContext(Dispatchers.IO) {
+                    if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
                 }
+                val danmakuTimes = danmakuItems.map { it.atMillis }
                 val total = cues.maxOfOrNull { it.endMillis }
                     ?: danmakuTimes.maxOrNull()
                     ?: 0L
-                val digest = buildTimelineDigest(cues, danmakuTimes, total)
-                val prompt = buildPrompt(project?.name, digest, cues.isNotEmpty(), total)
+                val digest = buildTimelineDigest(
+                    subtitles = cues,
+                    danmakuTimes = danmakuTimes,
+                    totalMillis = total,
+                    danmakuItems = danmakuItems,
+                )
+                val prompt = buildPrompt(project?.name, digest, cues.isNotEmpty(), total, template = template)
                 when (
                     val result = AiClient.analyze(
                         profile = config.activeAiProfile,
@@ -663,7 +669,7 @@ fun ClipEditorScreen(
                             highlightOpen = false
                         } else {
                             highlightOpen = true
-                            if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis()
+                            if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis(com.liverec.desktop.analysis.HighlightTemplate.DEFAULT)
                         }
                     },
                     enabled = current != null && segments.isNotEmpty(),
@@ -775,6 +781,10 @@ fun ClipEditorScreen(
                         totalMs = current?.durationMillis ?: 0L,
                         hasContent = previewSlices.isNotEmpty(),
                         onTogglePlay = { previewPlayer.togglePlay() },
+                        onSeek = { targetMs ->
+                            previewPlayer.seekTo(targetMs)
+                            playheadMs = targetMs
+                        },
                         modifier = Modifier.weight(previewWeight).fillMaxSize(),
                     )
 

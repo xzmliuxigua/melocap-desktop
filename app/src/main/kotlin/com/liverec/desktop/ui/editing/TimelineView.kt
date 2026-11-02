@@ -885,7 +885,7 @@ private fun PlayheadOverlay(
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().zIndex(20f)) {
         // 透明命中区：比线宽得多，鼠标落在附近就能抓住；拖它就能移动播放头。
         Box(
             modifier = Modifier

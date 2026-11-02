@@ -230,6 +230,7 @@ fun QuickClipDialog(
                                         durationSeconds = durationSeconds,
                                         burnSubtitleFile = tempSub,
                                         burnDanmakuFile = tempDanmaku,
+                                        subtitleStyle = com.liverec.desktop.monitor.MonitorHost.config.value.subtitleStyle,
                                     )
                                     tempSub?.delete()
                                     tempDanmaku?.delete()
