@@ -262,23 +262,20 @@ object FFmpegEngine {
     }
 
     /**
-     * 截取视频切片（支持无损秒级提取或硬压制字幕/弹幕）
+     * 截取视频切片（支持无损秒级提取或硬压制弹幕）
      */
     suspend fun cutClip(
         inputFile: File,
         outputFile: File,
         startSeconds: Long,
         durationSeconds: Long,
-        burnSubtitleFile: File? = null,
         burnDanmakuFile: File? = null,
-        subtitleStyle: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
         ffmpegBin: String = resolveFfmpegPath(),
     ): Boolean = withContext(Dispatchers.IO) {
         if (!inputFile.exists()) return@withContext false
         outputFile.parentFile?.mkdirs()
 
-        val needBurn = (burnSubtitleFile != null && burnSubtitleFile.exists()) ||
-            (burnDanmakuFile != null && burnDanmakuFile.exists())
+        val needBurn = burnDanmakuFile != null && burnDanmakuFile.exists()
 
         val cmd = if (!needBurn) {
             listOf(
@@ -293,23 +290,11 @@ object FFmpegEngine {
                 outputFile.absolutePath,
             )
         } else {
-            val filters = mutableListOf<String>()
-            if (burnSubtitleFile != null && burnSubtitleFile.exists()) {
-                val escapedSub = burnSubtitleFile.absolutePath
-                    .replace("\\", "/")
-                    .replace(":", "\\:")
-                    .replace("'", "'\\''")
-                val forceStyle = "FontSize=${subtitleStyle.assFontSize},PrimaryColour=${subtitleStyle.assPrimaryColour},Outline=1,Shadow=1,MarginV=${subtitleStyle.assMarginV}"
-                filters += "subtitles='$escapedSub':force_style='$forceStyle'"
-            }
-            if (burnDanmakuFile != null && burnDanmakuFile.exists()) {
-                val escapedDanmaku = burnDanmakuFile.absolutePath
-                    .replace("\\", "/")
-                    .replace(":", "\\:")
-                    .replace("'", "'\\''")
-                filters += "ass='$escapedDanmaku'"
-            }
-            val vfString = filters.joinToString(",")
+            val escapedDanmaku = burnDanmakuFile!!.absolutePath
+                .replace("\\", "/")
+                .replace(":", "\\:")
+                .replace("'", "'\\''")
+            val vfString = "ass='$escapedDanmaku'"
 
             val encoder = detectEncoder(ffmpegBin)
             val encArgs = encoder.encoderArgs()

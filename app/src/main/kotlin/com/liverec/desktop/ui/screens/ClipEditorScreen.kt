@@ -67,18 +67,11 @@ import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
-import com.liverec.desktop.analysis.AiClient
-import com.liverec.desktop.analysis.HighlightSuggestion
-import com.liverec.desktop.analysis.buildPrompt
-import com.liverec.desktop.analysis.buildTimelineDigest
-import com.liverec.desktop.analysis.encodeHighlights
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.editing.ClipSourceKind
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.recorder.RecordingStorage
-import com.liverec.desktop.translate.AutoSubtitleService
-import com.liverec.desktop.ui.components.HighlightPanel
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
@@ -198,11 +191,6 @@ fun ClipEditorScreen(
 
     val config by MonitorHost.config.collectAsState()
 
-    // AI 爆点分析
-    var highlightOpen by remember(projectId) { mutableStateOf(false) }
-    var highlights by remember(projectId) { mutableStateOf<List<HighlightSuggestion>>(emptyList()) }
-    var highlightLoading by remember(projectId) { mutableStateOf(false) }
-    var highlightError by remember(projectId) { mutableStateOf<String?>(null) }
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
     val tailPaddingPx = with(LocalDensity.current) { 240.dp.toPx() }
@@ -426,61 +414,6 @@ fun ClipEditorScreen(
         }
     }
 
-    // AI 分析读的是**当前项目第一段的源场次**。多来源项目的每一段各自分析没意义，
-    // 而且建议里的时间是“源场次时间”，只有单源项目能直接当剪辑区间用。
-    val primarySessionDir: File? = remember(project?.segments) {
-        project?.segments?.firstOrNull { it is ClipSegment.Video && it.source.kind == ClipSourceKind.SESSION }
-            ?.let { seg ->
-                RecordingStorage.resolveRelative(RecordingStorage.root(), (seg as ClipSegment.Video).source.ref)
-            }
-    }
-
-    val runHighlightAnalysis: (com.liverec.desktop.analysis.HighlightTemplate) -> Unit = { template ->
-        val dir = primarySessionDir
-        if (dir == null) {
-            highlightError = "这个项目的素材不是录制会话，无法分析"
-        } else if (!highlightLoading) {
-            highlightLoading = true
-            highlightError = null
-            scope.launch {
-                val cues = withContext(Dispatchers.IO) {
-                    AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
-                }
-                val danmakuItems = withContext(Dispatchers.IO) {
-                    if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
-                }
-                val danmakuTimes = danmakuItems.map { it.atMillis }
-                val total = cues.maxOfOrNull { it.endMillis }
-                    ?: danmakuTimes.maxOrNull()
-                    ?: 0L
-                val digest = buildTimelineDigest(
-                    subtitles = cues,
-                    danmakuTimes = danmakuTimes,
-                    totalMillis = total,
-                    danmakuItems = danmakuItems,
-                )
-                val prompt = buildPrompt(project?.name, digest, cues.isNotEmpty(), total, template = template)
-                when (
-                    val result = AiClient.analyze(
-                        profile = config.activeAiProfile,
-                        prompt = prompt,
-                        totalMillis = total,
-                    )
-                ) {
-                    is AiClient.Result.Ok -> {
-                        highlights = result.items
-                        runCatching {
-                            File(dir, "highlights.json")
-                                .writeText(encodeHighlights(config.activeAiProfile?.model.orEmpty(), result.items), Charsets.UTF_8)
-                        }
-                    }
-                    is AiClient.Result.Failed -> highlightError = result.message
-                }
-                highlightLoading = false
-            }
-        }
-    }
-
     // 弹幕时间戳只在切片结构变化时重算。跨源场次的时间映射见 projectDanmakuTimestamps。
     LaunchedEffect(segmentsKey) {
         val snapshot = project?.segments.orEmpty()
@@ -618,11 +551,8 @@ fun ClipEditorScreen(
                 }
                 .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
         ) {
-        // 爆点面板出现时挤占宽度，而不是浮在工作区上面压暗它。
-        // 见 HighlightPanel 顶部那段「为什么是停靠而不是浮层」。
-        Row(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.weight(1f).fillMaxHeight(),
+            modifier = Modifier.fillMaxSize(),
         ) {
             // ── 顶栏 ──
             Row(
@@ -662,23 +592,6 @@ fun ClipEditorScreen(
                         style = TabularNumberStyle,
                     )
                 }
-
-                OutlinedButton(
-                    onClick = {
-                        if (highlightOpen) {
-                            highlightOpen = false
-                        } else {
-                            highlightOpen = true
-                            if (highlights.isEmpty() && highlightError == null) runHighlightAnalysis(com.liverec.desktop.analysis.HighlightTemplate.DEFAULT)
-                        }
-                    },
-                    enabled = current != null && segments.isNotEmpty(),
-                ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (highlightOpen) "收起爆点" else "分析爆点")
-                }
-                Spacer(modifier = Modifier.width(8.dp))
 
                 Button(
                     onClick = { exportNow() },
@@ -906,35 +819,6 @@ fun ClipEditorScreen(
                         .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 )
             }
-        }
-
-        // ---- AI 爆点建议 ----
-        // 放在 Row 里、Column 之外：它占真实宽度，工作区自动让出一块。
-        if (highlightOpen) {
-            HighlightPanel(
-                items = highlights,
-                loading = highlightLoading,
-                error = highlightError,
-                onAnalyze = runHighlightAnalysis,
-                onPreview = { seekTo(it.startMillis) },
-                onDismiss = { highlightOpen = false },
-                onAddToEditing = { item ->
-                    val dir = primarySessionDir
-                    if (dir != null && current != null) {
-                        val ref = RecordingStorage.root().toPath()
-                            .relativize(dir.toPath()).toString().replace('\\', '/')
-                        val segment = ClipSegment.Video(
-                            source = ClipSource.session(ref),
-                            inMillis = item.startMillis,
-                            outMillis = item.endMillis,
-                        )
-                        mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
-                        message = "已添加爆点切片「${item.title}」至时间线末尾"
-                    }
-                },
-            )
-        }
-    }
 
             // 素材拖到轨道时的跟随卡片：让用户看清正在拖什么、落点在哪
             dragGhost?.let { (item, position) ->
@@ -957,6 +841,7 @@ fun ClipEditorScreen(
             }
         }
     }
+}
 }
 
 @Composable

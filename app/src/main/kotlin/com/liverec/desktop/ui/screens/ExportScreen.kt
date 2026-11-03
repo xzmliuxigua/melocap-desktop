@@ -37,12 +37,9 @@ import com.liverec.desktop.export.exportDayLabel
 import com.liverec.desktop.export.exportDaysOf
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
-import com.liverec.desktop.translate.SubtitleBridge
-import com.liverec.desktop.translate.SubtitleJob
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.avatarChipOf
-import com.liverec.desktop.ui.components.SubtitleTranslateDialog
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.sessionTimeText
 import com.liverec.desktop.ui.theme.AppDimens
@@ -75,10 +72,6 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     // 格子滚出屏幕之后 Compose 会丢掉卡片自己的状态，没有这份缓存的话滚回来要重读一遍
     val mediaCache = remember { mutableStateMapOf<String, ExportMedia>() }
     val scope = rememberCoroutineScope()
-    // 字幕任务的进度直接订阅全局状态：用户可能切到别的页面去，回来时
-    // 进度不能从头开始。这份状态在 SubtitleBridge 里，不属于本页面。
-    val subtitleJobs by SubtitleBridge.running.collectAsState()
-    var translatingFile by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(refreshTrigger) {
         items = withContext(Dispatchers.IO) { ExportLibrary.items() }
@@ -176,72 +169,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                             item = item,
                             zone = zone,
                             mediaCache = mediaCache,
-                            job = subtitleJobs[SubtitleBridge.jobKey(item.file)],
                             onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
-                            onTranslate = { translatingFile = item.file },
                         )
                     }
-                }
-            }
-        }
-    }
-
-    translatingFile?.let { video ->
-        SubtitleTranslateDialog(
-            video = video,
-            onDismiss = { translatingFile = null },
-            onConfirm = { burn ->
-                translatingFile = null
-                scope.launch { SubtitleBridge.launch(video, burn = burn) }
-            },
-        )
-    }
-}
-
-/**
- * 卡片封面上的字幕任务浮层。
- *
- * 画在封面上而不是另起一个任务列表：用户在这一格里右键点了「生成字幕」，
- * 进度就该出现在这一格，而不是让他去别处找。
- */
-@Composable
-private fun BoxScope.SubtitleJobOverlay(job: SubtitleJob) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = if (job.finished) {
-                    if (job.outcome?.ok == true) "✓ ${job.stage}" else "✕ ${job.outcome?.error ?: job.stage}"
-                } else {
-                    job.stage
-                },
-                fontSize = 11.sp,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 10.dp),
-            )
-            if (!job.finished) {
-                LinearProgressIndicator(
-                    progress = { job.fraction },
-                    modifier = Modifier.width(120.dp).height(3.dp),
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.25f),
-                )
-                if (job.segments > 0) {
-                    Text(
-                        text = "已翻译 ${job.segments} 句",
-                        fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = TabularNumberStyle,
-                    )
                 }
             }
         }
@@ -309,9 +239,7 @@ private fun ExportGridCard(
     item: ExportLibrary.Item,
     zone: TimeZone,
     mediaCache: MutableMap<String, ExportMedia>,
-    job: SubtitleJob?,
     onPlay: () -> Unit,
-    onTranslate: () -> Unit,
 ) {
     val path = item.file.absolutePath
     val media by produceState<ExportMedia?>(initialValue = mediaCache[path], key1 = path) {
@@ -332,14 +260,7 @@ private fun ExportGridCard(
         items = {
             listOfNotNull(
                 ContextMenuItem("播放") { onPlay() },
-                ContextMenuItem("生成翻译字幕") { onTranslate() },
                 ContextMenuItem("在文件夹中显示") { DesktopUtils.openDirectory(item.file.parentFile) },
-                // 已经有 .srt 时给一个直接开的入口，省得用户去资源管理器里翻
-                SubtitleBridge.srtFor(item.file).takeIf { it.isFile }?.let { srt ->
-                    ContextMenuItem("在文本编辑器中打开字幕") {
-                        runCatching { java.awt.Desktop.getDesktop().open(srt) }
-                    }
-                },
             )
         },
     ) {
@@ -415,10 +336,6 @@ private fun ExportGridCard(
                                 .padding(horizontal = 5.dp, vertical = 2.dp),
                         )
                     }
-
-                    // 字幕任务进度盖在封面上：直接看见“这一格正在跑”，
-                    // 不用去别处找任务列表。
-                    job?.let { SubtitleJobOverlay(it) }
                 }
 
                 Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {

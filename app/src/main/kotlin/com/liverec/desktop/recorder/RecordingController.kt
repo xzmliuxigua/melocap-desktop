@@ -13,8 +13,6 @@ import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveSegmentMinutes
-import com.liverec.desktop.data.effectiveSubtitleEngine
-import com.liverec.desktop.data.effectiveSubtitleLanguage
 import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.data.resolveSegmentMillis
 import com.liverec.desktop.monitor.RoomDirectory
@@ -25,7 +23,6 @@ import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.platform.StreamInfo
-import com.liverec.desktop.translate.AutoSubtitleService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -76,10 +73,6 @@ data class RecordingSession(
 data class RoomOverrides(
     val autoConvertToMp4: Int = INHERIT_SWITCH,
     val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
-    val autoSubtitle: Int = INHERIT_SWITCH,
-    val subtitleTranslate: Int = INHERIT_SWITCH,
-    val subtitleEngine: String = "",
-    val subtitleLanguage: String = "",
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
 ) {
@@ -87,10 +80,6 @@ data class RoomOverrides(
         fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
             autoConvertToMp4 = streamer.autoConvertToMp4,
             deleteSourceAfterConvert = streamer.deleteSourceAfterConvert,
-            autoSubtitle = streamer.autoSubtitle,
-            subtitleTranslate = streamer.subtitleTranslate,
-            subtitleEngine = streamer.subtitleEngine,
-            subtitleLanguage = streamer.subtitleLanguage,
             recordDanmakuGift = streamer.recordDanmakuGift,
             recordDanmakuSuperChat = streamer.recordDanmakuSuperChat,
         )
@@ -116,10 +105,6 @@ object RecordingController {
 
     private var segmentMinutesProvider: () -> Int = { MonitorConfig.DEFAULT_SEGMENT_MINUTES }
     private var recordDanmakuProvider: () -> Boolean = { true }
-    private var autoSubtitleProvider: () -> Boolean = { false }
-    private var subtitleEngineProvider: () -> String = { "local_sensevoice" }
-    private var subtitleTranslateProvider: () -> Boolean = { false }
-    private var subtitleLanguageProvider: () -> String = { "" }
     private var recordDanmakuGiftProvider: () -> Boolean = { false }
     private var minGiftPriceRmbProvider: () -> Int = { 1 }
     private var recordDanmakuSuperChatProvider: () -> Boolean = { true }
@@ -141,10 +126,6 @@ object RecordingController {
         segmentMinutes: () -> Int,
         recordDanmaku: () -> Boolean,
         onLostContent: (Long) -> Unit = {},
-        autoSubtitle: () -> Boolean = { false },
-        subtitleEngine: () -> String = { "local_sensevoice" },
-        subtitleTranslate: () -> Boolean = { false },
-        subtitleLanguage: () -> String = { "" },
         recordDanmakuGift: () -> Boolean = { false },
         minGiftPriceRmb: () -> Int = { 1 },
         recordDanmakuSuperChat: () -> Boolean = { true },
@@ -152,10 +133,6 @@ object RecordingController {
         segmentMinutesProvider = segmentMinutes
         recordDanmakuProvider = recordDanmaku
         this.onLostContent = onLostContent
-        autoSubtitleProvider = autoSubtitle
-        subtitleEngineProvider = subtitleEngine
-        subtitleTranslateProvider = subtitleTranslate
-        subtitleLanguageProvider = subtitleLanguage
         recordDanmakuGiftProvider = recordDanmakuGift
         minGiftPriceRmbProvider = minGiftPriceRmb
         recordDanmakuSuperChatProvider = recordDanmakuSuperChat
@@ -263,24 +240,6 @@ object RecordingController {
         keys.forEach(::stop)
     }
 
-    /**
-     * 退出应用时的完整收尾：停录制 → **同步等待字幕跑完** → 合并 SRT。
-     *
-     * 不能只调 [stopAll] 就算完：它的 `job.cancel()` 会把字幕的等待逻辑一起取消掉，
-     * 而字幕子进程本身还在跑。必须在 JVM 关闭前把它等完。
-     */
-    fun stopAllAndAwaitSubtitles(timeoutMillis: Long = 30_000L) {
-        // 先拿快照：job 被取消后会从 _sessions 里移除，晚了就找不到目录了。
-        val dirs = _sessions.value.mapNotNull { it.sessionDir }.distinct()
-        stopAll()
-        // 不能用全局开关判断：房间级覆盖可能让某个房间单独开着字幕，
-        // 而全局是关的。对没开字幕的目录多等一会儿也无害——
-        // finishSessionBlocking 只读已落盘的 subtitles.jsonl，没有就直接返回。
-        dirs.forEach { dir ->
-            runCatching { AutoSubtitleService.finishSessionBlocking(dir, timeoutMillis) }
-        }
-    }
-
     private suspend fun runSession(
         key: String,
         platform: PlatformId,
@@ -307,9 +266,6 @@ object RecordingController {
             automatic = automatic,
         )
         var persistKey: String? = null
-        // 字幕开关在这里就定下来：下面不仅要决定挂不挂回调，
-        // 收尾时还要据此决定要不要等待合并。放在 try 内部的 if 里会超出作用域。
-        val subtitleOn = effectiveSwitch(overrides.autoSubtitle, autoSubtitleProvider())
 
         try {
             val live: LivePlatform = Platforms.get(platform)
@@ -394,24 +350,6 @@ object RecordingController {
                 }
             }
 
-            // 录制期自动字幕：每个分段正式落盘后入队识别。
-            // 开关与引擎取自当前配置；关着时不挂回调，零开销。
-            if (subtitleOn) {
-                val engine = effectiveSubtitleEngine(overrides.subtitleEngine, subtitleEngineProvider())
-                val translate = effectiveSwitch(overrides.subtitleTranslate, subtitleTranslateProvider())
-                val language = effectiveSubtitleLanguage(overrides.subtitleLanguage, subtitleLanguageProvider())
-                recorder.onSegmentClosed = { file, startMillis ->
-                    AutoSubtitleService.onSegmentClosed(
-                        sessionDir = dir,
-                        segment = file,
-                        startMillis = startMillis,
-                        engine = engine,
-                        translate = translate,
-                        language = language,
-                    )
-                }
-            }
-
             val recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
             if (recordDanmaku) {
                 danmaku = scope.launch { collectDanmaku(recorder, dir, platform, roomId, overrides) }
@@ -461,11 +399,6 @@ object RecordingController {
                     segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                 )
                 SessionMetaStore.write(dir, finalMeta)
-
-                // 等待尚未识别完的分段（有超时），再合并成 session.srt。
-                if (subtitleOn) {
-                    runCatching { AutoSubtitleService.finishSession(dir) }
-                }
 
                 // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
                 runCatching {

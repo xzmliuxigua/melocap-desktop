@@ -115,9 +115,7 @@ fun main(args: Array<String>) {
     // 4. 注册 JVM 退出钩子保证分段原子收尾
     Runtime.getRuntime().addShutdownHook(Thread {
         AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
-        // 必须等字幕跑完再让 JVM 退：子进程正在写 subtitles.jsonl，
-        // 父进程一没，它的 stdout 管道就断（见 SubtitleBridge 的注释）。
-        runCatching { RecordingController.stopAllAndAwaitSubtitles() }
+        runCatching { RecordingController.stopAll() }
         runCatching { MonitorHost.stop() }
         runCatching { com.liverec.desktop.core.SleepGuard.release() }
         runCatching { ipcServerSocket?.close() }
@@ -253,7 +251,7 @@ fun main(args: Array<String>) {
                     },
                     null,
                     "退出程序" to {
-                        RecordingController.stopAllAndAwaitSubtitles()
+                        RecordingController.stopAll()
                         MonitorHost.stop()
                         exitApplication()
                     },
@@ -272,7 +270,7 @@ fun main(args: Array<String>) {
                     if (config.minimizeToTrayOnClose) {
                         isOpen = false
                     } else {
-                        RecordingController.stopAllAndAwaitSubtitles()
+                        RecordingController.stopAll()
                         MonitorHost.stop()
                         exitApplication()
                     }

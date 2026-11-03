@@ -37,8 +37,6 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
@@ -77,18 +75,8 @@ import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppLog
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import com.liverec.desktop.analysis.AiClient
-import com.liverec.desktop.analysis.HighlightSuggestion
-import com.liverec.desktop.analysis.buildPrompt
-import com.liverec.desktop.analysis.buildTimelineDigest
-import com.liverec.desktop.analysis.decodeHighlights
-import com.liverec.desktop.analysis.encodeHighlights
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
-import com.liverec.desktop.translate.AutoSubtitleService
-import com.liverec.desktop.translate.SubtitleBridge
-import com.liverec.desktop.translate.loadCuesFor
-import com.liverec.desktop.ui.components.HighlightPanel
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.data.PlaybackHistoryStore
@@ -178,20 +166,6 @@ fun PlayerScreen(
     // 弹幕密度条展开状态。与下面的自动隐藏判断、`danmakuInset` 都有关系。
     var densityOpen by remember { mutableStateOf(false) }
 
-    // 字幕：没有字幕时不出开关，否则点了也是一片空白。
-    var subtitleOn by remember { mutableStateOf(true) }
-    var subtitleCues by remember { mutableStateOf<List<SubtitleBridge.Cue>>(emptyList()) }
-    val subtitleStyle = config.subtitleStyle
-    LaunchedEffect(sessionDir, files) {
-        val video = files.firstOrNull()
-        subtitleCues = withContext(Dispatchers.IO) { loadCuesFor(video, sessionDir) }
-    }
-
-    // AI 爆点分析
-    var highlightOpen by remember { mutableStateOf(false) }
-    var highlights by remember { mutableStateOf<List<HighlightSuggestion>>(emptyList()) }
-    var highlightLoading by remember { mutableStateOf(false) }
-    var highlightError by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var hudText by remember { mutableStateOf<String?>(null) }
@@ -200,7 +174,6 @@ fun PlayerScreen(
     var isClipping by remember(initialClipping) { mutableStateOf(initialClipping) }
     var clipConfirm by remember { mutableStateOf(false) }
     var clipBurn by remember { mutableStateOf(false) }
-    var clipBurnSubtitle by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
     val clipPicker = rememberClipPicker(
@@ -298,54 +271,10 @@ fun PlayerScreen(
     // ---- 控制栏自动隐藏 ----
     LaunchedEffect(controlsVisible, state.isPlaying) {
         if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
-            !bookmarkMenuOpen && !densityOpen && !highlightOpen
+            !bookmarkMenuOpen && !densityOpen
         ) {
             delay(2_500)
             controlsVisible = false
-        }
-    }
-
-    // AI 分析：先读缓存（highlights.json），没有再跑模型。
-    val runHighlightAnalysis: (com.liverec.desktop.analysis.HighlightTemplate) -> Unit = { template ->
-        val dir = sessionDir
-        if (dir == null) {
-            highlightError = "当前不是录制会话，无法分析"
-        } else if (highlightLoading) {
-            // 已在跑，忽略重复点击
-        } else {
-            highlightLoading = true
-            highlightError = null
-            coroutineScope.launch {
-                val total = state.durationMillis
-                val subtitleCues = AutoSubtitleService.readCues(File(dir, AutoSubtitleService.FILE_NAME))
-                val danmakuTimes = danmaku.map { it.atMillis }
-                val digest = buildTimelineDigest(
-                    subtitles = subtitleCues,
-                    danmakuTimes = danmakuTimes,
-                    totalMillis = total,
-                    danmakuItems = danmaku,
-                )
-                val prompt = buildPrompt(title, digest, subtitleCues.isNotEmpty(), total, template = template)
-                when (
-                    val result = AiClient.analyze(
-                        profile = config.activeAiProfile,
-                        prompt = prompt,
-                        totalMillis = total,
-                    )
-                ) {
-                    is AiClient.Result.Ok -> {
-                        highlights = result.items
-                        runCatching {
-                            File(dir, "highlights.json")
-                                .writeText(encodeHighlights(config.activeAiProfile?.model.orEmpty(), result.items), Charsets.UTF_8)
-                        }
-                    }
-                    is AiClient.Result.Failed -> {
-                        highlightError = result.message
-                    }
-                }
-                highlightLoading = false
-            }
         }
     }
 
@@ -361,13 +290,10 @@ fun PlayerScreen(
         else -> with(density) { 66.dp.toPx() }
     }
 
-    // 外层 Row：爆点面板出现时**挤占**画面宽度，而不是浮在画面上压暗它。
-    // 见 HighlightPanel 顶部那段「为什么是停靠而不是浮层」。
-    Row(modifier = Modifier.fillMaxSize().background(Color.Black)) {
     Box(
         modifier = Modifier
-            .weight(1f)
-            .fillMaxHeight()
+            .fillMaxSize()
+            .background(Color.Black)
             .focusRequester(focusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Move) { controlsVisible = true }
@@ -436,9 +362,6 @@ fun PlayerScreen(
             resizeMode = resizeMode,
             modifier = Modifier.fillMaxSize(),
             danmakuTopInset = danmakuInset,
-            subtitleCues = subtitleCues,
-            subtitleEnabled = subtitleOn,
-            subtitleStyle = subtitleStyle,
         )
 
         // 点击画面：切播放/暂停 + 唤出控制栏
@@ -547,36 +470,6 @@ fun PlayerScreen(
                         contentDescription = "弹幕",
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    // 字幕开关。没有字幕时不出现。
-                    if (subtitleCues.isNotEmpty()) {
-                        PlayerIconButton(
-                            icon = if (subtitleOn) Icons.Default.Subtitles else Icons.Default.SubtitlesOff,
-                            onClick = { subtitleOn = !subtitleOn },
-                            active = subtitleOn,
-                            contentDescription = if (subtitleOn) "关闭字幕" else "显示字幕",
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    // AI 爆点分析。仅录制会话可用。
-                    if (sessionDir != null) {
-                        PlayerIconButton(
-                            icon = Icons.Default.AutoAwesome,
-                            onClick = {
-                                if (highlightOpen) {
-                                    highlightOpen = false
-                                } else {
-                                    highlightOpen = true
-                                    if (highlights.isEmpty() && highlightError == null) {
-                                        highlights = decodeHighlights(File(sessionDir, "highlights.json"))
-                                        if (highlights.isEmpty()) runHighlightAnalysis(com.liverec.desktop.analysis.HighlightTemplate.DEFAULT)
-                                    }
-                                }
-                            },
-                            active = highlightOpen,
-                            contentDescription = if (highlightOpen) "收起 AI 爆点" else "AI 爆点分析",
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
                     PlayerIconButton(
                         icon = Icons.Default.Settings,
                         onClick = { settingsOpen = true },
@@ -784,9 +677,6 @@ fun PlayerScreen(
                 burnDanmaku = clipBurn,
                 hasDanmaku = danmaku.isNotEmpty(),
                 onBurnChange = { clipBurn = it },
-                burnSubtitle = clipBurnSubtitle,
-                hasSubtitle = subtitleCues.isNotEmpty(),
-                onBurnSubtitleChange = { clipBurnSubtitle = it },
                 onRemove = { idx -> clipPicker.onRemoveAt(idx) },
                 onDismiss = { clipConfirm = false },
                 onStart = {
@@ -808,17 +698,6 @@ fun PlayerScreen(
                                         val startSec = range.startMillis / 1000L
                                         val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
 
-                                        val tempSub = if (clipBurnSubtitle && subtitleCues.isNotEmpty()) {
-                                            val sliced = com.liverec.desktop.translate.sliceCuesForClip(
-                                                subtitleCues,
-                                                range.startMillis,
-                                                durSec * 1000L,
-                                            )
-                                            File.createTempFile("liverec-clip-sub-", ".srt").apply {
-                                                writeText(com.liverec.desktop.translate.formatSrt(sliced), Charsets.UTF_8)
-                                            }
-                                        } else null
-
                                         val tempDanmaku = if (clipBurn && danmaku.isNotEmpty()) {
                                             val startMs = range.startMillis
                                             val endMs = range.endMillis
@@ -834,11 +713,8 @@ fun PlayerScreen(
                                             outputFile = outputFile,
                                             startSeconds = startSec,
                                             durationSeconds = durSec,
-                                            burnSubtitleFile = tempSub,
                                             burnDanmakuFile = tempDanmaku,
-                                            subtitleStyle = subtitleStyle,
                                         )
-                                        tempSub?.delete()
                                         tempDanmaku?.delete()
 
                                         if (ok) {
@@ -902,7 +778,6 @@ fun PlayerScreen(
                 nudgeStep = nudgeStep,
                 sleepTimer = sleepTimer,
                 abRepeatActive = state.abRepeat.isActive,
-                subtitleStyle = subtitleStyle,
                 onResizeMode = { resizeMode = it },
                 onRotation = { rotation = it },
                 onMirror = { mirror = it },
@@ -912,31 +787,11 @@ fun PlayerScreen(
                 onDanmakuOn = { danmakuOn = it },
                 onDanmakuOpacity = { danmakuOpacity = it },
                 onDanmakuArea = { danmakuArea = it },
-                onSubtitleStyleChange = {
-                    MonitorHost.store.updateConfig { cfg -> cfg.withSubtitleStyle(it) }
-                },
                 onTimeDisplay = { timeDisplay = it },
                 onNudgeStep = { nudgeStep = it },
                 onSleepTimer = { sleepTimer = it },
                 onClearAbRepeat = { controller.clearAbRepeat() },
                 onDismiss = { settingsOpen = false },
-            )
-        }
-    }
-
-        // ---- AI 爆点建议 ----
-        // 放在 Row 里、Box 之外：它占真实宽度，画面自动让出一块。
-        if (highlightOpen) {
-            HighlightPanel(
-                items = highlights,
-                loading = highlightLoading,
-                error = highlightError,
-                onAnalyze = runHighlightAnalysis,
-                onPreview = {
-                    controller.seekTo(it.startMillis)
-                    runCatching { focusRequester.requestFocus() }
-                },
-                onDismiss = { highlightOpen = false },
             )
         }
     }

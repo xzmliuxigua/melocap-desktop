@@ -34,14 +34,6 @@ data class Streamer(
     val autoConvertToMp4: Int = INHERIT_SWITCH,
     /** 转封装后删掉 FLV 源分段；INHERIT_SWITCH = 跟随全局。 */
     val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
-    /** 录制期自动字幕；INHERIT_SWITCH = 跟随全局。 */
-    val autoSubtitle: Int = INHERIT_SWITCH,
-    /** 字幕是否顺带翻译；INHERIT_SWITCH = 跟随全局。 */
-    val subtitleTranslate: Int = INHERIT_SWITCH,
-    /** 识别引擎；空串 = 跟随全局。 */
-    val subtitleEngine: String = "",
-    /** 识别语言；空串 = 跟随全局。 */
-    val subtitleLanguage: String = "",
     /** 礼物录制；INHERIT_SWITCH = 跟随全局。 */
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     /** 醒目留言录制；INHERIT_SWITCH = 跟随全局。 */
@@ -59,10 +51,6 @@ data class Streamer(
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
         autoConvertToMp4 = sanitizePerRoomSwitch(autoConvertToMp4),
         deleteSourceAfterConvert = sanitizePerRoomSwitch(deleteSourceAfterConvert),
-        autoSubtitle = sanitizePerRoomSwitch(autoSubtitle),
-        subtitleTranslate = sanitizePerRoomSwitch(subtitleTranslate),
-        subtitleEngine = sanitizePerRoomSubtitleEngine(subtitleEngine),
-        subtitleLanguage = sanitizePerRoomSubtitleLanguage(subtitleLanguage),
         recordDanmakuGift = sanitizePerRoomSwitch(recordDanmakuGift),
         recordDanmakuSuperChat = sanitizePerRoomSwitch(recordDanmakuSuperChat),
         keepForever = keepForever,
@@ -116,56 +104,12 @@ data class MonitorConfig(
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
     val themeMode: String = "dark", // 界面视觉风格：dark (方案A 剪映暗黑风), light (方案B macOS磨砂白)
 
-    // 录制期自动字幕（依赖本机西瓜翻译）
-    val autoSubtitle: Boolean = false, // 默认关：识别占 CPU，由用户显式打开
-    val subtitleEngine: String = "local_sensevoice", // local_sensevoice | generic_openai(Whisper)
-    val subtitleTranslate: Boolean = false, // 识别后是否顺带翻译
-    val subtitleSourceLanguage: String = "", // 空 = 用翻译器配置
-
-    // 全局字幕样式偏好
-    val subtitleSizeIndex: Int = 1,
-    val subtitleColorIndex: Int = 0,
-    val subtitleBgIndex: Int = 0,
-    val subtitlePositionIndex: Int = 0,
-
     // 弹幕录制高级偏好
     val recordDanmakuGift: Boolean = false, // 礼物录制（默认关，避免小礼物刷屏）
     val minGiftPriceRmb: Int = 1,           // 最低礼物价值门槛（元）
     val recordDanmakuSuperChat: Boolean = true, // 醒目留言录制（默认开）
     val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
-
-    // AI 爆点分析（多套配置，可切换不同厂商）
-    val aiProfiles: List<AiProfile> = listOf(AiProfile.default()),
-    val aiActiveProfileId: String = "",
-    /**
-     * 旧版单套字段，仅供升级迁移使用。
-     *
-     * 为什么不直接删：用户的 `monitor.json` 里可能还存着一套
-     * 已填好的 URL / 模型，直接丢掉会让他重填一次。
-     * 读取时若 `aiProfiles` 缺失而旧字段有值，就地升级成一套配置。
-     */
-    val aiBaseUrl: String = "https://api.deepseek.com/v1",
-    val aiModel: String = "deepseek-chat",
 ) {
-    /** 当前生效的配置。`aiActiveProfileId` 为空或指向已删除的 id 时，回退到第一套。 */
-    val activeAiProfile: AiProfile?
-        get() = aiProfiles.firstOrNull { it.id == aiActiveProfileId } ?: aiProfiles.firstOrNull()
-
-    val subtitleStyle: com.liverec.desktop.translate.SubtitleStyle
-        get() = com.liverec.desktop.translate.SubtitleStyle(
-            sizeIndex = subtitleSizeIndex,
-            colorIndex = subtitleColorIndex,
-            bgIndex = subtitleBgIndex,
-            positionIndex = subtitlePositionIndex,
-        )
-
-    fun withSubtitleStyle(style: com.liverec.desktop.translate.SubtitleStyle): MonitorConfig = copy(
-        subtitleSizeIndex = style.sizeIndex,
-        subtitleColorIndex = style.colorIndex,
-        subtitleBgIndex = style.bgIndex,
-        subtitlePositionIndex = style.positionIndex,
-    )
-
     fun sanitized(): MonitorConfig = copy(
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
         maxConcurrentRecordings = maxConcurrentRecordings.coerceIn(1, MAX_CONCURRENT_LIMIT),
@@ -175,10 +119,6 @@ data class MonitorConfig(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
             maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
         ),
-        aiProfiles = aiProfiles.ifEmpty { listOf(AiProfile.default()) }.map { it.sanitized() },
-        aiActiveProfileId = aiActiveProfileId.let { id ->
-            if (aiProfiles.any { it.id == id }) id else aiProfiles.firstOrNull()?.id.orEmpty()
-        },
     )
 
     companion object {
@@ -247,22 +187,4 @@ internal fun effectiveSwitch(perRoom: Int, global: Boolean): Boolean =
         SWITCH_OFF -> false
         else -> global
     }
-
-/** 空字符串表示跟随全局；其余只允许两个已知引擎。 */
-internal fun sanitizePerRoomSubtitleEngine(value: String): String = when (value.trim()) {
-    "local_sensevoice", "generic_openai" -> value.trim()
-    else -> ""
-}
-
-internal fun effectiveSubtitleEngine(perRoom: String, global: String): String =
-    sanitizePerRoomSubtitleEngine(perRoom).ifEmpty { global }
-
-/** 空字符串表示跟随全局；其余只允许已知语言代码。 */
-internal fun sanitizePerRoomSubtitleLanguage(value: String): String = when (val trimmed = value.trim()) {
-    "auto", "zh", "en", "ja", "ko", "yue" -> trimmed
-    else -> ""
-}
-
-internal fun effectiveSubtitleLanguage(perRoom: String, global: String): String =
-    sanitizePerRoomSubtitleLanguage(perRoom).ifEmpty { global }
 

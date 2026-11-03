@@ -397,9 +397,6 @@ fun ClipConfirmDialog(
     burnDanmaku: Boolean,
     hasDanmaku: Boolean,
     onBurnChange: (Boolean) -> Unit,
-    burnSubtitle: Boolean = false,
-    hasSubtitle: Boolean = false,
-    onBurnSubtitleChange: (Boolean) -> Unit = {},
     onRemove: (Int) -> Unit,
     onDismiss: () -> Unit,
     onStart: () -> Unit,
@@ -460,21 +457,6 @@ fun ClipConfirmDialog(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text("将同期弹幕硬压制烧录进画面", fontSize = 12.sp, color = AppleColors.LabelPrimary)
-                    }
-                }
-
-                if (hasSubtitle) {
-                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { onBurnSubtitleChange(!burnSubtitle) },
-                    ) {
-                        Checkbox(
-                            checked = burnSubtitle,
-                            onCheckedChange = onBurnSubtitleChange,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("将同期字幕硬压制烧录进画面", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
 

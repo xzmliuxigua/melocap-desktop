@@ -967,12 +967,6 @@ internal fun streamerBadgesOf(streamer: Streamer): List<StreamerBadge> = buildLi
         add(StreamerBadge("录SC", active = true))
     }
 
-    if (streamer.autoSubtitle == SWITCH_ON) {
-        add(StreamerBadge("生成字幕", active = true))
-    } else if (streamer.autoSubtitle == SWITCH_OFF) {
-        add(StreamerBadge("不出字幕", active = false))
-    }
-
     if (streamer.autoConvertToMp4 == SWITCH_ON) {
         add(StreamerBadge("自动转MP4", active = true))
     } else if (streamer.autoConvertToMp4 == SWITCH_OFF) {

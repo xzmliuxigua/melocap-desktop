@@ -85,10 +85,6 @@ object MonitorHost {
             onLostContent = { lost ->
                 AppLog.w(TAG, "检测到录制内容严重丢失：${lost / 1000}s，可能网络发生长时间中断")
             },
-            autoSubtitle = { storeInstance.config.value.autoSubtitle },
-            subtitleEngine = { storeInstance.config.value.subtitleEngine },
-            subtitleTranslate = { storeInstance.config.value.subtitleTranslate },
-            subtitleLanguage = { storeInstance.config.value.subtitleSourceLanguage },
             recordDanmakuGift = { storeInstance.config.value.recordDanmakuGift },
             minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },

@@ -15,7 +15,6 @@ class StreamerBadgesTest {
         recordDanmaku: Int = DANMAKU_INHERIT,
         recordDanmakuGift: Int = INHERIT_SWITCH,
         recordDanmakuSuperChat: Int = INHERIT_SWITCH,
-        autoSubtitle: Int = INHERIT_SWITCH,
         autoConvertToMp4: Int = INHERIT_SWITCH,
         keepForever: Boolean = false,
     ) = Streamer(
@@ -29,7 +28,6 @@ class StreamerBadgesTest {
         recordDanmaku = recordDanmaku,
         recordDanmakuGift = recordDanmakuGift,
         recordDanmakuSuperChat = recordDanmakuSuperChat,
-        autoSubtitle = autoSubtitle,
         autoConvertToMp4 = autoConvertToMp4,
         keepForever = keepForever,
     )
@@ -86,15 +84,13 @@ class StreamerBadgesTest {
     }
 
     @Test
-    fun `subtitle and convert overrides reflected`() {
+    fun `convert overrides reflected`() {
         val badges = streamerBadgesOf(
             sampleStreamer(
-                autoSubtitle = SWITCH_ON,
                 autoConvertToMp4 = SWITCH_ON,
             ),
         )
         val texts = badges.map { it.text }
-        assertTrue(texts.contains("生成字幕"))
         assertTrue(texts.contains("自动转MP4"))
     }
 }

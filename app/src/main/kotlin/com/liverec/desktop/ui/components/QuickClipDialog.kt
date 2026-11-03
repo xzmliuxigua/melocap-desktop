@@ -44,7 +44,6 @@ fun QuickClipDialog(
     var exporting by remember { mutableStateOf(false) }
     var resultMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
-    var burnSubtitles by remember { mutableStateOf(false) }
     var burnDanmaku by remember { mutableStateOf(false) }
 
     var existingClips by remember {
@@ -56,9 +55,6 @@ fun QuickClipDialog(
             ?: RecordingStorage.segments(sessionSummary.dir).firstOrNull()
     }
 
-    val cues = remember(sessionSummary, targetVideo) {
-        com.liverec.desktop.translate.loadCuesFor(targetVideo, sessionSummary.dir)
-    }
     val hasDanmaku = remember(sessionSummary) {
         com.liverec.desktop.danmaku.DanmakuStore.hasDanmaku(sessionSummary.dir)
     }
@@ -152,32 +148,20 @@ fun QuickClipDialog(
                     }
 
                     // 画面压制选项
-                    if (cues.isNotEmpty() || hasDanmaku) {
+                    if (hasDanmaku) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = "画面压制选项",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
                             )
-                            if (cues.isNotEmpty()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable { burnSubtitles = !burnSubtitles },
-                                ) {
-                                    Checkbox(checked = burnSubtitles, onCheckedChange = { burnSubtitles = it })
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("将同期字幕硬压制烧录进画面 (${cues.size} 句字幕)", fontSize = 12.sp)
-                                }
-                            }
-                            if (hasDanmaku) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable { burnDanmaku = !burnDanmaku },
-                                ) {
-                                    Checkbox(checked = burnDanmaku, onCheckedChange = { burnDanmaku = it })
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("将同期弹幕硬压制烧录进画面", fontSize = 12.sp)
-                                }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { burnDanmaku = !burnDanmaku },
+                            ) {
+                                Checkbox(checked = burnDanmaku, onCheckedChange = { burnDanmaku = it })
+                                Spacer(Modifier.width(6.dp))
+                                Text("将同期弹幕硬压制烧录进画面", fontSize = 12.sp)
                             }
                         }
                     }
@@ -201,17 +185,6 @@ fun QuickClipDialog(
                                 val outputClipFile = RecordingStorage.clipIn(sessionSummary.dir, nextIndex)
 
                                 val ok = withContext(Dispatchers.IO) {
-                                    val tempSub = if (burnSubtitles && cues.isNotEmpty()) {
-                                        val sliced = com.liverec.desktop.translate.sliceCuesForClip(
-                                            cues,
-                                            startSec * 1000L,
-                                            durationSeconds * 1000L,
-                                        )
-                                        File.createTempFile("liverec-clip-sub-", ".srt").apply {
-                                            writeText(com.liverec.desktop.translate.formatSrt(sliced), Charsets.UTF_8)
-                                        }
-                                    } else null
-
                                     val tempDanmaku = if (burnDanmaku && hasDanmaku) {
                                         val items = com.liverec.desktop.danmaku.DanmakuStore.read(sessionSummary.dir)
                                         val startMs = startSec * 1000L
@@ -228,11 +201,8 @@ fun QuickClipDialog(
                                         outputFile = outputClipFile,
                                         startSeconds = startSec,
                                         durationSeconds = durationSeconds,
-                                        burnSubtitleFile = tempSub,
                                         burnDanmakuFile = tempDanmaku,
-                                        subtitleStyle = com.liverec.desktop.monitor.MonitorHost.config.value.subtitleStyle,
                                     )
-                                    tempSub?.delete()
                                     tempDanmaku?.delete()
                                     success
                                 }

@@ -37,7 +37,6 @@ import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
-import com.liverec.desktop.translate.SubtitleBridge
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -81,10 +80,6 @@ fun PlayerSurface(
     danmakuTopInset: Float = 0f,
     /** 弹幕表情图：url -> 位图。空表时所有弹幕都按纯文字画。 */
     emoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
-    /** 字幕句。空表或 subtitleEnabled=false 时不画。 */
-    subtitleCues: List<SubtitleBridge.Cue> = emptyList(),
-    subtitleEnabled: Boolean = true,
-    subtitleStyle: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -164,23 +159,6 @@ fun PlayerSurface(
             )
         }
 
-        // ---- 字幕层 ----
-        // 放在弹幕之上：字幕是“读”的东西，被弹幕盖住就没意义了。
-        // 也不受镜像/旋转影响，否则字会反过来。
-        if (subtitleEnabled && subtitleCues.isNotEmpty() && widthPx > 0f) {
-            val active = subtitleCues.firstOrNull {
-                positionMillis >= it.startMillis && positionMillis < it.endMillis
-            }
-            if (active != null) {
-                SubtitleOverlay(
-                    cue = active,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
-                    style = subtitleStyle,
-                )
-            }
-        }
-
         // ---- 滤镜层 ----
         if (nightFilter.isActive || warmFilter.isActive) {
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -194,64 +172,6 @@ fun PlayerSurface(
                 }
             }
         }
-    }
-}
-
-/**
- * 字幕层。
- *
- * 与弹幕不同，字幕是“一句一句”的，不滚动、不占轨道，
- * 固定压在画面下部居中。比例与导出的 ASS 字幕保持一致。
- */
-@Composable
-private fun SubtitleOverlay(
-    cue: SubtitleBridge.Cue,
-    widthPx: Float,
-    heightPx: Float,
-    style: com.liverec.desktop.translate.SubtitleStyle = com.liverec.desktop.translate.SubtitleStyle.DEFAULT,
-) {
-    val density = LocalDensity.current
-    val fontPx = (heightPx * style.fontHeightRatio).coerceIn(12f, 60f)
-    val fontSp = with(density) { fontPx.toSp() }
-    val textStyle = remember(fontSp, style.composeColor) {
-        TextStyle(
-            color = style.composeColor,
-            fontSize = fontSp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
-    }
-    val textMeasurer = rememberTextMeasurer()
-
-    // 双语时两行：原文在上、译文在下（与 `formatSrt` 一致）。
-    val body = remember(cue, textStyle) {
-        val lines = buildList {
-            if (cue.source.isNotBlank()) add(cue.source.trim())
-            if (cue.translation.isNotBlank()) add(cue.translation.trim())
-        }
-        if (lines.isEmpty()) null else textMeasurer.measure(lines.joinToString("\n"), textStyle)
-    }
-
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val layout = body ?: return@Canvas
-        val textWidth = layout.size.width.toFloat()
-        val textHeight = layout.size.height.toFloat()
-        val left = (widthPx - textWidth) / 2f
-        // 底边距离：根据用户配置的位置偏移
-        val bottom = heightPx - heightPx * style.bottomOffsetRatio
-        val top = bottom - textHeight
-        if (top < 0f) return@Canvas
-
-        // 半透明衬底
-        if (style.bgAlpha > 0f) {
-            drawRoundRect(
-                color = Color.Black.copy(alpha = style.bgAlpha),
-                topLeft = Offset(left - fontPx * 0.4f, top - fontPx * 0.18f),
-                size = Size(textWidth + fontPx * 0.8f, textHeight + fontPx * 0.36f),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(fontPx * 0.3f),
-            )
-        }
-        drawText(layout, topLeft = Offset(left, top))
     }
 }
 

@@ -26,10 +26,8 @@ class RoomOverridesTest {
             s = when (field) {
                 "autoConvertToMp4" -> s.copy(autoConvertToMp4 = value as Int)
                 "deleteSourceAfterConvert" -> s.copy(deleteSourceAfterConvert = value as Int)
-                "autoSubtitle" -> s.copy(autoSubtitle = value as Int)
-                "subtitleTranslate" -> s.copy(subtitleTranslate = value as Int)
-                "subtitleEngine" -> s.copy(subtitleEngine = value as String)
-                "subtitleLanguage" -> s.copy(subtitleLanguage = value as String)
+                "recordDanmakuGift" -> s.copy(recordDanmakuGift = value as Int)
+                "recordDanmakuSuperChat" -> s.copy(recordDanmakuSuperChat = value as Int)
                 else -> error("unknown field $field")
             }
         }
@@ -41,18 +39,8 @@ class RoomOverridesTest {
         val s = streamer()
         assertEquals(INHERIT_SWITCH, s.autoConvertToMp4)
         assertEquals(INHERIT_SWITCH, s.deleteSourceAfterConvert)
-        assertEquals(INHERIT_SWITCH, s.autoSubtitle)
-        assertEquals(INHERIT_SWITCH, s.subtitleTranslate)
-        assertEquals("", s.subtitleEngine)
-        assertEquals("", s.subtitleLanguage)
-    }
-
-    @Test
-    fun `识别语言跟随全局与房间覆盖`() {
-        assertEquals("zh", effectiveSubtitleLanguage("", "zh"))
-        assertEquals("auto", effectiveSubtitleLanguage("", "auto"))
-        assertEquals("en", effectiveSubtitleLanguage("en", "zh"))
-        assertEquals("ja", effectiveSubtitleLanguage("ja", "auto"))
+        assertEquals(INHERIT_SWITCH, s.recordDanmakuGift)
+        assertEquals(INHERIT_SWITCH, s.recordDanmakuSuperChat)
     }
 
     @Test
@@ -74,40 +62,18 @@ class RoomOverridesTest {
     }
 
     @Test
-    fun `字幕引擎空串跟随全局`() {
-        assertEquals("local_sensevoice", effectiveSubtitleEngine("", "local_sensevoice"))
-        assertEquals("local_sensevoice", effectiveSubtitleEngine("   ", "local_sensevoice"))
-    }
-
-    @Test
-    fun `字幕引擎显式设置时覆盖`() {
-        assertEquals(
-            "generic_openai",
-            effectiveSubtitleEngine("generic_openai", "local_sensevoice"),
-        )
-    }
-
-    @Test
-    fun `未知字幕引擎被归为跟随全局`() {
-        assertEquals("", sanitizePerRoomSubtitleEngine("some_garbage"))
-        assertEquals("local_sensevoice", effectiveSubtitleEngine("some_garbage", "local_sensevoice"))
-    }
-
-    @Test
     fun `RoomOverrides 从 Streamer 如实取值`() {
         val s = streamer(
             "autoConvertToMp4" to SWITCH_OFF,
             "deleteSourceAfterConvert" to SWITCH_ON,
-            "autoSubtitle" to SWITCH_ON,
-            "subtitleTranslate" to SWITCH_OFF,
-            "subtitleEngine" to "generic_openai",
+            "recordDanmakuGift" to SWITCH_ON,
+            "recordDanmakuSuperChat" to SWITCH_OFF,
         )
         val o = com.liverec.desktop.recorder.RoomOverrides.of(s)
         assertEquals(SWITCH_OFF, o.autoConvertToMp4)
         assertEquals(SWITCH_ON, o.deleteSourceAfterConvert)
-        assertEquals(SWITCH_ON, o.autoSubtitle)
-        assertEquals(SWITCH_OFF, o.subtitleTranslate)
-        assertEquals("generic_openai", o.subtitleEngine)
+        assertEquals(SWITCH_ON, o.recordDanmakuGift)
+        assertEquals(SWITCH_OFF, o.recordDanmakuSuperChat)
     }
 
     @Test
@@ -115,17 +81,15 @@ class RoomOverridesTest {
         val original = streamer(
             "autoConvertToMp4" to SWITCH_ON,
             "deleteSourceAfterConvert" to SWITCH_OFF,
-            "autoSubtitle" to SWITCH_ON,
-            "subtitleTranslate" to SWITCH_ON,
-            "subtitleEngine" to "generic_openai",
+            "recordDanmakuGift" to SWITCH_ON,
+            "recordDanmakuSuperChat" to SWITCH_OFF,
         )
         val json = ConfigCodec.encodeStreamer(original)
         val restored = ConfigCodec.decodeStreamer(JSONObject(json.toString()))
         assertEquals(original.autoConvertToMp4, restored!!.autoConvertToMp4)
         assertEquals(original.deleteSourceAfterConvert, restored.deleteSourceAfterConvert)
-        assertEquals(original.autoSubtitle, restored.autoSubtitle)
-        assertEquals(original.subtitleTranslate, restored.subtitleTranslate)
-        assertEquals(original.subtitleEngine, restored.subtitleEngine)
+        assertEquals(original.recordDanmakuGift, restored.recordDanmakuGift)
+        assertEquals(original.recordDanmakuSuperChat, restored.recordDanmakuSuperChat)
     }
 
     @Test
@@ -136,8 +100,7 @@ class RoomOverridesTest {
         val restored = ConfigCodec.decodeStreamer(legacy)!!
         assertEquals(INHERIT_SWITCH, restored.autoConvertToMp4)
         assertEquals(INHERIT_SWITCH, restored.deleteSourceAfterConvert)
-        assertEquals(INHERIT_SWITCH, restored.autoSubtitle)
-        assertEquals(INHERIT_SWITCH, restored.subtitleTranslate)
-        assertEquals("", restored.subtitleEngine)
+        assertEquals(INHERIT_SWITCH, restored.recordDanmakuGift)
+        assertEquals(INHERIT_SWITCH, restored.recordDanmakuSuperChat)
     }
 }

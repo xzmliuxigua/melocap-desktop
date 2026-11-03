@@ -78,10 +78,6 @@ fun EditStreamerDialog(
     var recordDanmaku by remember { mutableStateOf(streamer.recordDanmaku) }
     var autoConvertToMp4 by remember { mutableStateOf(streamer.autoConvertToMp4) }
     var deleteSourceAfterConvert by remember { mutableStateOf(streamer.deleteSourceAfterConvert) }
-    var autoSubtitle by remember { mutableStateOf(streamer.autoSubtitle) }
-    var subtitleTranslate by remember { mutableStateOf(streamer.subtitleTranslate) }
-    var subtitleEngine by remember { mutableStateOf(streamer.subtitleEngine) }
-    var subtitleLanguage by remember { mutableStateOf(streamer.subtitleLanguage) }
     var recordDanmakuGift by remember { mutableStateOf(streamer.recordDanmakuGift) }
     var recordDanmakuSuperChat by remember { mutableStateOf(streamer.recordDanmakuSuperChat) }
     var keepForever by remember { mutableStateOf(streamer.keepForever) }
@@ -89,8 +85,6 @@ fun EditStreamerDialog(
     var qualityExpanded by remember { mutableStateOf(false) }
     var segmentExpanded by remember { mutableStateOf(false) }
     var danmakuExpanded by remember { mutableStateOf(false) }
-    var engineExpanded by remember { mutableStateOf(false) }
-    var languageExpanded by remember { mutableStateOf(false) }
 
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
@@ -323,99 +317,6 @@ fun EditStreamerDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // 录制期自动字幕（房间级）
-                Text("录制期自动字幕", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                InheritSwitchRow(
-                    label = "边录边识别字幕",
-                    hint = "每个分段封口后自动进行语音识别，占 CPU",
-                    value = autoSubtitle,
-                    onChange = { autoSubtitle = it },
-                )
-
-                // 识别引擎
-                ExposedDropdownMenuBox(
-                    expanded = engineExpanded,
-                    onExpandedChange = { engineExpanded = !engineExpanded },
-                ) {
-                    val engineLabel = when (subtitleEngine) {
-                        "local_sensevoice" -> "本地 SenseVoice"
-                        "generic_openai" -> "Whisper / 通用 OpenAI"
-                        else -> "跟随全局默认"
-                    }
-                    OutlinedTextField(
-                        value = engineLabel,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("字幕识别引擎") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = engineExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = engineExpanded,
-                        onDismissRequest = { engineExpanded = false },
-                    ) {
-                        listOf(
-                            "" to "跟随全局默认",
-                            "local_sensevoice" to "本地 SenseVoice",
-                            "generic_openai" to "Whisper / 通用 OpenAI",
-                        ).forEach { (value, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                onClick = {
-                                    subtitleEngine = value
-                                    engineExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // 识别语言
-                ExposedDropdownMenuBox(
-                    expanded = languageExpanded,
-                    onExpandedChange = { languageExpanded = !languageExpanded },
-                ) {
-                    val languageLabel = when (subtitleLanguage) {
-                        "auto" -> "自动检测"
-                        "zh" -> "中文 (普通话)"
-                        "en" -> "英语"
-                        "ja" -> "日语"
-                        "ko" -> "韩语"
-                        "yue" -> "粤语"
-                        else -> "跟随全局默认"
-                    }
-                    OutlinedTextField(
-                        value = languageLabel,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("字幕识别语言") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = languageExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = languageExpanded,
-                        onDismissRequest = { languageExpanded = false },
-                    ) {
-                        listOf(
-                            "" to "跟随全局默认",
-                            "auto" to "自动检测",
-                            "zh" to "中文 (普通话)",
-                            "en" to "英语",
-                            "ja" to "日语",
-                            "ko" to "韩语",
-                            "yue" to "粤语",
-                        ).forEach { (value, label) ->
-                            DropdownMenuItem(
-                                text = { Text(label) },
-                                onClick = {
-                                    subtitleLanguage = value
-                                    languageExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
-
                 // 监控触发模式：自动录制 vs 仅检测开播
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("开播触发动作", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -480,10 +381,6 @@ fun EditStreamerDialog(
                             autoRecord = autoRecord,
                             autoConvertToMp4 = autoConvertToMp4,
                             deleteSourceAfterConvert = deleteSourceAfterConvert,
-                            autoSubtitle = autoSubtitle,
-                            subtitleTranslate = subtitleTranslate,
-                            subtitleEngine = subtitleEngine,
-                            subtitleLanguage = subtitleLanguage,
                             recordDanmakuGift = recordDanmakuGift,
                             recordDanmakuSuperChat = recordDanmakuSuperChat,
                             keepForever = keepForever,
