@@ -609,16 +609,16 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-                // 弹幕同词折叠去重
+                // 弹幕刷屏去重与折叠
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text("弹幕滑动窗口同词折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text("弹幕刷屏去重与折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "3 秒内连续相同弹幕合并折叠为一条并标注次数 (如 \"666 (x15)\")，大幅提升观感",
+                            "开启后将 3 秒内连续重复弹幕合并为一条并显示次数 (如 \"666 (x15)\")，大幅减少视线遮挡；关闭则保留原始满屏弹幕",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

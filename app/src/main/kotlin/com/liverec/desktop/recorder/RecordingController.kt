@@ -108,6 +108,7 @@ object RecordingController {
     private var recordDanmakuGiftProvider: () -> Boolean = { false }
     private var minGiftPriceRmbProvider: () -> Int = { 1 }
     private var recordDanmakuSuperChatProvider: () -> Boolean = { true }
+    private var filterDuplicateDanmakuProvider: () -> Boolean = { true }
     private var onLostContent: (Long) -> Unit = {}
 
     /**
@@ -129,6 +130,7 @@ object RecordingController {
         recordDanmakuGift: () -> Boolean = { false },
         minGiftPriceRmb: () -> Int = { 1 },
         recordDanmakuSuperChat: () -> Boolean = { true },
+        filterDuplicateDanmaku: () -> Boolean = { true },
     ) {
         segmentMinutesProvider = segmentMinutes
         recordDanmakuProvider = recordDanmaku
@@ -136,6 +138,7 @@ object RecordingController {
         recordDanmakuGiftProvider = recordDanmakuGift
         minGiftPriceRmbProvider = minGiftPriceRmb
         recordDanmakuSuperChatProvider = recordDanmakuSuperChat
+        filterDuplicateDanmakuProvider = filterDuplicateDanmaku
     }
 
     val activeCount: Int
@@ -403,8 +406,13 @@ object RecordingController {
                 // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
                 runCatching {
                     if (DanmakuStore.hasDanmaku(dir)) {
-                        val items = DanmakuStore.read(dir)
-                        if (items.isNotEmpty()) {
+                        val rawItems = DanmakuStore.read(dir)
+                        if (rawItems.isNotEmpty()) {
+                            val items = if (filterDuplicateDanmakuProvider()) {
+                                com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
+                            } else {
+                                rawItems
+                            }
                             val assText = DanmakuExport.toAss(
                                 items = items,
                                 width = 1920,

@@ -88,6 +88,7 @@ object MonitorHost {
             recordDanmakuGift = { storeInstance.config.value.recordDanmakuGift },
             minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
+            filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
         )
 
         // 注册自动清理的主播永久保留解析器

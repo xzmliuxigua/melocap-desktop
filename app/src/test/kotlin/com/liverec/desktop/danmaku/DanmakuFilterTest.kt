@@ -26,6 +26,22 @@ class DanmakuFilterTest {
     }
 
     @Test
+    fun `collapseDuplicateDanmaku exempts gifts and superchats from collapsing`() {
+        val items = listOf(
+            DanmakuItem(atMillis = 1000L, text = "打卡", user = "u1", uid = 1, kind = DanmakuKind.SUPER_CHAT, price = 30),
+            DanmakuItem(atMillis = 1500L, text = "打卡", user = "u2", uid = 2, kind = DanmakuKind.SUPER_CHAT, price = 30),
+            DanmakuItem(atMillis = 2000L, text = "小心心", user = "u3", uid = 3, kind = DanmakuKind.GIFT, price = 1),
+            DanmakuItem(atMillis = 2500L, text = "小心心", user = "u4", uid = 4, kind = DanmakuKind.GIFT, price = 1),
+        )
+        val result = collapseDuplicateDanmaku(items, windowMillis = 3000L)
+        assertEquals(4, result.size)
+        assertEquals("打卡", result[0].text)
+        assertEquals("打卡", result[1].text)
+        assertEquals("小心心", result[2].text)
+        assertEquals("小心心", result[3].text)
+    }
+
+    @Test
     fun `filterDanmakuItems filters out low price gifts when gift recording is limited`() {
         val items = listOf(
             DanmakuItem(atMillis = 1000L, text = "普通弹幕", user = "u1", uid = 1),

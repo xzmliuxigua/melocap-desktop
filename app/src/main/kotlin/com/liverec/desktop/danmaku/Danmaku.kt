@@ -74,6 +74,21 @@ fun collapseDuplicateDanmaku(
     var currentGroup = mutableListOf<DanmakuItem>()
 
     for (item in items) {
+        // 醒目留言与付费打赏等特殊事件一律豁免折叠，原样完整呈现
+        if (item.kind != DanmakuKind.CHAT) {
+            if (currentGroup.isNotEmpty()) {
+                val first = currentGroup.first()
+                val count = currentGroup.size
+                result.add(
+                    if (count > 1) first.copy(text = "${first.text} (x$count)")
+                    else first,
+                )
+                currentGroup = mutableListOf()
+            }
+            result.add(item)
+            continue
+        }
+
         if (currentGroup.isEmpty()) {
             currentGroup.add(item)
         } else {

@@ -61,6 +61,7 @@ fun PlayerSettingsSheet(
     danmakuOn: Boolean,
     danmakuOpacity: DanmakuOpacity,
     danmakuArea: DanmakuArea,
+    filterDuplicate: Boolean = true,
     timeDisplay: PlaybackTimeDisplayMode,
     nudgeStep: PlaybackNudgeStep,
     sleepTimer: PlaybackSleepTimer,
@@ -74,6 +75,7 @@ fun PlayerSettingsSheet(
     onDanmakuOn: (Boolean) -> Unit,
     onDanmakuOpacity: (DanmakuOpacity) -> Unit,
     onDanmakuArea: (DanmakuArea) -> Unit,
+    onFilterDuplicateChange: (Boolean) -> Unit = {},
     onTimeDisplay: (PlaybackTimeDisplayMode) -> Unit,
     onNudgeStep: (PlaybackNudgeStep) -> Unit,
     onSleepTimer: (PlaybackSleepTimer) -> Unit,
@@ -188,6 +190,25 @@ fun PlayerSettingsSheet(
                 selectedIndex = danmakuArea.ordinal,
                 onPick = { onDanmakuArea(DanmakuArea.entries[it]) },
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(text = "刷屏去重与折叠", color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp)
+                    Text(
+                        text = "连续重复弹幕合并显示 (xN)",
+                        color = Color.White.copy(alpha = 0.4f),
+                        fontSize = 10.sp,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = filterDuplicate,
+                    onCheckedChange = onFilterDuplicateChange,
+                )
+            }
 
             SectionTitle("操作")
             OptionRow(

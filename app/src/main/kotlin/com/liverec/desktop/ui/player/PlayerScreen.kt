@@ -185,11 +185,18 @@ fun PlayerScreen(
     var danmaku by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     // 表情图：url -> 位图。空表表示这批弹幕没有表情，或者一张都没取到。
     var emoteBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(sessionDir) {
+    LaunchedEffect(sessionDir, config.filterDuplicateDanmaku) {
         val dir = sessionDir ?: return@LaunchedEffect
         danmaku = withContext(Dispatchers.IO) {
             runCatching {
-                if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
+                if (DanmakuStore.hasDanmaku(dir)) {
+                    val raw = DanmakuStore.read(dir)
+                    if (config.filterDuplicateDanmaku) {
+                        com.liverec.desktop.danmaku.collapseDuplicateDanmaku(raw)
+                    } else {
+                        raw
+                    }
+                } else emptyList()
             }.getOrElse { e ->
                 AppLog.w("PlayerScreen", "读弹幕失败：${e.message}")
                 emptyList()
@@ -774,6 +781,7 @@ fun PlayerScreen(
                 danmakuOn = danmakuOn,
                 danmakuOpacity = danmakuOpacity,
                 danmakuArea = danmakuArea,
+                filterDuplicate = config.filterDuplicateDanmaku,
                 timeDisplay = timeDisplay,
                 nudgeStep = nudgeStep,
                 sleepTimer = sleepTimer,
@@ -787,6 +795,9 @@ fun PlayerScreen(
                 onDanmakuOn = { danmakuOn = it },
                 onDanmakuOpacity = { danmakuOpacity = it },
                 onDanmakuArea = { danmakuArea = it },
+                onFilterDuplicateChange = { v ->
+                    MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
+                },
                 onTimeDisplay = { timeDisplay = it },
                 onNudgeStep = { nudgeStep = it },
                 onSleepTimer = { sleepTimer = it },
