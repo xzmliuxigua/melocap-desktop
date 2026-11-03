@@ -778,17 +778,10 @@ private fun MacStreamerCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val segText = if (streamer.segmentMinutes == SEGMENT_INHERIT) "分段:默认" else "${streamer.segmentMinutes}m分段"
-                    val danmakuText = when (streamer.recordDanmaku) {
-                        DANMAKU_ON -> "弹幕:开"
-                        DANMAKU_OFF -> "弹幕:关"
-                        else -> "弹幕:默认"
+                    val badges = streamerBadgesOf(streamer)
+                    badges.forEach { badge ->
+                        MacTagBadge(badge)
                     }
-                    val autoText = if (streamer.autoRecord) "自动录制" else "仅检测提醒"
-
-                    MacTagBadge(text = autoText, active = streamer.autoRecord)
-                    MacTagBadge(text = segText, active = false)
-                    MacTagBadge(text = danmakuText, active = false)
                 }
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -939,11 +932,71 @@ private fun MacStreamerCard(
     }
 }
 
+data class StreamerBadge(
+    val text: String,
+    val active: Boolean = false,
+    val isProtected: Boolean = false,
+)
+
+internal fun streamerBadgesOf(streamer: Streamer): List<StreamerBadge> = buildList {
+    if (streamer.keepForever) {
+        add(StreamerBadge("永久保留", active = true, isProtected = true))
+    }
+    val autoText = if (streamer.autoRecord) "自动录制" else "仅检测提醒"
+    add(StreamerBadge(autoText, active = streamer.autoRecord))
+
+    val segText = if (streamer.segmentMinutes == SEGMENT_INHERIT) "分段:默认" else "${streamer.segmentMinutes}m分段"
+    add(StreamerBadge(segText, active = false))
+
+    val danmakuText = when (streamer.recordDanmaku) {
+        DANMAKU_ON -> "弹幕:开"
+        DANMAKU_OFF -> "弹幕:关"
+        else -> "弹幕:默认"
+    }
+    add(StreamerBadge(danmakuText, active = streamer.recordDanmaku == DANMAKU_ON))
+
+    if (streamer.recordDanmakuGift == SWITCH_OFF) {
+        add(StreamerBadge("不录礼物", active = false))
+    } else if (streamer.recordDanmakuGift == SWITCH_ON) {
+        add(StreamerBadge("录礼物", active = true))
+    }
+
+    if (streamer.recordDanmakuSuperChat == SWITCH_OFF) {
+        add(StreamerBadge("不录SC", active = false))
+    } else if (streamer.recordDanmakuSuperChat == SWITCH_ON) {
+        add(StreamerBadge("录SC", active = true))
+    }
+
+    if (streamer.autoSubtitle == SWITCH_ON) {
+        add(StreamerBadge("生成字幕", active = true))
+    } else if (streamer.autoSubtitle == SWITCH_OFF) {
+        add(StreamerBadge("不出字幕", active = false))
+    }
+
+    if (streamer.autoConvertToMp4 == SWITCH_ON) {
+        add(StreamerBadge("自动转MP4", active = true))
+    } else if (streamer.autoConvertToMp4 == SWITCH_OFF) {
+        add(StreamerBadge("不转MP4", active = false))
+    }
+}
+
 @Composable
-private fun MacTagBadge(text: String, active: Boolean) {
-    val bg = if (active) AppleColors.SystemGreen.copy(alpha = 0.12f) else AppleColors.SurfaceElevated
-    val border = if (active) AppleColors.SystemGreen.copy(alpha = 0.35f) else AppleColors.HairlineBorder
-    val textCol = if (active) AppleColors.SystemGreen else AppleColors.LabelSecondary
+private fun MacTagBadge(badge: StreamerBadge) {
+    val bg = when {
+        badge.isProtected -> AppleColors.SystemTeal.copy(alpha = 0.12f)
+        badge.active -> AppleColors.SystemGreen.copy(alpha = 0.12f)
+        else -> AppleColors.SurfaceElevated
+    }
+    val border = when {
+        badge.isProtected -> AppleColors.SystemTeal.copy(alpha = 0.35f)
+        badge.active -> AppleColors.SystemGreen.copy(alpha = 0.35f)
+        else -> AppleColors.HairlineBorder
+    }
+    val textCol = when {
+        badge.isProtected -> AppleColors.SystemTeal
+        badge.active -> AppleColors.SystemGreen
+        else -> AppleColors.LabelSecondary
+    }
 
     Box(
         modifier = Modifier
@@ -953,9 +1006,9 @@ private fun MacTagBadge(text: String, active: Boolean) {
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(
-            text = text,
+            text = badge.text,
             fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (badge.active || badge.isProtected) FontWeight.SemiBold else FontWeight.Normal,
             color = textCol,
         )
     }

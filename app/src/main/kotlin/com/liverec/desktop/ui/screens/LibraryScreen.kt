@@ -1106,6 +1106,53 @@ private fun SessionDetailSheet(
                     Text(summary.meta!!.roomTitle!!, fontSize = 12.sp, color = AppleColors.LabelPrimary)
                 }
 
+                // 置顶字幕状态与快捷生成卡片
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AppDimens.RadiusControl)
+                        .background(AppleColors.SurfaceElevated)
+                        .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = when {
+                                activeJob != null && !activeJob.finished -> "正在生成字幕 (${(activeJob.fraction * 100).toInt()}%)"
+                                hasSrt -> "✓ 字幕已生成 (session.srt)"
+                                else -> "AI 语音字幕未生成"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when {
+                                activeJob != null && !activeJob.finished -> AppleColors.SystemBlue
+                                hasSrt -> AppleColors.SystemGreen
+                                else -> AppleColors.LabelSecondary
+                            },
+                        )
+                        if (activeJob != null && !activeJob.finished) {
+                            Text(
+                                text = activeJob.stage,
+                                fontSize = 11.sp,
+                                color = AppleColors.LabelTertiary,
+                                style = TabularNumberStyle,
+                            )
+                        }
+                    }
+                    if (activeJob == null || activeJob.finished) {
+                        OutlinedButton(
+                            onClick = onTriggerSubtitles,
+                            shape = AppDimens.RadiusPill,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.height(28.dp),
+                        ) {
+                            Text(if (hasSrt) "重新生成" else "生成字幕", fontSize = 11.sp)
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 DetailRow("开始时间", Format.formatTimestamp(summary.startedAtMillis))

@@ -611,19 +611,19 @@ fun PlayerScreen(
                     )
                 }
 
+                PlayerSeekBar(
+                    positionMillis = state.positionMillis,
+                    durationMillis = state.durationMillis,
+                    abRepeat = state.abRepeat,
+                    bookmarks = state.bookmarks,
+                    onSeek = { controller.seekTo(it) },
+                )
+
                 if (isClipping) {
                     ClipMarkBar(
                         picker = clipPicker,
                         positionMillis = state.positionMillis,
                         totalMillis = state.durationMillis,
-                        onSeek = { controller.seekTo(it) },
-                    )
-                } else {
-                    PlayerSeekBar(
-                        positionMillis = state.positionMillis,
-                        durationMillis = state.durationMillis,
-                        abRepeat = state.abRepeat,
-                        bookmarks = state.bookmarks,
                         onSeek = { controller.seekTo(it) },
                     )
                 }

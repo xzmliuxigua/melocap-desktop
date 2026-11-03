@@ -193,7 +193,8 @@ fun TimelineBar(
             Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color.White.copy(alpha = 0.15f)),
+                .background(Color.White.copy(alpha = 0.15f))
+                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp)),
         )
 
         // 已经标好的各段色块
