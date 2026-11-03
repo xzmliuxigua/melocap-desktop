@@ -102,7 +102,7 @@ data class MonitorConfig(
     val customPlayerPath: String = "", // 自定义播放器路径（如 PotPlayer、VLC），为空时自动探测
     val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
-    val themeMode: String = "dark", // 界面视觉风格：dark (方案A 剪映暗黑风), light (方案B macOS磨砂白)
+    val themeMode: String = "dark", // 界面视觉风格：dark (黑), light (白)
 
     // 弹幕录制高级偏好
     val recordDanmakuGift: Boolean = false, // 礼物录制（默认关，避免小礼物刷屏）

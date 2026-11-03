@@ -1053,8 +1053,8 @@ SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Pale
                 Column {
                     Text("主题风格模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        if (config.themeMode == "dark") "当前为深色模式：剪映/OBS 专业暗黑风，夜间挂机不刺眼"
-                        else "当前为浅色模式：macOS 原生磨砂白，温润通透",
+                        if (config.themeMode == "dark") "当前为深色模式（黑）"
+                        else "当前为浅色模式（白）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1066,7 +1066,7 @@ SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Pale
                         onClick = {
                             MonitorHost.store.updateConfig { it.copy(themeMode = "dark") }
                         },
-                        label = { Text("🌙 剪映暗黑") },
+                        label = { Text("🌙 黑") },
                         shape = AppDimens.RadiusPill,
                     )
                     FilterChip(
@@ -1074,7 +1074,7 @@ SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Pale
                         onClick = {
                             MonitorHost.store.updateConfig { it.copy(themeMode = "light") }
                         },
-                        label = { Text("☀️ macOS 磨砂白") },
+                        label = { Text("☀️ 白") },
                         shape = AppDimens.RadiusPill,
                     )
                 }

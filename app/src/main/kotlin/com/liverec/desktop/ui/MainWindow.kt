@@ -394,7 +394,7 @@ private fun MacSidebar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${AppVersion.display} • ${if (isDark) "剪映暗黑" else "macOS磨砂"}",
+                        text = "${AppVersion.display} • ${if (isDark) "黑" else "白"}",
                         style = TabularNumberStyle,
                         fontSize = 10.sp,
                         color = AppleColors.LabelTertiary,
@@ -412,7 +412,7 @@ private fun MacSidebar(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = if (isDark) "🌙 暗黑" else "☀️ 浅色",
+                            text = if (isDark) "🌙 黑" else "☀️ 白",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             color = AppleColors.LabelPrimary,
