@@ -7,7 +7,9 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -48,12 +50,24 @@ class FfmpegVideoSource(
     private val info: MediaInfo,
 ) {
 
-    /** 单帧字节数。BGRA 每像素 4 字节。 */
-    val frameBytes: Int = info.width * info.height * 4
+    private val safeDimensions =
+        info.width > 0 && info.height > 0 && info.width.toLong() * info.height * 4L <= Int.MAX_VALUE
 
+    /** 单帧字节数。BGRA 每像素 4 字节；无效分辨率时为 0。 */
+    val frameBytes: Int = if (safeDimensions) info.width * info.height * 4 else 0
+
+    private val lifecycleLock = Any()
+
+    @Volatile
     private var process: Process? = null
+
+    @Volatile
     private var serverSocket: ServerSocket? = null
+
+    @Volatile
     private var socket: Socket? = null
+
+    @Volatile
     private var input: InputStream? = null
 
     /**
@@ -64,7 +78,8 @@ class FfmpegVideoSource(
      * 所以缓冲必须等到对应 Image 被 close 之后才能复用。
      * [PlaybackController] 延迟 5 帧才释放 Image，这里给 8 个缓冲，留足余量。
      */
-    private val framePool: Array<ByteArray> = Array(POOL_SIZE) { ByteArray(frameBytes) }
+    private val framePool: Array<ByteArray> =
+        if (frameBytes > 0) Array(POOL_SIZE) { ByteArray(frameBytes) } else emptyArray()
     private var poolCursor = 0
 
     /** 当前这次解码的起始位置，用于把帧序号换算成绝对时间。 */
@@ -83,12 +98,22 @@ class FfmpegVideoSource(
      */
     fun start(startMillis: Long) {
         stop()
+        if (frameBytes <= 0) {
+            AppLog.w(TAG, "无效视频尺寸 ${info.width}x${info.height}，跳过解码：${file.name}")
+            return
+        }
         closed = false
         this.startMillis = startMillis.coerceAtLeast(0L)
 
         // 先监听，再让 ffmpeg 连进来。端口交给系统分配，避免冲突
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-        serverSocket = server
+        synchronized(lifecycleLock) {
+            if (closed) {
+                runCatching { server.close() }
+                return
+            }
+            serverSocket = server
+        }
         val port = server.localPort
 
         val args = mutableListOf(
@@ -109,10 +134,23 @@ class FfmpegVideoSource(
             "tcp://127.0.0.1:$port",
         )
 
-        val p = ProcessBuilder(args)
-            .redirectError(ProcessBuilder.Redirect.DISCARD)
-            .start()
-        process = p
+        val p = try {
+            ProcessBuilder(args)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        } catch (e: Exception) {
+            AppLog.w(TAG, "启动视频解码进程失败：${e.message}")
+            stop()
+            return
+        }
+        synchronized(lifecycleLock) {
+            if (closed) {
+                runCatching { p.destroyForcibly() }
+                stop()
+                return
+            }
+            process = p
+        }
 
         // ffmpeg 起不来（文件损坏、参数错）时不能干等 15 秒，边等边看进程还活着没
         server.soTimeout = 300
@@ -127,11 +165,15 @@ class FfmpegVideoSource(
                     break
                 }
                 null
+            } catch (_: SocketException) {
+                // stop() 并发关闭了 serverSocket
+                break
             }
         }
 
-        if (accepted == null) {
-            AppLog.w(TAG, "连不上解码进程的数据端口，本次无法播放 ${file.name}")
+        if (accepted == null || closed) {
+            if (!closed) AppLog.w(TAG, "连不上解码进程的数据端口，本次无法播放 ${file.name}")
+            runCatching { accepted?.close() }
             stop()
             return
         }
@@ -140,8 +182,14 @@ class FfmpegVideoSource(
             accepted.receiveBufferSize = SOCKET_BUFFER
             accepted.tcpNoDelay = true
         }
-        socket = accepted
-        input = BufferedInputStream(accepted.getInputStream(), SOCKET_BUFFER)
+        synchronized(lifecycleLock) {
+            if (closed) {
+                runCatching { accepted.close() }
+                return
+            }
+            socket = accepted
+            input = BufferedInputStream(accepted.getInputStream(), SOCKET_BUFFER)
+        }
         AppLog.i(TAG, "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${file.name}（port=$port）")
     }
 
@@ -152,7 +200,7 @@ class FfmpegVideoSource(
      * 这是刻意的：播放器每帧都要把字节交给 Skia，多拷贝一次 3.7MB 纯属浪费。
      */
     fun readFrame(): ByteArray? {
-        if (closed) return null
+        if (closed || frameBytes <= 0 || framePool.isEmpty()) return null
         val stream = input ?: return null
         val buffer = framePool[poolCursor]
         poolCursor = (poolCursor + 1) % POOL_SIZE
@@ -173,24 +221,36 @@ class FfmpegVideoSource(
 
     /** 关掉进程。可重复调用。 */
     fun stop() {
-        closed = true
-        runCatching { input?.close() }
-        input = null
-        runCatching { socket?.close() }
-        socket = null
-        runCatching { serverSocket?.close() }
-        serverSocket = null
+        val inp: InputStream?
+        val sock: Socket?
+        val srv: ServerSocket?
+        val proc: Process?
+        synchronized(lifecycleLock) {
+            closed = true
+            inp = input
+            input = null
+            sock = socket
+            socket = null
+            srv = serverSocket
+            serverSocket = null
+            proc = process
+            process = null
+        }
+        runCatching { inp?.close() }
+        runCatching { sock?.close() }
+        runCatching { srv?.close() }
 
-        val p = process
-        process = null
-        if (p != null) {
-            runCatching { p.destroy() }
-            val exited = runCatching { p.waitFor(100, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-            if (!exited) runCatching { p.destroyForcibly() }
+        if (proc != null) {
+            runCatching { proc.destroy() }
+            val exited = runCatching { proc.waitFor(100, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!exited) {
+                runCatching { proc.destroyForcibly() }
+                runCatching { proc.waitFor(200, TimeUnit.MILLISECONDS) }
+            }
         }
     }
 
-    private fun formatSeconds(millis: Long): String = "%.3f".format(millis / 1000.0)
+    private fun formatSeconds(millis: Long): String = "%.3f".format(Locale.ROOT, millis / 1000.0)
 
     private companion object {
         const val TAG = "FfmpegVideo"

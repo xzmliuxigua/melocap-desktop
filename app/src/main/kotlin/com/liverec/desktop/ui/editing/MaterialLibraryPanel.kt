@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 /**
  * 左栏素材库：三个标签 + 卡片网格。
@@ -59,6 +61,7 @@ fun MaterialLibraryPanel(
     onImport: (MaterialTab) -> Unit,
     onDrag: (MaterialItem, Offset) -> Unit,
     onDragEnd: (MaterialItem, Offset) -> Unit,
+    onDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by remember { mutableStateOf(MaterialTab.RECORDING) }
@@ -89,6 +92,7 @@ fun MaterialLibraryPanel(
                     text = "${visible.size} 项",
                     color = EditorColors.TextSecondary,
                     fontSize = 11.sp,
+                    style = TabularNumberStyle,
                 )
                 Box(modifier = Modifier.weight(1f))
                 if (tab != MaterialTab.RECORDING) {
@@ -130,6 +134,7 @@ fun MaterialLibraryPanel(
                             onClick = { onAdd(item) },
                             onDrag = onDrag,
                             onDragEnd = onDragEnd,
+                            onDragCancel = onDragCancel,
                         )
                     }
                 }
@@ -142,7 +147,7 @@ fun MaterialLibraryPanel(
 private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         text = label,
-        color = if (selected) Color(0xFF08170C) else EditorColors.TextSecondary,
+        color = if (selected) MaterialTheme.colorScheme.onPrimary else EditorColors.TextSecondary,
         fontSize = 12.sp,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -160,6 +165,7 @@ private fun MaterialCard(
     onClick: () -> Unit,
     onDrag: (MaterialItem, Offset) -> Unit,
     onDragEnd: (MaterialItem, Offset) -> Unit,
+    onDragCancel: () -> Unit,
 ) {
     var originInRoot by remember { mutableStateOf(Offset.Zero) }
     var lastDrag by remember { mutableStateOf(Offset.Zero) }
@@ -176,15 +182,26 @@ private fun MaterialCard(
             .clip(RoundedCornerShape(8.dp))
             .background(EditorColors.Raised)
             .pointerInput(item.id) { detectTapGestures { onClick() } }
-            .pointerInput(item.id, originInRoot) {
+            .pointerInput(item.id) {
                 detectDragGestures(
-                    onDragStart = { onDrag(item, originInRoot) },
+                    onDragStart = { startOffset ->
+                        lastDrag = startOffset
+                        onDrag(item, originInRoot + startOffset)
+                    },
                     onDrag = { change, _ ->
                         change.consume()
                         lastDrag = change.position
                         onDrag(item, originInRoot + lastDrag)
                     },
-                    onDragEnd = { onDragEnd(item, originInRoot + lastDrag) },
+                    onDragEnd = {
+                        val dropPos = originInRoot + lastDrag
+                        lastDrag = Offset.Zero
+                        onDragEnd(item, dropPos)
+                    },
+                    onDragCancel = {
+                        lastDrag = Offset.Zero
+                        onDragCancel()
+                    },
                 )
             },
     ) {
@@ -192,7 +209,7 @@ private fun MaterialCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(Color(0xFF15151A)),
+                .background(EditorColors.Background),
         ) {
             if (bitmap != null) {
                 Image(

@@ -30,7 +30,7 @@ object EditingStorage {
     private const val FILMS_DIR = "films"
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File =
-        recordingsRoot.parentFile?.let { File(it, ROOT_NAME) }
+        recordingsRoot.absoluteFile.parentFile?.let { File(it, ROOT_NAME) }
             ?: File(System.getProperty("user.home") ?: ".", ".liverec/editing")
 
     /** 草稿目录。里面一个项目一个子目录，见 [ClipProjectStore]。 */

@@ -1,6 +1,7 @@
 package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,8 @@ object RemuxWorker {
         }
 
         val targetMp4 = File(sessionDir, RecordingStorage.MP4_NAME)
-        val tmpMp4 = File(sessionDir, "${RecordingStorage.MP4_NAME}.tmp")
+        val nonce = java.util.UUID.randomUUID().toString().take(8)
+        val tmpMp4 = File(sessionDir, "${RecordingStorage.MP4_NAME}.$nonce.tmp")
 
         val meta = SessionMetaStore.read(sessionDir)
         val totalDurationMillis = if (meta != null && meta.durationMillis > 0L) {
@@ -79,7 +81,7 @@ object RemuxWorker {
             segments.sumOf { FFmpegEngine.probeDurationMillis(it, ffmpegBin) }
         }
 
-        val concatListFile = File(sessionDir, "concat_list.txt")
+        val concatListFile = File(sessionDir, "concat_list.$nonce.txt")
         val args = if (segments.size == 1) {
             mp4Args(segments.first().absolutePath, tmpMp4.absolutePath)
         } else {
@@ -88,7 +90,7 @@ object RemuxWorker {
                 val escaped = seg.absolutePath.replace("\\", "/").replace("'", "'\\''")
                 "file '$escaped'"
             }
-            concatListFile.writeText(content, Charsets.UTF_8)
+            AtomicFiles.writeTextAtomic(concatListFile, content, Charsets.UTF_8)
             concatMp4Args(concatListFile.absolutePath, tmpMp4.absolutePath)
         }
 
@@ -101,12 +103,11 @@ object RemuxWorker {
             )
 
             if (success && tmpMp4.exists() && tmpMp4.length() > 0L) {
-                if (targetMp4.exists()) targetMp4.delete()
-                if (tmpMp4.renameTo(targetMp4)) {
+                if (AtomicFiles.promoteTemp(tmpMp4, targetMp4, replaceExisting = true)) {
                     AppLog.i(TAG, "无损转封装 MP4 成功：${targetMp4.name} (${RecordingStorage.formatSize(targetMp4.length())})")
                     return@withContext targetMp4
                 } else {
-                    AppLog.e(TAG, "临时文件重命名失败：${tmpMp4.name}")
+                    AppLog.e(TAG, "临时文件原子替换失败：${tmpMp4.name}")
                 }
             }
             null
@@ -122,7 +123,8 @@ object RemuxWorker {
         onProgress: (Float) -> Unit = {},
     ): File? = withContext(Dispatchers.IO) {
         val targetMkv = File(sessionDir, RecordingStorage.MKV_NAME)
-        val tmpMkv = File(sessionDir, "${RecordingStorage.MKV_NAME}.tmp")
+        val nonce = java.util.UUID.randomUUID().toString().take(8)
+        val tmpMkv = File(sessionDir, "${RecordingStorage.MKV_NAME}.$nonce.tmp")
         val assFile = File(sessionDir, "danmaku.ass")
 
         val mp4File = File(sessionDir, RecordingStorage.MP4_NAME)
@@ -149,10 +151,11 @@ object RemuxWorker {
             )
 
             if (success && tmpMkv.exists() && tmpMkv.length() > 0L) {
-                if (targetMkv.exists()) targetMkv.delete()
-                if (tmpMkv.renameTo(targetMkv)) {
+                if (AtomicFiles.promoteTemp(tmpMkv, targetMkv, replaceExisting = true)) {
                     AppLog.i(TAG, "封装软字幕 MKV 成功：${targetMkv.name}")
                     return@withContext targetMkv
+                } else {
+                    AppLog.e(TAG, "MKV 临时文件原子替换失败：${tmpMkv.name}")
                 }
             }
             null

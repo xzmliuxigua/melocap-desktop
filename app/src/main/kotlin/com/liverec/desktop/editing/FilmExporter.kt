@@ -84,16 +84,46 @@ internal fun canvasOf(shapes: List<SliceShape>): Canvas {
  * `concat=v=1:a=1` 要求每一路都有音频流。图片、纯视频文件都没有 —— 不补的话
  * 报的是 `Stream specifier ':a' ... matches no streams`，听起来像滤镜语法错。
  */
+internal fun buildFilterGraph(
+    plan: ExportPlan.Ready,
+    shapes: List<SliceShape>,
+    canvas: Canvas,
+    silentAudioIndex: Map<Int, Int>,
+): String {
+    val filters = ArrayList<String>(plan.slices.size * 2 + 1)
+    val concatInputs = StringBuilder()
+    val w = canvas.width
+    val h = canvas.height
+    val fpsArg = formatFpsArg(canvas.fps)
+
+    for ((i, slice) in plan.slices.withIndex()) {
+        filters += "[$i:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
+            "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
+            "format=yuv420p,setpts=PTS-STARTPTS[v$i]"
+
+        val audioInput = if (silentAudioIndex.containsKey(i)) silentAudioIndex.getValue(i) else i
+        filters += "[$audioInput:a]aresample=48000," +
+            "aformat=sample_fmts=fltp:channel_layouts=stereo," +
+            "apad,atrim=0:${secondsOf(slice.durationMillis)},asetpts=PTS-STARTPTS[a$i]"
+
+        concatInputs.append("[v$i][a$i]")
+    }
+    filters += "${concatInputs}concat=n=${plan.slices.size}:v=1:a=1[vout][aout]"
+    return filters.joinToString(";")
+}
+
 internal fun buildExportArgs(
     plan: ExportPlan.Ready,
     shapes: List<SliceShape>,
     canvas: Canvas,
     encoder: GpuEncoder,
     output: File,
+    filterScriptFile: File? = null,
 ): List<String> {
     require(plan.slices.isNotEmpty()) { "空计划不该走到导出" }
 
     val args = mutableListOf("-y")
+    val fpsArg = formatFpsArg(canvas.fps)
 
     // 1. 逐切片声明输入
     for (slice in plan.slices) {
@@ -101,7 +131,7 @@ internal fun buildExportArgs(
             // image2 的选项必须写在 -i 之前
             args += listOf(
                 "-loop", "1",
-                "-framerate", canvas.fps.toInt().toString(),
+                "-framerate", fpsArg,
                 "-t", secondsOf(slice.durationMillis),
                 "-i", slice.file.absolutePath,
             )
@@ -128,28 +158,12 @@ internal fun buildExportArgs(
         }
     }
 
-    // 3. 归一化链 + concat
-    val filters = ArrayList<String>(plan.slices.size * 2 + 1)
-    val concatInputs = StringBuilder()
-    val w = canvas.width
-    val h = canvas.height
-    val fps = canvas.fps.toInt()
-
-    for ((i, slice) in plan.slices.withIndex()) {
-        filters += "[$i:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
-            "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fps," +
-            "format=yuv420p,setpts=PTS-STARTPTS[v$i]"
-
-        val audioInput = if (silentAudioIndex.containsKey(i)) silentAudioIndex.getValue(i) else i
-        filters += "[$audioInput:a]aresample=48000," +
-            "aformat=sample_fmts=fltp:channel_layouts=stereo," +
-            "apad,atrim=0:${secondsOf(slice.durationMillis)},asetpts=PTS-STARTPTS[a$i]"
-
-        concatInputs.append("[v$i][a$i]")
+    // 3. 归一化链 + concat（支持走脚本文件规避 Windows 32KB 命令行上限）
+    if (filterScriptFile != null) {
+        args += listOf("-filter_complex_script", filterScriptFile.absolutePath)
+    } else {
+        args += listOf("-filter_complex", buildFilterGraph(plan, shapes, canvas, silentAudioIndex))
     }
-    filters += "${concatInputs}concat=n=${plan.slices.size}:v=1:a=1[vout][aout]"
-
-    args += listOf("-filter_complex", filters.joinToString(";"))
     args += listOf("-map", "[vout]", "-map", "[aout]")
     // 输出名字是 `xxx.mp4.tmp`，而 FFmpeg 只认**最后一个扩展名**：
     // `.tmp` 它不认识，于是报「Unable to choose an output format」并以 -22 退出。
@@ -162,6 +176,13 @@ internal fun buildExportArgs(
     args += output.absolutePath
     return args
 }
+
+internal fun formatFpsArg(fps: Double): String =
+    if (fps % 1.0 == 0.0) {
+        fps.toInt().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.3f", fps)
+    }
 
 /** 毫秒转成 ffmpeg 认的秒（三位小数，够到毫秒）。 */
 internal fun secondsOf(millis: Long): String =
@@ -185,6 +206,7 @@ object FilmExporter {
 
     private const val TAG = "FilmExporter"
     private const val TEMP_SUFFIX = ".tmp"
+    private const val FILTER_SCRIPT_SUFFIX = ".filters.txt"
 
     suspend fun export(
         plan: ExportPlan.Ready,
@@ -197,13 +219,24 @@ object FilmExporter {
 
         output.parentFile?.mkdirs()
         val tmp = File(output.parentFile, output.name + TEMP_SUFFIX)
+        val filterFile = File(output.parentFile, output.name + FILTER_SCRIPT_SUFFIX)
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
+        filterFile.delete()
 
         try {
             val shapes = plan.slices.map { probeSlice(it, ffmpegBin) }
             val canvas = canvasOf(shapes)
+            val silentAudioIndex = HashMap<Int, Int>()
+            for ((i, slice) in plan.slices.withIndex()) {
+                val hasAudio = shapes.getOrNull(i)?.hasAudio ?: false
+                if (!hasAudio || slice.isStill) {
+                    silentAudioIndex[i] = plan.slices.size + silentAudioIndex.size
+                }
+            }
+            val filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
+            filterFile.writeText(filterGraph, Charsets.UTF_8)
 
             val primary = when (hardwareAcceleration.lowercase()) {
                 "nvenc" -> GpuEncoder.NVENC
@@ -216,23 +249,28 @@ object FilmExporter {
 
             AppLog.i(
                 TAG,
-                "开始导出成片：${plan.slices.size} 段，画布 ${canvas.width}x${canvas.height}@${canvas.fps.toInt()}fps，" +
+                "开始导出成片：${plan.slices.size} 段，画布 ${canvas.width}x${canvas.height}@${formatFpsArg(canvas.fps)}fps，" +
                     "首选编码器 ${primary.displayName}",
             )
 
             val timeout = timeoutFor(plan.filmMillis)
             for (encoder in encodersToTry) {
-                val args = buildExportArgs(plan, shapes, canvas, encoder, tmp)
-                val ok = withTimeoutOrNull(timeout) {
+                val args = buildExportArgs(plan, shapes, canvas, encoder, tmp, filterFile)
+                val okOrTimeout = withTimeoutOrNull(timeout) {
                     FFmpegEngine.execute(
                         args = args,
                         ffmpegBin = ffmpegBin,
                         totalDurationMillis = plan.filmMillis,
                         onProgress = { p -> onProgress(p.percentage) },
                     )
-                } ?: false
+                }
+                if (okOrTimeout == null) {
+                    tmp.delete()
+                    AppLog.w(TAG, "编码器 ${encoder.displayName} 导出超时（${timeout / 60_000} 分钟），停止重试")
+                    return FilmOutcome.Failed("导出超时：任务运行超过 ${timeout / 60_000} 分钟")
+                }
 
-                if (ok && tmp.exists() && tmp.length() > 0L) {
+                if (okOrTimeout && tmp.exists() && tmp.length() > 0L) {
                     promote(tmp, output)?.let { return it }
                     AppLog.i(TAG, "成片导出完成：${output.name}（${RecordingStorageSize.of(output.length())}）")
                     return FilmOutcome.Done(output, output.length(), plan.filmMillis, plan.notes)
@@ -249,6 +287,7 @@ object FilmExporter {
         } finally {
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这一句收尾
             if (tmp.exists()) tmp.delete()
+            if (filterFile.exists()) filterFile.delete()
         }
     }
 
@@ -316,13 +355,20 @@ object FilmExporter {
      *
      * @return 释放的字节数
      */
-    fun sweepFilms(filmsDir: File): Long {
+    fun sweepFilms(filmsDir: File, isOutputBusy: (File) -> Boolean = { false }): Long {
         if (!filmsDir.exists()) return 0L
         return try {
             var freed = 0L
             filmsDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(".mp4$TEMP_SUFFIX") }
+                ?.filter {
+                    it.isFile && (it.name.endsWith(".mp4$TEMP_SUFFIX") || it.name.endsWith(".mp4$FILTER_SCRIPT_SUFFIX"))
+                }
                 ?.forEach { file ->
+                    val targetName = when {
+                        file.name.endsWith(TEMP_SUFFIX) -> file.name.removeSuffix(TEMP_SUFFIX)
+                        else -> file.name.removeSuffix(FILTER_SCRIPT_SUFFIX)
+                    }
+                    if (isOutputBusy(File(filmsDir, targetName))) return@forEach
                     val size = file.length()
                     if (file.delete()) {
                         freed += size
@@ -342,9 +388,9 @@ object FilmExporter {
 /** 避免为了一个大小格式化去依赖 recorder 包；只在这里用一次。 */
 private object RecordingStorageSize {
     fun of(bytes: Long): String = when {
-        bytes >= 1024L * 1024 * 1024 -> "%.2f GB".format(bytes / 1024.0 / 1024 / 1024)
-        bytes >= 1024L * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024)
-        bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+        bytes >= 1024L * 1024 * 1024 -> String.format(java.util.Locale.US, "%.2f GB", bytes / 1024.0 / 1024 / 1024)
+        bytes >= 1024L * 1024 -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024)
+        bytes >= 1024 -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1024.0)
         else -> "$bytes B"
     }
 }

@@ -46,6 +46,12 @@ class ClipMaterialResolver(
     private val recordingsRoot: File,
     /** 项目自己的目录。导入的素材住在它下面的 `media/` 里。 */
     private val projectDir: File,
+    private val ffmpegPathProvider: () -> String = {
+        val configured = runCatching {
+            com.liverec.desktop.monitor.MonitorHost.store.config.value.ffmpegPath
+        }.getOrDefault("")
+        FFmpegEngine.resolveFfmpegPath(configured)
+    },
 ) {
 
     private data class Cached(val signature: String, val material: ClipMaterial)
@@ -90,10 +96,10 @@ class ClipMaterialResolver(
         // bestVideoIn 用的是 length() > 0 而不是 isFile：0 字节的 MP4 是「上次没转完」
         // 的残骸，拿它去导出，FFmpeg 报的是「解不了这段流」
         RecordingStorage.bestVideoIn(dir)?.let { mp4 ->
-            // 坐标就是整份 MP4。它有多长这里**不去问** —— 要读容器才知道，
-            // 而这件事 ffprobe 自己做得比我们准。记成「长度未知」，
-            // 区间原样交给 FFmpeg（它自己会停在文件末尾）
-            return ClipMaterial(listOf(MaterialPart(mp4, 0L, UNKNOWN_MATERIAL_MILLIS)))
+            val info = MediaProbe.probe(mp4, ffmpegPathProvider())
+            val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
+            val hasVideo = info.hasVideo || !info.hasAudio
+            return ClipMaterial(listOf(MaterialPart(mp4, 0L, endMillis)), hasVideo = hasVideo)
         }
 
         val files = RecordingStorage.segments(dir)
@@ -101,15 +107,15 @@ class ClipMaterialResolver(
 
         // 分段的时间轴各自从 0 开始，所以要累加成整场坐标。
         // 时长用 MediaProbe（ffprobe）量：实测误差约 1 帧。
-        val ffmpegBin = FFmpegEngine.resolveFfmpegPath()
+        val ffmpegBin = ffmpegPathProvider()
         val parts = ArrayList<MaterialPart>(files.size)
         var cursor = 0L
         for (file in files) {
             val info = MediaProbe.probe(file, ffmpegBin)
             val duration = info.durationMillis
             if (duration <= 0L) {
-                AppLog.w(TAG, "分段量不出时长，跳过：${file.name}")
-                continue
+                AppLog.w(TAG, "分段量不出时长，放弃解析以免坐标偏移：${file.name}")
+                return null
             }
             parts += MaterialPart(file, cursor, cursor + duration)
             cursor += duration
@@ -132,9 +138,11 @@ class ClipMaterialResolver(
         if (RecordingStorage.relativePathOf(mediaDirOf(projectDir), file) == null) return null
         // 导入的东西可能是 mp3/m4a：那种素材没有画面，拿去导出只会报一句跟音频
         // 毫无关系的错。这里探一次，结果进缓存（指纹不变就不会再探）
-        val hasVideo = MediaProbe.probe(file, FFmpegEngine.resolveFfmpegPath()).hasVideo
+        val info = MediaProbe.probe(file, ffmpegPathProvider())
+        val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
+        val hasVideo = info.hasVideo || !info.hasAudio
         return ClipMaterial(
-            listOf(MaterialPart(file, 0L, UNKNOWN_MATERIAL_MILLIS)),
+            listOf(MaterialPart(file, 0L, endMillis)),
             hasVideo = hasVideo,
         )
     }

@@ -1,9 +1,11 @@
 package com.liverec.desktop.data
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,13 +13,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 /**
  * 播放历史进度持久化存储。
- * 与移动端 PlaybackHistoryStore 保持 100% key 规范对齐（session:<dirName> 与 mp4:<path>）。
+ * 在保留 `session:<dirName>` 兼容读取的前提下，桌面端优先按 `<platform>/<room>/<session>` 区分跨主播同秒开播。
  */
 object PlaybackHistoryStore {
 
@@ -46,13 +50,16 @@ object PlaybackHistoryStore {
             val h = totalSec / 3600
             val m = (totalSec % 3600) / 60
             val s = totalSec % 60
-            return if (h > 0) String.format("%02d:%02d:%02d", h, m, s)
-            else String.format("%02d:%02d", m, s)
+            return if (h > 0) String.format(Locale.ROOT, "%02d:%02d:%02d", h, m, s)
+            else String.format(Locale.ROOT, "%02d:%02d", m, s)
         }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
     private val lock = Mutex()
+
+    @Volatile
     private var pendingSaveJob: Job? = null
 
     private val storageFile: File by lazy {
@@ -68,9 +75,22 @@ object PlaybackHistoryStore {
         loadFromDisk()
     }
 
-    fun sessionKey(sessionDir: File): String = "session:${sessionDir.name}"
+    fun sessionKey(sessionDir: File): String {
+        val roomDir = sessionDir.parentFile?.name?.takeIf { it.isNotBlank() }
+        val platformDir = sessionDir.parentFile?.parentFile?.name?.takeIf { it.isNotBlank() }
+        return if (roomDir != null && platformDir != null) {
+            "session:$platformDir/$roomDir/${sessionDir.name}"
+        } else {
+            legacySessionKey(sessionDir)
+        }
+    }
 
-    fun get(sessionDir: File): PlaybackRecord? = _records.value[sessionKey(sessionDir)]
+    private fun legacySessionKey(sessionDir: File): String = "session:${sessionDir.name}"
+
+    fun get(sessionDir: File): PlaybackRecord? {
+        val snapshot = _records.value
+        return snapshot[sessionKey(sessionDir)] ?: snapshot[legacySessionKey(sessionDir)]
+    }
 
     fun record(sessionDir: File, positionMs: Long, durationMs: Long) {
         if (positionMs < 5_000L) return // 过滤前 5 秒无意义进入
@@ -81,15 +101,31 @@ object PlaybackHistoryStore {
             durationMs = durationMs,
             updatedAtMillis = System.currentTimeMillis(),
         )
-        _records.value = _records.value + (key to rec)
+        synchronized(stateLock) {
+            _records.value = (_records.value - legacySessionKey(sessionDir)) + (key to rec)
+        }
         persistSoon()
     }
 
     fun clear(sessionDir: File) {
         val key = sessionKey(sessionDir)
-        if (key in _records.value) {
-            _records.value = _records.value - key
-            persistSoon()
+        val legacyKey = legacySessionKey(sessionDir)
+        val changed = synchronized(stateLock) {
+            val cur = _records.value
+            if (key in cur || legacyKey in cur) {
+                _records.value = cur - key - legacyKey
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) persistSoon()
+    }
+
+    suspend fun flush() {
+        withContext(NonCancellable + Dispatchers.IO) {
+            pendingSaveJob?.join()
+            lock.withLock { writeToDisk() }
         }
     }
 
@@ -111,33 +147,37 @@ object PlaybackHistoryStore {
                     )
                 }
             }
-            _records.value = map
+            synchronized(stateLock) {
+                _records.value = map
+            }
         } catch (e: Exception) {
             AppLog.w(TAG, "加载播放历史记录失败：${e.message}")
         }
     }
 
     private fun persistSoon() {
-        pendingSaveJob?.cancel()
         pendingSaveJob = scope.launch {
-            lock.withLock {
-                try {
-                    val array = JSONArray()
-                    _records.value.values.forEach { rec ->
-                        array.put(
-                            JSONObject().apply {
-                                put("key", rec.key)
-                                put("positionMs", rec.positionMs)
-                                put("durationMs", rec.durationMs)
-                                put("updatedAtMillis", rec.updatedAtMillis)
-                            }
-                        )
-                    }
-                    storageFile.writeText(array.toString(2), Charsets.UTF_8)
-                } catch (e: Exception) {
-                    AppLog.w(TAG, "持久化播放历史记录失败：${e.message}")
-                }
+            lock.withLock { writeToDisk() }
+        }
+    }
+
+    private fun writeToDisk() {
+        try {
+            val snapshot = synchronized(stateLock) { _records.value.values.toList() }
+            val array = JSONArray()
+            snapshot.forEach { rec ->
+                array.put(
+                    JSONObject().apply {
+                        put("key", rec.key)
+                        put("positionMs", rec.positionMs)
+                        put("durationMs", rec.durationMs)
+                        put("updatedAtMillis", rec.updatedAtMillis)
+                    },
+                )
             }
+            AtomicFiles.writeTextAtomic(storageFile, array.toString(2), Charsets.UTF_8)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "持久化播放历史记录失败：${e.message}")
         }
     }
 }

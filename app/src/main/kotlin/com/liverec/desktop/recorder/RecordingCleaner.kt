@@ -8,6 +8,9 @@ import com.liverec.desktop.data.CleanupPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * 按 [CleanupPolicy] 清理旧录制。
@@ -72,17 +75,23 @@ object RecordingCleaner {
         }
 
     private var activePathsProvider: () -> Set<String> = { emptySet() }
+    private var convertingPathsProvider: () -> Set<String> = { emptySet() }
     private var keepForeverResolver: (SessionSummary) -> Boolean = { false }
 
     fun registerActivePathsProvider(provider: () -> Set<String>) {
         activePathsProvider = provider
     }
 
+    fun registerConvertingPathsProvider(provider: () -> Set<String>) {
+        convertingPathsProvider = provider
+    }
+
     fun registerKeepForeverResolver(resolver: (SessionSummary) -> Boolean) {
         keepForeverResolver = resolver
     }
 
-    private fun activeSessionPaths(): Set<String> = activePathsProvider()
+    private fun activeSessionPaths(): Set<String> =
+        activePathsProvider() + convertingPathsProvider()
 
     internal fun candidatesFrom(
         sessions: List<SessionSummary>,
@@ -131,14 +140,14 @@ object RecordingCleaner {
                 failures += candidate.path
                 return@forEach
             }
-            if (!dir.exists()) {
+            if (!dir.exists() && !Files.isSymbolicLink(dir.toPath())) {
                 return@forEach
             }
 
-            val actual = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            if (dir.deleteRecursively()) {
+            val deleted = safeDeleteDirectory(dir, prefix)
+            if (deleted >= 0L) {
                 count++
-                bytes += actual
+                bytes += deleted
             } else {
                 AppLog.w(TAG, "删除没有完全成功：${candidate.path}")
                 failures += candidate.path
@@ -146,6 +155,46 @@ object RecordingCleaner {
         }
 
         return DeleteReport(count, bytes, failures)
+    }
+
+    /**
+     * 安全删除目录：遇到符号链接/NTFS 联接点只解除链接本身，绝不沿目标目录向外递归删除。
+     * @return 成功释放的字节数；失败返回 `-1L`。
+     */
+    internal fun safeDeleteDirectory(dir: File, rootCanonicalPrefix: String): Long {
+        val path = dir.toPath()
+        val attrs = runCatching {
+            Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        }.getOrNull() ?: return 0L
+
+        if (attrs.isSymbolicLink || attrs.isOther) {
+            return if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) 0L else -1L
+        }
+
+        if (!attrs.isDirectory) {
+            val size = if (attrs.isRegularFile) attrs.size() else 0L
+            return if (runCatching { Files.deleteIfExists(path) }.getOrDefault(false)) size else -1L
+        }
+
+        val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: return -1L
+        if (!canonical.startsWith(rootCanonicalPrefix)) {
+            AppLog.e(TAG, "拒绝跨越根目录边界删除：$canonical")
+            return -1L
+        }
+
+        var freed = 0L
+        var allDeleted = true
+        val children = dir.listFiles() ?: emptyArray()
+        for (child in children) {
+            val childFreed = safeDeleteDirectory(child, rootCanonicalPrefix)
+            if (childFreed < 0L) {
+                allDeleted = false
+            } else {
+                freed += childFreed
+            }
+        }
+        val selfDeleted = runCatching { Files.deleteIfExists(path) }.getOrDefault(false)
+        return if (allDeleted && selfDeleted) freed else -1L
     }
 
     private const val ACTIVE_GRACE_MILLIS = 10 * 60 * 1000L

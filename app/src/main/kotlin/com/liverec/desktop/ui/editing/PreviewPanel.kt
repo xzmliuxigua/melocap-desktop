@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.EditorColors
@@ -51,6 +52,7 @@ fun PreviewPanel(
     hasContent: Boolean,
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit = {},
+    onSeekFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Surface(color = EditorColors.Panel, shape = AppDimens.RadiusCard, modifier = modifier.fillMaxSize()) {
@@ -100,6 +102,7 @@ fun PreviewPanel(
                         onValueChange = { frac ->
                             onSeek((frac * totalMs).toLong().coerceIn(0L, totalMs))
                         },
+                        onValueChangeFinished = onSeekFinished,
                         colors = androidx.compose.material3.SliderDefaults.colors(
                             thumbColor = EditorColors.Accent,
                             activeTrackColor = EditorColors.Accent,
@@ -121,17 +124,19 @@ fun PreviewPanel(
                     fontSize = 13.sp,
                     style = TabularNumberStyle,
                 )
-                IconButton(
-                    onClick = onTogglePlay,
-                    enabled = hasContent,
-                    modifier = Modifier.padding(horizontal = 10.dp).size(32.dp),
-                ) {
-                    Icon(
-                        imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (playing) "暂停" else "播放",
-                        tint = if (hasContent) EditorColors.Accent else EditorColors.TextSecondary,
-                        modifier = Modifier.size(22.dp),
-                    )
+                AppTooltip(text = if (playing) "暂停预览" else "播放预览") {
+                    IconButton(
+                        onClick = onTogglePlay,
+                        enabled = hasContent,
+                        modifier = Modifier.padding(horizontal = 10.dp).size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (playing) "暂停" else "播放",
+                            tint = if (hasContent) EditorColors.Accent else EditorColors.TextSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
                 Text(
                     text = timecode(totalMs),

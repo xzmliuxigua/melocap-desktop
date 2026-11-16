@@ -90,8 +90,8 @@ internal fun uniqueFileIn(dir: File, base: String, suffix: String): File {
  * 会把 `2026_01_01_拍的开场.mp4` 这种用户自己命名的文件读成一个荒唐的日期。
  */
 fun parseFilmName(fileName: String): Pair<Long, String>? {
-    if (!fileName.endsWith(FILM_SUFFIX)) return null
-    return stripStampPrefix(fileName.removeSuffix(FILM_SUFFIX))
+    if (!fileName.endsWith(FILM_SUFFIX, ignoreCase = true)) return null
+    return stripStampPrefix(fileName.dropLast(FILM_SUFFIX.length))
 }
 
 /**
@@ -122,7 +122,8 @@ internal fun stripStampPrefix(stem: String): Pair<Long, String>? {
 
 /** 目录里的所有成片，**最近导出的在最前面**。目录不存在时给空列表，不抛。 */
 fun listFilms(dir: File): List<FilmEntry> {
-    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(FILM_SUFFIX) } ?: return emptyList()
+    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(FILM_SUFFIX, ignoreCase = true) }
+        ?: return emptyList()
     return files
         .map { file ->
             val parsed = parseFilmName(file.name)
@@ -131,11 +132,13 @@ fun listFilms(dir: File): List<FilmEntry> {
                 // 没名字（时间戳后面什么都没有）时显示时间戳本身，
                 // 而不是一行空白 —— 卡片上总得有东西能认出是哪一条
                 name = parsed?.second?.takeIf { it.isNotBlank() }
-                    ?: file.name.removeSuffix(FILM_SUFFIX),
+                    ?: file.name.dropLast(FILM_SUFFIX.length),
                 createdAtMillis = parsed?.first ?: file.lastModified(),
             )
         }
-        .sortedByDescending { it.createdAtMillis }
+        .sortedWith(
+            compareByDescending<FilmEntry> { it.createdAtMillis }.thenByDescending { it.file.name },
+        )
 }
 
 // ───────────────────── 内部 ─────────────────────

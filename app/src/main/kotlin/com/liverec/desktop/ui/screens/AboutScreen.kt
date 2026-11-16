@@ -1,9 +1,14 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,6 +25,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,11 +39,17 @@ import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.DISCLAIMER_TEXT
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.UpdateDialog
+import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 
 /**
@@ -54,25 +67,35 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    val authorAvatar: ImageBitmap? = remember {
-        runCatching {
-            val stream = Author::class.java.classLoader.getResourceAsStream("author_avatar.jpg")
-            stream?.use {
-                SkiaImage.makeFromEncoded(it.readBytes()).toComposeImageBitmap()
-            }
-        }.getOrNull()
+    val authorAvatar: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val stream = Author::class.java.classLoader.getResourceAsStream("author_avatar.jpg")
+                stream?.use {
+                    SkiaImage.makeFromEncoded(it.readBytes()).toComposeImageBitmap()
+                }
+            }.getOrNull()
+        }
     }
 
     val updateChecker = remember { UpdateChecker() }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var manualUpdateInfo by remember { mutableStateOf<com.liverec.desktop.core.RemoteUpdateInfo?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
 
-    Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(24.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 860.dp)
+            .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 顶部大标题
@@ -102,17 +125,30 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
         ) {
             Column {
                 // 作者署名行：整行可点击直达 B站主页
+                val authorInteraction = remember { MutableInteractionSource() }
+                val authorHovered by authorInteraction.collectIsHoveredAsState()
+                val authorBg by animateColorAsState(
+                    targetValue = if (authorHovered) AppleColors.SurfaceElevated.copy(alpha = 0.55f) else Color.Transparent,
+                    animationSpec = tween(AppMotion.QuickDurationMs),
+                    label = "about_author_hover",
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { DesktopUtils.openUrl(Author.BILIBILI_HOME) }
+                        .desktopPressScale(authorInteraction, targetScale = 0.99f)
+                        .background(authorBg)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = authorInteraction, indication = null) {
+                            DesktopUtils.openUrl(Author.BILIBILI_HOME)
+                        }
                         .padding(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (authorAvatar != null) {
+                    val avatar = authorAvatar
+                    if (avatar != null) {
                         Image(
-                            bitmap = authorAvatar,
+                            bitmap = avatar,
                             contentDescription = null,
                             modifier = Modifier
                                 .size(48.dp)
@@ -173,10 +209,20 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 // 使用方法入口行：整行可点击进入使用指南
+                val usageInteraction = remember { MutableInteractionSource() }
+                val usageHovered by usageInteraction.collectIsHoveredAsState()
+                val usageBg by animateColorAsState(
+                    targetValue = if (usageHovered) AppleColors.SurfaceElevated.copy(alpha = 0.55f) else Color.Transparent,
+                    animationSpec = tween(AppMotion.QuickDurationMs),
+                    label = "about_usage_hover",
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenUsage)
+                        .desktopPressScale(usageInteraction, targetScale = 0.99f)
+                        .background(usageBg)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = usageInteraction, indication = null, onClick = onOpenUsage)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -205,11 +251,11 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             )
                         }
                     }
-                    Text(
-                        text = "›",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Light,
-                        color = AppleColors.LabelTertiary,
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = AppleColors.LabelTertiary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -281,6 +327,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateContentSize(AppMotion.ExpandSpring)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -297,7 +344,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             Text(
                                 text = statusMessage!!,
                                 fontSize = 11.sp,
-                                color = AppleColors.SystemGreen,
+                                color = if (statusIsError) AppleColors.SystemRed else AppleColors.SystemGreen,
                             )
                         }
                     }
@@ -307,21 +354,29 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         onClick = {
                             isCheckingUpdate = true
                             statusMessage = null
+                            statusIsError = false
                             coroutineScope.launch {
-                                val result = updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                                val result = withContext(Dispatchers.IO) {
+                                    updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                                }
                                 isCheckingUpdate = false
                                 when (result) {
                                     is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
-                                    is UpdateCheckResult.AlreadyLatest ->
+                                    is UpdateCheckResult.AlreadyLatest -> {
+                                        statusIsError = false
                                         statusMessage = "当前已是最新版本 (v${AppVersion.NAME})"
-                                    is UpdateCheckResult.Failed ->
+                                    }
+                                    is UpdateCheckResult.Failed -> {
+                                        statusIsError = true
                                         statusMessage = "检查更新失败：${result.reason}"
+                                    }
                                 }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
                         shape = AppDimens.RadiusControl,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         if (isCheckingUpdate) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
@@ -368,14 +423,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             color = AppleColors.LabelSecondary,
                         )
                     }
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = { DesktopUtils.openDirectory(recordRoot) },
-                        shape = AppDimens.RadiusControl,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("打开文件夹", fontSize = 12.sp)
+                        Text("打开文件夹", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
 
@@ -403,14 +457,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             color = AppleColors.LabelSecondary,
                         )
                     }
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = { DesktopUtils.openDirectory(editingRoot) },
-                        shape = AppDimens.RadiusControl,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("打开文件夹", fontSize = 12.sp)
+                        Text("打开文件夹", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
 
@@ -438,6 +491,12 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 }
             }
         }
+    }
+    }
+    AppVerticalScrollbar(
+        scrollState = scrollState,
+        modifier = Modifier.align(Alignment.CenterEnd),
+    )
     }
 
     manualUpdateInfo?.let { info ->

@@ -55,20 +55,56 @@ object DanmakuLayout {
         travelMillis: Long = TRAVEL_MILLIS,
     ): IntArray {
         val lanes = IntArray(times.size) { NO_LANE }
-        if (laneCount <= 0 || viewWidthPx <= 0f) return lanes
+        if (laneCount <= 0 || viewWidthPx <= 0f || travelMillis <= 0L) return lanes
 
-        val laneFreeAt = LongArray(laneCount) { Long.MIN_VALUE }
+        val lastAt = LongArray(laneCount) { Long.MIN_VALUE }
+        val lastWidth = FloatArray(laneCount)
+        val clearGap = gapPx.coerceIn(0f, viewWidthPx).toDouble()
 
         for (i in times.indices) {
             val at = times[i]
-            val lane = (0 until laneCount).firstOrNull { laneFreeAt[it] <= at } ?: continue
-            lanes[i] = lane
+            val width = widths[i].coerceAtLeast(0f)
+            val lane = (0 until laneCount).firstOrNull { laneIdx ->
+                canFollow(
+                    prevAt = lastAt[laneIdx],
+                    prevWidth = lastWidth[laneIdx],
+                    curAt = at,
+                    curWidth = width,
+                    viewWidthPx = viewWidthPx.toDouble(),
+                    clearGap = clearGap,
+                    travelMillis = travelMillis.toDouble(),
+                )
+            } ?: continue
 
-            val width = widths[i]
-            val hold = (travelMillis * (width + gapPx) / (viewWidthPx + width + gapPx)).toLong()
-            laneFreeAt[lane] = at + hold.coerceAtLeast(MIN_HOLD_MILLIS)
+            lanes[i] = lane
+            lastAt[lane] = at
+            lastWidth[lane] = width
         }
         return lanes
+    }
+
+    private fun canFollow(
+        prevAt: Long,
+        prevWidth: Float,
+        curAt: Long,
+        curWidth: Float,
+        viewWidthPx: Double,
+        clearGap: Double,
+        travelMillis: Double,
+    ): Boolean {
+        if (prevAt == Long.MIN_VALUE) return true
+        val dt = curAt - prevAt
+        if (dt < MIN_HOLD_MILLIS) return false
+        if (dt >= travelMillis) return true
+
+        val prevProgressAtEnter = dt.toDouble() / travelMillis
+        val prevTailAtEnter = (viewWidthPx + prevWidth) * (1.0 - prevProgressAtEnter)
+        if (viewWidthPx - prevTailAtEnter < clearGap - 1e-3) return false
+
+        // 宽度越大的弹幕跑得越快：必须同时检查前一条完全离开左边时，后一条仍未追撞上去。
+        val curElapsedAtPrevExit = travelMillis - dt.toDouble()
+        val curHeadAtPrevExit = viewWidthPx - (viewWidthPx + curWidth) * (curElapsedAtPrevExit / travelMillis)
+        return curHeadAtPrevExit >= clearGap - 1e-3
     }
 
     /** 按画面高度定字号：1080 得 33、720 得 22 */

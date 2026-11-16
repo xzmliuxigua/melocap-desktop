@@ -1,6 +1,7 @@
 package com.liverec.desktop.danmaku
 
 import com.liverec.desktop.core.AppIdentity
+import java.util.Locale
 
 /**
  * 把抓下来的弹幕导出成 ASS 字幕和 B站 XML。
@@ -166,6 +167,7 @@ object DanmakuExport {
     internal fun assTime(millis: Long): String {
         val centis = millis.coerceAtLeast(0L) / 10
         return "%d:%02d:%02d.%02d".format(
+            Locale.ROOT,
             centis / 360_000,
             (centis / 6_000) % 60,
             (centis / 100) % 60,
@@ -188,19 +190,29 @@ object DanmakuExport {
     }
 
     internal fun escapeXml(text: String): String = buildString(text.length) {
-        for (ch in text) {
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                else -> {
-                    val code = ch.code
-                    if (code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') continue
-                    append(ch)
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            when {
+                ch == '&' -> append("&amp;")
+                ch == '<' -> append("&lt;")
+                ch == '>' -> append("&gt;")
+                ch == '"' -> append("&quot;")
+                ch == '\'' -> append("&apos;")
+                Character.isHighSurrogate(ch) -> {
+                    if (i + 1 < text.length && Character.isLowSurrogate(text[i + 1])) {
+                        append(ch)
+                        append(text[i + 1])
+                        i += 2
+                        continue
+                    }
                 }
+                Character.isLowSurrogate(ch) -> Unit
+                ch == '\uFFFE' || ch == '\uFFFF' -> Unit
+                ch.code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r' -> Unit
+                else -> append(ch)
             }
+            i++
         }
     }
 
@@ -212,6 +224,7 @@ object DanmakuExport {
     }
 
     internal fun assInlineColor(rgb: Int): String = "&H%02X%02X%02X&".format(
+        Locale.ROOT,
         rgb and 0xFF,
         (rgb shr 8) and 0xFF,
         (rgb shr 16) and 0xFF,
@@ -228,6 +241,6 @@ object DanmakuExport {
 
     private fun seconds(millis: Long): String {
         val safe = millis.coerceAtLeast(0L)
-        return "%d.%03d".format(safe / 1000L, safe % 1000L)
+        return "%d.%03d".format(Locale.ROOT, safe / 1000L, safe % 1000L)
     }
 }

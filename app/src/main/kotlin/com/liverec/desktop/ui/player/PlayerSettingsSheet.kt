@@ -41,6 +41,8 @@ import com.liverec.desktop.player.PlaybackSleepTimer
 import com.liverec.desktop.player.PlaybackTimeDisplayMode
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.StatusColors
 
 /**
  * 播放设置面板（右侧抽屉）。
@@ -97,7 +99,7 @@ fun PlayerSettingsSheet(
                 .align(Alignment.CenterEnd)
                 .width(340.dp)
                 .fillMaxHeight()
-                .background(Color(0xFF111827))
+                .background(EditorColors.Panel)
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
@@ -118,7 +120,7 @@ fun PlayerSettingsSheet(
                 )
                 Text(
                     text = "关闭",
-                    color = Color(0xFF818CF8),
+                    color = EditorColors.Accent,
                     fontSize = 12.sp,
                     modifier = Modifier.clickable { onDismiss() },
                 )
@@ -236,12 +238,12 @@ fun PlayerSettingsSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                        .background(StatusColors.Queued.copy(alpha = 0.14f))
                         .clickable { onClearAbRepeat() }
                         .padding(vertical = 9.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("清除 A-B 循环区间", color = Color(0xFFFCD34D), fontSize = 12.sp)
+                    Text("清除 A-B 循环区间", color = StatusColors.Queued, fontSize = 12.sp)
                 }
             }
 
@@ -283,7 +285,7 @@ private fun OptionRow(
                         .height(26.dp)
                         .clip(RoundedCornerShape(13.dp))
                         .background(
-                            if (selected) Color(0xFF6366F1).copy(alpha = 0.28f)
+                            if (selected) EditorColors.Accent.copy(alpha = 0.28f)
                             else Color.White.copy(alpha = 0.07f),
                         )
                         .clickable { onPick(index) }
@@ -293,7 +295,7 @@ private fun OptionRow(
                     Text(
                         text = label,
                         fontSize = 11.sp,
-                        color = if (selected) Color(0xFFC7D2FE) else Color.White.copy(alpha = 0.7f),
+                        color = if (selected) EditorColors.TextPrimary else Color.White.copy(alpha = 0.7f),
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }

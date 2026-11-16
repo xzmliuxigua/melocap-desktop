@@ -3,10 +3,13 @@ package com.liverec.desktop.player
 import com.liverec.desktop.core.AppLog
 import java.io.BufferedInputStream
 import java.io.File
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
+import kotlin.math.roundToLong
 
 /**
  * 音频输出：ffmpeg 解 PCM → Java Sound 声卡。
@@ -34,8 +37,15 @@ class AudioOutput(
 ) {
 
     private val frameSize = channels * 2 // 16bit 小端
+    private val stateLock = Any()
+
+    @Volatile
     private var line: SourceDataLine? = null
+
+    @Volatile
     private var process: Process? = null
+
+    @Volatile
     private var thread: Thread? = null
 
     @Volatile
@@ -63,16 +73,24 @@ class AudioOutput(
     @Volatile
     private var speed: Float = 1f
 
-    /** 暂停位。pump 看到它就不再读取与写入，避免把 ffmpeg 管道堵死。 */
     @Volatile
     private var paused: Boolean = false
 
-    /** 已经播到第几毫秒。没有声卡时返回 seek 起点，由上层兜底。 */
+    /** 暂停时刻冻结的媒体位置（毫秒），避免 flush 缓冲后倒退或 resume 跳进 400ms。 */
+    @Volatile
+    private var pausedPositionMillis: Long = -1L
+
+    @Volatile
+    private var deliveredBytes: Long = 0L
+
+    /** 已经播到第几毫秒。没有声卡或已暂停时返回冻结位置。 */
     val positionMillis: Long
         get() {
+            val frozen = pausedPositionMillis
+            if (paused && frozen >= 0L) return frozen
             val l = line ?: return baseMillis
             val played = (l.longFramePosition - baselineFrames).coerceAtLeast(0L)
-            return baseMillis + played * 1000L / sampleRate
+            return baseMillis + scaleAudioMillis(played, sampleRate, speed)
         }
 
     fun setVolume(v: Float) {
@@ -82,104 +100,86 @@ class AudioOutput(
     /**
      * 从 [startMillis] 开始出声。[playbackSpeed] 通过 `atempo` 在解码侧完成变速，
      * 这样声卡始终以 48kHz 原速播放，不会因为改采样率而变调。
+     *
+     * [startPaused] 为 true 时仅占位并准备声卡、不提前拉起 ffmpeg 进程，
+     * 等 [resume] 时从精确起点启动，避免打开/暂停 seek 时空耗子进程。
      */
-    fun start(startMillis: Long, playbackSpeed: Float) {
-        stopProcess()
-        closed = false
-        // 新进程不继承上一个的暂停位：否则在暂停状态下 seek 后，
-        // pump 会一直空转不读数据，恢复也没声音。
-        paused = false
-        baseMillis = startMillis.coerceAtLeast(0L)
-        speed = playbackSpeed
+    fun start(startMillis: Long, playbackSpeed: Float, startPaused: Boolean = false) {
+        synchronized(stateLock) {
+            stopProcessLocked()
+            closed = false
+            baseMillis = startMillis.coerceAtLeast(0L)
+            speed = playbackSpeed.coerceIn(0.25f, 4.0f)
+            deliveredBytes = 0L
 
-        val line = ensureLine() ?: run {
-            available = false
-            AppLog.w(TAG, "没有可用的音频输出设备，本次播放按无声处理")
-            return
-        }
-        available = true
+            val l = ensureLine() ?: run {
+                available = false
+                AppLog.w(TAG, "没有可用的音频输出设备，本次播放按无声处理")
+                return
+            }
+            available = true
 
-        runCatching {
-            line.stop()
-            line.flush()
-            baselineFrames = line.longFramePosition
-            line.start()
-        }
+            if (startPaused) {
+                paused = true
+                pausedPositionMillis = baseMillis
+                runCatching {
+                    l.stop()
+                    l.flush()
+                    baselineFrames = l.longFramePosition
+                }
+                return
+            }
 
-        val args = mutableListOf(
-            ffmpegPath,
-            "-v", "error",
-            "-nostdin",
-            "-hide_banner",
-        )
-        if (baseMillis > 0L) {
-            args += listOf("-ss", "%.3f".format(baseMillis / 1000.0))
-        }
-        args += listOf(
-            "-i", file.absolutePath,
-            "-map", "0:a:0",
-            "-vn", "-sn", "-dn",
-            "-f", "s16le",
-            "-acodec", "pcm_s16le",
-            "-ar", sampleRate.toString(),
-            "-ac", channels.toString(),
-        )
-        val chain = atempoChain(playbackSpeed)
-        if (chain.isNotEmpty()) {
-            args += listOf("-af", chain)
-        }
-        args += "-"
+            paused = false
+            pausedPositionMillis = -1L
+            runCatching {
+                l.stop()
+                l.flush()
+                baselineFrames = l.longFramePosition
+                l.start()
+            }
 
-        val p = runCatching {
-            ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-        }.getOrElse { e ->
-            AppLog.w(TAG, "音频解码进程起不来：${e.message}")
-            available = false
-            return
-        }
-        process = p
-        running = true
+            val args = buildFfmpegArgs(ffmpegPath, file, baseMillis, speed, sampleRate, channels)
+            val p = runCatching {
+                ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            }.getOrElse { e ->
+                AppLog.w(TAG, "音频解码进程起不来：${e.message}")
+                available = false
+                return
+            }
+            process = p
+            running = true
 
-        thread = Thread({ pump(p) }, "liverec-audio").apply {
-            isDaemon = true
-            start()
+            thread = Thread({ pump(p) }, "liverec-audio").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
     private fun pump(p: Process) {
         val stream = BufferedInputStream(p.inputStream, 64 * 1024)
         val chunk = ByteArray(frameSize * 1024) // 约 21ms 一块
-        val line = line ?: return
+        val l = line ?: return
         try {
-            while (running && !closed) {
-                // 暂停时**必须停止读取**。
-                //
-                // 旧实现只调 `line.stop()`，而这里还在往 `line.write()` 写 ——
-                // 声卡不消费了，write 就阻塞，ffmpeg 的管道随即被填满，
-                // ffmpeg 自己也卡住。恢复时只能播完积压的那几百毫秒，
-                // 之后没有新数据了 —— 听起来就是“暂停后没声音”。
-                // 卡在 `read` 上时不会阻塞声卡（反正没数据），
-                // 卡在 `write` 前也不会—— 因为我们根本不去 write。
-                while (paused && !closed) {
-                    Thread.sleep(10)
-                }
-                if (closed) break
-
+            while (running && !closed && process === p && !paused) {
                 val read = stream.read(chunk)
                 if (read <= 0) break
                 val usable = read - (read % frameSize)
                 if (usable <= 0) continue
                 applyVolume(chunk, usable)
-                // 暂停可能刚好落在 read 与 write 之间。此时声卡已停，
-                // 再 write 会阻塞在这一块上（要等恢复才解开）。丢掉这一块
-                // 最多 21ms 的音频，比让 pump 卡死在 write 里划算。
-                if (paused) continue
-                line.write(chunk, 0, usable)
+                if (!running || closed || process !== p || paused) break
+                l.write(chunk, 0, usable)
+                deliveredBytes += usable
             }
         } catch (e: Exception) {
-            if (!closed) AppLog.w(TAG, "音频输出中断：${e.message}")
+            if (!closed && process === p) AppLog.w(TAG, "音频输出中断：${e.message}")
         } finally {
             runCatching { stream.close() }
+            if (!closed && !paused && process === p && deliveredBytes == 0L) {
+                available = false
+                AppLog.w(TAG, "音频进程退出前未产出采样，标记音频时钟不可用")
+            }
         }
     }
 
@@ -198,46 +198,55 @@ class AudioOutput(
     }
 
     fun pause() {
-        // 先置位，pump 下一轮就不再读、不再写；再停声卡。
-        // 顺序不能反：先 stop 声卡的话，pump 可能正好在 write 里阻塞，
-        // 那一块数据就丢了。
-        paused = true
-        runCatching {
-            // flush 是这里的关键：stop() 只是停止消费，缓冲区里还压着最多 400ms
-            // 的数据。不丢掉的话，恢复时先灌出来的是暂停前那一段，听感就是
-            // “恢复后声音对不上 / 像是没声”。flush 同时会把阻塞中的 write 解开。
-            line?.stop()
-            line?.flush()
+        synchronized(stateLock) {
+            if (paused) return
+            pausedPositionMillis = positionMillis
+            paused = true
+            // 先停并排空声卡，立刻唤醒可能阻塞在 line.write() 中的 pump，再结束解码进程；
+            // 这样恢复时从 pausedPositionMillis 重启，消除丢掉 400ms 缓冲引起的累计音画偏移。
+            runCatching {
+                line?.stop()
+                line?.flush()
+            }
+            stopProcessLocked()
+            runCatching {
+                line?.let { baselineFrames = it.longFramePosition }
+            }
         }
     }
 
     fun resume() {
-        if (!running || closed) return
-        paused = false
-        runCatching { line?.start() }
+        synchronized(stateLock) {
+            if (closed || !paused) return
+            val resumeAt = pausedPositionMillis.takeIf { it >= 0L } ?: baseMillis
+            start(resumeAt, speed, startPaused = false)
+        }
     }
 
     fun stop() {
-        closed = true
-        running = false
-        // 叫醒可能还在暂停空转的 pump 线程，否则它要等 10ms 才能看到 closed。
-        paused = false
-        stopProcess()
-        runCatching {
-            line?.stop()
-            line?.flush()
+        synchronized(stateLock) {
+            closed = true
+            paused = false
+            pausedPositionMillis = -1L
+            runCatching {
+                line?.stop()
+                line?.flush()
+            }
+            stopProcessLocked()
         }
     }
 
     /** 彻底释放声卡，退出播放器时调用。 */
     fun release() {
-        stop()
-        runCatching { line?.close() }
-        line = null
-        available = false
+        synchronized(stateLock) {
+            stop()
+            runCatching { line?.close() }
+            line = null
+            available = false
+        }
     }
 
-    private fun stopProcess() {
+    private fun stopProcessLocked() {
         running = false
         val t = thread
         thread = null
@@ -245,9 +254,12 @@ class AudioOutput(
         process = null
         if (p != null) {
             runCatching { p.destroy() }
-            val exited = runCatching { p.waitFor(120, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            val exited = runCatching { p.waitFor(120, TimeUnit.MILLISECONDS) }
                 .getOrDefault(false)
-            if (!exited) runCatching { p.destroyForcibly() }
+            if (!exited) {
+                runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+            }
         }
         if (t != null && t != Thread.currentThread()) {
             runCatching { t.join(200) }
@@ -274,31 +286,74 @@ class AudioOutput(
         }
     }
 
-    /**
-     * 把倍速拆成多级 `atempo`。
-     *
-     * 单级 atempo 的合法区间是 0.5~2.0，超出必须串联，否则 ffmpeg 直接报错退出。
-     * 本项目的 4× 极速档正好踩在这个边界上，所以不能只拼一个 `atempo=4.0`。
-     */
-    private fun atempoChain(target: Float): String {
-        if (target <= 0f) return ""
-        var remaining = target
-        val parts = mutableListOf<String>()
-        while (remaining > 2.0f) {
-            parts += "atempo=2.0"
-            remaining /= 2.0f
-        }
-        while (remaining < 0.5f) {
-            parts += "atempo=0.5"
-            remaining /= 0.5f
-        }
-        if (remaining > 1.001f || remaining < 0.999f) {
-            parts += "atempo=%.4f".format(remaining)
-        }
-        return parts.joinToString(",")
-    }
-
-    private companion object {
+    internal companion object {
         const val TAG = "AudioOutput"
+
+        /**
+         * Java Sound 声卡播放了 [playedFrames] 个 48kHz 帧，经过 `atempo = speed` 压缩后，
+         * 等价的原始媒体时长 = `playedFrames / sampleRate * speed` 秒。
+         */
+        internal fun scaleAudioMillis(playedFrames: Long, sampleRate: Int, speed: Float): Long {
+            if (playedFrames <= 0L || sampleRate <= 0 || speed <= 0f) return 0L
+            return (playedFrames.toDouble() * 1000.0 * speed / sampleRate).roundToLong()
+        }
+
+        /**
+         * 把倍速拆成多级 `atempo`。
+         *
+         * 单级 atempo 的合法区间是 0.5~2.0，超出必须串联，否则 ffmpeg 直接报错退出。
+         * 本项目的 4× 极速档正好踩在这个边界上，所以不能只拼一个 `atempo=4.0`。
+         */
+        internal fun buildAtempoChain(target: Float): String {
+            if (target <= 0f) return ""
+            var remaining = target
+            val parts = mutableListOf<String>()
+            while (remaining > 2.0f) {
+                parts += "atempo=2.0"
+                remaining /= 2.0f
+            }
+            while (remaining < 0.5f) {
+                parts += "atempo=0.5"
+                remaining /= 0.5f
+            }
+            if (remaining > 1.001f || remaining < 0.999f) {
+                parts += "atempo=%.4f".format(Locale.ROOT, remaining)
+            }
+            return parts.joinToString(",")
+        }
+
+        internal fun buildFfmpegArgs(
+            ffmpegPath: String,
+            file: File,
+            startMillis: Long,
+            speed: Float,
+            sampleRate: Int,
+            channels: Int,
+        ): List<String> {
+            val args = mutableListOf(
+                ffmpegPath,
+                "-v", "error",
+                "-nostdin",
+                "-hide_banner",
+            )
+            if (startMillis > 0L) {
+                args += listOf("-ss", "%.3f".format(Locale.ROOT, startMillis / 1000.0))
+            }
+            args += listOf(
+                "-i", file.absolutePath,
+                "-map", "0:a:0",
+                "-vn", "-sn", "-dn",
+                "-f", "s16le",
+                "-acodec", "pcm_s16le",
+                "-ar", sampleRate.toString(),
+                "-ac", channels.toString(),
+            )
+            val chain = buildAtempoChain(speed)
+            if (chain.isNotEmpty()) {
+                args += listOf("-af", chain)
+            }
+            args += "-"
+            return args
+        }
     }
 }

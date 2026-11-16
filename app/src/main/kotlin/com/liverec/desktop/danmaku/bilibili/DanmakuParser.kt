@@ -56,7 +56,7 @@ internal object DanmakuParser {
             val medal = authoritative.optJSONObject("medal")
             if (medal != null) {
                 medalName = medal.optString("name", "").takeIf { it.isNotEmpty() }
-                medalLevel = medal.optInt("guard_level", 0)
+                medalLevel = medal.optInt("level", 0)
             }
         }
 
@@ -64,7 +64,7 @@ internal object DanmakuParser {
             val medal = info.optJSONArray(3)?.takeIf { it.length() > 0 }
             if (medal != null) {
                 medalName = medal.optString(1, "").takeIf { it.isNotEmpty() }
-                medalLevel = medal.optInt(10, 0)
+                medalLevel = medal.optInt(0, 0)
             }
         }
 

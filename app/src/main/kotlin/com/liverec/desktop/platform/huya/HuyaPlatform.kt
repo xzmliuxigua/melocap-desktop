@@ -74,7 +74,10 @@ class HuyaPlatform(
             val json = try {
                 fetchRoom(roomId)
             } catch (e: HttpStatusException) {
-                throw StreamNotAvailableException("房间 $roomId 查询失败：HTTP ${e.code}")
+                if (e.code == 404 || e.code == 410) {
+                    throw StreamNotAvailableException("房间 $roomId 不存在：HTTP ${e.code}")
+                }
+                throw IOException("房间 $roomId 查询失败：HTTP ${e.code}", e)
             }
 
             when (val state = parseLiveStatus(json)) {
@@ -101,8 +104,18 @@ class HuyaPlatform(
                 rawUrl
             }
 
-            val code = qualityCodeFor(parseQualityOptions(json), quality)
-            val finalUrl = if (code != null) "$url&ratio=$code" else url
+            val availableQualities = parseQualityOptions(json)
+            val code = qualityCodeFor(availableQualities, quality)
+            val finalUrl = if (code != null) {
+                val sep = if ('?' in url) '&' else '?'
+                "$url${sep}ratio=$code"
+            } else {
+                url
+            }
+            val qualityLabel = code?.let { c ->
+                availableQualities.firstOrNull { it.code == c }?.label
+                    ?: qualityOptions.firstOrNull { it.code == c }?.label
+            } ?: availableQualities.firstOrNull()?.label
 
             AppLog.i(
                 TAG,
@@ -116,7 +129,7 @@ class HuyaPlatform(
                 format = StreamFormat.FLV,
                 headers = streamHeaders(),
                 expiresAtMillis = parseExpiry(queryValue(finalUrl, "wsTime")),
-                qualityLabel = null,
+                qualityLabel = qualityLabel,
                 roomTitle = parseRoomTitle(json),
                 anchorName = parseAnchorName(json),
             )

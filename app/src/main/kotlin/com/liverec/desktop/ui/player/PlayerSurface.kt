@@ -251,71 +251,63 @@ private fun DanmakuLayer(
     Canvas(modifier = Modifier.fillMaxSize()) {
         val travel = DanmakuLayout.TRAVEL_MILLIS
         val windowStart = positionMillis - travel
-        val from = firstIndexAtOrAfter(danmaku, windowStart)
-        if (from < 0) return@Canvas
-
+        val track = prepared.track
         val outline = fontPx * DanmakuLayout.OUTLINE_SPACING
         val stroke = Stroke(width = outline * 2f)
         val outlineColor = Color.Black.copy(alpha = alpha * 0.85f)
         val textColor = Color.White.copy(alpha = alpha)
 
-        val track = prepared.track
-        var i = from
-        while (i < track.size) {
+        track.forEachVisible(windowStart, positionMillis) { i ->
             val at = track.timeAt(i)
-            if (at > positionMillis) break
             val lane = track.laneAt(i)
-            if (lane >= 0) {
-                val elapsed = (positionMillis - at).coerceAtLeast(0L)
-                val width = track.widthAt(i)
-                val progress = elapsed.toFloat() / travel
-                val x = widthPx - progress * (widthPx + width)
-                val y = topInsetPx + lane * laneHeight
+            val elapsed = (positionMillis - at).coerceAtLeast(0L)
+            val width = track.widthAt(i)
+            val progress = elapsed.toFloat() / travel
+            val x = widthPx - progress * (widthPx + width)
+            val y = topInsetPx + lane * laneHeight
 
-                if (y + laneHeight <= areaHeight + 1f) {
-                    // 逐段画：文字段用已排版的 layout，表情段直接拿图。
-                    // 一条弹幕可能是「文字+[大笑]+文字」，两种段要混着画。
-                    for (s in 0 until track.segmentCountAt(i)) {
-                        val segX = track.segmentXAt(i, s, x)
-                        when (val seg = track.segmentAt(i, s)) {
-                            is Segment.Text -> {
-                                val layout = prepared.segmentLayouts[track.segmentIndexAt(i, s)]
-                                if (layout != null) {
-                                    // 描边用 Stroke 画一次，比四方向偏移画四次快得多
-                                    drawText(
-                                        textLayoutResult = layout,
-                                        topLeft = Offset(segX, y),
-                                        color = outlineColor,
-                                        drawStyle = stroke,
-                                    )
-                                    drawText(
-                                        textLayoutResult = layout,
-                                        topLeft = Offset(segX, y),
-                                        color = textColor,
-                                    )
-                                }
+            if (y + laneHeight <= areaHeight + 1f) {
+                // 逐段画：文字段用已排版的 layout，表情段直接拿图。
+                // 一条弹幕可能是「文字+[大笑]+文字」，两种段要混着画。
+                for (s in 0 until track.segmentCountAt(i)) {
+                    val segX = track.segmentXAt(i, s, x)
+                    when (val seg = track.segmentAt(i, s)) {
+                        is Segment.Text -> {
+                            val layout = prepared.segmentLayouts[track.segmentIndexAt(i, s)]
+                            if (layout != null) {
+                                // 描边用 Stroke 画一次，比四方向偏移画四次快得多
+                                drawText(
+                                    textLayoutResult = layout,
+                                    topLeft = Offset(segX, y),
+                                    color = outlineColor,
+                                    drawStyle = stroke,
+                                )
+                                drawText(
+                                    textLayoutResult = layout,
+                                    topLeft = Offset(segX, y),
+                                    color = textColor,
+                                )
                             }
+                        }
 
-                            is Segment.Emote -> {
-                                val bmp = emoteBitmaps[seg.url]
-                                if (bmp != null) {
-                                    // 表情图的高度跟正文字号走，宽度按图片自身长宽比。
-                                    // 用 alpha 直接控制透明度，和文字段保持一致。
-                                    val h = fontPx
-                                    val w = seg.width
-                                    drawImage(
-                                        image = bmp,
-                                        dstOffset = IntOffset(segX.roundToInt(), y.roundToInt()),
-                                        dstSize = IntSize(w.roundToInt(), h.roundToInt()),
-                                        alpha = alpha,
-                                    )
-                                }
+                        is Segment.Emote -> {
+                            val bmp = emoteBitmaps[seg.url]
+                            if (bmp != null) {
+                                // 表情图的高度跟正文字号走，宽度按图片自身长宽比。
+                                // 用 alpha 直接控制透明度，和文字段保持一致。
+                                val h = fontPx
+                                val w = seg.width
+                                drawImage(
+                                    image = bmp,
+                                    dstOffset = IntOffset(segX.roundToInt(), y.roundToInt()),
+                                    dstSize = IntSize(w.roundToInt(), h.roundToInt()),
+                                    alpha = alpha,
+                                )
                             }
                         }
                     }
                 }
             }
-            i++
         }
     }
 }
@@ -345,21 +337,4 @@ private fun estimateTextWidth(text: String, fontPx: Float): Float {
         units += if (ch.code in 0x2E80..0x9FFF || ch.code in 0xFF00..0xFFEF) 1.0f else 0.55f
     }
     return units * fontPx
-}
-
-/** 二分找第一条 `atMillis >= target` 的弹幕下标。 */
-private fun firstIndexAtOrAfter(list: List<DanmakuItem>, target: Long): Int {
-    var low = 0
-    var high = list.size - 1
-    var result = list.size
-    while (low <= high) {
-        val mid = (low + high) ushr 1
-        if (list[mid].atMillis >= target) {
-            result = mid
-            high = mid - 1
-        } else {
-            low = mid + 1
-        }
-    }
-    return if (result >= list.size) -1 else result
 }

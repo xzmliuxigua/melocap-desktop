@@ -49,7 +49,7 @@ internal object ConfigCodec {
     }
 
     fun decodeConfig(json: JSONObject) = MonitorConfig(
-        monitoringEnabled = json.optBoolean("monitoringEnabled", false),
+        monitoringEnabled = json.optBoolean("monitoringEnabled", true),
         pollIntervalSeconds = json.optInt("pollIntervalSeconds", MonitorConfig.DEFAULT_POLL_SECONDS),
         maxConcurrentRecordings = json.optInt(
             "maxConcurrentRecordings",

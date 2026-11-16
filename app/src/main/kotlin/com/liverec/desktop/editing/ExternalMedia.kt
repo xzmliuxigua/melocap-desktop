@@ -3,11 +3,16 @@ package com.liverec.desktop.editing
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * 从外面导进来的视频，在项目里叫什么名、放在哪儿。
@@ -103,7 +108,7 @@ suspend fun importExternalMedia(
     originalName: String,
     atMillis: Long,
     open: () -> InputStream?,
-): File? {
+): File? = withContext(Dispatchers.IO) {
     val dir = mediaDirOf(projectDir).apply { mkdirs() }
     val target = nextImportedFile(dir, atMillis, originalName)
     val temp = copyingFileFor(target)
@@ -112,32 +117,48 @@ suspend fun importExternalMedia(
         val input = open()
         if (input == null) {
             AppLog.w(TAG, "导入的素材打不开：$originalName")
-            return null
+            return@withContext null
         }
         input.use { source -> temp.outputStream().use { sink -> pump(source, sink) } }
 
         // 0 字节的副本是一份**空**素材（源本身就是空的）
         if (temp.length() <= 0L) {
             AppLog.w(TAG, "导入的素材是空的：$originalName")
-            return null
+            return@withContext null
         }
 
         // 取消检查放在改名**之前**：一旦改名成功，它就已经是一份「项目可以引用的素材」了
         currentCoroutineContext().ensureActive()
-        if (!temp.renameTo(target)) {
+        if (!moveAtomicIfAbsent(temp, target)) {
             AppLog.w(TAG, "素材改名失败：${temp.name}")
-            return null
+            return@withContext null
         }
         AppLog.i(TAG, "导入素材 ${target.name}（${RecordingStorage.formatSize(target.length())}）")
-        return target
+        target
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         AppLog.w(TAG, "导入素材失败：${e.message}", e)
-        return null
+        null
     } finally {
         // 成功时它已经被改名走了（不存在）；失败和取消时它就是那半截文件
         if (temp.exists()) temp.delete()
+    }
+}
+
+private fun moveAtomicIfAbsent(temp: File, target: File): Boolean {
+    if (target.exists()) return false
+    if (temp.renameTo(target)) return true
+    return try {
+        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        true
+    } catch (_: AtomicMoveNotSupportedException) {
+        runCatching {
+            Files.move(temp.toPath(), target.toPath())
+            true
+        }.getOrDefault(false)
+    } catch (_: Exception) {
+        false
     }
 }
 

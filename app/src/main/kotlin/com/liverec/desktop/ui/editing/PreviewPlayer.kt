@@ -105,6 +105,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
      * 见 [com.liverec.desktop.player.PlaybackController] 里同名字段的说明。
      */
     private val pendingClose = ArrayDeque<SkiaImage>()
+    private val pendingLock = Any()
+
+    @Volatile
+    private var released = false
 
     // ------------------------------------------------------------ 时间线
 
@@ -193,22 +197,35 @@ class PreviewPlayer(private val ffmpegPath: String) {
     }
 
     fun release() {
+        released = true
         generation++
         scrubTarget.set(-1L)
         scrubJob?.cancel()
         scrubJob = null
         job?.cancel()
-        source?.stop()
+        job = null
+        val oldSource = source
         source = null
-        audio?.release()
+        val oldAudio = audio
         audio = null
         _frame.value = null
-        while (pendingClose.isNotEmpty()) {
-            runCatching { pendingClose.removeFirst().close() }
+        synchronized(pendingLock) {
+            while (pendingClose.isNotEmpty()) {
+                runCatching { pendingClose.removeFirst().close() }
+            }
         }
         stillCache.clear()
         probeCache.clear()
         scope.cancel()
+        if (oldSource != null || oldAudio != null) {
+            Thread({
+                runCatching { oldSource?.stop() }
+                runCatching { oldAudio?.release() }
+            }, "liverec-preview-cleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     // ------------------------------------------------------------ 内部
@@ -220,10 +237,16 @@ class PreviewPlayer(private val ffmpegPath: String) {
         scrubTarget.set(-1L)
         scrubJob?.cancel()
         scrubJob = null
-        source?.stop()
+        val oldSource = source
         source = null
-        audio?.stop()
+        val oldAudio = audio
         audio = null
+        if (oldSource != null || oldAudio != null) {
+            scope.launch {
+                runCatching { oldSource?.stop() }
+                runCatching { oldAudio?.release() }
+            }
+        }
     }
 
     private fun restart(fromMillis: Long) {
@@ -299,8 +322,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 continue
             }
 
-            val localIn = slice.inMillis +
-                (positionAt(baseNanos, startMillis) - slice.atMillis).coerceAtLeast(0L)
+            val sliceStartAt = positionAt(baseNanos, startMillis)
+            val localIn = slice.inMillis + (sliceStartAt - slice.atMillis).coerceAtLeast(0L)
             val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
             source = src
             val sound = if (info.hasAudio) {
@@ -315,12 +338,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
             var frameIndex = 0L
             try {
                 src.start(localIn)
+                // ffmpeg 冷启动耗时不可忽略，用实际启动完帧流的墙钟作为基准以免开场连续跳帧
+                val streamStartNanos = System.nanoTime()
                 while (gen == generation) {
                     val bytes = src.readFrame() ?: break
                     val global = slice.atMillis + (localIn - slice.inMillis) +
                         (frameIndex * frameMillis).toLong()
                     if (global >= sliceEnd) break
-                    waitUntil(baseNanos, startMillis, global, gen)
+                    waitUntil(streamStartNanos, sliceStartAt, global, gen)
                     if (gen != generation) break
                     _frame.value = toImageBitmap(bytes, info.width, info.height)
                     _positionMillis.value = global.coerceIn(0L, totalMillis)
@@ -331,7 +356,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             } finally {
                 src.stop()
                 if (source === src) source = null
-                sound?.stop()
+                sound?.release()
                 if (audio === sound) audio = null
             }
 
@@ -404,10 +429,16 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap {
         val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
         val image = SkiaImage.makeRaster(info, bytes, width * 4)
-        while (pendingClose.size >= 5) {
-            runCatching { pendingClose.removeFirst().close() }
+        synchronized(pendingLock) {
+            if (released) {
+                runCatching { image.close() }
+            } else {
+                while (pendingClose.size >= 5) {
+                    runCatching { pendingClose.removeFirst().close() }
+                }
+                pendingClose.addLast(image)
+            }
         }
-        pendingClose.addLast(image)
         return image.toComposeImageBitmap()
     }
 

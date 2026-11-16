@@ -120,19 +120,19 @@ internal object HuyaProtocol {
             when {
                 h.tag == 0 && h.type == TarsType.STRUCT_BEGIN -> {
                     while (true) {
-                        val sh = r.head() ?: break
+                        val sh = r.head() ?: return null
                         if (sh.type == TarsType.STRUCT_END) break
                         when {
-                            sh.tag == 0 -> uid = r.readInt(sh.type) ?: break
+                            sh.tag == 0 -> uid = r.readInt(sh.type) ?: return null
                             sh.tag == 2 && (sh.type == TarsType.STRING1 || sh.type == TarsType.STRING4) ->
-                                nick = r.readString(sh.type) ?: break
-                            else -> if (!r.skip(sh.type)) break
+                                nick = r.readString(sh.type) ?: return null
+                            else -> if (!r.skip(sh.type)) return null
                         }
                     }
                 }
                 h.tag == 3 && (h.type == TarsType.STRING1 || h.type == TarsType.STRING4) ->
-                    content = r.readString(h.type)
-                else -> if (!r.skip(h.type)) break
+                    content = r.readString(h.type) ?: return null
+                else -> if (!r.skip(h.type)) return null
             }
         }
 

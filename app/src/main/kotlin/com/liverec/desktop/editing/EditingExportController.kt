@@ -70,12 +70,11 @@ object EditingExportController {
     private val reservedOutputs = HashSet<File>()
 
     /** 取一个没被占的成片路径，并在进程内占住它。 */
-    private fun reserveOutput(dir: File, atMillis: Long, name: String): File = synchronized(reservedOutputs) {
-        var candidate = nextFilmFile(dir, atMillis, name)
+    internal fun reserveOutput(dir: File, atMillis: Long, name: String): File = synchronized(reservedOutputs) {
+        var candidate = nextFilmFile(dir, atMillis, name).absoluteFile
         var n = 2
-        while (candidate in reservedOutputs) {
-            // 磁盘上已存在的情形 nextFilmFile 已经避过；这里只处理「本进程已分配」
-            candidate = File(dir, "${baseNameOf(atMillis, name)}_$n$FILM_SUFFIX")
+        while (candidate in reservedOutputs || candidate.exists()) {
+            candidate = File(dir, "${baseNameOf(atMillis, name)}_$n$FILM_SUFFIX").absoluteFile
             n++
         }
         reservedOutputs += candidate
@@ -83,7 +82,13 @@ object EditingExportController {
     }
 
     private fun releaseOutput(file: File) {
-        synchronized(reservedOutputs) { reservedOutputs -= file }
+        synchronized(reservedOutputs) { reservedOutputs -= file.absoluteFile }
+    }
+
+    fun isOutputBusy(output: File): Boolean {
+        val abs = output.absoluteFile
+        if (synchronized(reservedOutputs) { abs in reservedOutputs }) return true
+        return _jobs.value.any { it.phase == ExportPhase.RUNNING && it.output?.absoluteFile == abs }
     }
 
     fun jobFor(projectId: String): ExportJob? =

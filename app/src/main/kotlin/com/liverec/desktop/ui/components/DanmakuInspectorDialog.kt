@@ -10,14 +10,18 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.liverec.desktop.danmaku.DensityBucket
 import com.liverec.desktop.danmaku.densityBuckets
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -30,6 +34,7 @@ import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,6 +43,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,13 +59,16 @@ fun DanmakuInspectorDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
+    var pendingScrollBucket by remember { mutableStateOf<DensityBucket?>(null) }
 
     // 异步加载弹幕
     LaunchedEffect(sessionDir) {
         loading = true
-        withContext(Dispatchers.IO) {
+        errorMessage = null
+        val (loadedItems, loadError) = withContext(Dispatchers.IO) {
             val jsonlFile = File(sessionDir, "danmaku.jsonl")
             val items = mutableListOf<DanmakuItem>()
+            var err: String? = null
             if (jsonlFile.exists() && jsonlFile.length() > 0) {
                 try {
                     BufferedReader(InputStreamReader(FileInputStream(jsonlFile), Charsets.UTF_8)).use { reader ->
@@ -83,13 +92,15 @@ fun DanmakuInspectorDialog(
                         }
                     }
                 } catch (e: Exception) {
-                    errorMessage = "读取弹幕文件失败：${e.message}"
+                    err = "读取弹幕文件失败：${e.message}"
                 }
             } else {
-                errorMessage = "未在该场次目录找到 danmaku.jsonl 文件"
+                err = "未在该场次目录找到 danmaku.jsonl 文件"
             }
-            danmakuList = items
+            items to err
         }
+        danmakuList = loadedItems
+        errorMessage = loadError
         loading = false
     }
 
@@ -105,6 +116,15 @@ fun DanmakuInspectorDialog(
         }
     }
 
+    LaunchedEffect(pendingScrollBucket, filteredDanmaku) {
+        val bucket = pendingScrollBucket ?: return@LaunchedEffect
+        val idx = findDanmakuIndexForBucket(filteredDanmaku.map { it.atMillis }, bucket)
+        if (idx >= 0) {
+            listState.animateScrollToItem(idx)
+        }
+        pendingScrollBucket = null
+    }
+
     // 统计指标
     val totalCount = danmakuList.size
     val uniqueUsers = remember(danmakuList) { danmakuList.map { it.user }.distinct().size }
@@ -114,21 +134,9 @@ fun DanmakuInspectorDialog(
             .entries.sortedByDescending { it.value }.take(5)
     }
 
-    // 按分钟分桶计算热度。分桶算法与播放器/剪辑页共用 densityBuckets，
-    // 这里只是把桶宽固定成 60 秒并保留「分钟序号」以便点击跳转。
-    val minuteBuckets = remember(danmakuList, maxTimestampMs) {
-        if (danmakuList.isEmpty()) emptyList()
-        else {
-            val totalMinutes = ((maxTimestampMs / 60000L) + 1).coerceAtLeast(1L).toInt().coerceAtMost(120)
-            densityBuckets(
-                timestamps = danmakuList.map { it.atMillis },
-                totalMillis = totalMinutes * 60_000L,
-                targetBucketCount = totalMinutes,
-                maxBuckets = 120,
-            ).mapIndexed { index, bucket ->
-                MinuteDensity(minute = index, count = bucket.count, ratio = bucket.ratio)
-            }
-        }
+    // 按分钟（超 2 小时自动按等宽时段合并，上限 120 柱，避免截断末尾场次）分桶计算热度
+    val minuteBuckets = remember(danmakuList) {
+        buildInspectorDensityBuckets(danmakuList.map { it.atMillis })
     }
 
     Dialog(
@@ -180,15 +188,21 @@ fun DanmakuInspectorDialog(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
                             onClick = { DesktopUtils.openDirectory(sessionDir) },
+                            modifier = Modifier.height(32.dp),
                         ) {
                             Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("打开目录")
+                            Text("打开目录", fontSize = 12.sp)
                         }
-                        IconButton(onClick = onDismissRequest) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "关闭")
+                        AppTooltip(text = "关闭") {
+                            IconButton(
+                                onClick = onDismissRequest,
+                                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Icon(imageVector = Icons.Default.Close, contentDescription = "关闭")
+                            }
                         }
                     }
                 }
@@ -202,18 +216,18 @@ fun DanmakuInspectorDialog(
                     horizontalArrangement = Arrangement.SpaceAround,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatTile("弹幕总数", "$totalCount 条", Icons.Default.Chat)
+                    StatTile("弹幕总数", "$totalCount 条", Icons.AutoMirrored.Filled.Chat)
                     VerticalDivider(modifier = Modifier.height(36.dp))
                     StatTile("互动用户数", "$uniqueUsers 人", Icons.Default.People)
                     VerticalDivider(modifier = Modifier.height(36.dp))
-                    StatTile("录播覆盖时长", Format.formatDuration(maxTimestampMs / 1000), Icons.Default.Schedule)
+                    StatTile("录播覆盖时长", Format.formatDuration(maxTimestampMs), Icons.Default.Schedule)
                     if (topUsers.isNotEmpty()) {
                         VerticalDivider(modifier = Modifier.height(36.dp))
                         Column(horizontalAlignment = Alignment.Start) {
                             Text("发弹幕榜首", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 "${topUsers.first().key} (${topUsers.first().value}条)",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -236,8 +250,13 @@ fun DanmakuInspectorDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
+                            val spanLabel = if (maxTimestampMs >= 120 * 60_000L) {
+                                "共 ${minuteBuckets.size} 段"
+                            } else {
+                                "每分钟"
+                            }
                             Text(
-                                "高能弹幕密度波形图 (每分钟)",
+                                "高能弹幕密度波形图 ($spanLabel)",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -268,12 +287,18 @@ fun DanmakuInspectorDialog(
                                             else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f + bucket.ratio * 0.6f)
                                         )
                                         .clickable {
-                                            searchQuery = ""
-                                            val targetIndex = danmakuList.indexOfFirst { (it.atMillis / 60000L).toInt() == bucket.minute }
-                                            if (targetIndex >= 0) {
+                                            val directIndex = findDanmakuIndexForBucket(
+                                                filteredDanmaku.map { it.atMillis },
+                                                bucket,
+                                            )
+                                            if (directIndex >= 0) {
                                                 coroutineScope.launch {
-                                                    listState.animateScrollToItem(targetIndex)
+                                                    listState.animateScrollToItem(directIndex)
                                                 }
+                                            } else if (searchQuery.isNotEmpty() || selectedKindFilter != null) {
+                                                searchQuery = ""
+                                                selectedKindFilter = null
+                                                pendingScrollBucket = bucket
                                             }
                                         },
                                 )
@@ -295,8 +320,13 @@ fun DanmakuInspectorDialog(
                         leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(imageVector = Icons.Default.Clear, contentDescription = "清空")
+                                AppTooltip(text = "清空搜索") {
+                                    IconButton(
+                                        onClick = { searchQuery = "" },
+                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                    ) {
+                                        Icon(imageVector = Icons.Default.Clear, contentDescription = "清空")
+                                    }
                                 }
                             }
                         },
@@ -305,16 +335,16 @@ fun DanmakuInspectorDialog(
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
+                        DesktopFilterPill(
                             selected = selectedKindFilter == null,
                             onClick = { selectedKindFilter = null },
-                            label = { Text("全部") },
+                            label = "全部",
                         )
                         DanmakuKind.entries.filter { it != DanmakuKind.OTHER }.forEach { kind ->
-                            FilterChip(
+                            DesktopFilterPill(
                                 selected = selectedKindFilter == kind,
                                 onClick = { selectedKindFilter = if (selectedKindFilter == kind) null else kind },
-                                label = { Text(kindLabel(kind)) },
+                                label = kindLabel(kind),
                             )
                         }
                     }
@@ -336,21 +366,31 @@ fun DanmakuInspectorDialog(
                 } else {
                     Text(
                         "共匹配 ${filteredDanmaku.size} 条弹幕",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
                         color = MaterialTheme.colorScheme.outline,
                     )
-                    LazyColumn(
-                        state = listState,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        contentPadding = PaddingValues(8.dp),
                     ) {
-                        items(filteredDanmaku) { item ->
-                            DanmakuRow(item)
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            contentPadding = PaddingValues(8.dp),
+                        ) {
+                            items(filteredDanmaku) { item ->
+                                DanmakuRow(item)
+                            }
                         }
+                        AppVerticalScrollbar(
+                            listState = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
                 }
             }
@@ -367,7 +407,11 @@ private fun StatTile(title: String, value: String, icon: androidx.compose.ui.gra
         Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
         Column {
             Text(text = title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(text = value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.merge(TabularNumberStyle),
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
@@ -384,7 +428,10 @@ private fun DanmakuRow(item: DanmakuItem) {
         // 时间戳
         Text(
             text = formatTimestamp(item.atMillis),
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontFamily = FontFamily.Monospace,
+                fontFeatureSettings = "tnum",
+            ),
             color = MaterialTheme.colorScheme.outline,
             modifier = Modifier.width(68.dp),
         )
@@ -435,11 +482,31 @@ private fun DanmakuRow(item: DanmakuItem) {
     }
 }
 
-private data class MinuteDensity(
-    val minute: Int,
-    val count: Int,
-    val ratio: Float,
-)
+internal fun buildInspectorDensityBuckets(
+    timestamps: List<Long>,
+    maxBuckets: Int = 120,
+): List<DensityBucket> {
+    if (timestamps.isEmpty()) return emptyList()
+    val maxTimestampMs = (timestamps.maxOrNull() ?: 0L).coerceAtLeast(0L)
+    val totalMinutes = ((maxTimestampMs / 60_000L) + 1L).coerceAtLeast(1L)
+    val totalMillis = totalMinutes * 60_000L
+    val targetCount = totalMinutes.coerceAtMost(maxBuckets.toLong()).toInt()
+    return densityBuckets(
+        timestamps = timestamps,
+        totalMillis = totalMillis,
+        targetBucketCount = targetCount,
+        maxBuckets = maxBuckets,
+    )
+}
+
+internal fun findDanmakuIndexForBucket(
+    timestamps: List<Long>,
+    bucket: DensityBucket,
+): Int {
+    val exact = timestamps.indexOfFirst { it >= bucket.startMillis && it < bucket.endMillis }
+    if (exact >= 0) return exact
+    return timestamps.indexOfFirst { it >= bucket.startMillis }
+}
 
 private fun kindLabel(kind: DanmakuKind): String = when (kind) {
     DanmakuKind.CHAT -> "普通聊天"
@@ -455,8 +522,8 @@ private fun formatTimestamp(millis: Long): String {
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
     return if (hours > 0) {
-        String.format("%02d:%02d:%02d", hours, minutes, seconds)
+        String.format(Locale.ROOT, "%02d:%02d:%02d", hours, minutes, seconds)
     } else {
-        String.format("%02d:%02d", minutes, seconds)
+        String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
     }
 }

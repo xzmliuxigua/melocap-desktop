@@ -245,14 +245,17 @@ fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
                 ClipSegment.Video(id, source, ClipRange(start, segment.outMillis))
             }
         }
-        is ClipSegment.Still -> ClipSegment.Still(
-            id,
-            source,
-            segment.durationMillis.coerceIn(
-                ClipProject.MIN_STILL_MILLIS,
-                ClipProject.MAX_STILL_MILLIS,
-            ),
-        )
+        is ClipSegment.Still -> {
+            if (source.kind != ClipSourceKind.FILE) return null
+            ClipSegment.Still(
+                id,
+                source,
+                segment.durationMillis.coerceIn(
+                    ClipProject.MIN_STILL_MILLIS,
+                    ClipProject.MAX_STILL_MILLIS,
+                ),
+            )
+        }
     }
 }
 

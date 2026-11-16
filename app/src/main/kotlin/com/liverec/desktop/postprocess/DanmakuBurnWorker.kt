@@ -1,6 +1,7 @@
 package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.recorder.RecordingStorage
@@ -34,7 +35,8 @@ object DanmakuBurnWorker {
         onProgress: (Float) -> Unit = {},
     ): File? = withContext(Dispatchers.IO) {
         val targetFile = File(sessionDir, RecordingStorage.DANMAKU_MP4_NAME)
-        val tmpFile = File(sessionDir, "${RecordingStorage.DANMAKU_MP4_NAME}.tmp")
+        val nonce = java.util.UUID.randomUUID().toString().take(8)
+        val tmpFile = File(sessionDir, "${RecordingStorage.DANMAKU_MP4_NAME}.$nonce.tmp")
 
         // 确保有可用的输入视频
         val mp4File = File(sessionDir, RecordingStorage.MP4_NAME)
@@ -54,7 +56,7 @@ object DanmakuBurnWorker {
                 val items = DanmakuStore.read(sessionDir)
                 if (items.isNotEmpty()) {
                     val assText = DanmakuExport.toAss(items, 1920, 1080)
-                    assFile.writeText(assText, Charsets.UTF_8)
+                    AtomicFiles.writeTextAtomic(assFile, assText, Charsets.UTF_8)
                     AppLog.i(TAG, "从 danmaku.jsonl 重新生成了 danmaku.ass")
                 }
             }
@@ -66,14 +68,7 @@ object DanmakuBurnWorker {
         }
 
         val totalDurationMillis = FFmpegEngine.probeDurationMillis(inputSource, ffmpegBin)
-
-        // Windows 平台 FFmpeg 滤镜路径转义：反斜杠转斜杠、冒号转义
-        val escapedPath = assFile.absolutePath
-            .replace("\\", "/")
-            .replace(":", "\\:")
-            .replace("'", "'\\''")
-
-        val vfFilter = "ass='$escapedPath'"
+        val vfFilter = FFmpegEngine.assFilterFor(assFile)
 
         val primaryEncoder = when (hwPreference.lowercase()) {
             "nvenc" -> GpuEncoder.NVENC
@@ -91,37 +86,43 @@ object DanmakuBurnWorker {
             listOf(GpuEncoder.CPU)
         }
 
-        for (enc in encodersToTry) {
-            val args = burnArgs(
-                inputPath = inputSource.absolutePath,
-                filter = vfFilter,
-                encoderArgs = enc.encoderArgs(),
-                outputPath = tmpFile.absolutePath,
-            )
-
-            val success = FFmpegEngine.execute(
-                args = args,
-                ffmpegBin = ffmpegBin,
-                totalDurationMillis = totalDurationMillis,
-                onProgress = { progress -> onProgress(progress.percentage) },
-            )
-
-            if (success && tmpFile.exists() && tmpFile.length() > 0L) {
-                if (targetFile.exists()) targetFile.delete()
-                if (tmpFile.renameTo(targetFile)) {
-                    AppLog.i(
-                        TAG,
-                        "弹幕硬压制完成：${targetFile.name} (${RecordingStorage.formatSize(targetFile.length())})",
-                    )
-                    return@withContext targetFile
-                }
-            } else {
-                AppLog.w(TAG, "使用编码器 ${enc.displayName} 压制失败，尝试降级")
+        try {
+            for (enc in encodersToTry) {
                 if (tmpFile.exists()) tmpFile.delete()
-            }
-        }
+                val args = burnArgs(
+                    inputPath = inputSource.absolutePath,
+                    filter = vfFilter,
+                    encoderArgs = enc.encoderArgs(),
+                    outputPath = tmpFile.absolutePath,
+                )
 
-        AppLog.e(TAG, "弹幕硬压制全部编码通道失败")
-        null
+                val success = FFmpegEngine.execute(
+                    args = args,
+                    ffmpegBin = ffmpegBin,
+                    totalDurationMillis = totalDurationMillis,
+                    onProgress = { progress -> onProgress(progress.percentage) },
+                )
+
+                if (success && tmpFile.exists() && tmpFile.length() > 0L) {
+                    if (AtomicFiles.promoteTemp(tmpFile, targetFile, replaceExisting = true)) {
+                        AppLog.i(
+                            TAG,
+                            "弹幕硬压制完成：${targetFile.name} (${RecordingStorage.formatSize(targetFile.length())})",
+                        )
+                        return@withContext targetFile
+                    }
+                    AppLog.e(TAG, "硬压制成品原子替换失败（目标文件可能被播放器占用）：${targetFile.name}")
+                    return@withContext null
+                } else {
+                    AppLog.w(TAG, "使用编码器 ${enc.displayName} 压制失败，尝试降级")
+                    if (tmpFile.exists()) tmpFile.delete()
+                }
+            }
+
+            AppLog.e(TAG, "弹幕硬压制全部编码通道失败")
+            null
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
+        }
     }
 }

@@ -60,7 +60,7 @@ class DouyinPlatform(
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo =
         withContext(Dispatchers.IO) {
-            val room = roomOf(roomId)
+            val room = roomOf(roomId, forStream = true)
                 ?: throw IOException("抖音页面解析失败：房间 $roomId（解析不出来不等于下播，不要停录）")
 
             if (!room.isLiving) {
@@ -99,7 +99,8 @@ class DouyinPlatform(
         }
     }
 
-    private suspend fun roomOf(roomId: String): DouyinRoom? = loadDouyinRoom(client, roomId)
+    private suspend fun roomOf(roomId: String, forStream: Boolean = false): DouyinRoom? =
+        loadDouyinRoom(client, roomId, forStream = forStream)
 }
 
 /**

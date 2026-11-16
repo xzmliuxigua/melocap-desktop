@@ -1,8 +1,19 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -21,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -31,17 +44,30 @@ import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppToastHost
+import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopDropdown
+import com.liverec.desktop.ui.components.DesktopFilterPill
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopSegmentedControl
+import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.UpdateDialog
+import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
+import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.BilibiliQrDialog
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.StatusColors
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,18 +114,39 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         }
     }
 
-    Row(
+    val rightScrollState = rememberScrollState()
+    LaunchedEffect(selectedTab) {
+        rightScrollState.scrollTo(0)
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AppleColors.WindowBackground),
     ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compactSettings = maxWidth < 900.dp
+        Column(Modifier.fillMaxSize()) {
+            if (compactSettings) {
+                DesktopSegmentedControl(
+                    options = SettingsTab.entries,
+                    selected = selectedTab,
+                    labelFor = { it.title },
+                    onSelect = { selectedTab = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
+                    fillWidth = true,
+                    iconFor = { it.icon },
+                )
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+            }
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        if (!compactSettings) {
         // 左侧二级子菜单导航
         Column(
             modifier = Modifier
                 .width(190.dp)
                 .fillMaxHeight()
                 .background(AppleColors.SidebarBackground)
-                .border(width = 0.8.dp, color = AppleColors.HairlineBorder)
                 .padding(vertical = 20.dp, horizontal = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -116,21 +163,37 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
 
                 SettingsTab.entries.forEach { tab ->
                     val isSelected = selectedTab == tab
-                    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    val interactionSource = remember { MutableInteractionSource() }
                     val isHovered by interactionSource.collectIsHoveredAsState()
-                    val bg = when {
-                        isSelected -> AppleColors.CardBackground
-                        isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
-                        else -> Color.Transparent
-                    }
-                    val border = if (isSelected) AppleColors.HairlineBorder else Color.Transparent
+                    val bg by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> AppleColors.CardBackground
+                            isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
+                            else -> Color.Transparent
+                        },
+                        animationSpec = tween(AppMotion.QuickDurationMs),
+                        label = "settings_tab_bg",
+                    )
+                    val border by animateColorAsState(
+                        targetValue = if (isSelected) AppleColors.HairlineBorder else Color.Transparent,
+                        animationSpec = tween(AppMotion.QuickDurationMs),
+                        label = "settings_tab_border",
+                    )
+                    val indicatorHeight by animateDpAsState(
+                        targetValue = if (isSelected) 16.dp else 0.dp,
+                        animationSpec = AppMotion.ControlSpring,
+                        label = "settings_tab_indicator",
+                    )
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .desktopPressScale(interactionSource, targetScale = 0.985f)
                             .clip(AppDimens.RadiusControl)
                             .background(bg)
                             .border(0.8.dp, border, AppDimens.RadiusControl)
+                            .hoverable(interactionSource)
+                            .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -138,8 +201,15 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                             )
                             .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(indicatorHeight)
+                                .clip(AppDimens.RadiusPill)
+                                .background(AppleColors.SystemGreen),
+                        )
                         Icon(
                             imageVector = tab.icon,
                             contentDescription = null,
@@ -157,92 +227,124 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
             }
         }
 
+        // 右侧单线分割（避免四边封闭线条）
+        Box(
+            modifier = Modifier
+                .width(0.8.dp)
+                .fillMaxHeight()
+                .background(AppleColors.HairlineBorder),
+        )
+
+        }
+
         // 右侧详情独立滚动区
-        Column(
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 32.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .fillMaxHeight(),
         ) {
-            // 右侧标题条
-            Column {
-                Text(
-                    text = selectedTab.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.LabelPrimary,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = when (selectedTab) {
-                        SettingsTab.RECORDING -> "配置自动录制轮询周期、分段时长与录制并发限制"
-                        SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
-                        SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
-                        SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rightScrollState)
+                    .padding(horizontal = if (compactSettings) 24.dp else 32.dp, vertical = if (compactSettings) 16.dp else 24.dp),
+            ) {
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = { AppMotion.pageTransitionSpec() },
+                    label = "settings_tab_content",
+                ) { activeTab ->
+                    Column(
+                        modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        // 右侧标题条
+                        Column {
+                            Text(
+                                text = activeTab.title,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppleColors.LabelPrimary,
+                                letterSpacing = (-0.3).sp,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = when (activeTab) {
+                                    SettingsTab.RECORDING -> "配置自动录制轮询周期、分段时长与录制并发限制"
+                                    SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
+                                    SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
+                                    SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AppleColors.LabelSecondary,
+                            )
+                        }
 
-        when (selectedTab) {
-            SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
-            SettingsTab.STORAGE -> StorageSettingsTab(
-                config = config,
-                detectedEncoder = detectedEncoder,
-                probingGpu = probingGpu,
-                onProbeGpu = {
-                    coroutineScope.launch {
-                        probingGpu = true
-                        val resolved = FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
-                        val enc = withContext(Dispatchers.IO) {
-                            FFmpegEngine.detectEncoder(resolved)
+                        when (activeTab) {
+                            SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
+                            SettingsTab.STORAGE -> StorageSettingsTab(
+                                config = config,
+                                detectedEncoder = detectedEncoder,
+                                probingGpu = probingGpu,
+                                onProbeGpu = {
+                                    coroutineScope.launch {
+                                        probingGpu = true
+                                        val resolved = FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+                                        val enc = withContext(Dispatchers.IO) {
+                                            FFmpegEngine.detectEncoder(resolved)
+                                        }
+                                        detectedEncoder = enc
+                                        probingGpu = false
+                                        snackbarMessage = "检测完成：${enc.displayName} (${enc.codecName})"
+                                    }
+                                },
+                                onSnackbar = { snackbarMessage = it },
+                            )
+                            SettingsTab.PLATFORMS -> PlatformsSettingsTab(
+                                config = config,
+                                onShowBilibiliQr = { showBilibiliQrDialog = true },
+                                onShowManualCookie = {
+                                    manualCookieText = Credentials.cookieFor(it) ?: ""
+                                    showManualCookieDialog = it
+                                },
+                                onSnackbar = { snackbarMessage = it },
+                            )
+                            SettingsTab.GENERAL -> GeneralSettingsTab(
+                                config = config,
+                                onOpenUsage = onOpenUsage,
+                                isCheckingUpdate = isCheckingUpdate,
+                                onCheckUpdate = {
+                                    coroutineScope.launch {
+                                        isCheckingUpdate = true
+                                        val result = withContext(Dispatchers.IO) {
+                                            updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                                        }
+                                        isCheckingUpdate = false
+                                        when (result) {
+                                            is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
+                                            is UpdateCheckResult.AlreadyLatest ->
+                                                snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
+                                            is UpdateCheckResult.Failed ->
+                                                snackbarMessage = "暂时无法连接更新服务，请稍后再试"
+                                        }
+                                    }
+                                },
+                                logLines = logLines,
+                                logListState = logListState,
+                                onSnackbar = { snackbarMessage = it },
+                            )
                         }
-                        detectedEncoder = enc
-                        probingGpu = false
-                        snackbarMessage = "检测完成：${enc.displayName} (${enc.codecName})"
                     }
-                },
-                onSnackbar = { snackbarMessage = it },
-            )
-            SettingsTab.PLATFORMS -> PlatformsSettingsTab(
-                config = config,
-                onShowBilibiliQr = { showBilibiliQrDialog = true },
-                onShowManualCookie = {
-                    manualCookieText = Credentials.cookieFor(it) ?: ""
-                    showManualCookieDialog = it
-                },
-                onSnackbar = { snackbarMessage = it },
-            )
-            SettingsTab.GENERAL -> GeneralSettingsTab(
-                config = config,
-                onOpenUsage = onOpenUsage,
-                isCheckingUpdate = isCheckingUpdate,
-                onCheckUpdate = {
-                    coroutineScope.launch {
-                        isCheckingUpdate = true
-                        val result = withContext(Dispatchers.IO) {
-                            updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
-                        }
-                        isCheckingUpdate = false
-                        when (result) {
-                            is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
-                            is UpdateCheckResult.AlreadyLatest ->
-                                snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
-                            is UpdateCheckResult.Failed ->
-                                snackbarMessage = "暂时无法连接更新服务，请稍后再试"
-                        }
-                    }
-                },
-                logLines = logLines,
-                logListState = logListState,
-                onSnackbar = { snackbarMessage = it },
+                }
+            }
+            AppVerticalScrollbar(
+                scrollState = rightScrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
             )
         }
-    }
-}
+        }
+        }
+        }
 
 // 扫码弹窗
     if (showBilibiliQrDialog) {
@@ -303,17 +405,11 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         )
     }
 
-    snackbarMessage?.let { msg ->
-        LaunchedEffect(msg) {
-            kotlinx.coroutines.delay(3000)
-            snackbarMessage = null
-        }
-        Snackbar(
-            modifier = Modifier.padding(16.dp),
-            action = { TextButton(onClick = { snackbarMessage = null }) { Text("关闭") } },
-        ) {
-            Text(msg)
-        }
+    AppToastHost(
+        message = snackbarMessage,
+        onDismiss = { snackbarMessage = null },
+        modifier = Modifier.align(Alignment.BottomCenter),
+    )
     }
 }
 
@@ -328,7 +424,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("开播检测轮询间隔", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "每个主播之间串行轮询的时间间隔，越短越快感知开播，过短可能触发风控",
@@ -337,33 +433,16 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                     )
                 }
 
-                var pollExpanded by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(
-                    expanded = pollExpanded,
-                    onExpandedChange = { pollExpanded = !pollExpanded },
-                ) {
-                    OutlinedTextField(
-                        value = "${config.pollIntervalSeconds} 秒",
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = pollExpanded) },
-                        modifier = Modifier.menuAnchor().width(130.dp),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = pollExpanded,
-                        onDismissRequest = { pollExpanded = false },
-                    ) {
-                        listOf(30, 60, 120, 300, 600).forEach { sec ->
-                            DropdownMenuItem(
-                                text = { Text("$sec 秒") },
-                                onClick = {
-                                    MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = sec) }
-                                    pollExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
+                val pollChoices = remember { listOf(30, 60, 120, 300, 600) }
+                DesktopDropdown(
+                    options = pollChoices,
+                    selected = config.pollIntervalSeconds,
+                    labelFor = { "$it 秒" },
+                    onSelect = { sec ->
+                        MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = sec) }
+                    },
+                    modifier = Modifier.width(126.dp),
+                )
             }
 
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -374,7 +453,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("全局默认分段时长", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "单场直播连续录制时，每隔指定时间自动在下一个关键帧切出新分段",
@@ -383,33 +462,15 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                     )
                 }
 
-                var segExpanded by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(
-                    expanded = segExpanded,
-                    onExpandedChange = { segExpanded = !segExpanded },
-                ) {
-                    OutlinedTextField(
-                        value = "${config.segmentMinutes} 分钟",
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = segExpanded) },
-                        modifier = Modifier.menuAnchor().width(130.dp),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = segExpanded,
-                        onDismissRequest = { segExpanded = false },
-                    ) {
-                        MonitorConfig.SEGMENT_MINUTE_CHOICES.forEach { min ->
-                            DropdownMenuItem(
-                                text = { Text("$min 分钟") },
-                                onClick = {
-                                    MonitorHost.store.updateConfig { it.copy(segmentMinutes = min) }
-                                    segExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
+                DesktopDropdown(
+                    options = MonitorConfig.SEGMENT_MINUTE_CHOICES,
+                    selected = config.segmentMinutes,
+                    labelFor = { "$it 分钟" },
+                    onSelect = { min ->
+                        MonitorHost.store.updateConfig { it.copy(segmentMinutes = min) }
+                    },
+                    modifier = Modifier.width(126.dp),
+                )
             }
 
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -420,7 +481,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("同时录制路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "超出额度的主播会显示为排队，等有空位再自动开录",
@@ -429,33 +490,16 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                     )
                 }
 
-                var recExpanded by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(
-                    expanded = recExpanded,
-                    onExpandedChange = { recExpanded = !recExpanded },
-                ) {
-                    OutlinedTextField(
-                        value = "${config.maxConcurrentRecordings} 路",
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = recExpanded) },
-                        modifier = Modifier.menuAnchor().width(130.dp),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = recExpanded,
-                        onDismissRequest = { recExpanded = false },
-                    ) {
-                        (1..MonitorConfig.MAX_CONCURRENT_LIMIT).forEach { n ->
-                            DropdownMenuItem(
-                                text = { Text("$n 路") },
-                                onClick = {
-                                    MonitorHost.store.updateConfig { it.copy(maxConcurrentRecordings = n) }
-                                    recExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
+                val recChoices = remember { (1..MonitorConfig.MAX_CONCURRENT_LIMIT).toList() }
+                DesktopDropdown(
+                    options = recChoices,
+                    selected = config.maxConcurrentRecordings,
+                    labelFor = { "$it 路" },
+                    onSelect = { n ->
+                        MonitorHost.store.updateConfig { it.copy(maxConcurrentRecordings = n) }
+                    },
+                    modifier = Modifier.width(126.dp),
+                )
             }
 
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -466,7 +510,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("同时转换路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "录完自动转 MP4 时，允许同时跑几个 FFmpeg 进程",
@@ -475,33 +519,16 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                     )
                 }
 
-                var convExpanded by remember { mutableStateOf(false) }
-                ExposedDropdownMenuBox(
-                    expanded = convExpanded,
-                    onExpandedChange = { convExpanded = !convExpanded },
-                ) {
-                    OutlinedTextField(
-                        value = "${config.maxConcurrentConversions} 路",
-                        onValueChange = {},
-                        readOnly = true,
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = convExpanded) },
-                        modifier = Modifier.menuAnchor().width(130.dp),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = convExpanded,
-                        onDismissRequest = { convExpanded = false },
-                    ) {
-                        (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).forEach { n ->
-                            DropdownMenuItem(
-                                text = { Text("$n 路") },
-                                onClick = {
-                                    MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) }
-                                    convExpanded = false
-                                },
-                            )
-                        }
-                    }
-                }
+                val convChoices = remember { (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() }
+                DesktopDropdown(
+                    options = convChoices,
+                    selected = config.maxConcurrentConversions,
+                    labelFor = { "$it 路" },
+                    onSelect = { n ->
+                        MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) }
+                    },
+                    modifier = Modifier.width(126.dp),
+                )
             }
 
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -512,7 +539,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("默认抓取并保存同期弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "录制中流式写入 danmaku.jsonl，结束后自动导出为标准 ASS 与 XML 字幕",
@@ -520,7 +547,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.recordDanmaku,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(recordDanmaku = v) }
@@ -528,107 +555,116 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 )
             }
 
-            if (config.recordDanmaku) {
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = config.recordDanmaku,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-                // 录制醒目留言 (SC)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text("录制醒目留言 (SC / SuperChat)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            "抓取付费高亮置顶留言，导出 ASS 字幕时以橙珊瑚色醒目标注，并在 AI 分析中重点识别",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = config.recordDanmakuSuperChat,
-                        onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(recordDanmakuSuperChat = v) }
-                        },
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                // 礼物打赏录制开关
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text("录制送礼打赏信息", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            "默认关闭以防止免费小心心/辣条刷屏撑爆磁盘；开启后金黄色高亮显示打赏",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = config.recordDanmakuGift,
-                        onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(recordDanmakuGift = v) }
-                        },
-                    )
-                }
-
-                if (config.recordDanmakuGift) {
-                    // 最低礼物价值门槛
+                    // 录制醒目留言 (SC)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("最低礼物价值门槛", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text("录制醒目留言 (SC / SuperChat)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(
-                                "低于该金额（元）的小额免费礼物将自动忽略，仅保留大额打赏",
+                                "抓取付费高亮置顶留言，导出 ASS 字幕时以橙珊瑚色醒目标注，并在 AI 分析中重点识别",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0, 1, 5, 10, 50).forEach { price ->
-                                FilterChip(
-                                    selected = config.minGiftPriceRmb == price,
-                                    onClick = {
-                                        MonitorHost.store.updateConfig { it.copy(minGiftPriceRmb = price) }
-                                    },
-                                    label = { Text(if (price == 0) "全收" else "≥${price}元", fontSize = 11.sp) },
-                                    shape = AppDimens.RadiusPill,
+                        DesktopSwitch(
+                            checked = config.recordDanmakuSuperChat,
+                            onCheckedChange = { v ->
+                                MonitorHost.store.updateConfig { it.copy(recordDanmakuSuperChat = v) }
+                            },
+                        )
+                    }
+
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                    // 礼物打赏录制开关
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("录制送礼打赏信息", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "默认关闭以防止免费小心心/辣条刷屏撑爆磁盘；开启后金黄色高亮显示打赏",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DesktopSwitch(
+                            checked = config.recordDanmakuGift,
+                            onCheckedChange = { v ->
+                                MonitorHost.store.updateConfig { it.copy(recordDanmakuGift = v) }
+                            },
+                        )
+                    }
+
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = config.recordDanmakuGift,
+                        enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                        exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                    ) {
+                        // 最低礼物价值门槛
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                                Text("最低礼物价值门槛", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "低于该金额（元）的小额免费礼物将自动忽略，仅保留大额打赏",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0, 1, 5, 10, 50).forEach { price ->
+                                    DesktopFilterPill(
+                                        selected = config.minGiftPriceRmb == price,
+                                        onClick = {
+                                            MonitorHost.store.updateConfig { it.copy(minGiftPriceRmb = price) }
+                                        },
+                                        label = if (price == 0) "全收" else "≥${price}元",
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-                // 弹幕刷屏去重与折叠
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                        Text("弹幕刷屏去重与折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            "开启后将 3 秒内连续重复弹幕合并为一条并显示次数 (如 \"666 (x15)\")，大幅减少视线遮挡；关闭则保留原始满屏弹幕",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 弹幕刷屏去重与折叠
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("弹幕刷屏去重与折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(
+                                "开启后将 3 秒内连续重复弹幕合并为一条并显示次数 (如 \"666 (x15)\")，大幅减少视线遮挡；关闭则保留原始满屏弹幕",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DesktopSwitch(
+                            checked = config.filterDuplicateDanmaku,
+                            onCheckedChange = { v ->
+                                MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
+                            },
                         )
                     }
-                    Switch(
-                        checked = config.filterDuplicateDanmaku,
-                        onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
-                        },
-                    )
                 }
             }
         }
@@ -643,6 +679,9 @@ private fun StorageSettingsTab(
     onProbeGpu: () -> Unit,
     onSnackbar: (String) -> Unit,
 ) {
+    val coroutineScope = rememberCoroutineScope()
+    var isCleaningNow by remember { mutableStateOf(false) }
+
 SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Folder) {
             // 录制落盘目录
             Row(
@@ -660,7 +699,7 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = {
                             val chooser = JFileChooser().apply {
                                 fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -671,20 +710,24 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                 val selected = chooser.selectedFile
                                 if (selected != null) {
-                                    RecordingStorage.setRootDirectory(selected)
-                                    MonitorHost.store.updateConfig { it.copy(recordingRootPath = selected.absolutePath) }
-                                    onSnackbar("已更改录制保存目录")
+                                    coroutineScope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            RecordingStorage.setRootDirectory(selected)
+                                        }
+                                        MonitorHost.store.updateConfig { it.copy(recordingRootPath = selected.absolutePath) }
+                                        onSnackbar("已更改录制保存目录")
+                                    }
                                 }
                             }
                         },
                     ) {
-                        Text("更改目录")
+                        Text("更改目录", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
 
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = { DesktopUtils.openDirectory(File(config.recordingRootPath)) },
                     ) {
-                        Text("打开")
+                        Text("打开", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
             }
@@ -697,7 +740,7 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("自动清理防爆盘机制", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "超出设定占用空间或保存时间上限时，自动从最旧的历史录播开始清理",
@@ -705,7 +748,7 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.cleanup.enabled,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(enabled = v)) }
@@ -713,38 +756,94 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                 )
             }
 
-            if (config.cleanup.enabled) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("录像最大占用空间上限", style = MaterialTheme.typography.bodyMedium)
-                    var sizeExpanded by remember { mutableStateOf(false) }
-                    ExposedDropdownMenuBox(
-                        expanded = sizeExpanded,
-                        onExpandedChange = { sizeExpanded = !sizeExpanded },
+            androidx.compose.animation.AnimatedVisibility(
+                visible = config.cleanup.enabled,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val currentText = if (config.cleanup.maxTotalBytes == 0L) "不限制" else Format.formatBytes(config.cleanup.maxTotalBytes)
-                        OutlinedTextField(
-                            value = currentText,
-                            onValueChange = {},
-                            readOnly = true,
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = sizeExpanded) },
-                            modifier = Modifier.menuAnchor().width(130.dp),
+                        Text(
+                            "录像最大占用空间上限",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 16.dp),
                         )
-                        ExposedDropdownMenu(
-                            expanded = sizeExpanded,
-                            onDismissRequest = { sizeExpanded = false },
+                        DesktopDropdown(
+                            options = CleanupPolicy.SIZE_CHOICES,
+                            selected = config.cleanup.maxTotalBytes,
+                            labelFor = { bytes -> if (bytes == 0L) "不限制" else Format.formatBytes(bytes) },
+                            onSelect = { bytes ->
+                                MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxTotalBytes = bytes)) }
+                            },
+                            modifier = Modifier.width(126.dp),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "录像最长保留天数",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f).padding(end = 16.dp),
+                        )
+                        DesktopDropdown(
+                            options = CleanupPolicy.AGE_CHOICES,
+                            selected = config.cleanup.maxAgeDays,
+                            labelFor = { days -> if (days <= 0) "不限制" else "$days 天" },
+                            onSelect = { days ->
+                                MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxAgeDays = days)) }
+                            },
+                            modifier = Modifier.width(126.dp),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                            Text("立即执行清理", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "仅清理已结束且未受「永久保留」与切片保护的过期录播",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        DesktopSecondaryButton(
+                            enabled = !isCleaningNow && config.cleanup.effective,
+                            onClick = {
+                                isCleaningNow = true
+                                coroutineScope.launch {
+                                    try {
+                                        val report = RecordingCleaner.run(policy = config.cleanup)
+                                        val msg = when {
+                                            report.deletedCount > 0 ->
+                                                "清理完成：删除 ${report.deletedCount} 场，释放 ${Format.formatBytes(report.deletedBytes)}"
+                                            report.failures.isNotEmpty() ->
+                                                "清理遇到 ${report.failures.size} 项失败，请查看日志"
+                                            else -> "当前没有超出上限的旧录播"
+                                        }
+                                        onSnackbar(msg)
+                                    } finally {
+                                        isCleaningNow = false
+                                    }
+                                }
+                            },
                         ) {
-                            CleanupPolicy.SIZE_CHOICES.forEach { bytes ->
-                                DropdownMenuItem(
-                                    text = { Text(if (bytes == 0L) "不限制" else Format.formatBytes(bytes)) },
-                                    onClick = {
-                                        MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxTotalBytes = bytes)) }
-                                        sizeExpanded = false
-                                    },
-                                )
+                            if (isCleaningNow) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("清理中…", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                            } else {
+                                Text("立即清理", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                             }
                         }
                     }
@@ -756,6 +855,11 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
 
 SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Default.LocalFireDepartment) {
             // FFmpeg 路径
+            val resolved by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
+                value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
+            }
+            var ffmpegDraft by remember(config.ffmpegPath) { mutableStateOf(config.ffmpegPath) }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -763,15 +867,18 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("FFmpeg 可执行文件路径", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    val resolved = FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
                     Text(
-                        text = "当前使用：$resolved",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "当前实际解析：$resolved",
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                Button(onClick = onProbeGpu, enabled = !probingGpu) {
+                Button(
+                    onClick = onProbeGpu,
+                    enabled = !probingGpu,
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                ) {
                     if (probingGpu) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(modifier = Modifier.width(6.dp))
@@ -784,21 +891,116 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                 }
             }
 
-            detectedEncoder?.let { enc ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF10B981).copy(alpha = 0.12f))
-                        .padding(12.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = ffmpegDraft,
+                    onValueChange = { ffmpegDraft = it },
+                    label = { Text("自定义 ffmpeg.exe 路径（留空或填 ffmpeg 自动探测）") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                DesktopSecondaryButton(
+                    enabled = ffmpegDraft.trim() != config.ffmpegPath,
+                    onClick = {
+                        val trimmed = ffmpegDraft.trim()
+                        MonitorHost.store.updateConfig { it.copy(ffmpegPath = trimmed) }
+                        onSnackbar("已更新 FFmpeg 路径配置")
+                    },
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "当前环境已就绪：检测到 ${enc.displayName}（编码器参数 ${enc.codecName}），已支持高速弹幕硬压制",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF10B981),
-                        )
+                    Text("应用", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+                DesktopSecondaryButton(
+                    onClick = {
+                        val chooser = JFileChooser().apply {
+                            dialogTitle = "选择 ffmpeg 可执行文件"
+                            fileSelectionMode = JFileChooser.FILES_ONLY
+                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("可执行文件 (*.exe)", "exe")
+                            val cur = File(ffmpegDraft)
+                            if (cur.parentFile?.exists() == true) currentDirectory = cur.parentFile
+                        }
+                        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                            val selected = chooser.selectedFile.absolutePath
+                            ffmpegDraft = selected
+                            MonitorHost.store.updateConfig { it.copy(ffmpegPath = selected) }
+                            onSnackbar("已更新 FFmpeg 路径：${chooser.selectedFile.name}")
+                        }
+                    },
+                ) {
+                    Text("浏览", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+                DesktopSecondaryButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            val defaultPath = withContext(Dispatchers.IO) { MonitorConfig.defaultFfmpegPath() }
+                            ffmpegDraft = defaultPath
+                            MonitorHost.store.updateConfig { it.copy(ffmpegPath = defaultPath) }
+                            onSnackbar("已恢复默认 FFmpeg 路径")
+                        }
+                    },
+                ) {
+                    Text("默认", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("视频导出与弹幕压制硬件加速", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "控制成片导出与弹幕硬压制使用的编码后端；硬件失败时自动回退 CPU",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                val hwOptions = remember {
+                    listOf(
+                        "auto" to "自动探测",
+                        "nvenc" to "NVIDIA NVENC",
+                        "qsv" to "Intel QuickSync",
+                        "amf" to "AMD AMF",
+                        "none" to "仅 CPU (x264)",
+                    )
+                }
+                DesktopDropdown(
+                    options = hwOptions,
+                    selected = hwOptions.firstOrNull { it.first == config.hardwareAcceleration } ?: hwOptions.first(),
+                    labelFor = { it.second },
+                    onSelect = { (key, _) ->
+                        MonitorHost.store.updateConfig { it.copy(hardwareAcceleration = key) }
+                    },
+                    modifier = Modifier.width(168.dp),
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = detectedEncoder != null,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                detectedEncoder?.let { enc ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AppleColors.SystemGreen.copy(alpha = 0.12f))
+                            .padding(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = AppleColors.SystemGreen, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "当前环境已就绪：检测到 ${enc.displayName}（编码器参数 ${enc.codecName}），已支持高速弹幕硬压制",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AppleColors.SystemGreen,
+                            )
+                        }
                     }
                 }
             }
@@ -811,7 +1013,7 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("录播结束自动转封装 MP4", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "单场直播结束后自动调用 FFmpeg 将全部 FLV 分段无损拼接为单个 MP4 文件",
@@ -819,7 +1021,7 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.autoConvertToMp4,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(autoConvertToMp4 = v) }
@@ -835,7 +1037,7 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("转封装完成后删除原始 FLV 分段", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "节省硬盘空间；若转封装失败则源文件将被保留不会误删",
@@ -843,7 +1045,7 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.deleteSourceAfterConvert,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(deleteSourceAfterConvert = v) }
@@ -860,6 +1062,7 @@ private fun PlatformsSettingsTab(
     onShowManualCookie: (PlatformId) -> Unit,
     onSnackbar: (String) -> Unit,
 ) {
+    val coroutineScope = rememberCoroutineScope()
 SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Default.VpnKey) {
             // Bilibili
             Row(
@@ -867,12 +1070,12 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("哔哩哔哩 (Bilibili)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         val masked = Credentials.maskedFor(PlatformId.BILIBILI)
                         if (masked != null) {
-                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981))
+                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.SystemGreen)
                         } else {
                             Text("未登录 (默认仅能录制常规画质)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -885,20 +1088,24 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onShowBilibiliQr() }) {
+                    Button(
+                        onClick = { onShowBilibiliQr() },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
                         Icon(imageVector = Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("扫码登录")
                     }
 
                     if (Credentials.has(PlatformId.BILIBILI)) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
+                            danger = true,
                             onClick = {
                                 Credentials.clear(PlatformId.BILIBILI)
                                 onSnackbar("已清除 Bilibili 登录凭据")
                             },
                         ) {
-                            Text("清除凭据")
+                            Text("清除凭据", fontSize = 12.sp, color = AppleColors.SystemRed)
                         }
                     }
                 }
@@ -912,12 +1119,12 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("抖音 (Douyin)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         val masked = Credentials.maskedFor(PlatformId.DOUYIN)
                         if (masked != null) {
-                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = Color(0xFF10B981))
+                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.SystemGreen)
                         } else {
                             Text("免登录可用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -930,13 +1137,16 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onShowManualCookie(PlatformId.DOUYIN) }) {
-                        Text("设置 Cookie")
+                    DesktopSecondaryButton(onClick = { onShowManualCookie(PlatformId.DOUYIN) }) {
+                        Text("设置 Cookie", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
 
                     if (Credentials.has(PlatformId.DOUYIN)) {
-                        OutlinedButton(onClick = { Credentials.clear(PlatformId.DOUYIN) }) {
-                            Text("清除")
+                        DesktopSecondaryButton(
+                            danger = true,
+                            onClick = { Credentials.clear(PlatformId.DOUYIN) },
+                        ) {
+                            Text("清除", fontSize = 12.sp, color = AppleColors.SystemRed)
                         }
                     }
                 }
@@ -962,7 +1172,7 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 导出配置
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = {
                             val now = System.currentTimeMillis()
                             val currentStreamers = MonitorHost.streamers.value
@@ -975,18 +1185,30 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                                 fileFilter = javax.swing.filechooser.FileNameExtensionFilter("配置文件 (*.json)", "json")
                             }
                             if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                var target = chooser.selectedFile
-                                if (!target.name.endsWith(".json", ignoreCase = true)) {
-                                    target = File(target.parentFile, "${target.name}.json")
+                                val chosen = chooser.selectedFile
+                                coroutineScope.launch {
+                                    val targetName = runCatching {
+                                        withContext(Dispatchers.IO) {
+                                            var target = chosen
+                                            if (!target.name.endsWith(".json", ignoreCase = true)) {
+                                                target = File(target.parentFile, "${target.name}.json")
+                                            }
+                                            target.writeText(exportedJson, Charsets.UTF_8)
+                                            target.name
+                                        }
+                                    }
+                                    targetName.onSuccess {
+                                        onSnackbar("已导出 ${currentStreamers.size} 位主播配置到：$it")
+                                    }.onFailure {
+                                        onSnackbar("导出失败：${it.message}")
+                                    }
                                 }
-                                target.writeText(exportedJson, Charsets.UTF_8)
-                                onSnackbar("已导出 ${currentStreamers.size} 位主播配置到：${target.name}")
                             }
                         },
                     ) {
-                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("导出配置 (JSON)")
+                        Text("导出配置 (JSON)", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
 
                     // 导入配置
@@ -998,32 +1220,35 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                             }
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                 val file = chooser.selectedFile
-                                try {
-                                    val content = file.readText(Charsets.UTF_8)
-                                    val imported = ConfigTransfer.parse(content)
-                                    if (imported != null) {
-                                        val currentStreamers = MonitorHost.streamers.value
-                                        val outcome = ConfigTransfer.merge(currentStreamers, imported.streamers)
-                                        MonitorHost.store.updateStreamers { outcome.streamers }
-                                        if (imported.config != null) {
-                                            MonitorHost.store.updateConfig { local ->
-                                                local.copy(
-                                                    pollIntervalSeconds = imported.config.pollIntervalSeconds,
-                                                    maxConcurrentRecordings = imported.config.maxConcurrentRecordings,
-                                                    segmentMinutes = imported.config.segmentMinutes,
-                                                    recordDanmaku = imported.config.recordDanmaku,
-                                                )
+                                coroutineScope.launch {
+                                    try {
+                                        val content = withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) }
+                                        val imported = ConfigTransfer.parse(content)
+                                        if (imported != null) {
+                                            val currentStreamers = MonitorHost.streamers.value
+                                            val outcome = ConfigTransfer.merge(currentStreamers, imported.streamers)
+                                            MonitorHost.store.updateStreamers { outcome.streamers }
+                                            if (imported.config != null) {
+                                                MonitorHost.store.updateConfig { local ->
+                                                    local.copy(
+                                                        pollIntervalSeconds = imported.config.pollIntervalSeconds,
+                                                        maxConcurrentRecordings = imported.config.maxConcurrentRecordings,
+                                                        segmentMinutes = imported.config.segmentMinutes,
+                                                        recordDanmaku = imported.config.recordDanmaku,
+                                                    )
+                                                }
                                             }
+                                            onSnackbar("导入成功！新增 ${outcome.added} 位主播，跳过 ${outcome.duplicates} 位已存在主播")
+                                        } else {
+                                            onSnackbar("无法解析该配置文件，请确认格式是否正确")
                                         }
-                                        onSnackbar("导入成功！新增 ${outcome.added} 位主播，跳过 ${outcome.duplicates} 位已存在主播")
-                                    } else {
-                                        onSnackbar("无法解析该配置文件，请确认格式是否正确")
+                                    } catch (e: Exception) {
+                                        onSnackbar("导入失败：${e.message}")
                                     }
-                                } catch (e: Exception) {
-                                    onSnackbar("导入失败：${e.message}")
                                 }
                             }
                         },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1050,41 +1275,36 @@ SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Pale
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("主题风格模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        if (config.themeMode == "dark") "当前为深色模式（黑）"
-                        else "当前为浅色模式（白）",
+                        if (config.themeMode != "light") "当前为深色模式"
+                        else "当前为浅色模式",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = config.themeMode != "light",
-                        onClick = {
-                            MonitorHost.store.updateConfig { it.copy(themeMode = "dark") }
-                        },
-                        label = { Text("🌙 黑") },
-                        shape = AppDimens.RadiusPill,
-                    )
-                    FilterChip(
-                        selected = config.themeMode == "light",
-                        onClick = {
-                            MonitorHost.store.updateConfig { it.copy(themeMode = "light") }
-                        },
-                        label = { Text("☀️ 白") },
-                        shape = AppDimens.RadiusPill,
-                    )
-                }
+                val themeOptions = remember { listOf("dark", "light") }
+                DesktopSegmentedControl(
+                    options = themeOptions,
+                    selected = if (config.themeMode == "light") "light" else "dark",
+                    labelFor = { if (it == "dark") "深色" else "浅色" },
+                    iconFor = { if (it == "dark") Icons.Default.DarkMode else Icons.Default.LightMode },
+                    onSelect = { mode ->
+                        MonitorHost.store.updateConfig { it.copy(themeMode = mode) }
+                    },
+                    slotWidth = 76.dp,
+                )
             }
         }
 
     Spacer(modifier = Modifier.height(8.dp))
 
 SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Icons.Default.PlayCircle) {
-            val detectedPlayers = remember { DesktopUtils.detectInstalledPlayers() }
+            val detectedPlayers by produceState(initialValue = emptyList<DesktopUtils.KnownPlayer>()) {
+                value = withContext(Dispatchers.IO) { DesktopUtils.detectInstalledPlayers() }
+            }
 
             // 自定义播放器路径
             Row(
@@ -1107,14 +1327,14 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (detectedPlayers.isNotEmpty() && config.customPlayerPath.isBlank()) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
                             onClick = {
                                 val p = detectedPlayers.first().exeFile.absolutePath
                                 MonitorHost.store.updateConfig { it.copy(customPlayerPath = p) }
                                 onSnackbar("已设为 ${detectedPlayers.first().name}")
                             },
                         ) {
-                            Text("使用已探测")
+                            Text("使用已探测", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                         }
                     }
 
@@ -1131,6 +1351,7 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
                                 onSnackbar("已配置播放器：${chooser.selectedFile.name}")
                             }
                         },
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -1138,13 +1359,13 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
                     }
 
                     if (config.customPlayerPath.isNotBlank()) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
                             onClick = {
                                 MonitorHost.store.updateConfig { it.copy(customPlayerPath = "") }
                                 onSnackbar("已重置为自动探测")
                             },
                         ) {
-                            Text("重置")
+                            Text("重置", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                         }
                     }
                 }
@@ -1158,7 +1379,7 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("播放录播时自动挂载 ASS 弹幕字幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "启动 PotPlayer/VLC/mpv 时通过命令行注入同目录下的弹幕字幕文件，实现即时同屏弹幕回放",
@@ -1166,7 +1387,7 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.autoLoadDanmaku,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(autoLoadDanmaku = v) }
@@ -1183,11 +1404,11 @@ SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Defaul
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("关闭主窗口时最小化至 Windows 系统托盘", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text("程序在后台持续挂机检测开播，双击托盘图标或右键菜单可唤醒主窗口", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.minimizeToTrayOnClose,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(minimizeToTrayOnClose = v) }
@@ -1202,11 +1423,11 @@ SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Defaul
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("主播开播时发送系统气泡桌面通知", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text("后台检测到主播开播并自动开录时，通过 Windows 托盘弹出通知提醒", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.desktopNotificationOnLive,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(desktopNotificationOnLive = v) }
@@ -1221,7 +1442,7 @@ SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Defaul
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("录制期间阻止系统睡眠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "有活跃录制时告诉 Windows 不要进入睡眠。屏幕仍可正常息屏，不影响录制",
@@ -1229,7 +1450,7 @@ SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Defaul
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
+                DesktopSwitch(
                     checked = config.preventSleepWhileRecording,
                     onCheckedChange = { v ->
                         MonitorHost.store.updateConfig { it.copy(preventSleepWhileRecording = v) }
@@ -1246,7 +1467,7 @@ SettingsSection(title = "关于与版本更新", icon = Icons.Default.Info) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("当前版本 ${AppVersion.NAME}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         "检查云端是否有新版本发布",
@@ -1255,14 +1476,18 @@ SettingsSection(title = "关于与版本更新", icon = Icons.Default.Info) {
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenUsage) {
-                        Text("使用方法")
+                    DesktopSecondaryButton(onClick = onOpenUsage) {
+                        Text("使用方法", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         enabled = !isCheckingUpdate,
                         onClick = onCheckUpdate,
                     ) {
-                        Text(if (isCheckingUpdate) "正在检查…" else "检查新版本")
+                        Text(
+                            if (isCheckingUpdate) "正在检查…" else "检查新版本",
+                            fontSize = 12.sp,
+                            color = AppleColors.LabelPrimary,
+                        )
                     }
                 }
             }
@@ -1276,9 +1501,14 @@ SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("记录各平台流地址解析、关键帧切段落盘及错误捕获", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "记录各平台流地址解析、关键帧切段落盘及错误捕获",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f).padding(end = 16.dp),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = {
                             val allLogs = logLines.joinToString("\n")
                             val sel = StringSelection(allLogs)
@@ -1286,10 +1516,13 @@ SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
                             onSnackbar("日志已复制到剪贴板")
                         },
                     ) {
-                        Text("复制日志")
+                        Text("复制日志", fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
-                    OutlinedButton(onClick = { AppLog.clear() }) {
-                        Text("清空")
+                    DesktopSecondaryButton(
+                        danger = true,
+                        onClick = { AppLog.clear() },
+                    ) {
+                        Text("清空", fontSize = 12.sp, color = AppleColors.SystemRed)
                     }
                 }
             }
@@ -1299,25 +1532,32 @@ SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
                     .fillMaxWidth()
                     .height(240.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF0F172A))
+                    .background(EditorColors.Background)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
                     .padding(8.dp),
             ) {
-                LazyColumn(state = logListState) {
+                LazyColumn(
+                    state = logListState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                ) {
                     items(logLines) { line ->
                         Text(
                             text = line,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             color = when {
-                                line.contains(" ERROR ") || line.contains(" 失败") -> MaterialTheme.colorScheme.error
-                                line.contains(" WARN ") -> Color(0xFFF59E0B)
-                                line.contains("开新分段") || line.contains("分段收尾") -> Color(0xFF10B981)
-                                else -> Color(0xFF94A3B8)
+                                line.contains(" ERROR ") || line.contains(" 失败") -> StatusColors.Error
+                                line.contains(" WARN ") -> StatusColors.Queued
+                                line.contains("开新分段") || line.contains("分段收尾") -> StatusColors.Live
+                                else -> EditorColors.TextSecondary
                             },
                         )
                     }
                 }
+                AppVerticalScrollbar(
+                    listState = logListState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
 }

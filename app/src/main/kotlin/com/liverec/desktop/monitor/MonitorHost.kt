@@ -5,15 +5,18 @@ import com.liverec.desktop.core.SleepGuard
 import com.liverec.desktop.core.shouldPreventSleep
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
+import com.liverec.desktop.data.PlaybackHistoryStore
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 桌面端监控宿主：把 [MonitorEngine] 的调度和 [RecordingController] 接在一起，
@@ -31,7 +38,12 @@ object MonitorHost {
     private const val TAG = "MonitorHost"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val initLock = Any()
+    private val lifecycleLock = Any()
+    private val cleanupMutex = Mutex()
+    private val directoryStore = RoomDirectoryStore()
 
+    @Volatile
     private var _store: MonitorStore? = null
     val store: MonitorStore
         get() = _store ?: error("MonitorHost.init() 还没调用")
@@ -75,8 +87,11 @@ object MonitorHost {
 
     fun init() {
         if (_store != null) return
-        val storeInstance = MonitorStore()
-        _store = storeInstance
+        val storeInstance = synchronized(initLock) {
+            if (_store != null) return
+            MonitorStore().also { _store = it }
+        }
+        ConversionController.ensureRegistered()
 
         // 配置 RecordingController 的分段与弹幕全局偏好
         RecordingController.configure(
@@ -89,6 +104,11 @@ object MonitorHost {
             minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
             filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
+            ffmpegPath = {
+                com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath(
+                    storeInstance.config.value.ffmpegPath,
+                )
+            },
         )
 
         // 注册自动清理的主播永久保留解析器
@@ -108,7 +128,6 @@ object MonitorHost {
 
         // 恢复房间目录缓存并从现有录制目录回填资料
         scope.launch(Dispatchers.IO) {
-            val directoryStore = RoomDirectoryStore()
             RoomDirectory.restore(directoryStore.load())
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
@@ -191,31 +210,57 @@ object MonitorHost {
         stopInternal()
     }
 
+    /** 仅因应用退出而停止调度引擎，不改写用户持久化的 `monitoringEnabled` 偏好。 */
+    fun shutdown() {
+        stopInternal()
+    }
+
     private fun startInternal() {
-        if (runnerJob != null) return
-        val engine = MonitorEngine(store, Driver)
-        currentEngine = engine
-        mirrorJob = scope.launch { engine.statuses.collect { _statuses.value = it } }
-        val runner = scope.launch { engine.run() }
-        runnerJob = runner
-        _running.value = true
-        runner.invokeOnCompletion {
+        synchronized(lifecycleLock) {
+            if (runnerJob != null) return
+            val engine = MonitorEngine(
+                store = store,
+                driver = Driver,
+                onDirectoryUpdated = {
+                    scope.launch(Dispatchers.IO) {
+                        directoryStore.save(RoomDirectory.entries.value)
+                    }
+                },
+            )
+            currentEngine = engine
+            val mirror = scope.launch { engine.statuses.collect { _statuses.value = it } }
+            mirrorJob = mirror
+            val runner = scope.launch { engine.run() }
+            runnerJob = runner
+            _running.value = true
+            runner.invokeOnCompletion {
+                mirror.cancel()
+                synchronized(lifecycleLock) {
+                    if (runnerJob === runner) {
+                        runnerJob = null
+                        mirrorJob = null
+                        currentEngine = null
+                        _running.value = false
+                        _statuses.value = emptyMap()
+                    }
+                }
+            }
+            AppLog.i(TAG, "桌面端自动监控调度已启动")
+        }
+    }
+
+    private fun stopInternal() {
+        synchronized(lifecycleLock) {
+            val runner = runnerJob ?: return
             runnerJob = null
             mirrorJob?.cancel()
             mirrorJob = null
             currentEngine = null
             _running.value = false
             _statuses.value = emptyMap()
+            runner.cancel()
+            AppLog.i(TAG, "桌面端自动监控调度已停止")
         }
-        AppLog.i(TAG, "桌面端自动监控调度已启动")
-    }
-
-    private fun stopInternal() {
-        if (runnerJob == null) return
-        runnerJob?.cancel()
-        runnerJob = null
-        currentEngine = null
-        AppLog.i(TAG, "桌面端自动监控调度已停止")
     }
 
     /** 立即触发对某个主播的开播检测（无论调度引擎处于运行还是暂停态） */
@@ -268,7 +313,10 @@ object MonitorHost {
 
         // 加完立刻发起一次房间资料补全并立即发起检测
         scope.launch {
-            RoomDirectory.fetchMissing(listOf(streamer))
+            val fetched = RoomDirectory.fetchMissing(listOf(streamer))
+            if (fetched > 0) {
+                withContext(Dispatchers.IO) { directoryStore.save(RoomDirectory.entries.value) }
+            }
             currentEngine?.checkNow(streamer.id)
         }
     }
@@ -302,7 +350,16 @@ object MonitorHost {
     }
 
     suspend fun flush() {
-        _store?.flush()
+        withContext(NonCancellable + Dispatchers.IO) {
+            _store?.flush()
+            PlaybackHistoryStore.flush()
+            directoryStore.save(RoomDirectory.entries.value)
+        }
+    }
+
+    suspend fun shutdownAndFlush(timeoutMillis: Long = 2_000L) {
+        shutdown()
+        withTimeoutOrNull(timeoutMillis) { flush() }
     }
 
     fun flushInBackground() {
@@ -336,8 +393,10 @@ object MonitorHost {
 
             // 单场录完异步触发自动清理
             scope.launch {
-                runCatching { RecordingCleaner.run(policy = store.config.value.cleanup) }
-                    .onFailure { AppLog.w(TAG, "自动清理失败：${it.message}") }
+                cleanupMutex.withLock {
+                    runCatching { RecordingCleaner.run(policy = store.config.value.cleanup) }
+                        .onFailure { AppLog.w(TAG, "自动清理失败：${it.message}") }
+                }
             }
         }
 

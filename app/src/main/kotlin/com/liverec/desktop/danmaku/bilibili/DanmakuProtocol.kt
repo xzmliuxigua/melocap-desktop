@@ -1,6 +1,7 @@
 package com.liverec.desktop.danmaku.bilibili
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.zip.Inflater
 
 /**
@@ -25,6 +26,7 @@ internal object DanmakuProtocol {
     const val PROTOVER_BROTLI = 3
 
     const val MAX_PACKET_BYTES = 16 * 1024 * 1024
+    const val MAX_INFLATED_BYTES = 8 * 1024 * 1024
 
     fun packet(op: Int, body: ByteArray, headerProtover: Int): ByteArray {
         val head = ByteArray(HEADER_BYTES)
@@ -38,19 +40,29 @@ internal object DanmakuProtocol {
 
     fun expand(protover: Int, body: ByteArray): List<Packet>? {
         if (protover != PROTOVER_ZLIB) return null
-        return FrameSplitter().feed(inflate(body)).packets
+        val res = FrameSplitter().feed(inflate(body))
+        if (res.corrupt) throw IOException("弹幕解压内层帧损坏")
+        return res.packets
     }
 
     fun inflate(body: ByteArray): ByteArray {
         val inflater = Inflater()
         try {
             inflater.setInput(body)
-            val out = ByteArrayOutputStream(body.size * 4)
+            val initial = (body.size.toLong() * 4L).coerceAtMost(MAX_INFLATED_BYTES.toLong()).toInt()
+            val out = ByteArrayOutputStream(initial)
             val buffer = ByteArray(16 * 1024)
+            var total = 0
             while (!inflater.finished()) {
                 val n = inflater.inflate(buffer)
+                if (n > 0) {
+                    total += n
+                    if (total > MAX_INFLATED_BYTES) {
+                        throw IOException("弹幕解压体积超过上限（$MAX_INFLATED_BYTES 字节）")
+                    }
+                    out.write(buffer, 0, n)
+                }
                 if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break
-                out.write(buffer, 0, n)
             }
             return out.toByteArray()
         } finally {
@@ -91,13 +103,18 @@ internal class FrameSplitter {
     private var pending = ByteArray(0)
 
     fun feed(bytes: ByteArray): SplitResult {
-        if (bytes.isNotEmpty()) pending += bytes
+        val buf = when {
+            bytes.isEmpty() -> pending
+            pending.isEmpty() -> bytes
+            else -> pending + bytes
+        }
+        if (buf.isEmpty()) return SplitResult(emptyList(), corrupt = false)
 
         val out = mutableListOf<Packet>()
         var offset = 0
-        while (offset + DanmakuProtocol.HEADER_BYTES <= pending.size) {
-            val total = DanmakuProtocol.readUInt32(pending, offset)
-            val headerSize = DanmakuProtocol.readUInt16(pending, offset + 4)
+        while (offset + DanmakuProtocol.HEADER_BYTES <= buf.size) {
+            val total = DanmakuProtocol.readUInt32(buf, offset)
+            val headerSize = DanmakuProtocol.readUInt16(buf, offset + 4)
 
             if (headerSize < DanmakuProtocol.HEADER_BYTES ||
                 total < headerSize ||
@@ -107,17 +124,17 @@ internal class FrameSplitter {
                 return SplitResult(out, corrupt = true)
             }
 
-            if (offset + total > pending.size) break
+            if (offset + total > buf.size) break
 
             out += Packet(
-                protover = DanmakuProtocol.readUInt16(pending, offset + 6),
-                op = DanmakuProtocol.readUInt32(pending, offset + 8),
-                body = pending.copyOfRange(offset + headerSize, offset + total),
+                protover = DanmakuProtocol.readUInt16(buf, offset + 6),
+                op = DanmakuProtocol.readUInt32(buf, offset + 8),
+                body = buf.copyOfRange(offset + headerSize, offset + total),
             )
             offset += total
         }
 
-        pending = pending.copyOfRange(offset, pending.size)
+        pending = if (offset < buf.size) buf.copyOfRange(offset, buf.size) else ByteArray(0)
         return SplitResult(out, corrupt = false)
     }
 }

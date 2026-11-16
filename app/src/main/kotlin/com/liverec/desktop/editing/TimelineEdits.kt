@@ -28,12 +28,13 @@ data class DropResult(val segments: List<ClipSegment>, val insertedIndex: Int)
  *   退回到最近的段边界插入，而不是留下碎片。
  */
 fun insertAtTime(segments: List<ClipSegment>, timeMs: Long, segment: ClipSegment): DropResult {
+    val cleanSegment = sanitizeClipSegment(segment) ?: return DropResult(segments, -1)
     val total = totalDurationMs(segments)
     if (segments.isEmpty() || timeMs <= 0L) {
-        return DropResult(listOf(segment) + segments, 0)
+        return DropResult(listOf(cleanSegment) + segments, 0)
     }
     if (timeMs >= total) {
-        return DropResult(segments + segment, segments.size)
+        return DropResult(segments + cleanSegment, segments.size)
     }
 
     var cursor = 0L
@@ -42,29 +43,24 @@ fun insertAtTime(segments: List<ClipSegment>, timeMs: Long, segment: ClipSegment
         if (timeMs < next) {
             val offset = timeMs - cursor
             val halves = splitSegment(existing, offset)
-            val splittable = halves != null && when (existing) {
-                is ClipSegment.Video ->
-                    offset >= MIN_VIDEO_MILLIS && existing.durationMillis - offset >= MIN_VIDEO_MILLIS
-                is ClipSegment.Still -> true // splitSegment 自己守了 MIN_STILL_MILLIS
-            }
-            return if (splittable && halves != null) {
+            return if (halves != null) {
                 val (first, second) = halves
                 DropResult(
                     segments.toMutableList().apply {
                         set(index, first)
-                        add(index + 1, segment)
+                        add(index + 1, cleanSegment)
                         add(index + 2, second)
                     },
                     index + 1,
                 )
             } else {
                 val at = if (offset * 2 < existing.durationMillis) index else index + 1
-                DropResult(segments.toMutableList().apply { add(at, segment) }, at)
+                DropResult(segments.toMutableList().apply { add(at, cleanSegment) }, at)
             }
         }
         cursor = next
     }
-    return DropResult(segments + segment, segments.size)
+    return DropResult(segments + cleanSegment, segments.size)
 }
 
 /**
@@ -84,9 +80,10 @@ fun resizeSegment(segment: ClipSegment, edge: TrimEdge, deltaMillis: Long): Clip
                     ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(segment.inMillis, end))
                 }
                 TrimEdge.LEFT -> {
-                    val start = (segment.inMillis + deltaMillis)
-                        .coerceIn(0L, segment.outMillis - MIN_VIDEO_MILLIS)
-                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(start, segment.outMillis))
+                    val maxStart = (segment.outMillis - MIN_VIDEO_MILLIS).coerceAtLeast(0L)
+                    val start = (segment.inMillis + deltaMillis).coerceIn(0L, maxStart)
+                    val end = maxOf(segment.outMillis, start + MIN_VIDEO_MILLIS)
+                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(start, end))
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.liverec.desktop.recorder
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuStore
@@ -93,6 +94,7 @@ object RecordingController {
 
     private const val TAG = "RecordingController"
     private const val HEAVY_LOSS_MILLIS = 2 * 60_000L
+    private const val STOP_FORCE_CANCEL_MILLIS = 3_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
@@ -109,6 +111,9 @@ object RecordingController {
     private var minGiftPriceRmbProvider: () -> Int = { 1 }
     private var recordDanmakuSuperChatProvider: () -> Boolean = { true }
     private var filterDuplicateDanmakuProvider: () -> Boolean = { true }
+    private var ffmpegPathProvider: () -> String = {
+        com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
+    }
     private var onLostContent: (Long) -> Unit = {}
 
     /**
@@ -131,6 +136,9 @@ object RecordingController {
         minGiftPriceRmb: () -> Int = { 1 },
         recordDanmakuSuperChat: () -> Boolean = { true },
         filterDuplicateDanmaku: () -> Boolean = { true },
+        ffmpegPath: () -> String = {
+            com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
+        },
     ) {
         segmentMinutesProvider = segmentMinutes
         recordDanmakuProvider = recordDanmaku
@@ -139,6 +147,7 @@ object RecordingController {
         minGiftPriceRmbProvider = minGiftPriceRmb
         recordDanmakuSuperChatProvider = recordDanmakuSuperChat
         filterDuplicateDanmakuProvider = filterDuplicateDanmaku
+        ffmpegPathProvider = ffmpegPath
     }
 
     val activeCount: Int
@@ -195,7 +204,9 @@ object RecordingController {
 
         job.invokeOnCompletion {
             val finishedDir = _sessions.value.firstOrNull { it.key == key }?.sessionDir
-            synchronized(lock) { jobs.remove(key) }
+            synchronized(lock) {
+                if (jobs[key] === job) jobs.remove(key)
+            }
             _sessions.update { current -> current.filterNot { it.key == key } }
             if (finishedDir != null) {
                 runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
@@ -234,13 +245,35 @@ object RecordingController {
             current.map { if (it.key == key) it.copy(phase = Phase.STOPPING, message = "正在收尾…") else it }
         }
         AppLog.i(TAG, "收到停止请求：$key")
-        synchronized(lock) { recorders[key] }?.stop()
-        job.cancel()
+        val recorder = synchronized(lock) { recorders[key] }
+        if (recorder == null) {
+            job.cancel()
+        } else {
+            // 先通知录制器优雅结束当前分段，超时再强制取消协程
+            recorder.stop()
+            scope.launch {
+                kotlinx.coroutines.delay(STOP_FORCE_CANCEL_MILLIS)
+                if (job.isActive) {
+                    AppLog.w(TAG, "停止收尾超时，强制取消录制任务：$key")
+                    job.cancel()
+                }
+            }
+        }
     }
 
     fun stopAll() {
         val keys = synchronized(lock) { jobs.keys.toList() }
         keys.forEach(::stop)
+    }
+
+    /** 退出前调用：触发全部活跃录制停止并等待段尾与弹幕落盘。 */
+    suspend fun stopAllAndJoin(timeoutMillis: Long = 5_000L) {
+        val activeJobs = synchronized(lock) { jobs.values.toList() }
+        if (activeJobs.isEmpty()) return
+        stopAll()
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
+            activeJobs.forEach { it.join() }
+        }
     }
 
     private suspend fun runSession(
@@ -294,7 +327,10 @@ object RecordingController {
                 is LiveState.Failure -> throw IllegalStateException(status.reason, status.cause)
             }
 
-            RecordingStorage.recoverOrphans()
+            RecordingStorage.recoverOrphans(
+                excludedSessionDirs = activeSessionPaths(),
+                migrateLegacy = activeSessionPaths().isEmpty(),
+            )
 
             val anchorName = displayName?.takeIf { it.isNotBlank() && it != roomId && it != roomInput }
                 ?: RoomDirectory.anchorOf(directoryKey)?.takeIf { it.isNotBlank() }
@@ -302,9 +338,10 @@ object RecordingController {
 
             if (anchorName != null) {
                 RoomDirectory.remember(directoryKey, RoomInfo(anchorName = anchorName))
-                if (meta.displayName.isNullOrBlank()) {
-                    meta = meta.copy(displayName = anchorName)
-                }
+                meta = meta.copy(
+                    displayName = meta.displayName?.takeIf { it.isNotBlank() } ?: anchorName,
+                    anchorName = meta.anchorName?.takeIf { it.isNotBlank() } ?: anchorName,
+                )
             }
 
             mutate(key) { it.copy(message = "正在取流…", anchorName = anchorName ?: it.anchorName) }
@@ -323,6 +360,7 @@ object RecordingController {
                 segmentMillis = resolveSegmentMillis(
                     effectiveSegmentMinutes(perRoomSegmentMinutes, segmentMinutesProvider()),
                 ),
+                ffmpegBinProvider = ffmpegPathProvider,
             )
             synchronized(lock) { recorders[key] = recorder }
             recorderRef = recorder
@@ -376,70 +414,78 @@ object RecordingController {
             AppLog.e(TAG, "录制失败：${e.message}", e)
             mutate(key) { it.copy(message = e.message ?: e.javaClass.simpleName) }
         } finally {
-            mirror?.cancel()
-            danmaku?.cancel()
-            synchronized(lock) { recorders.remove(key) }
-            sessionDir?.let { dir ->
-                val segments = RecordingStorage.segments(dir)
-                val finalMeta = meta.copy(
-                    endedAtMillis = System.currentTimeMillis(),
-                    segmentCount = segments.size,
-                    totalBytes = segments.sumOf { it.length() },
-                    firstTagAtMillis = recorderRef?.stats?.value?.firstTagAtMillis ?: 0L,
-                    videoDurationMillis = recorderRef?.stats?.value?.outputDurationMillis ?: 0L,
-                    roomTitle = RoomDirectory.titleToPersist(
-                        sessionKey = persistKey.orEmpty(),
-                        fromStream = lastInfo.get()?.roomTitle,
-                        previous = meta.roomTitle,
-                    ),
-                    anchorName = RoomDirectory.anchorToPersist(
-                        sessionKey = persistKey.orEmpty(),
-                        fromStream = lastInfo.get()?.anchorName,
-                        previous = meta.anchorName,
-                    ),
-                    qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
-                    cleanEnd = cleanEnd,
-                    segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
-                )
-                SessionMetaStore.write(dir, finalMeta)
-
-                // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
-                runCatching {
-                    if (DanmakuStore.hasDanmaku(dir)) {
-                        val rawItems = DanmakuStore.read(dir)
-                        if (rawItems.isNotEmpty()) {
-                            val items = if (filterDuplicateDanmakuProvider()) {
-                                com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
-                            } else {
-                                rawItems
-                            }
-                            val assText = DanmakuExport.toAss(
-                                items = items,
-                                width = 1920,
-                                height = 1080,
-                                title = finalMeta.roomTitle ?: finalMeta.label,
-                            )
-                            File(dir, "danmaku.ass").writeText(assText, Charsets.UTF_8)
-
-                            val xmlText = DanmakuExport.toXml(
-                                items = items,
-                                startedAtMillis = finalMeta.firstTagAtMillis,
-                            )
-                            File(dir, "danmaku.xml").writeText(xmlText, Charsets.UTF_8)
-                            AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
-                        }
-                    }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                mirror?.cancel()
+                danmaku?.cancel()
+                if (danmaku != null) {
+                    // 等弹幕采集器 flush 并关闭 `danmaku.jsonl` 后再读出生成 ASS/XML
+                    kotlinx.coroutines.withTimeoutOrNull(3_000L) { danmaku.join() }
                 }
-
-                val lost = finalMeta.lostMillis
-                if (lost > HEAVY_LOSS_MILLIS) {
-                    AppLog.w(
-                        TAG,
-                        "本场少录 ${lost / 1000}s：墙钟走了 " +
-                            "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
-                            "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
+                synchronized(lock) { recorders.remove(key) }
+                sessionDir?.let { dir ->
+                    val segments = RecordingStorage.segments(dir)
+                    val finalMeta = meta.copy(
+                        endedAtMillis = System.currentTimeMillis(),
+                        segmentCount = segments.size,
+                        totalBytes = segments.sumOf { it.length() },
+                        firstTagAtMillis = recorderRef?.stats?.value?.firstTagAtMillis ?: 0L,
+                        videoDurationMillis = recorderRef?.stats?.value?.outputDurationMillis ?: 0L,
+                        roomTitle = RoomDirectory.titleToPersist(
+                            sessionKey = persistKey.orEmpty(),
+                            fromStream = lastInfo.get()?.roomTitle,
+                            previous = meta.roomTitle,
+                        ),
+                        anchorName = RoomDirectory.anchorToPersist(
+                            sessionKey = persistKey.orEmpty(),
+                            fromStream = lastInfo.get()?.anchorName,
+                            previous = meta.anchorName,
+                        ),
+                        qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
+                        cleanEnd = cleanEnd,
+                        segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                     )
-                    runCatching { onLostContent(lost) }
+                    SessionMetaStore.write(dir, finalMeta)
+
+                    // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
+                    runCatching {
+                        if (DanmakuStore.hasDanmaku(dir)) {
+                            val rawItems = DanmakuStore.read(dir)
+                            if (rawItems.isNotEmpty()) {
+                                val items = if (filterDuplicateDanmakuProvider()) {
+                                    com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
+                                } else {
+                                    rawItems
+                                }
+                                val assText = DanmakuExport.toAss(
+                                    items = items,
+                                    width = 1920,
+                                    height = 1080,
+                                    title = finalMeta.roomTitle ?: finalMeta.label,
+                                )
+                                AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
+
+                                val xmlText = DanmakuExport.toXml(
+                                    items = items,
+                                    startedAtMillis = finalMeta.firstTagAtMillis,
+                                )
+                                AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
+                                AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
+                            }
+                        }
+                    }.onFailure { e ->
+                        AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
+                    }
+
+                    val lost = finalMeta.lostMillis
+                    if (lost > HEAVY_LOSS_MILLIS) {
+                        AppLog.w(
+                            TAG,
+                            "本场少录 ${lost / 1000}s：墙钟走了 " +
+                                "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
+                                "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
+                        )
+                        runCatching { onLostContent(lost) }
+                    }
                 }
             }
         }

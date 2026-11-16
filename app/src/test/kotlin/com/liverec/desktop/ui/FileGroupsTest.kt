@@ -46,6 +46,40 @@ class FileGroupsTest {
         ),
     )
 
+    @Test
+    fun `删除全库最后一场后清除房间选择且新录像不会自动进房`() {
+        val groups = groupSessions(listOf(session()))
+        val selected = resolveOpenRoomKey(groups.first().key, groups, loaded = true)
+        assertEquals("bilibili:100", selected)
+        val afterDeletion = resolveOpenRoomKey(selected, emptyList(), loaded = true)
+        assertNull(afterDeletion)
+        assertNull(resolveOpenRoomKey(afterDeletion, groups, loaded = true))
+    }
+
+    @Test
+    fun `首次扫描未完成时保留房间选择`() {
+        assertEquals("bilibili:100", resolveOpenRoomKey("bilibili:100", emptyList(), loaded = false))
+    }
+
+    @Test
+    fun `直播标题已在副标题中时不重复显示`() {
+        val labels = RoomLabels("主播", "B站 · 当前直播标题 · 房间 100")
+        assertNull(visibleLiveTitle("当前直播标题", labels))
+        assertEquals("另一场直播", visibleLiveTitle("另一场直播", labels))
+    }
+
+    @Test
+    fun `刷新后仍存在的房间保持选中`() {
+        val groups = groupSessions(listOf(session(), session(roomId = "200")))
+        assertEquals("bilibili:100", resolveOpenRoomKey("bilibili:100", groups, loaded = true))
+    }
+
+    @Test
+    fun `选中房间消失但其他房间仍存在时返回房间列表`() {
+        val groups = groupSessions(listOf(session(roomId = "200")))
+        assertNull(resolveOpenRoomKey("bilibili:100", groups, loaded = true))
+    }
+
     // ---------------------------------------------------------------- 分组
 
     @Test

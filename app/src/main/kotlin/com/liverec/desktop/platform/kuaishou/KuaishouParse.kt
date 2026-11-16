@@ -55,52 +55,8 @@ internal fun normalizeKuaishouRoomId(input: String): String? =
 
 // ───────────────────────── 状态块抽取 ─────────────────────────
 
-internal fun sanitizeJsLiterals(text: String): String {
-    val out = StringBuilder(text.length)
-    var inString = false
-    var escaped = false
-    var i = 0
-    while (i < text.length) {
-        val c = text[i]
-
-        if (inString) {
-            out.append(c)
-            when {
-                escaped -> escaped = false
-                c == '\\' -> escaped = true
-                c == '"' -> inString = false
-            }
-            i++
-            continue
-        }
-
-        if (c == '"') {
-            inString = true
-            out.append(c)
-            i++
-            continue
-        }
-
-        val literal = when {
-            text.startsWith("undefined", i) -> "undefined"
-            text.startsWith("NaN", i) -> "NaN"
-            else -> null
-        }
-        val end = if (literal == null) -1 else i + literal.length
-        if (literal != null && (end >= text.length || !isIdentChar(text[end]))) {
-            out.append("null")
-            i = end
-            continue
-        }
-
-        out.append(c)
-        i++
-    }
-    return out.toString()
-}
-
-private fun isIdentChar(c: Char): Boolean =
-    c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '$'
+internal fun sanitizeJsLiterals(text: String): String =
+    com.liverec.desktop.platform.sanitizeJsObjectLiterals(text)
 
 internal fun extractInitialState(html: String): String? {
     val at = html.indexOf(INITIAL_STATE_MARKER)
@@ -233,30 +189,38 @@ internal fun extractRepresentations(liveStream: JSONObject?): List<KuaishouRepre
     val playUrls = liveStream?.opt(PLAY_URLS) ?: return emptyList()
     if (playUrls === JSONObject.NULL) return emptyList()
 
-    val container = when (playUrls) {
-        is JSONObject -> playUrls.optJSONObject(H264)
-        is JSONArray -> playUrls.optJSONObject(0)
-        else -> null
-    } ?: return emptyList()
-
-    val reps = container.optJSONObject("adaptationSet")
-        ?.optJSONArray("representation")
-        ?: return emptyList()
-
-    val out = ArrayList<KuaishouRepresentation>(reps.length())
-    for (i in 0 until reps.length()) {
-        val o = reps.optJSONObject(i) ?: continue
-        val level = o.optInt("level", -1)
-        val url = o.optString("url")
-        if (level < 0 || url.isEmpty()) continue
-        out += KuaishouRepresentation(
-            level = level,
-            url = url,
-            bitrate = o.optInt("bitrate", 0),
-            hidden = o.optBoolean("hidden", false),
-        )
+    val candidates = when (playUrls) {
+        is JSONObject -> buildList {
+            playUrls.optJSONObject(H264)?.let(::add)
+            for (key in playUrls.keys()) {
+                if (key == H264) continue
+                playUrls.optJSONObject(key)?.let(::add)
+            }
+        }
+        is JSONArray -> (0 until playUrls.length()).mapNotNull { playUrls.optJSONObject(it) }
+        else -> emptyList()
     }
-    return out
+
+    for (container in candidates) {
+        val reps = container.optJSONObject("adaptationSet")
+            ?.optJSONArray("representation")
+            ?: continue
+        val out = ArrayList<KuaishouRepresentation>(reps.length())
+        for (i in 0 until reps.length()) {
+            val o = reps.optJSONObject(i) ?: continue
+            val level = o.optInt("level", -1)
+            val url = o.optString("url")
+            if (level < 0 || url.isEmpty()) continue
+            out += KuaishouRepresentation(
+                level = level,
+                url = url,
+                bitrate = o.optInt("bitrate", 0),
+                hidden = o.optBoolean("hidden", false),
+            )
+        }
+        if (out.isNotEmpty()) return out
+    }
+    return emptyList()
 }
 
 private fun parseWebSocketInfo(json: JSONObject?): KuaishouWebSocketInfo? {
@@ -294,9 +258,10 @@ internal fun pickKuaishouRepresentation(
     requested: Int?,
 ): KuaishouRepresentation? {
     if (qualities.isEmpty()) return null
-    val code = kuaishouQualityFor(qualities.map { it.level }, requested)
-    return if (code == null) qualities.maxByOrNull { it.level }
-    else qualities.firstOrNull { it.level == code }
+    val pool = qualities.filter { !it.hidden }.ifEmpty { qualities }
+    val code = kuaishouQualityFor(pool.map { it.level }, requested)
+    return if (code == null) pool.maxByOrNull { it.level }
+    else pool.firstOrNull { it.level == code }
 }
 
 // ───────────────────────── 小工具 ─────────────────────────

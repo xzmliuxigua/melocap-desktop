@@ -14,6 +14,17 @@ import com.liverec.desktop.recorder.SessionSummary
 data class RoomLabels(val main: String, val sub: String)
 
 /**
+ * 直播标题只在尚未出现在房间副标题时单独展示。
+ *
+ * 监控卡片的副标题已经包含目录返回的房间标题；直播标题通常就是同一段文字，
+ * 再渲染一次会让每张卡片凭空增高并产生重复信息。
+ */
+fun visibleLiveTitle(liveTitle: String?, labels: RoomLabels): String? {
+    val title = liveTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return title.takeUnless { labels.sub.contains(it) || labels.main == it }
+}
+
+/**
  * 主行四级回退：**备注名 > 主播名 > 房间标题 > 房间号**。
  *
  * 备注名排第一的理由：它是**用户亲手打的字**，后面三个都是从接口拿的。

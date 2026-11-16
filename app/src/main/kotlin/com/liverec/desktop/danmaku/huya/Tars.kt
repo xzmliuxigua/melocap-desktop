@@ -98,14 +98,22 @@ internal class TarsReader(
 
     fun readSimpleList(): ByteArray? {
         head() ?: return null
-        val n = readCount() ?: return null
+        val n = readByteLength() ?: return null
         if (remaining < n) return null
         val out = bytes.copyOfRange(pos, pos + n)
         pos += n
         return out
     }
 
-    fun skip(type: Int): Boolean {
+    private fun readByteLength(): Int? {
+        val h = head() ?: return null
+        val n = readInt(h.type) ?: return null
+        if (n < 0 || n > MAX_SIMPLE_LIST_BYTES) return null
+        return n.toInt()
+    }
+
+    fun skip(type: Int, depth: Int = 0): Boolean {
+        if (depth > MAX_SKIP_DEPTH) return false
         when (type) {
             TarsType.ZERO -> return true
             TarsType.INT8 -> return advance(1)
@@ -126,7 +134,7 @@ internal class TarsReader(
                 val n = readCount() ?: return false
                 repeat(n) {
                     val h = head() ?: return false
-                    if (!skip(h.type)) return false
+                    if (!skip(h.type, depth + 1)) return false
                 }
                 return true
             }
@@ -134,9 +142,9 @@ internal class TarsReader(
                 val n = readCount() ?: return false
                 repeat(n) {
                     val k = head() ?: return false
-                    if (!skip(k.type)) return false
+                    if (!skip(k.type, depth + 1)) return false
                     val v = head() ?: return false
-                    if (!skip(v.type)) return false
+                    if (!skip(v.type, depth + 1)) return false
                 }
                 return true
             }
@@ -144,13 +152,13 @@ internal class TarsReader(
                 while (true) {
                     val h = head() ?: return false
                     if (h.type == TarsType.STRUCT_END) return true
-                    if (!skip(h.type)) return false
+                    if (!skip(h.type, depth + 1)) return false
                 }
             }
             TarsType.SIMPLE_LIST -> {
                 if (remaining < 1) return false
                 pos++
-                val n = readCount() ?: return false
+                val n = readByteLength() ?: return false
                 return advance(n)
             }
             else -> return false
@@ -171,6 +179,8 @@ internal class TarsReader(
 
     private companion object {
         const val MAX_ELEMENTS = 20_000
+        const val MAX_SIMPLE_LIST_BYTES = 8 * 1024 * 1024
+        const val MAX_SKIP_DEPTH = 32
     }
 }
 

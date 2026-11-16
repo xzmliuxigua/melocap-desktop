@@ -38,10 +38,22 @@ class DouyuPlatform(
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
         try {
-            when (val info = parseRoomInfo(getText(betardUrl(roomId)))) {
-                null -> LiveState.Unavailable("房间 $roomId 不存在")
-                else -> if (info.isLiving) LiveState.Living() else LiveState.Offline
+            val text = getText(betardUrl(roomId))
+            val info = parseRoomInfo(text)
+            when {
+                info != null -> if (info.isLiving) LiveState.Living() else LiveState.Offline
+                !text.trimStart().startsWith("{") ->
+                    LiveState.Failure("betard 响应非 JSON（可能被拦截，响应 ${text.length} 字节）")
+                else -> {
+                    val errorCode = runCatching {
+                        org.json.JSONObject(text).optInt("error", 0)
+                    }.getOrDefault(0)
+                    if (errorCode == 0) LiveState.Failure("betard 缺少房间数据")
+                    else LiveState.Unavailable("房间 $roomId 不存在")
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: HttpStatusException) {
             when (e.code) {
                 429 -> LiveState.RateLimited()

@@ -107,8 +107,8 @@ object SessionMetaStore {
                     put("segments", com.liverec.desktop.recorder.encodeSegmentSpans(meta.segments))
                 }
             }
-            sessionDir.mkdirs()
-            fileIn(sessionDir).writeText(json.toString(2))
+            val target = fileIn(sessionDir)
+            com.liverec.desktop.core.AtomicFiles.writeTextAtomic(target, json.toString(2))
         } catch (e: Exception) {
             AppLog.w(TAG, "写 session.json 失败：${e.message}")
         }

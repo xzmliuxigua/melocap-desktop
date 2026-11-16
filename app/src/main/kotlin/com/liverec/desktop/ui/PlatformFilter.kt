@@ -25,6 +25,8 @@ val PLATFORM_TAB_ORDER: List<PlatformId> = listOf(
     PlatformId.HUYA,
     PlatformId.DOUYU,
     PlatformId.KUAISHOU,
+    PlatformId.XIAOHONGSHU,
+    PlatformId.CHANNELS,
 )
 
 /**

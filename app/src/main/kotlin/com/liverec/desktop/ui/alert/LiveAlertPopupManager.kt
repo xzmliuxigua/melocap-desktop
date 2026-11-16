@@ -1,9 +1,13 @@
 package com.liverec.desktop.ui.alert
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +24,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.AvatarCache
 import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.RecordingController
@@ -36,7 +43,10 @@ import com.liverec.desktop.ui.components.PulsingDot
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.DarkAppColors
+import com.liverec.desktop.ui.theme.LightAppColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.*
 import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
@@ -64,6 +74,7 @@ object LiveAlertPopupManager {
      * 不清还会无界增长。清理入口是 [forgetDismissals]。
      */
     private val dismissedLiveKeys = ConcurrentHashMap.newKeySet<String>()
+    private val actionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private fun sessionKeyOf(streamer: Streamer): String =
         "${streamer.id}:${streamer.lastLiveStartAtMillis}"
@@ -86,7 +97,7 @@ object LiveAlertPopupManager {
     }
 
     /**
-     * 计算某个屏幕右下角的弹窗坐标与尺寸。
+     * 计算某个屏幕右下角的弹窗坐标与尺寸，支持多主播并发弹窗按 [stackIndex] 向上错开堆叠。
      */
     fun calculateToastBounds(
         screenBounds: java.awt.Rectangle,
@@ -94,9 +105,13 @@ object LiveAlertPopupManager {
         toastWidth: Int = 360,
         toastHeight: Int = 138,
         margin: Int = 16,
+        stackIndex: Int = 0,
+        stackGap: Int = 10,
     ): java.awt.Rectangle {
         val x = screenBounds.x + screenBounds.width - insets.right - toastWidth - margin
-        val y = screenBounds.y + screenBounds.height - insets.bottom - toastHeight - margin
+        val bottomY = screenBounds.y + screenBounds.height - insets.bottom - toastHeight - margin
+        val minY = screenBounds.y + insets.top + margin
+        val y = (bottomY - stackIndex.coerceAtLeast(0) * (toastHeight + stackGap)).coerceAtLeast(minY)
         return java.awt.Rectangle(x, y, toastWidth, toastHeight)
     }
 
@@ -119,6 +134,14 @@ object LiveAlertPopupManager {
             val devices = ge.screenDevices
             if (devices.isEmpty()) return@invokeLater
 
+            val isDark = runCatching { MonitorHost.store.config.value.themeMode != "light" }.getOrDefault(true)
+            val windowBg = if (isDark) DarkAppColors.cardBackground else LightAppColors.cardBackground
+            val awtBg = java.awt.Color(
+                (windowBg.red * 255).toInt(),
+                (windowBg.green * 255).toInt(),
+                (windowBg.blue * 255).toInt(),
+            )
+            val stackIndex = activePopups.size
             val dialogList = mutableListOf<JDialog>()
             val toastWidth = 360
             val toastHeight = 138
@@ -129,7 +152,14 @@ object LiveAlertPopupManager {
                     val gc = device.defaultConfiguration
                     val bounds = gc.bounds
                     val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
-                    val toastBounds = calculateToastBounds(bounds, insets, toastWidth, toastHeight, margin)
+                    val toastBounds = calculateToastBounds(
+                        screenBounds = bounds,
+                        insets = insets,
+                        toastWidth = toastWidth,
+                        toastHeight = toastHeight,
+                        margin = margin,
+                        stackIndex = stackIndex,
+                    )
 
                     val closeAction = {
                         dismiss(streamer)
@@ -140,29 +170,31 @@ object LiveAlertPopupManager {
                         isAlwaysOnTop = true
                         isResizable = false
                         focusableWindowState = true
-                        background = java.awt.Color(20, 20, 22)
-                        contentPane.background = java.awt.Color(20, 20, 22)
+                        background = awtBg
+                        contentPane.background = awtBg
                         setBounds(toastBounds)
 
                         val panel = ComposePanel().apply {
-                            background = java.awt.Color(20, 20, 22)
+                            background = awtBg
                             setContent {
-                                LiveRecDesktopTheme {
+                                LiveRecDesktopTheme(isDark = isDark) {
                                     LiveAlertPopupCard(
                                         streamer = streamer,
                                         onRecord = {
                                             dismiss(streamer)
-                                            RecordingController.start(
-                                                platform = streamer.platform,
-                                                roomInput = streamer.roomId,
-                                                key = streamer.sessionKey,
-                                                streamerId = streamer.id,
-                                                displayName = streamer.displayName.ifBlank { streamer.roomId },
-                                                quality = streamer.quality,
-                                                perRoomSegmentMinutes = streamer.segmentMinutes,
-                                                perRoomRecordDanmaku = streamer.recordDanmaku,
-                                                overrides = com.liverec.desktop.recorder.RoomOverrides.of(streamer),
-                                            )
+                                            actionScope.launch {
+                                                RecordingController.start(
+                                                    platform = streamer.platform,
+                                                    roomInput = streamer.roomId,
+                                                    key = streamer.sessionKey,
+                                                    streamerId = streamer.id,
+                                                    displayName = streamer.displayName.ifBlank { streamer.roomId },
+                                                    quality = streamer.quality,
+                                                    perRoomSegmentMinutes = streamer.segmentMinutes,
+                                                    perRoomRecordDanmaku = streamer.recordDanmaku,
+                                                    overrides = com.liverec.desktop.recorder.RoomOverrides.of(streamer),
+                                                )
+                                            }
                                         },
                                         onOpenBrowser = {
                                             dismiss(streamer)
@@ -194,7 +226,9 @@ object LiveAlertPopupManager {
                 }
             }
 
-            activePopups[streamer.id] = dialogList
+            if (dialogList.isNotEmpty()) {
+                activePopups[streamer.id] = dialogList
+            }
         }
     }
 
@@ -263,8 +297,8 @@ private fun LiveAlertPopupCard(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF141416))
-            .border(1.dp, Color(0xFF2E2E34), RoundedCornerShape(12.dp))
+            .background(AppleColors.CardBackground)
+            .border(1.dp, AppleColors.HairlineBorderLight, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
@@ -282,30 +316,43 @@ private fun LiveAlertPopupCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    PulsingDot(color = AppleColors.SystemOrange, size = 8.dp, pulsing = true)
+                    PulsingDot(color = StatusColors.Queued, size = 8.dp, pulsing = true)
                     Text(
                         text = "开播提醒",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = AppleColors.SystemOrange,
+                        color = StatusColors.Queued,
                     )
-                    Text(text = "•", color = Color(0xFF6E6E73), fontSize = 11.sp)
+                    Text(text = "•", color = AppleColors.LabelTertiary, fontSize = 11.sp)
                     PlatformBadge(streamer.platform)
                 }
 
+                val closeInteraction = remember { MutableInteractionSource() }
+                val closeHovered by closeInteraction.collectIsHoveredAsState()
+                val closeBg by animateColorAsState(
+                    targetValue = if (closeHovered) StatusColors.RecordingBg else AppleColors.SurfaceElevated,
+                    animationSpec = tween(120),
+                    label = "alert_close_bg",
+                )
+                val closeTint by animateColorAsState(
+                    targetValue = if (closeHovered) AppleColors.SystemRed else AppleColors.LabelPrimary,
+                    animationSpec = tween(120),
+                    label = "alert_close_tint",
+                )
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2C2D33))
-                        .clickable(onClick = onClose),
+                        .background(closeBg)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = closeInteraction, indication = null, onClick = onClose),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "关闭",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
+                        tint = closeTint,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
@@ -320,8 +367,8 @@ private fun LiveAlertPopupCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF2C2D33))
-                        .border(1.dp, AppleColors.SystemOrange.copy(alpha = 0.5f), CircleShape),
+                        .background(AppleColors.SurfaceElevated)
+                        .border(1.dp, StatusColors.Queued.copy(alpha = 0.5f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     val bm = avatarBitmap
@@ -342,14 +389,14 @@ private fun LiveAlertPopupCard(
                         text = labels.main,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = AppleColors.LabelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = liveTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
                         fontSize = 11.sp,
-                        color = Color(0xFF98989D),
+                        color = AppleColors.LabelSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -365,7 +412,7 @@ private fun LiveAlertPopupCard(
                 Text(
                     text = "开播提醒 · 一直停留直到点 ×",
                     fontSize = 10.sp,
-                    color = Color(0xFF86868B),
+                    color = AppleColors.LabelTertiary,
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -373,23 +420,33 @@ private fun LiveAlertPopupCard(
                         onClick = onOpenBrowser,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         shape = AppDimens.RadiusControl,
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xFF2C2D33)),
-                        border = androidx.compose.foundation.BorderStroke(0.6.dp, Color(0xFF48484A)),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = AppleColors.SurfaceElevated),
+                        border = androidx.compose.foundation.BorderStroke(0.6.dp, AppleColors.HairlineBorderLight),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(11.dp), tint = Color.White)
+                        Icon(
+                            Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(11.dp),
+                            tint = AppleColors.LabelPrimary,
+                        )
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text("去看看", fontSize = 11.sp, color = Color.White)
+                        Text("去看看", fontSize = 11.sp, color = AppleColors.LabelPrimary)
                     }
 
                     Button(
                         onClick = onRecord,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         shape = AppDimens.RadiusControl,
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusColors.Live),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
+                        Icon(
+                            Icons.Default.FiberManualRecord,
+                            contentDescription = null,
+                            modifier = Modifier.size(10.dp),
+                            tint = Color.White,
+                        )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }

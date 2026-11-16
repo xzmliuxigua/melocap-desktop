@@ -5,18 +5,20 @@ import com.liverec.desktop.core.Http
 import com.liverec.desktop.danmaku.DanmakuClient
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuUnavailableException
+import com.liverec.desktop.danmaku.runDanmakuReconnectLoop
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.douyu.DOUYU_UA
 import com.liverec.desktop.platform.douyu.DOUYU_WEB_BASE
 import com.liverec.desktop.platform.douyu.normalizeDouyuRoomId
 import com.liverec.desktop.platform.douyu.parseRoomInfo
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -39,52 +41,30 @@ class DouyuDanmaku(
     @Volatile
     private var activeSocket: Socket? = null
 
+    @Volatile
+    private var activeCall: Call? = null
+
     override suspend fun run(roomId: String, onItem: (DanmakuItem) -> Unit) {
         val rid = normalizeDouyuRoomId(roomId) ?: run {
             AppLog.e(TAG, "弹幕无法连接，放弃：认不出斗鱼房间号「$roomId」")
             return
         }
 
-        var consecutiveFailures = 0
         var attempt = 0
-
-        while (!stopped && currentCoroutineContext().isActive) {
-            var delivered = 0
-            try {
-                delivered = connectOnce(rid, onItem, attempt)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: DanmakuUnavailableException) {
-                AppLog.e(TAG, "弹幕无法连接，放弃：${e.message}")
-                return
-            } catch (e: Exception) {
-                if (stopped) AppLog.i(TAG, "弹幕连接已停止")
-                else AppLog.w(TAG, "弹幕连接中断：${e.message}", e)
-            }
-
-            if (stopped || !currentCoroutineContext().isActive) break
-
-            if (delivered > 0) {
-                consecutiveFailures = 0
-                attempt = 0
-            } else {
-                consecutiveFailures++
-                attempt++
-            }
-
-            if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                AppLog.e(TAG, "连续 $consecutiveFailures 次弹幕连接失败，停止采集（录制继续）")
-                return
-            }
-
-            val wait = backoffMillis(consecutiveFailures)
-            AppLog.i(TAG, "${wait / 1000} 秒后重连弹幕（连续失败 $consecutiveFailures 次）")
-            delay(wait)
+        runDanmakuReconnectLoop(
+            tag = TAG,
+            isStopped = { stopped },
+        ) {
+            val curAttempt = attempt++
+            val delivered = connectOnce(rid, onItem, curAttempt)
+            if (delivered > 0) attempt = 0
+            delivered
         }
     }
 
     fun stop() {
         stopped = true
+        runCatching { activeCall?.cancel() }
         runCatching { activeSocket?.close() }
     }
 
@@ -100,31 +80,53 @@ class DouyuDanmaku(
 
         val socket = Socket()
         activeSocket = socket
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { socket.close() }
+        }
         try {
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress(host, DouyuProtocol.PORT), DouyuProtocol.CONNECT_TIMEOUT_MILLIS)
             Session(socket, roomId, onItem).readLoop()
         } finally {
+            cancelHandle?.dispose()
             activeSocket = null
             runCatching { socket.close() }
         }
     }
 
-    private fun verifyRoom(roomId: String) {
+    private suspend fun verifyRoom(roomId: String) {
         val request = Request.Builder()
             .url("$DOUYU_WEB_BASE/betard/$roomId")
             .header("User-Agent", DOUYU_UA)
             .build()
 
-        val text = Http.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} @ betard/$roomId")
-            response.body?.string().orEmpty()
+        val call = Http.client.newCall(request)
+        activeCall = call
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        val text = try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code} @ betard/$roomId")
+                response.body?.string().orEmpty()
+            }
+        } finally {
+            cancelHandle?.dispose()
+            if (activeCall === call) activeCall = null
         }
 
         val info = parseRoomInfo(text)
-            ?: throw DanmakuUnavailableException(
-                "房间 $roomId 不存在（betard 没有返回房间信息，响应 ${text.length} 字节）",
+        if (info == null) {
+            val trimmed = text.trimStart()
+            if (!trimmed.startsWith("{")) {
+                throw IOException("betard/$roomId 响应非 JSON，可能被拦截（响应 ${text.length} 字节）")
+            }
+            val errorCode = runCatching { JSONObject(trimmed).optInt("error", 0) }.getOrDefault(0)
+            if (errorCode == 0) {
+                throw IOException("betard/$roomId 缺少房间数据（响应 ${text.length} 字节）")
+            }
+            throw DanmakuUnavailableException(
+                "房间 $roomId 不存在（betard error=$errorCode，响应 ${text.length} 字节）",
             )
+        }
 
         if (!info.isLiving) AppLog.w(TAG, "房间 $roomId 当前没在播（show_status=${info.showStatus}），照样连")
     }
@@ -153,12 +155,19 @@ class DouyuDanmaku(
             var nextJoinAt = System.currentTimeMillis() + JOIN_FALLBACK_MILLIS
             var nextHeartbeatAt = System.currentTimeMillis() + DouyuProtocol.HEARTBEAT_INTERVAL_MILLIS
             val startedAt = System.currentTimeMillis()
+            var lastRecvAt = startedAt
             val chunk = ByteArray(READ_BUFFER_BYTES)
 
             while (true) {
                 if (stopped || !currentCoroutineContext().isActive) break
 
                 val now = System.currentTimeMillis()
+
+                if (now - lastRecvAt >= SILENT_STALL_TIMEOUT_MILLIS) {
+                    throw IOException(
+                        "连续 ${SILENT_STALL_TIMEOUT_MILLIS / 1000} 秒未收到服务端数据，断开重连",
+                    )
+                }
 
                 if (!joined && now >= nextJoinAt) join("没等到 loginres，兜底")
 
@@ -183,6 +192,7 @@ class DouyuDanmaku(
                 }
 
                 if (n < 0) break
+                lastRecvAt = System.currentTimeMillis()
 
                 handle(reader.feed(chunk.copyOf(n)))
             }
@@ -237,18 +247,11 @@ class DouyuDanmaku(
         }
     }
 
-    private fun backoffMillis(failures: Int): Long {
-        val exponent = (failures - 1).coerceIn(0, 5)
-        return minOf(INITIAL_BACKOFF_MILLIS shl exponent, MAX_BACKOFF_MILLIS)
-    }
-
     private companion object {
         const val TAG = "DouyuDanmaku"
         const val READ_TICK_MILLIS = 5_000
         const val READ_BUFFER_BYTES = 8 * 1024
         const val JOIN_FALLBACK_MILLIS = 2_000L
-        const val MAX_CONSECUTIVE_FAILURES = 8
-        const val INITIAL_BACKOFF_MILLIS = 2_000L
-        const val MAX_BACKOFF_MILLIS = 60_000L
+        const val SILENT_STALL_TIMEOUT_MILLIS = 120_000L
     }
 }

@@ -2,12 +2,18 @@ package com.liverec.desktop.platform.xiaohongshu
 
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
+import com.liverec.desktop.platform.extractBalancedJsObject
+import com.liverec.desktop.platform.sanitizeJsObjectLiterals
 import org.json.JSONObject
 import java.util.regex.Pattern
 
 private val XHS_LIVESTREAM_PATH_PATTERN = Pattern.compile("""/livestream(?:/[^/?#]+)*/([^/?#]+)""")
 private val XHS_ROOM_ID_PARAM_PATTERN = Pattern.compile("""[?&]room_id=([^&#]+)""")
-private val XHS_STATE_PATTERN = Pattern.compile("""window\.__INITIAL_STATE__=(\{.*?)</script>""", Pattern.DOTALL)
+private val XHS_STATE_MARKER = Regex("""window\.__INITIAL_STATE__\s*=\s*\{""")
+private val XHS_SHORT_LINK_PATTERN = Regex(
+    """(?:https?://)?(?:[A-Za-z0-9-]+\.)*xhslink\.com/[A-Za-z0-9_/?=&%.-]+""",
+    RegexOption.IGNORE_CASE,
+)
 
 /**
  * 小红书直播取流的真实数据在 SSR 页面的 `window.__INITIAL_STATE__` 里。
@@ -29,6 +35,20 @@ private val XHS_STATE_PATTERN = Pattern.compile("""window\.__INITIAL_STATE__=(\{
 fun isXhsShortLink(input: String): Boolean {
     val trimmed = input.trim()
     return trimmed.contains("xhslink.com", ignoreCase = true)
+}
+
+/**
+ * 从分享文案或输入串中提取干净的小红书短链 URL；若缺协议前缀则补 `https://`。
+ */
+fun extractXhsShortUrl(input: String): String? {
+    val raw = XHS_SHORT_LINK_PATTERN.find(input.trim())?.value ?: return null
+    val clean = raw.trimEnd('.', ',', ';', ':', '!', '?', '\'', '"', ')', ']', '}')
+    if (!clean.contains('/')) return null
+    return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+        clean
+    } else {
+        "https://$clean"
+    }
 }
 
 fun extractXhsRoomId(input: String): String? {
@@ -71,11 +91,10 @@ fun extractXhsRoomId(input: String): String? {
  * 直接喂给 `JSONObject` 会炸。这里先做最小替换。
  */
 fun extractXhsInitialState(html: String): JSONObject? {
-    val m = XHS_STATE_PATTERN.matcher(html)
-    if (!m.find()) return null
-    val raw = m.group(1) ?: return null
-    // JS 的 undefined 不是合法 JSON；只替换「键值位置上的」，不动字符串里的字面量。
-    val normalized = raw.replace(Regex(""":\\s*undefined"""), ":null")
+    val match = XHS_STATE_MARKER.find(html) ?: return null
+    val braceAt = match.range.last
+    val raw = extractBalancedJsObject(html, braceAt) ?: return null
+    val normalized = sanitizeJsObjectLiterals(raw)
     return runCatching { JSONObject(normalized) }.getOrNull()
 }
 
@@ -102,13 +121,23 @@ fun parseXhsPageStream(html: String, roomId: String): StreamInfo? {
     val roomTitle = roomInfo.optString("roomTitle").takeIf { it.isNotBlank() } ?: anchorName
 
     val format = if (streamUrl.contains(".m3u8", ignoreCase = true)) StreamFormat.TS else StreamFormat.FLV
+    val resolvedRoomId = roomInfo.optString("roomId").takeIf { it.isNotBlank() }
+        ?: extractXhsRoomId(roomId)
+        ?: roomId
+    val referer = if (resolvedRoomId.startsWith("http://", ignoreCase = true) ||
+        resolvedRoomId.startsWith("https://", ignoreCase = true)
+    ) {
+        "https://www.xiaohongshu.com/"
+    } else {
+        "https://www.xiaohongshu.com/livestream/$resolvedRoomId"
+    }
 
     return StreamInfo(
         url = streamUrl,
         format = format,
         headers = mapOf(
             "User-Agent" to XHS_MOBILE_UA,
-            "Referer" to "https://www.xiaohongshu.com/livestream/$roomId",
+            "Referer" to referer,
         ),
         roomTitle = roomTitle,
         anchorName = anchorName,

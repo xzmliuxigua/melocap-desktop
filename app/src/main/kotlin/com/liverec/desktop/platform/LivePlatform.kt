@@ -1,5 +1,6 @@
 package com.liverec.desktop.platform
 
+import com.liverec.desktop.platform.channels.ChannelsPlatform
 import java.io.IOException
 
 enum class PlatformId(val displayName: String, val key: String) {
@@ -23,8 +24,19 @@ fun webUrlOf(platform: PlatformId, roomId: String): String = when (platform) {
     PlatformId.HUYA -> "https://www.huya.com/$roomId"
     PlatformId.DOUYU -> "https://www.douyu.com/$roomId"
     PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/$roomId"
-    PlatformId.XIAOHONGSHU -> if (roomId.startsWith("http")) roomId else "https://www.xiaohongshu.com"
-    PlatformId.CHANNELS -> if (roomId.startsWith("http")) roomId else "https://channels.weixin.qq.com"
+    PlatformId.XIAOHONGSHU -> when {
+        roomId.startsWith("http://", ignoreCase = true) || roomId.startsWith("https://", ignoreCase = true) -> roomId
+        roomId.contains("xhslink.com", ignoreCase = true) -> "https://$roomId"
+        else -> "https://www.xiaohongshu.com/livestream/$roomId"
+    }
+    PlatformId.CHANNELS -> {
+        val decoded = ChannelsPlatform.roomIdToUrl(roomId)
+        when {
+            decoded.startsWith("http://", ignoreCase = true) || decoded.startsWith("https://", ignoreCase = true) -> decoded
+            roomId.startsWith("http://", ignoreCase = true) || roomId.startsWith("https://", ignoreCase = true) -> roomId
+            else -> "https://channels.weixin.qq.com"
+        }
+    }
 }
 
 enum class StreamFormat { FLV, TS }

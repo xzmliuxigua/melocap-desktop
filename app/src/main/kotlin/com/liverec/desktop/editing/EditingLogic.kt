@@ -24,6 +24,9 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
     if (splitOffsetMs <= 0L || splitOffsetMs >= duration) return null
     return when (segment) {
         is ClipSegment.Video -> {
+            if (splitOffsetMs < MIN_VIDEO_MILLIS || duration - splitOffsetMs < MIN_VIDEO_MILLIS) {
+                return null
+            }
             val splitPoint = segment.range.startMillis + splitOffsetMs
             val first = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
@@ -128,6 +131,10 @@ fun resolvePlayheadSegment(segments: List<ClipSegment>, playheadMs: Long): Pair<
  * 而分割的反向是「合并相邻两段」—— 那一步又要判断它们是否真的连续。快照没这个问题。
  */
 class UndoStack<T>(private val capacity: Int = 20) {
+    init {
+        require(capacity > 0) { "UndoStack capacity must be positive: $capacity" }
+    }
+
     private val items = ArrayDeque<T>()
     private val redoItems = ArrayDeque<T>()
 

@@ -57,6 +57,7 @@ internal data class DouyinStream(
  * 画质阶梯，从高到低。
  */
 internal val DOUYIN_QUALITY_LADDER: List<QualityOption> = listOf(
+    QualityOption(5, "原画"),
     QualityOption(4, "蓝光"),
     QualityOption(3, "超清"),
     QualityOption(2, "高清"),
@@ -64,6 +65,7 @@ internal val DOUYIN_QUALITY_LADDER: List<QualityOption> = listOf(
 )
 
 internal val DOUYIN_QUALITY_LEVELS: Map<String, Int> = mapOf(
+    "ORIGIN" to 5,
     "FULL_HD1" to 4,
     "HD1" to 3,
     "SD2" to 2,
@@ -120,6 +122,8 @@ internal fun douyinShortLinkIn(input: String): String? {
     return if (url.startsWith("http", ignoreCase = true)) url else "https://$url"
 }
 
+private const val MAX_SHORT_LINK_HOPS = 3
+
 internal fun resolveDouyinRoomId(
     input: String,
     locationOf: (String) -> String?,
@@ -127,14 +131,22 @@ internal fun resolveDouyinRoomId(
 ): String? {
     normalizeDouyinRoomId(input)?.let { return it }
 
-    val shortLink = douyinShortLinkIn(input) ?: return null
-    val location = locationOf(shortLink) ?: return null
-
-    douyinSessionRoomIdIn(location) ?: return null
-
-    val webRid = landingOf(location)?.let { douyinWebRidIn(it) } ?: return null
-    return DOUYIN_PREFIX_WEB + webRid
+    var current = douyinShortLinkIn(input) ?: return null
+    repeat(MAX_SHORT_LINK_HOPS) {
+        val rawNext = locationOf(current)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val next = resolveRelativeUrl(current, rawNext)
+        normalizeDouyinRoomId(next)?.let { return it }
+        if (douyinSessionRoomIdIn(next) != null) {
+            val webRid = landingOf(next)?.let { douyinWebRidIn(it) }
+            if (webRid != null) return DOUYIN_PREFIX_WEB + webRid
+        }
+        current = next
+    }
+    return null
 }
+
+private fun resolveRelativeUrl(base: String, location: String): String =
+    runCatching { java.net.URI(base).resolve(location).toString() }.getOrDefault(location)
 
 internal fun douyinSessionRoomIdIn(location: String): String? =
     DOUYIN_SESSION_LANDING.find(location)?.groupValues?.get(1)
@@ -151,12 +163,12 @@ private val DOUYIN_WEB_RID = Regex("""\\{0,3}"webRid\\{0,3}"\\{0,3}:\\{0,3}"(\d{
 
 // ───────────────────────── HTML SSR 解析 ─────────────────────────
 
-private val PACE_FRAGMENT = Regex("""self\.__pace_f\.push\(\[(\d+),"(\w+):([\s\S]*?)"\]\)</script>""")
+private val PACE_FRAGMENT = Regex("""self\.__pace_f\.push\(\[(\d+),"(\w+):([\s\S]*?)"\]\);?\s*</script>""")
 
 internal fun parseSsrRoom(html: String): DouyinRoom? {
     for (match in PACE_FRAGMENT.findAll(html)) {
         val body = match.groupValues[3]
-        if (!body.contains("state") || !body.contains("streamStore")) continue
+        if (!body.contains("roomStore")) continue
 
         val decoded = runCatching { JSONTokener("\"$body\"").nextValue() as? String }.getOrNull() ?: continue
         val root = runCatching { JSONTokener(decoded).nextValue() }.getOrNull() ?: continue

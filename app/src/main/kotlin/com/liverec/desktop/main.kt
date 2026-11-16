@@ -32,6 +32,22 @@ private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
 private var ipcServerSocket: java.net.ServerSocket? = null
 private var onWakeRequested: (() -> Unit)? = null
+private val shutdownExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+private fun finishBackendShutdown() {
+    if (!shutdownExecuted.compareAndSet(false, true)) return
+    AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
+    runCatching {
+        kotlinx.coroutines.runBlocking {
+            RecordingController.stopAllAndJoin(4_500L)
+            MonitorHost.shutdownAndFlush(2_000L)
+        }
+    }
+    runCatching { com.liverec.desktop.core.SleepGuard.release() }
+    runCatching { ipcServerSocket?.close() }
+    runCatching { instanceLock?.release() }
+    runCatching { lockFileChannel?.close() }
+}
 
 /**
  * 解析 `--play <文件或会话目录>`。
@@ -106,33 +122,34 @@ fun main(args: Array<String>) {
     Credentials.init()
     MonitorHost.init()
 
-    // 3. 扫描并自动救回崩溃残留分段
+    // 3. 扫描并自动救回崩溃残留分段 + 清理剪辑临时残骸
     val recovered = RecordingStorage.recoverOrphans()
     if (recovered > 0) {
         AppLog.i(TAG, "启动自检：已恢复 $recovered 个上次异常崩溃残留的分段文件")
     }
+    Thread({
+        val recRoot = RecordingStorage.root()
+        com.liverec.desktop.editing.FilmExporter.sweepFilms(
+            com.liverec.desktop.editing.EditingStorage.filmsRoot(recRoot),
+            com.liverec.desktop.editing.EditingExportController::isOutputBusy,
+        )
+        com.liverec.desktop.editing.sweepCopies(
+            com.liverec.desktop.editing.EditingStorage.projectsRoot(recRoot),
+        )
+    }, "liverec-startup-sweep").apply {
+        isDaemon = true
+        start()
+    }
 
     // 4. 注册 JVM 退出钩子保证分段原子收尾
     Runtime.getRuntime().addShutdownHook(Thread {
-        AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
-        runCatching { RecordingController.stopAll() }
-        runCatching { MonitorHost.stop() }
-        runCatching { com.liverec.desktop.core.SleepGuard.release() }
-        runCatching { ipcServerSocket?.close() }
-        runCatching { instanceLock?.release() }
-        runCatching { lockFileChannel?.close() }
+        finishBackendShutdown()
     })
 
-    // 4.5 修正 AWT 菜单字体（托盘右键菜单中文乱码）
-    //
-    // Compose Desktop 的 Tray / Item 底层是 java.awt.PopupMenu，它用
-    // UIManager 里的 "MenuItem.font" 渲染文字。Windows 上这个默认值是
-    // 字体名 + 固定字号的字符串（如 "Segoe UI 12"），而 Segoe UI 没有中文字形，
-    // Java2D 的字体回退在菜单这条路径上又不生效 —— 于是中文变成乱码。
-    //
-    // 强制改成带中文字形的字体。用 Font 对象而不是字符串：字符串形式下
-    // UIManager 会自己去解析“名字 + 字号”，遇到带空格的字体名会解错。
+    // 4.5 先应用系统 LookAndFeel 再统一覆写带中文字形的 UIManager 字体，
+    // 否则后续创建 Swing 托盘菜单后再调 setLookAndFeel 会把这里设的字体刷掉。
     runCatching {
+        javax.swing.UIManager.setLookAndFeel(javax.swing.UIManager.getSystemLookAndFeelClassName())
         val uiFont = javax.swing.UIManager.getFont("MenuItem.font")
             ?: java.awt.Font("Microsoft YaHei UI", java.awt.Font.PLAIN, 12)
         val cjkFont = java.awt.Font("Microsoft YaHei UI", uiFont.style, uiFont.size)
@@ -207,7 +224,7 @@ fun main(args: Array<String>) {
         // 挂载开播桌面气泡通知
         LaunchedEffect(Unit) {
             MonitorHost.onLiveDetected = { streamer ->
-                if (config.desktopNotificationOnLive) {
+                if (MonitorHost.store.config.value.desktopNotificationOnLive) {
                     val title = "【开播通知】${streamer.displayName.ifBlank { streamer.roomId }}"
                     val desc = if (streamer.autoRecord) "已触发自动开录流…" else "开播中，未设置自动录制"
                     awtTray.notify(title, desc)
@@ -228,7 +245,7 @@ fun main(args: Array<String>) {
                 com.liverec.desktop.ui.alert.LiveAlertPopupManager.showAlertOnAllScreens(streamer)
 
                 // 2. Windows 系统托盘气泡通知
-                if (config.desktopNotificationOnLive) {
+                if (MonitorHost.store.config.value.desktopNotificationOnLive) {
                     awtTray.notify("【开播提醒】${streamer.label}", "正在直播中！当前设为仅检测提醒，未自动录制")
                 }
             }
@@ -251,9 +268,12 @@ fun main(args: Array<String>) {
                     },
                     null,
                     "退出程序" to {
-                        RecordingController.stopAll()
-                        MonitorHost.stop()
-                        exitApplication()
+                        isOpen = false
+                        awtTray.remove()
+                        kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                            finishBackendShutdown()
+                            exitApplication()
+                        }
                     },
                 ),
             )
@@ -270,9 +290,12 @@ fun main(args: Array<String>) {
                     if (config.minimizeToTrayOnClose) {
                         isOpen = false
                     } else {
-                        RecordingController.stopAll()
-                        MonitorHost.stop()
-                        exitApplication()
+                        isOpen = false
+                        awtTray.remove()
+                        kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                            finishBackendShutdown()
+                            exitApplication()
+                        }
                     }
                 },
                 state = windowState,
@@ -326,6 +349,7 @@ private fun startIpcServer() {
                 try {
                     val client = server.accept()
                     client.use { s ->
+                        s.soTimeout = 2_000
                         val reader = s.getInputStream().bufferedReader()
                         val line = reader.readLine()
                         when {
@@ -352,11 +376,26 @@ private fun startIpcServer() {
                                 }
                             }
                             line.startsWith("START_RECORD ") -> {
-                                val parts = line.removePrefix("START_RECORD ").trim().split(" ")
-                                val plat = PlatformId.entries.firstOrNull { it.name.equals(parts[0], ignoreCase = true) || it.key.equals(parts[0], ignoreCase = true) } ?: PlatformId.BILIBILI
-                                val room = parts.getOrNull(1) ?: "23197314"
-                                RecordingController.start(platform = plat, roomInput = room, key = "${plat.name}:$room")
-                                s.getOutputStream().write("OK START_RECORD $plat $room\n".toByteArray())
+                                val parts = line.removePrefix("START_RECORD ")
+                                    .trim()
+                                    .split(Regex("\\s+"))
+                                    .filter { it.isNotBlank() }
+                                val platArg = parts.getOrNull(0).orEmpty()
+                                val plat = PlatformId.entries.firstOrNull {
+                                    it.name.equals(platArg, ignoreCase = true) ||
+                                        it.key.equals(platArg, ignoreCase = true)
+                                } ?: PlatformId.BILIBILI
+                                val room = parts.getOrNull(1)
+                                if (room.isNullOrBlank()) {
+                                    s.getOutputStream().write("ERR Missing roomId\n".toByteArray())
+                                } else {
+                                    RecordingController.start(
+                                        platform = plat,
+                                        roomInput = room,
+                                        key = "${plat.key}:$room",
+                                    )
+                                    s.getOutputStream().write("OK START_RECORD ${plat.key} $room\n".toByteArray())
+                                }
                             }
                             line.startsWith("STOP_ALL") -> {
                                 RecordingController.stopAll()
@@ -397,11 +436,12 @@ private fun sendWakeSignal(): Boolean {
  * 跨进程单实例互斥文件锁与多开唤醒。
  */
 private fun acquireSingleInstanceLock(): Boolean {
+    var raf: RandomAccessFile? = null
     return try {
         val userHome = System.getProperty("user.home") ?: "."
         val dir = File(userHome, ".liverec").apply { mkdirs() }
         val lockFile = File(dir, "app.lock")
-        val raf = RandomAccessFile(lockFile, "rw")
+        raf = RandomAccessFile(lockFile, "rw")
         val lock = raf.channel.tryLock()
         if (lock != null) {
             lockFileChannel = raf
@@ -409,7 +449,7 @@ private fun acquireSingleInstanceLock(): Boolean {
             startIpcServer()
             true
         } else {
-            raf.close()
+            runCatching { raf.close() }
             // 尝试唤醒已在后台驻留运行的实例
             val woke = sendWakeSignal()
             if (woke) {
@@ -419,7 +459,8 @@ private fun acquireSingleInstanceLock(): Boolean {
             }
             false
         }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
+        runCatching { raf?.close() }
         // 如果文件锁系统受限，放行作为独立实例启动
         true
     }

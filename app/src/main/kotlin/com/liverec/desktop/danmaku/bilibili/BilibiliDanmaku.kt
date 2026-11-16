@@ -12,13 +12,16 @@ import com.liverec.desktop.platform.PlatformId
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -47,6 +50,11 @@ class BilibiliDanmaku(
     @Volatile
     private var activeSocket: WebSocket? = null
 
+    @Volatile
+    private var activeCall: Call? = null
+
+    private var hostCursor = 0
+
     override suspend fun run(roomId: String, onItem: (DanmakuItem) -> Unit) {
         runDanmakuReconnectLoop(
             tag = TAG,
@@ -56,6 +64,7 @@ class BilibiliDanmaku(
 
     fun stop() {
         stopped = true
+        activeCall?.cancel()
         activeSocket?.cancel()
     }
 
@@ -73,8 +82,10 @@ class BilibiliDanmaku(
 
             Triple(real, id, danmuInfo(real, id, nav))
         }
-        val host = info.hosts.firstOrNull()
-            ?: throw IOException("getDanmuInfo 没有返回任何服务器地址")
+        if (info.hosts.isEmpty()) {
+            throw IOException("getDanmuInfo 没有返回任何服务器地址")
+        }
+        val host = info.hosts[Math.floorMod(hostCursor++, info.hosts.size)]
 
         AppLog.i(
             TAG,
@@ -222,7 +233,7 @@ class BilibiliDanmaku(
                         JSONObject(String(body, Charsets.UTF_8)).optInt("code", -1)
                     }.getOrDefault(-1)
                     if (code != 0) {
-                        finish(Result.failure(DanmakuUnavailableException("弹幕认证被拒 code=$code")))
+                        finish(Result.failure(IOException("弹幕认证被拒 code=$code（将刷新 token 重试）")))
                     }
                 }
 
@@ -253,12 +264,16 @@ class BilibiliDanmaku(
         private fun authBody(): ByteArray = authBodyOf(realRoomId, token, uid)
     }
 
-    private fun roomInit(roomId: String): Long {
+    private suspend fun roomInit(roomId: String): Long {
         val body = getJson("$ROOM_INIT_URL?id=$roomId")
         val code = body.optInt("code", -1)
-        if (code != 0) throw DanmakuUnavailableException("room_init 失败 code=$code")
+        when (code) {
+            0 -> Unit
+            60004 -> throw DanmakuUnavailableException("room_init 房间不存在 code=60004")
+            else -> throw IOException("room_init 失败 code=$code（将重试）")
+        }
         val real = body.optJSONObject("data")?.optLong("room_id", 0L) ?: 0L
-        if (real <= 0L) throw DanmakuUnavailableException("room_init 没给出真实房间号")
+        if (real <= 0L) throw IOException("room_init 没给出真实房间号（将重试）")
         return real
     }
 
@@ -266,7 +281,7 @@ class BilibiliDanmaku(
 
     private class DanmuInfo(val token: String, val hosts: List<Host>)
 
-    private fun danmuInfo(realRoomId: Long, identity: DanmakuIdentity, nav: NavInfo): DanmuInfo {
+    private suspend fun danmuInfo(realRoomId: Long, identity: DanmakuIdentity, nav: NavInfo): DanmuInfo {
         val query = Wbi.signedQuery(
             params = mapOf("id" to realRoomId.toString(), "type" to "0"),
             imgKey = nav.imgKey,
@@ -276,9 +291,13 @@ class BilibiliDanmaku(
         val body = get("$DANMU_INFO_URL?$query", identity.cookie)
         val code = body.optInt("code", -1)
         if (code != 0) {
+            val hadBuvid3 = cachedBuvid3 != null
+            if (code == -352 || code == -412) {
+                cachedBuvid3 = null
+            }
             throw IOException(
                 "getDanmuInfo 失败 code=$code（-352=风控拦截；" +
-                    "本机 buvid3 ${if (cachedBuvid3 != null) "已获取" else "缺失"}）",
+                    "本机 buvid3 ${if (hadBuvid3) "已获取（已重置）" else "缺失"}）",
             )
         }
         val data = body.optJSONObject("data") ?: throw IOException("getDanmuInfo 没有 data")
@@ -300,7 +319,7 @@ class BilibiliDanmaku(
 
     private class NavInfo(val imgKey: String, val subKey: String, val uid: Long)
 
-    private fun nav(buvid3: String?, sessdata: String?): NavInfo {
+    private suspend fun nav(buvid3: String?, sessdata: String?): NavInfo {
         val body = get(NAV_URL, buildCookie(buvid3, sessdata))
         val wbi = body.optJSONObject("data")?.optJSONObject("wbi_img")
             ?: throw IOException("nav 没有返回 wbi_img")
@@ -322,7 +341,7 @@ class BilibiliDanmaku(
     @Volatile
     private var cachedBuvid3: String? = null
 
-    private fun buvid3(): String {
+    private suspend fun buvid3(): String {
         cachedBuvid3?.let { return it }
         val body = get(SPI_URL, cookie = null)
         val b3 = body.optJSONObject("data")?.optString("b_3", "") ?: ""
@@ -331,9 +350,9 @@ class BilibiliDanmaku(
         return b3
     }
 
-    private fun getJson(url: String): JSONObject = get(url, cookieHeader())
+    private suspend fun getJson(url: String): JSONObject = get(url, cookieHeader())
 
-    private fun get(url: String, cookie: String?): JSONObject {
+    private suspend fun get(url: String, cookie: String?): JSONObject {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", Http.DESKTOP_UA)
@@ -342,18 +361,26 @@ class BilibiliDanmaku(
             .apply { cookie?.takeIf { it.isNotEmpty() }?.let { header("Cookie", it) } }
             .build()
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code} @ $url")
-            val text = response.body?.string().orEmpty()
-            return try {
-                JSONObject(text)
-            } catch (e: Exception) {
-                throw IOException("响应不是合法 JSON（前 120 字符）：${text.take(120)}", e)
+        val call = client.newCall(request)
+        activeCall = call
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code} @ $url")
+                val text = response.body?.string().orEmpty()
+                return try {
+                    JSONObject(text)
+                } catch (e: Exception) {
+                    throw IOException("响应不是合法 JSON（前 120 字符）：${text.take(120)}", e)
+                }
             }
+        } finally {
+            cancelHandle?.dispose()
+            if (activeCall === call) activeCall = null
         }
     }
 
-    private fun cookieHeader(): String? = buildCookie(
+    private suspend fun cookieHeader(): String? = buildCookie(
         runCatching { buvid3() }.getOrNull(),
         Credentials.cookieFor(PlatformId.BILIBILI),
     )

@@ -28,13 +28,45 @@ internal object ConfigTransfer {
 
     fun parse(text: String): ImportedConfig? {
         val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val kind = root.optString("kind")
+        if (kind.isNotEmpty() && kind != KIND) return null
+        val version = root.optInt("version", FORMAT_VERSION)
+        if (version !in 1..FORMAT_VERSION) return null
         val array = root.optJSONArray("streamers") ?: return null
+        val rawConfig = root.optJSONObject("config")
         return ImportedConfig(
-            config = root.optJSONObject("config")?.let(ConfigCodec::decodeConfig),
+            config = rawConfig?.let(ConfigCodec::decodeConfig),
             streamers = ConfigCodec.decodeStreamers(array),
             rawCount = array.length(),
             exportedAtMillis = root.optLong("exportedAtMillis", 0L),
+            rawConfig = rawConfig,
         )
+    }
+
+    fun applyImportedConfig(local: MonitorConfig, imported: ImportedConfig): MonitorConfig {
+        val raw = imported.rawConfig ?: return local
+        val decoded = imported.config ?: return local
+        val cRaw = raw.optJSONObject("cleanup")
+        return local.copy(
+            pollIntervalSeconds = if (raw.has("pollIntervalSeconds")) decoded.pollIntervalSeconds else local.pollIntervalSeconds,
+            maxConcurrentRecordings = if (raw.has("maxConcurrentRecordings")) decoded.maxConcurrentRecordings else local.maxConcurrentRecordings,
+            maxConcurrentConversions = if (raw.has("maxConcurrentConversions")) decoded.maxConcurrentConversions else local.maxConcurrentConversions,
+            segmentMinutes = if (raw.has("segmentMinutes")) decoded.segmentMinutes else local.segmentMinutes,
+            recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
+            autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
+            deleteSourceAfterConvert = if (raw.has("deleteSourceAfterConvert")) decoded.deleteSourceAfterConvert else local.deleteSourceAfterConvert,
+            recordDanmakuGift = if (raw.has("recordDanmakuGift")) decoded.recordDanmakuGift else local.recordDanmakuGift,
+            minGiftPriceRmb = if (raw.has("minGiftPriceRmb")) decoded.minGiftPriceRmb else local.minGiftPriceRmb,
+            recordDanmakuSuperChat = if (raw.has("recordDanmakuSuperChat")) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
+            filterDuplicateDanmaku = if (raw.has("filterDuplicateDanmaku")) decoded.filterDuplicateDanmaku else local.filterDuplicateDanmaku,
+            cleanup = if (cRaw != null) {
+                local.cleanup.copy(
+                    enabled = if (cRaw.has("enabled")) decoded.cleanup.enabled else local.cleanup.enabled,
+                    maxTotalBytes = if (cRaw.has("maxTotalBytes")) decoded.cleanup.maxTotalBytes else local.cleanup.maxTotalBytes,
+                    maxAgeDays = if (cRaw.has("maxAgeDays")) decoded.cleanup.maxAgeDays else local.cleanup.maxAgeDays,
+                )
+            } else local.cleanup,
+        ).sanitized()
     }
 
     fun merge(local: List<Streamer>, incoming: List<Streamer>): MergeOutcome {
@@ -59,6 +91,7 @@ internal data class ImportedConfig(
     val streamers: List<Streamer>,
     val rawCount: Int,
     val exportedAtMillis: Long,
+    val rawConfig: JSONObject? = null,
 ) {
     val unreadableCount: Int get() = rawCount - streamers.size
 }

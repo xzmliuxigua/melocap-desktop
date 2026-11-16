@@ -42,9 +42,10 @@ internal fun parseMessage(bytes: ByteArray): PbMessage {
     while (pos < bytes.size) {
         val tag = readVarint(bytes, pos) ?: break
         pos = tag.next
-        val fieldNum = (tag.value ushr 3).toInt()
+        val fieldNumRaw = tag.value ushr 3
         val wire = (tag.value and 7L).toInt()
-        if (fieldNum == 0) break
+        if (fieldNumRaw !in 1L..Int.MAX_VALUE.toLong()) break
+        val fieldNum = fieldNumRaw.toInt()
 
         when (wire) {
             PbWire.VARINT -> {

@@ -1,8 +1,9 @@
 package com.liverec.desktop.ui
 
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,7 +36,10 @@ import com.liverec.desktop.ui.shouldShowOnboarding
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.isDrillForwardTransition
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.PlayerScreen
 import com.liverec.desktop.ui.screens.*
@@ -68,7 +74,10 @@ fun MainWindow(
     // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
     var editingProjectId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        onNavRequested = { selectedNav = it }
+        onNavRequested = {
+            selectedNav = it
+            usageOpen = false
+        }
     }
 
     // 离开剪辑专区再回来时回到列表页。
@@ -101,14 +110,17 @@ fun MainWindow(
     val convertingCount = ConversionController.activeCount
 
     val totalKbps = sessions.sumOf { it.stats.kbps }
-    val rootDir = remember { RecordingStorage.root() }
-    val diskFreeBytes by produceState(initialValue = rootDir.usableSpace, sessions) {
+    val rootDir = remember(config.recordingRootPath) { RecordingStorage.root() }
+    val diskSpace by produceState(initialValue = 0L to 0L, rootDir, sessions) {
         while (true) {
-            value = rootDir.usableSpace
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                rootDir.usableSpace to rootDir.totalSpace
+            }
             delay(10_000L)
         }
     }
-    val diskTotalBytes = remember { rootDir.totalSpace }
+    val diskFreeBytes = diskSpace.first
+    val diskTotalBytes = diskSpace.second
     val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
 
     val isDark = config.themeMode != "light"
@@ -150,7 +162,10 @@ fun MainWindow(
             // macOS 纯白磨砂侧边栏 (无红黄绿信号灯)
             MacSidebar(
                 selected = selectedNav,
-                onSelect = { selectedNav = it },
+                onSelect = {
+                    selectedNav = it
+                    usageOpen = false
+                },
                 liveBadge = liveCount,
                 recordingBadge = recordingCount,
                 convertingBadge = convertingCount,
@@ -158,6 +173,7 @@ fun MainWindow(
                 totalKbps = totalKbps,
                 diskFreeBytes = diskFreeBytes,
                 diskTotalBytes = diskTotalBytes,
+                diskRootPath = rootDir.absolutePath,
                 isLowDisk = isLowDisk,
                 isDark = isDark,
                 modifier = Modifier
@@ -165,28 +181,51 @@ fun MainWindow(
                     .fillMaxHeight(),
             )
 
-            // 主工作区内容页面 (纯白磨砂画布)
+            // 侧栏与主工作区之间仅保留单条垂直发丝分割线（去掉四边闭合框）
+            Box(
+                modifier = Modifier
+                    .width(0.8.dp)
+                    .fillMaxHeight()
+                    .background(AppleColors.HairlineBorder),
+            )
+
+            // 主工作区内容页面（平滑页面过渡 + 使用指南空间推进）
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .background(AppleColors.WindowBackground),
             ) {
-                when (usageOpen) {
-                    true -> UsageScreen(onBack = { usageOpen = false })
-                    false -> when (selectedNav) {
-                        NavItem.MONITOR -> MonitorScreen()
-                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
-                        NavItem.EDITING -> {
-                            EditingScreen(
-                                onOpenEditor = { editingProjectId = it },
-                                onRequestPlay = { playback = it },
+                AnimatedContent(
+                    targetState = usageOpen to selectedNav,
+                    transitionSpec = {
+                        if (initialState.first != targetState.first) {
+                            AppMotion.drillTransitionSpec(
+                                isForward = isDrillForwardTransition(initialState.first, targetState.first),
                             )
+                        } else {
+                            AppMotion.pageTransitionSpec()
                         }
-                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                        NavItem.CONVERSION -> ConversionScreen()
-                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
-                        NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
+                    },
+                    label = "main_content_transition",
+                ) { (isUsage, nav) ->
+                    if (isUsage) {
+                        UsageScreen(onBack = { usageOpen = false })
+                    } else {
+                        when (nav) {
+                            NavItem.MONITOR -> MonitorScreen()
+                            NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                            NavItem.EDITING -> {
+                                EditingScreen(
+                                    onOpenEditor = { editingProjectId = it },
+                                    onRequestPlay = { playback = it },
+                                )
+                            }
+                            NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                            NavItem.CONVERSION -> ConversionScreen()
+                            NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                            NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
+                        }
                     }
                 }
             }
@@ -221,12 +260,13 @@ private fun MacSidebar(
     totalKbps: Int,
     diskFreeBytes: Long,
     diskTotalBytes: Long,
+    diskRootPath: String,
     isLowDisk: Boolean,
     isDark: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.border(width = 0.8.dp, color = AppleColors.HairlineBorder),
+        modifier = modifier,
         color = AppleColors.SidebarBackground,
         tonalElevation = 0.dp,
     ) {
@@ -321,6 +361,7 @@ private fun MacSidebar(
                         Text(
                             text = "$recordingBadge 路录制中" + (if (speedText.isNotEmpty()) " · $speedText" else ""),
                             fontSize = 11.sp,
+                            style = TabularNumberStyle,
                             color = AppleColors.SystemRed,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -342,50 +383,62 @@ private fun MacSidebar(
                 }
 
                 // 2. 磁盘微型安全条
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(AppleColors.CardBackground.copy(alpha = 0.7f))
-                        .border(
-                            0.8.dp,
-                            if (isLowDisk) AppleColors.SystemRed.copy(alpha = 0.6f) else AppleColors.HairlineBorder,
-                            RoundedCornerShape(8.dp),
-                        )
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
-                            fontSize = 10.sp,
-                            color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelTertiary,
-                            fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
-                        )
-                        Text(
-                            text = Format.formatBytes(diskFreeBytes),
-                            fontSize = 10.sp,
-                            style = TabularNumberStyle,
-                            color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelSecondary,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    val usedFraction = if (diskTotalBytes > 0) {
-                        ((diskTotalBytes - diskFreeBytes).toFloat() / diskTotalBytes.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-                    LinearProgressIndicator(
-                        progress = { usedFraction },
+                val diskTooltip = if (diskTotalBytes > 0L) {
+                    "已用 ${Format.formatBytes(diskTotalBytes - diskFreeBytes)} / 共 ${Format.formatBytes(diskTotalBytes)} · $diskRootPath"
+                } else {
+                    diskRootPath
+                }
+                com.liverec.desktop.ui.components.AppTooltip(text = diskTooltip) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = if (isLowDisk) AppleColors.SystemRed else AppleColors.SystemGreen,
-                        trackColor = AppleColors.HairlineBorder,
-                    )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AppleColors.CardBackground.copy(alpha = 0.7f))
+                            .border(
+                                0.8.dp,
+                                if (isLowDisk) AppleColors.SystemRed.copy(alpha = 0.6f) else AppleColors.HairlineBorder,
+                                RoundedCornerShape(8.dp),
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
+                                fontSize = 11.sp,
+                                color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelTertiary,
+                                fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
+                            )
+                            Text(
+                                text = Format.formatBytes(diskFreeBytes),
+                                fontSize = 11.sp,
+                                style = TabularNumberStyle,
+                                color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelSecondary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        val usedFraction = if (diskTotalBytes > 0) {
+                            ((diskTotalBytes - diskFreeBytes).toFloat() / diskTotalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val smoothUsedFraction by animateFloatAsState(
+                            targetValue = usedFraction,
+                            animationSpec = AppMotion.ProgressSpring,
+                            label = "disk_used_fraction",
+                        )
+                        LinearProgressIndicator(
+                            progress = { smoothUsedFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = if (isLowDisk) AppleColors.SystemRed else AppleColors.SystemGreen,
+                            trackColor = AppleColors.HairlineBorder,
+                        )
+                    }
                 }
 
                 Row(
@@ -394,29 +447,49 @@ private fun MacSidebar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "${AppVersion.display} • ${if (isDark) "黑" else "白"}",
+                        text = AppVersion.display,
                         style = TabularNumberStyle,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         color = AppleColors.LabelTertiary,
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(AppDimens.RadiusPill)
-                            .background(AppleColors.SurfaceElevated)
-                            .border(0.6.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
-                            .clickable {
-                                val nextMode = if (isDark) "light" else "dark"
-                                MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
-                            }
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                        contentAlignment = Alignment.Center,
+                    com.liverec.desktop.ui.components.AppTooltip(
+                        text = if (isDark) "切换到浅色主题" else "切换到深色主题",
                     ) {
-                        Text(
-                            text = if (isDark) "🌙 黑" else "☀️ 白",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelPrimary,
+                        val themeInteraction = remember { MutableInteractionSource() }
+                        val themeHovered by themeInteraction.collectIsHoveredAsState()
+                        val themeBg by animateColorAsState(
+                            targetValue = if (themeHovered) AppleColors.SurfaceHover else AppleColors.SurfaceElevated,
+                            animationSpec = tween(AppMotion.QuickDurationMs),
+                            label = "theme_toggle_bg",
                         )
+                        Row(
+                            modifier = Modifier
+                                .desktopPressScale(themeInteraction, targetScale = 0.96f)
+                                .clip(AppDimens.RadiusPill)
+                                .background(themeBg)
+                                .border(0.6.dp, AppleColors.HairlineBorder, AppDimens.RadiusPill)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(interactionSource = themeInteraction, indication = null) {
+                                    val nextMode = if (isDark) "light" else "dark"
+                                    MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isDark) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                contentDescription = null,
+                                tint = AppleColors.LabelSecondary,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = if (isDark) "深色" else "浅色",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleColors.LabelPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -435,42 +508,88 @@ private fun MacSidebarItem(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
 
-    val bgColor = when {
-        selected -> AppleColors.CardBackground
-        isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
-        else -> Color.Transparent
-    }
-    val borderColor = if (selected) AppleColors.HairlineBorder else Color.Transparent
-    val textColor = when {
-        selected -> AppleColors.LabelPrimary
-        isHovered -> AppleColors.LabelPrimary
-        else -> AppleColors.LabelSecondary
-    }
-    val iconColor = when {
-        selected -> AppleColors.SystemGreen
-        isHovered -> AppleColors.LabelPrimary
-        else -> AppleColors.LabelSecondary
-    }
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            selected -> AppleColors.CardBackground
+            isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(140),
+        label = "nav_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) AppleColors.HairlineBorder else Color.Transparent,
+        animationSpec = tween(140),
+        label = "nav_border",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            selected -> AppleColors.LabelPrimary
+            isHovered -> AppleColors.LabelPrimary
+            else -> AppleColors.LabelSecondary
+        },
+        animationSpec = tween(140),
+        label = "nav_text",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = when {
+            selected -> AppleColors.SystemGreen
+            isHovered -> AppleColors.LabelPrimary
+            else -> AppleColors.LabelSecondary
+        },
+        animationSpec = tween(140),
+        label = "nav_icon",
+    )
+
+    val indicatorHeight by animateDpAsState(
+        targetValue = if (selected) 16.dp else 0.dp,
+        animationSpec = AppMotion.ControlSpring,
+        label = "nav_indicator_h",
+    )
+    val contentOffset by animateDpAsState(
+        targetValue = if (selected) 2.dp else 0.dp,
+        animationSpec = AppMotion.ControlSpring,
+        label = "nav_content_offset",
+    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .desktopPressScale(interactionSource, targetScale = 0.98f)
             .clip(AppDimens.RadiusControl)
             .background(bgColor)
             .border(0.8.dp, borderColor, AppDimens.RadiusControl)
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
+            modifier = Modifier.offset(x = contentOffset),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (indicatorHeight > 0.dp) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(indicatorHeight)
+                            .clip(CircleShape)
+                            .background(AppleColors.SystemGreen),
+                    )
+                }
+            }
             Icon(
                 imageVector = item.icon,
                 contentDescription = item.title,
@@ -498,7 +617,7 @@ private fun MacSidebarItem(
             ) {
                 Text(
                     text = badge,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = badgeColor,
                     style = TabularNumberStyle,

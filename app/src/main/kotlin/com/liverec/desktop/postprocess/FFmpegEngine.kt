@@ -1,15 +1,22 @@
 package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+import kotlin.concurrent.thread
 
 enum class GpuEncoder(val codecName: String, val displayName: String) {
     NVENC("h264_nvenc", "NVIDIA NVENC"),
@@ -35,8 +42,28 @@ data class FFmpegProgress(
 object FFmpegEngine {
 
     private const val TAG = "FFmpegEngine"
+    private const val ENCODER_PROBE_TIMEOUT_SEC = 10L
+    private const val DURATION_PROBE_TIMEOUT_MILLIS = 15_000L
+    private const val COVER_EXTRACT_TIMEOUT_SEC = 30L
 
-    private val cachedEncoder = AtomicReference<GpuEncoder?>(null)
+    /** 按 ffmpeg 可执行路径分别缓存探测结果，修改路径后无需重启应用。 */
+    private val cachedEncoders = ConcurrentHashMap<String, GpuEncoder>()
+
+    /** 转义文件路径以安全嵌入 `-vf ass=...` 两级滤镜语法（处理 Windows 盘符冒号、引号、括号与逗号等）。 */
+    internal fun escapeFilterPath(file: File): String = file.absolutePath
+        .replace("\\", "/")
+        .replace(":", "\\\\:")
+        .replace("'", "\\\\\\'")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
+
+    internal fun assFilterFor(assFile: File): String = "ass=${escapeFilterPath(assFile)}"
+
+    internal fun clearEncoderCacheForTest() {
+        cachedEncoders.clear()
+    }
 
     private val timePattern = Pattern.compile("""time=(\d{2}):(\d{2}):(\d{2})\.(\d{2,3})""")
     private val speedPattern = Pattern.compile("""speed=\s*([\d.]+)x""")
@@ -73,26 +100,27 @@ object FFmpegEngine {
 
     suspend fun detectEncoder(ffmpegBin: String = resolveFfmpegPath()): GpuEncoder =
         withContext(Dispatchers.IO) {
-            cachedEncoder.get()?.let { return@withContext it }
+            cachedEncoders[ffmpegBin]?.let { return@withContext it }
 
             val testOrder = listOf(GpuEncoder.NVENC, GpuEncoder.QSV, GpuEncoder.AMF)
             for (candidate in testOrder) {
                 if (testEncoderAvailable(ffmpegBin, candidate.codecName)) {
                     AppLog.i(TAG, "硬件加速可用，已选择：${candidate.displayName}")
-                    cachedEncoder.set(candidate)
+                    cachedEncoders[ffmpegBin] = candidate
                     return@withContext candidate
                 }
             }
 
             AppLog.i(TAG, "未检测到可用的 GPU 编码器，降级使用 CPU libx264")
             val fallback = GpuEncoder.CPU
-            cachedEncoder.set(fallback)
+            cachedEncoders[ffmpegBin] = fallback
             fallback
         }
 
     private fun testEncoderAvailable(ffmpegBin: String, codec: String): Boolean {
+        var process: Process? = null
         return try {
-            val process = ProcessBuilder(
+            process = ProcessBuilder(
                 ffmpegBin,
                 "-nostdin",
                 "-f", "lavfi",
@@ -102,48 +130,95 @@ object FFmpegEngine {
                 "-",
             ).redirectErrorStream(true).start()
 
-            val output = process.inputStream.bufferedReader().readText()
-            val exitCode = process.waitFor()
-            if (exitCode == 0) true
-            else {
-                AppLog.i(TAG, "编码器 $codec 测试不可用 (exit=$exitCode): ${output.take(200)}")
+            val buf = StringBuilder()
+            val reader = thread(isDaemon = true, name = "ffmpeg-probe-enc") {
+                runCatching {
+                    process.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                        val tmp = CharArray(1024)
+                        while (true) {
+                            val n = r.read(tmp)
+                            if (n < 0) break
+                            if (buf.length < 4096) buf.append(tmp, 0, minOf(n, 4096 - buf.length))
+                        }
+                    }
+                }
+            }
+            val finished = process.waitFor(ENCODER_PROBE_TIMEOUT_SEC, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                reader.join(500)
+                AppLog.w(TAG, "编码器 $codec 测试超时，已强制终止")
+                return false
+            }
+            reader.join(1_000)
+            val exitCode = process.exitValue()
+            if (exitCode == 0) {
+                true
+            } else {
+                AppLog.i(TAG, "编码器 $codec 测试不可用 (exit=$exitCode): ${buf.toString().take(200)}")
                 false
             }
         } catch (e: Exception) {
             false
+        } finally {
+            process?.let { if (it.isAlive) it.destroyForcibly() }
         }
     }
 
     suspend fun probeDurationMillis(inputFile: File, ffmpegBin: String = resolveFfmpegPath()): Long =
         withContext(Dispatchers.IO) {
             if (!inputFile.exists()) return@withContext 0L
+            var process: Process? = null
             try {
-                val process = ProcessBuilder(
-                    ffmpegBin,
-                    "-nostdin",
-                    "-i", inputFile.absolutePath,
-                ).redirectErrorStream(true).start()
+                coroutineScope {
+                    val proc = ProcessBuilder(
+                        ffmpegBin,
+                        "-nostdin",
+                        "-i", inputFile.absolutePath,
+                    ).redirectErrorStream(true).start()
+                    process = proc
 
-                var durationMillis = 0L
-                process.inputStream.bufferedReader().useLines { lines ->
-                    for (line in lines) {
-                        val m = durationPattern.matcher(line)
-                        if (m.find()) {
-                            val h = m.group(1).toLong()
-                            val min = m.group(2).toLong()
-                            val s = m.group(3).toLong()
-                            val fracStr = m.group(4).padEnd(3, '0').take(3)
-                            val ms = fracStr.toLong()
-                            durationMillis = ((h * 3600 + min * 60 + s) * 1000) + ms
-                            break
+                    val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                        if (proc.isAlive) proc.destroyForcibly()
+                    }
+                    val watchdog = launch {
+                        delay(DURATION_PROBE_TIMEOUT_MILLIS)
+                        if (proc.isAlive) {
+                            proc.destroyForcibly()
+                            AppLog.w(TAG, "获取文件时长超时，已终止探测：${inputFile.name}")
                         }
                     }
+
+                    var durationMillis = 0L
+                    try {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            for (line in lines) {
+                                val m = durationPattern.matcher(line)
+                                if (m.find()) {
+                                    val h = m.group(1).toLong()
+                                    val min = m.group(2).toLong()
+                                    val s = m.group(3).toLong()
+                                    val fracStr = m.group(4).padEnd(3, '0').take(3)
+                                    val ms = fracStr.toLong()
+                                    durationMillis = ((h * 3600 + min * 60 + s) * 1000) + ms
+                                    break
+                                }
+                            }
+                        }
+                        proc.waitFor(3, TimeUnit.SECONDS)
+                        durationMillis
+                    } finally {
+                        watchdog.cancel()
+                        cancelHandle?.dispose()
+                    }
                 }
-                process.waitFor()
-                durationMillis
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.w(TAG, "获取文件时长失败：${e.message}")
                 0L
+            } finally {
+                process?.let { if (it.isAlive) it.destroyForcibly() }
             }
         }
 
@@ -165,6 +240,9 @@ object FFmpegEngine {
             return@withContext false
         }
 
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            if (process.isAlive) process.destroyForcibly()
+        }
         try {
             val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
             var lastProgress = FFmpegProgress()
@@ -224,6 +302,7 @@ object FFmpegEngine {
                 false
             }
         } finally {
+            cancelHandle?.dispose()
             if (process.isAlive) {
                 process.destroyForcibly()
             }
@@ -240,24 +319,51 @@ object FFmpegEngine {
         ffmpegBin: String = resolveFfmpegPath(),
     ): Boolean = withContext(Dispatchers.IO) {
         if (!inputFile.exists()) return@withContext false
-        outputFile.parentFile?.mkdirs()
+        val parent = outputFile.absoluteFile.parentFile?.apply { mkdirs() }
+        val tmpFile = File.createTempFile(".cover.", ".jpg.tmp", parent)
         val cmd = listOf(
             ffmpegBin,
             "-nostdin",
-            "-ss", offsetSeconds.toString(),
+            "-ss", offsetSeconds.coerceAtLeast(0).toString(),
             "-i", inputFile.absolutePath,
             "-vframes", "1",
             "-q:v", "2",
+            "-f", "image2",
             "-y",
-            outputFile.absolutePath,
+            tmpFile.absolutePath,
         )
+        var proc: Process? = null
         try {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val exitCode = proc.waitFor()
-            exitCode == 0 && outputFile.exists() && outputFile.length() > 0
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            proc = p
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                if (p.isAlive) p.destroyForcibly()
+            }
+            val drain = thread(isDaemon = true, name = "ffmpeg-cover-stderr") {
+                runCatching { p.inputStream.copyTo(java.io.OutputStream.nullOutputStream()) }
+            }
+            try {
+                val finished = p.waitFor(COVER_EXTRACT_TIMEOUT_SEC, TimeUnit.SECONDS)
+                if (!finished) {
+                    p.destroyForcibly()
+                    drain.join(500)
+                    AppLog.w(TAG, "提取封面缩略图超时：${inputFile.name}")
+                    return@withContext false
+                }
+                drain.join(500)
+                val ok = p.exitValue() == 0 && tmpFile.exists() && tmpFile.length() > 0L
+                ok && AtomicFiles.promoteTemp(tmpFile, outputFile, replaceExisting = true)
+            } finally {
+                cancelHandle?.dispose()
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "提取封面缩略图失败：${e.message}")
             false
+        } finally {
+            proc?.let { if (it.isAlive) it.destroyForcibly() }
+            if (tmpFile.exists()) tmpFile.delete()
         }
     }
 
@@ -272,68 +378,90 @@ object FFmpegEngine {
         burnDanmakuFile: File? = null,
         ffmpegBin: String = resolveFfmpegPath(),
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!inputFile.exists()) return@withContext false
-        outputFile.parentFile?.mkdirs()
+        if (!inputFile.exists() || durationSeconds <= 0L) return@withContext false
+        val parent = outputFile.absoluteFile.parentFile?.apply { mkdirs() }
+        val tmpFile = File.createTempFile(".${outputFile.nameWithoutExtension}.", ".tmp", parent)
 
         val needBurn = burnDanmakuFile != null && burnDanmakuFile.exists()
-
-        val cmd = if (!needBurn) {
+        val cmdAttempts: List<Pair<String, List<String>>> = if (!needBurn) {
             listOf(
-                ffmpegBin,
-                "-nostdin",
-                "-ss", startSeconds.toString(),
-                "-i", inputFile.absolutePath,
-                "-t", durationSeconds.toString(),
-                "-c", "copy",
-                "-avoid_negative_ts", "make_zero",
-                "-y",
-                outputFile.absolutePath,
+                "无损切片" to listOf(
+                    ffmpegBin,
+                    "-nostdin",
+                    "-ss", startSeconds.coerceAtLeast(0L).toString(),
+                    "-i", inputFile.absolutePath,
+                    "-t", durationSeconds.toString(),
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    "-f", "mp4",
+                    "-y",
+                    tmpFile.absolutePath,
+                )
             )
         } else {
-            val escapedDanmaku = burnDanmakuFile!!.absolutePath
-                .replace("\\", "/")
-                .replace(":", "\\:")
-                .replace("'", "'\\''")
-            val vfString = "ass='$escapedDanmaku'"
-
-            val encoder = detectEncoder(ffmpegBin)
-            val encArgs = encoder.encoderArgs()
-
-            buildList {
-                add(ffmpegBin)
-                add("-nostdin")
-                add("-ss"); add(startSeconds.toString())
-                add("-i"); add(inputFile.absolutePath)
-                add("-t"); add(durationSeconds.toString())
-                add("-vf"); add(vfString)
-                addAll(encArgs)
-                add("-c:a"); add("aac")
-                add("-b:a"); add("192k")
-                add("-f"); add("mp4")
-                add("-y")
-                add(outputFile.absolutePath)
+            val vfString = assFilterFor(burnDanmakuFile!!)
+            val primary = detectEncoder(ffmpegBin)
+            val encoders = if (primary != GpuEncoder.CPU) {
+                listOf(primary, GpuEncoder.CPU)
+            } else {
+                listOf(GpuEncoder.CPU)
+            }
+            encoders.map { enc ->
+                enc.displayName to buildList {
+                    add(ffmpegBin)
+                    add("-nostdin")
+                    add("-ss"); add(startSeconds.coerceAtLeast(0L).toString())
+                    add("-i"); add(inputFile.absolutePath)
+                    add("-t"); add(durationSeconds.toString())
+                    add("-vf"); add(vfString)
+                    addAll(enc.encoderArgs())
+                    add("-c:a"); add("aac")
+                    add("-b:a"); add("192k")
+                    add("-f"); add("mp4")
+                    add("-y")
+                    add(tmpFile.absolutePath)
+                }
             }
         }
+
         try {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            // 必须把 stderr 读干净：不读的话管道写满，FFmpeg 会阻塞在写日志上永远退不出去
-            val output = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val exitCode = proc.waitFor()
-            val produced = outputFile.exists() && outputFile.length() > 0
-            if (exitCode != 0 || !produced) {
-                // 静默失败是这里最糟的形态：界面上只看到「已成功导出 0 个切片」，
-                // 不知道是源文件没找到、关键帧对不上还是编码器炸了
+            for ((label, cmd) in cmdAttempts) {
+                if (tmpFile.exists()) tmpFile.delete()
+                val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                    if (proc.isAlive) proc.destroyForcibly()
+                }
+                val output = try {
+                    // 必须把 stderr 读干净：不读的话管道写满，FFmpeg 会阻塞在写日志上永远退不出去
+                    val text = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val exitCode = proc.waitFor()
+                    val produced = tmpFile.exists() && tmpFile.length() > 0L
+                    if (exitCode == 0 && produced) {
+                        if (AtomicFiles.promoteTemp(tmpFile, outputFile, replaceExisting = true)) {
+                            return@withContext true
+                        }
+                        AppLog.w(TAG, "切片输出替换目标失败：${outputFile.absolutePath}")
+                        return@withContext false
+                    }
+                    text
+                } finally {
+                    cancelHandle?.dispose()
+                    if (proc.isAlive) proc.destroyForcibly()
+                }
                 AppLog.w(
                     TAG,
-                    "切片导出失败：exit=$exitCode 产物=${if (produced) outputFile.length() else 0}B " +
-                        "- ${startSeconds}s+${durationSeconds}s 输出=${outputFile.name}\n" +
+                    "切片导出失败（$label）：- ${startSeconds}s+${durationSeconds}s 输出=${outputFile.name}\n" +
                         output.lines().takeLast(6).joinToString("\n"),
                 )
             }
-            exitCode == 0 && produced
+            false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "截取视频切片失败：${e.message}", e)
             false
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
         }
     }
 }

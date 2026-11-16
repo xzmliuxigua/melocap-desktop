@@ -1,23 +1,38 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.StatusColors
 
 /**
  * 使用方法。
@@ -30,56 +45,89 @@ import com.liverec.desktop.ui.theme.AppleColors
  */
 @Composable
 fun UsageScreen(onBack: () -> Unit) {
-    Column(
+    val scrollState = rememberScrollState()
+    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp)) {
-            Text("← 返回")
-        }
-
-        Text("使用方法", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            text = "它替你盯着几个直播间：谁开播就自动录下来，下播自动收尾，" +
-                "录完的文件都在「录播媒体库」。下面七节按「踩到的概率」排。",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-
-        usageSections().forEachIndexed { index, section ->
-            Text(
-                "${index + 1}、${section.title}",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            val notice = index == NOTICE_SECTION_INDEX
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = if (notice) {
-                    CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1))
-                } else {
-                    CardDefaults.cardColors(containerColor = AppleColors.CardBackground)
-                },
+        Column(
+            modifier = Modifier
+                .widthIn(max = 860.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            DesktopSecondaryButton(
+                onClick = onBack,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(32.dp),
             ) {
-                Column(
-                    Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = AppleColors.LabelPrimary,
+                )
+                Spacer(Modifier.width(5.dp))
+                Text("返回", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+            }
+
+            Text("使用方法", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                text = "它替你盯着几个直播间：谁开播就自动录下来，下播自动收尾，" +
+                    "录完的文件都在「录播媒体库」。下面七节按「踩到的概率」排。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppleColors.LabelSecondary,
+            )
+
+            usageSections().forEachIndexed { index, section ->
+                Text(
+                    "${index + 1}、${section.title}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                val notice = index == NOTICE_SECTION_INDEX
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = AppDimens.RadiusCard,
+                    border = if (notice) {
+                        BorderStroke(0.8.dp, StatusColors.Queued.copy(alpha = 0.4f))
+                    } else {
+                        BorderStroke(0.8.dp, AppleColors.HairlineBorder)
+                    },
+                    colors = if (notice) {
+                        CardDefaults.cardColors(containerColor = StatusColors.QueuedBg)
+                    } else {
+                        CardDefaults.cardColors(containerColor = AppleColors.CardBackground)
+                    },
                 ) {
-                    section.body.forEach { paragraph ->
-                        Text(paragraph, style = MaterialTheme.typography.bodyMedium)
+                    Column(
+                        Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        section.body.forEach { paragraph ->
+                            Text(paragraph, style = MaterialTheme.typography.bodyMedium, lineHeight = 22.sp)
+                        }
                     }
                 }
             }
-        }
 
-        Text(
-            "作者：西瓜录制 Desktop",
-            style = MaterialTheme.typography.bodySmall,
-            color = AppleColors.LabelTertiary,
-            modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
-        )
+            Text(
+                "作者：西瓜录制 Desktop",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.LabelTertiary,
+                modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
+            )
+        }
+    }
+    AppVerticalScrollbar(
+        scrollState = scrollState,
+        modifier = Modifier.align(Alignment.CenterEnd),
+    )
     }
 }
 

@@ -12,23 +12,31 @@ object DesktopUtils {
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
                 Desktop.getDesktop().browse(URI(url))
             } else {
-                ProcessBuilder("rundll32", "url.dll,FileProtocolHandler", url).start()
+                startDetached("rundll32", "url.dll,FileProtocolHandler", url)
             }
         } catch (e: Exception) {
             AppLog.w("DesktopUtils", "无法打开网页 $url：${e.message}")
         }
     }
 
-    fun openDirectory(dir: File) {
-        if (!dir.exists()) dir.mkdirs()
+    fun openDirectory(dir: File, createIfMissing: Boolean = false) {
+        val target = if (dir.isFile) dir.parentFile ?: dir else dir
+        if (!target.exists()) {
+            if (createIfMissing) {
+                target.mkdirs()
+            } else {
+                AppLog.w("DesktopUtils", "目录不存在，已跳过打开：${target.absolutePath}")
+                return
+            }
+        }
         try {
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-                Desktop.getDesktop().open(dir)
+                Desktop.getDesktop().open(target)
             } else {
-                ProcessBuilder("explorer.exe", dir.absolutePath).start()
+                startDetached("explorer.exe", target.absolutePath)
             }
         } catch (e: Exception) {
-            AppLog.w("DesktopUtils", "无法在资源管理器中打开目录 ${dir.absolutePath}：${e.message}")
+            AppLog.w("DesktopUtils", "无法在资源管理器中打开目录 ${target.absolutePath}：${e.message}")
         }
     }
 
@@ -38,7 +46,7 @@ object DesktopUtils {
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
                 Desktop.getDesktop().open(file)
             } else {
-                ProcessBuilder("cmd.exe", "/c", "start", "", file.absolutePath).start()
+                startDetached("explorer.exe", file.absolutePath)
             }
         } catch (e: Exception) {
             AppLog.w("DesktopUtils", "无法打开文件 ${file.absolutePath}：${e.message}")
@@ -129,7 +137,7 @@ object DesktopUtils {
                 }
 
                 AppLog.i("DesktopUtils", "调用播放器启动：${playerExe.name}，挂载弹幕：$hasSubtitle")
-                ProcessBuilder(cmd).start()
+                startDetached(*cmd.toTypedArray())
                 return
             } catch (e: Exception) {
                 AppLog.w("DesktopUtils", "调用播放器 ${playerExe.absolutePath} 失败：${e.message}，回退到默认方式")
@@ -138,5 +146,13 @@ object DesktopUtils {
 
         // 2. 回退到系统默认关联播放器
         openFile(videoFile)
+    }
+
+    private fun startDetached(vararg cmd: String) {
+        ProcessBuilder(*cmd)
+            .redirectInput(ProcessBuilder.Redirect.DISCARD)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
     }
 }

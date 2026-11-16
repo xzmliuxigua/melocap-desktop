@@ -52,10 +52,17 @@ object MediaProbe {
                 "-show_streams",
                 "-show_format",
                 file.absolutePath,
-            ).redirectErrorStream(false).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
 
-            val text = process.inputStream.bufferedReader().use { it.readText() }
-            process.waitFor(10, TimeUnit.SECONDS)
+            val text = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val finished = process.waitFor(10, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                process.waitFor(200, TimeUnit.MILLISECONDS)
+                AppLog.w(TAG, "ffprobe 探测超时：${file.name}")
+                return MediaInfo.EMPTY
+            }
+            if (process.exitValue() != 0 && text.isBlank()) return MediaInfo.EMPTY
             text
         }.getOrElse { e ->
             AppLog.w(TAG, "ffprobe 执行失败：${e.message}")
@@ -81,7 +88,7 @@ object MediaProbe {
 
             val width = video?.optInt("width") ?: 0
             val height = video?.optInt("height") ?: 0
-            val fps = parseRational(video?.optString("r_frame_rate")).takeIf { it > 0.0 } ?: 30.0
+            val fps = resolveFps(video?.optString("r_frame_rate"), video?.optString("avg_frame_rate"))
 
             // 优先用容器时长；容器没给就退到视频流时长
             val formatDuration = root.optJSONObject("format")?.optString("duration")?.toDoubleOrNull() ?: 0.0
@@ -101,7 +108,7 @@ object MediaProbe {
                 width = width,
                 height = height,
                 fps = fps,
-                durationMillis = (seconds * 1000).toLong(),
+                durationMillis = (seconds * 1000).toLong().coerceAtLeast(0L),
                 hasVideo = video != null,
                 hasAudio = audio != null,
                 videoCodec = video?.optString("codec_name").orEmpty(),
@@ -132,16 +139,31 @@ object MediaProbe {
                 "-show_entries", "stream=nb_read_packets",
                 "-of", "csv=p=0",
                 file.absolutePath,
-            ).redirectErrorStream(false).start()
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
 
-            val text = process.inputStream.bufferedReader().use { it.readText() }
-            process.waitFor(60, TimeUnit.SECONDS)
+            val text = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val finished = process.waitFor(60, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                process.waitFor(200, TimeUnit.MILLISECONDS)
+                AppLog.w(TAG, "ffprobe 包计数超时：${file.name}")
+                return 0.0
+            }
             val packets = text.trim().lines().firstOrNull()?.trim()?.toLongOrNull() ?: return 0.0
             if (packets <= 0L) 0.0 else packets.toDouble() / fps
         }.getOrElse { e ->
             AppLog.w(TAG, "包计数估时长失败：${e.message}")
             0.0
         }
+    }
+
+    /** 解析合理帧率：过滤直播 FLV 常见的 1000/1 时基伪帧率，越界时退回 avg_frame_rate 或 30fps。 */
+    internal fun resolveFps(rFrameRate: String?, avgFrameRate: String?): Double {
+        val r = parseRational(rFrameRate)
+        if (r in 1.0..240.0) return r
+        val avg = parseRational(avgFrameRate)
+        if (avg in 1.0..240.0) return avg
+        return 30.0
     }
 
     /** `"30/1"` → 30.0，`"30000/1001"` → 29.97。 */
@@ -159,12 +181,12 @@ object MediaProbe {
         }
     }
 
-    private fun resolveFfprobe(ffmpegPath: String): String {
-        val ffmpegFile = File(ffmpegPath)
-        val sibling = File(ffmpegFile.parentFile, "ffprobe.exe")
-        if (sibling.exists()) return sibling.absolutePath
-        val siblingNoExt = File(ffmpegFile.parentFile, "ffprobe")
-        if (siblingNoExt.exists()) return siblingNoExt.absolutePath
+    internal fun resolveFfprobe(ffmpegPath: String): String {
+        val parent = File(ffmpegPath).parentFile ?: return "ffprobe"
+        val sibling = File(parent, "ffprobe.exe")
+        if (sibling.isFile) return sibling.absolutePath
+        val siblingNoExt = File(parent, "ffprobe")
+        if (siblingNoExt.isFile) return siblingNoExt.absolutePath
         return "ffprobe"
     }
 }

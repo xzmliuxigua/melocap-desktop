@@ -3,6 +3,7 @@ package com.liverec.desktop.platform.channels
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
 import com.liverec.desktop.platform.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -40,7 +41,7 @@ class ChannelsPlatform(
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
         val url = roomIdToUrl(roomId)
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return@withContext LiveState.Unavailable("非法的直链地址")
         }
 
@@ -53,32 +54,38 @@ class ChannelsPlatform(
 
         try {
             client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful || resp.code in 200..399) {
-                    LiveState.Living()
-                } else {
-                    LiveState.Offline
+                when {
+                    resp.isSuccessful || resp.code in 200..399 -> return@withContext LiveState.Living()
+                    resp.code == 429 -> return@withContext LiveState.RateLimited()
+                    // 部分推流端不接受 HEAD（如 405/403/400/501），回退 GET Range 确认
                 }
             }
-        } catch (e: Exception) {
-            // 有的推流服务器不支持 HEAD，回退使用 GET 只读前 1 字节
-            try {
-                val getReq = req.newBuilder().get().header("Range", "bytes=0-1").build()
-                client.newCall(getReq).execute().use { resp ->
-                    if (resp.isSuccessful || resp.code == 206) {
-                        LiveState.Living()
-                    } else {
-                        LiveState.Offline
-                    }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 回退 GET Range
+        }
+
+        try {
+            val getReq = req.newBuilder().get().header("Range", "bytes=0-1").build()
+            client.newCall(getReq).execute().use { resp ->
+                when {
+                    resp.isSuccessful || resp.code in 200..399 -> LiveState.Living()
+                    resp.code == 429 -> LiveState.RateLimited()
+                    resp.code in 500..599 -> LiveState.Failure("HTTP ${resp.code}")
+                    else -> LiveState.Offline
                 }
-            } catch (e2: Exception) {
-                LiveState.Failure("无法连接直播流：${e2.message}", e2)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e2: Exception) {
+            LiveState.Failure("无法连接直播流：${e2.message}", e2)
         }
     }
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo = withContext(Dispatchers.IO) {
         val url = roomIdToUrl(roomId)
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             throw StreamNotAvailableException("非法的直链地址：$roomId")
         }
 

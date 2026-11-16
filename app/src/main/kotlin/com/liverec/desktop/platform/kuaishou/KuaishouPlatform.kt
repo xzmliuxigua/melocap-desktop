@@ -47,19 +47,21 @@ class KuaishouPlatform(
                 is KuaishouRoom.Unrecognized ->
                     LiveState.Failure("快手页面解析失败：${room.reason}")
             }
-        } catch (e: HttpStatusException) {
-            if (e.code == 429) LiveState.RateLimited()
-            else LiveState.Failure("HTTP ${e.code}", e)
-        } catch (e: IOException) {
-            LiveState.Failure("网络异常：${e.message}", e)
-        } catch (e: Exception) {
-            LiveState.Failure("查询失败：${e.message}", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpStatusException) {
+                if (e.code == 429) LiveState.RateLimited()
+                else LiveState.Failure("HTTP ${e.code}", e)
+            } catch (e: IOException) {
+                LiveState.Failure("网络异常：${e.message}", e)
+            } catch (e: Exception) {
+                LiveState.Failure("查询失败：${e.message}", e)
+            }
         }
-    }
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo =
         withContext(Dispatchers.IO) {
-            when (val room = roomOf(roomId)) {
+            when (val room = roomOf(roomId, forStream = true)) {
                 is KuaishouRoom.Living -> {
                     val picked = pickKuaishouRepresentation(room.qualities, quality)
                         ?: throw StreamNotAvailableException("房间 $roomId 没有可用的档位")
@@ -117,25 +119,38 @@ class KuaishouPlatform(
         }
     }
 
-    private suspend fun roomOf(roomId: String): KuaishouRoom {
-        KuaishouRoomCache.lookup(roomId, System.currentTimeMillis())?.let { return it }
+    private suspend fun roomOf(roomId: String, forStream: Boolean = false): KuaishouRoom {
+        val now = System.currentTimeMillis()
+        KuaishouRoomCache.lookup(roomId, now, forStream = forStream)?.let { return it }
 
-        val cooling = KuaishouCooldown.remainingMillis(System.currentTimeMillis())
+        val cooling = KuaishouCooldown.remainingMillis(now, roomId)
         if (cooling > 0) {
             val minutes = (cooling + 59_999) / 60_000
             return KuaishouRoom.RateLimited("本地限流冷却中，跳过本次请求（还剩 $minutes 分钟）")
         }
 
-        val html = getText("$KUAISHOU_WEB_BASE/u/$roomId")
-        val room = parseKuaishouPage(html)
-
-        if (room is KuaishouRoom.RateLimited) {
-            KuaishouCooldown.record(System.currentTimeMillis())
-        } else {
-            KuaishouCooldown.clear()
+        val html = try {
+            getText("$KUAISHOU_WEB_BASE/u/$roomId")
+        } catch (e: HttpStatusException) {
+            if (e.code == 429) {
+                KuaishouCooldown.record(System.currentTimeMillis(), roomId)
+            }
+            throw e
         }
+        val room = parseKuaishouPage(html)
+        val after = System.currentTimeMillis()
 
-        KuaishouRoomCache.store(roomId, room, System.currentTimeMillis())
+        when (room) {
+            is KuaishouRoom.RateLimited -> KuaishouCooldown.record(after, roomId)
+            is KuaishouRoom.Living,
+            is KuaishouRoom.Offline,
+            is KuaishouRoom.Unavailable,
+            -> {
+                KuaishouCooldown.clear(roomId)
+                KuaishouRoomCache.store(roomId, room, after)
+            }
+            is KuaishouRoom.Unrecognized -> Unit
+        }
         return room
     }
 

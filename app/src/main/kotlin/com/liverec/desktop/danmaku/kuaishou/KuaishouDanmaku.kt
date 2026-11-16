@@ -14,6 +14,7 @@ import com.liverec.desktop.platform.kuaishou.KuaishouRoom
 import com.liverec.desktop.platform.kuaishou.KuaishouRoomCache
 import com.liverec.desktop.platform.kuaishou.KuaishouWebSocketInfo
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,8 +64,10 @@ class KuaishouDanmaku(
     private var activeSocket: WebSocket? = null
 
     private var cachedWsInfo: KuaishouWebSocketInfo? = null
+    private var rejectedWsInfo: KuaishouWebSocketInfo? = null
     private var cachedLiveStreamId: String? = null
     private var lastFetchMillis = 0L
+    private var addressIndex = 0
 
     private val giftTracker = KuaishouGiftTracker()
 
@@ -82,25 +85,44 @@ class KuaishouDanmaku(
     }
 
     private suspend fun connectOnce(roomId: String, onItem: (DanmakuItem) -> Unit): Int {
-        val (wsUrl, token, liveStreamId) = withContext(Dispatchers.IO) {
+        val conn = withContext(Dispatchers.IO) {
             obtainConnectionInfo(roomId)
         } ?: return 0
 
-        AppLog.i(TAG, "快手弹幕连接 $wsUrl（房间 $roomId，liveStreamId $liveStreamId）")
+        AppLog.i(TAG, "快手弹幕连接 ${conn.wsUrl}（房间 $roomId，liveStreamId ${conn.liveStreamId}）")
 
         val request = Request.Builder()
-            .url(wsUrl)
+            .url(conn.wsUrl)
             .header("User-Agent", KUAISHOU_UA)
             .header("Origin", KUAISHOU_WEB_BASE)
             .header("Referer", "$KUAISHOU_WEB_BASE/u/$roomId")
             .build()
 
-        return withContext(Dispatchers.IO) {
-            suspendCancellableCoroutine { cont ->
-                val bridge = SocketBridge(cont, token, liveStreamId, onItem)
-                val socket = client.newWebSocket(request, bridge)
-                activeSocket = socket
-                cont.invokeOnCancellation { socket.cancel() }
+        return try {
+            withContext(Dispatchers.IO) {
+                suspendCancellableCoroutine { cont ->
+                    val bridge = SocketBridge(cont, conn.token, conn.liveStreamId, onItem)
+                    val socket = client.newWebSocket(request, bridge)
+                    activeSocket = socket
+                    cont.invokeOnCancellation { socket.cancel() }
+                }
+            }
+        } catch (e: IOException) {
+            onConnectionFailure(conn.wsInfo)
+            throw e
+        }
+    }
+
+    private fun onConnectionFailure(wsInfo: KuaishouWebSocketInfo) {
+        val next = addressIndex + 1
+        if (next < wsInfo.addresses.size) {
+            addressIndex = next
+        } else {
+            addressIndex = 0
+            if (cachedWsInfo == wsInfo) {
+                rejectedWsInfo = wsInfo
+                cachedWsInfo = null
+                cachedLiveStreamId = null
             }
         }
     }
@@ -115,8 +137,12 @@ class KuaishouDanmaku(
             is KuaishouRoom.RateLimited ->
                 throw IOException("房间 $roomId 处于限流状态，退避重试")
             is KuaishouRoom.Living -> {
-                cached.webSocket?.let { cachedWsInfo = it }
-                cached.liveStreamId?.let { cachedLiveStreamId = it }
+                val fresh = cached.webSocket
+                if (fresh != null && (fresh != rejectedWsInfo || now - lastFetchMillis < MIN_REFRESH_INTERVAL_MILLIS)) {
+                    if (fresh != cachedWsInfo) addressIndex = 0
+                    cachedWsInfo = fresh
+                    cached.liveStreamId?.let { cachedLiveStreamId = it }
+                }
             }
             else -> Unit
         }
@@ -128,8 +154,12 @@ class KuaishouDanmaku(
                 throw IOException("快手弹幕连接信息未就绪，等待冷却")
             }
             lastFetchMillis = now
+            rejectedWsInfo = null
+            addressIndex = 0
             try {
                 platform.checkLive(roomId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.w(TAG, "刷新房间 $roomId 弹幕信息失败：${e.message}")
             }
@@ -153,18 +183,20 @@ class KuaishouDanmaku(
             throw IOException("暂无可用快手 WebSocket 连接信息")
         }
 
-        val wsUrl = wsInfo.addresses.firstOrNull()
-            ?: throw IOException("WebSocket 地址列表为空")
+        val addresses = wsInfo.addresses
+        if (addresses.isEmpty()) throw IOException("WebSocket 地址列表为空")
+        val wsUrl = addresses[Math.floorMod(addressIndex, addresses.size)]
         val token = wsInfo.token.orEmpty()
         val streamId = cachedLiveStreamId ?: roomId
 
-        return ConnectionInfo(wsUrl, token, streamId)
+        return ConnectionInfo(wsUrl, token, streamId, wsInfo)
     }
 
     private data class ConnectionInfo(
         val wsUrl: String,
         val token: String,
         val liveStreamId: String,
+        val wsInfo: KuaishouWebSocketInfo,
     )
 
     private inner class SocketBridge(
@@ -181,6 +213,8 @@ class KuaishouDanmaku(
         private var socket: WebSocket? = null
 
         private val heartbeatScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
         private var heartbeatIntervalMs = KuaishouProtocol.DEFAULT_HEARTBEAT_INTERVAL_MS
 
         private fun finish(result: Result<Int>) {

@@ -64,6 +64,7 @@ class MonitorEngine(
     private val driver: RecordingDriver,
     private val platformOf: (PlatformId) -> LivePlatform? = Platforms::get,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onDirectoryUpdated: (() -> Unit)? = null,
 ) {
 
     private val _statuses = MutableStateFlow<Map<String, RoomStatus>>(emptyMap())
@@ -75,6 +76,7 @@ class MonitorEngine(
     private val dispatched: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val registered: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val knownKeys = ConcurrentHashMap<String, String>()
+    private val directoryFetchActive = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private var recordScope: CoroutineScope? = null
 
@@ -106,7 +108,16 @@ class MonitorEngine(
                 }
                 checkOne(due)
 
-                RoomDirectory.fetchMissing(store.streamers.value, platformOf = platformOf)
+                if (directoryFetchActive.compareAndSet(false, true)) {
+                    recordings.launch {
+                        try {
+                            val fetched = RoomDirectory.fetchMissing(store.streamers.value, platformOf = platformOf)
+                            if (fetched > 0) onDirectoryUpdated?.invoke()
+                        } finally {
+                            directoryFetchActive.set(false)
+                        }
+                    }
+                }
             }
         } catch (e: CancellationException) {
             throw e

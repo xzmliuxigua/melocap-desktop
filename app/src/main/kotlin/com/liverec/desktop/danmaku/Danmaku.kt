@@ -71,48 +71,51 @@ fun collapseDuplicateDanmaku(
 ): List<DanmakuItem> {
     if (items.isEmpty()) return emptyList()
     val result = mutableListOf<DanmakuItem>()
-    var currentGroup = mutableListOf<DanmakuItem>()
+    val openGroups = LinkedHashMap<String, MutableList<DanmakuItem>>()
 
-    for (item in items) {
-        // 醒目留言与付费打赏等特殊事件一律豁免折叠，原样完整呈现
-        if (item.kind != DanmakuKind.CHAT) {
-            if (currentGroup.isNotEmpty()) {
-                val first = currentGroup.first()
-                val count = currentGroup.size
-                result.add(
-                    if (count > 1) first.copy(text = "${first.text} (x$count)")
-                    else first,
-                )
-                currentGroup = mutableListOf()
-            }
-            result.add(item)
-            continue
-        }
-
-        if (currentGroup.isEmpty()) {
-            currentGroup.add(item)
-        } else {
-            val first = currentGroup.first()
-            if (item.text == first.text && item.kind == first.kind && (item.atMillis - first.atMillis) <= windowMillis) {
-                currentGroup.add(item)
-            } else {
-                val count = currentGroup.size
-                result.add(
-                    if (count > 1) first.copy(text = "${first.text} (x$count)")
-                    else first,
-                )
-                currentGroup = mutableListOf(item)
-            }
-        }
-    }
-    if (currentGroup.isNotEmpty()) {
-        val first = currentGroup.first()
-        val count = currentGroup.size
+    fun emitGroup(group: List<DanmakuItem>) {
+        val first = group.first()
+        val count = group.size
         result.add(
             if (count > 1) first.copy(text = "${first.text} (x$count)")
             else first,
         )
     }
+
+    fun flushExpired(nowMillis: Long) {
+        val iter = openGroups.entries.iterator()
+        while (iter.hasNext()) {
+            val group = iter.next().value
+            if (nowMillis - group.first().atMillis > windowMillis) {
+                emitGroup(group)
+                iter.remove()
+            }
+        }
+    }
+
+    fun flushAll() {
+        openGroups.values.forEach(::emitGroup)
+        openGroups.clear()
+    }
+
+    for (item in items) {
+        flushExpired(item.atMillis)
+
+        // 醒目留言与付费打赏等特殊事件一律豁免折叠，原样完整呈现
+        if (item.kind != DanmakuKind.CHAT) {
+            flushAll()
+            result.add(item)
+            continue
+        }
+
+        val existing = openGroups[item.text]
+        if (existing != null) {
+            existing.add(item)
+        } else {
+            openGroups[item.text] = mutableListOf(item)
+        }
+    }
+    flushAll()
     return result
 }
 

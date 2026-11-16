@@ -21,7 +21,9 @@ private val HOST_SLUG_CHARS = Regex("""[A-Za-z0-9_\-]{2,32}""")
 
 internal fun parseBareRoomId(input: String): String? {
     val trimmed = input.trim()
-    return trimmed.takeIf { it.length >= 3 && it.all(Char::isDigit) }
+    if (trimmed.isEmpty()) return null
+    val candidate = HUYA_URL_REGEX.find(trimmed)?.let { pathSegment(it.groupValues[1]) } ?: trimmed
+    return candidate.takeIf { it.length >= 3 && it.all(Char::isDigit) }
 }
 
 internal fun parseHostSlug(input: String): String? {

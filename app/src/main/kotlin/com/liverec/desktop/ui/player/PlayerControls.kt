@@ -39,6 +39,10 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.player.PlaybackAbRepeat
 import com.liverec.desktop.player.PlaybackBookmark
 import com.liverec.desktop.player.formatPlayerClock
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.StatusColors
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlin.math.roundToInt
 
 /**
@@ -116,7 +120,7 @@ fun PlayerSeekBar(
                 val startRatio = (abRepeat.startMs ?: 0L).toFloat() / durationMillis
                 val endRatio = (abRepeat.endMs ?: 0L).toFloat() / durationMillis
                 drawRoundRect(
-                    color = Color(0xFFF59E0B).copy(alpha = 0.45f),
+                    color = StatusColors.Queued.copy(alpha = 0.45f),
                     topLeft = Offset(size.width * startRatio, cy - trackHeight / 2f),
                     size = Size(size.width * (endRatio - startRatio), trackHeight),
                     cornerRadius = radius,
@@ -125,7 +129,7 @@ fun PlayerSeekBar(
 
             // 已播进度
             drawRoundRect(
-                color = Color(0xFF6366F1),
+                color = EditorColors.Accent,
                 topLeft = Offset(0f, cy - trackHeight / 2f),
                 size = Size(size.width * ratio, trackHeight),
                 cornerRadius = radius,
@@ -136,7 +140,7 @@ fun PlayerSeekBar(
                 if (durationMillis > 0) {
                     val x = size.width * (bm.positionMs.toFloat() / durationMillis).coerceIn(0f, 1f)
                     drawCircle(
-                        color = Color(0xFF10B981),
+                        color = StatusColors.Live,
                         radius = 2.5.dp.toPx(),
                         center = Offset(x, cy - trackHeight / 2f - 5.dp.toPx()),
                     )
@@ -146,7 +150,7 @@ fun PlayerSeekBar(
             // 拖柄
             val thumbX = size.width * ratio
             drawCircle(color = Color.White, radius = 6.dp.toPx(), center = Offset(thumbX, cy))
-            drawCircle(color = Color(0xFF6366F1), radius = 4.dp.toPx(), center = Offset(thumbX, cy))
+            drawCircle(color = EditorColors.Accent, radius = 4.dp.toPx(), center = Offset(thumbX, cy))
         }
     }
 }
@@ -168,23 +172,25 @@ fun PlayerIconButton(
 ) {
     val tint = when {
         !enabled -> Color.White.copy(alpha = 0.28f)
-        active -> Color(0xFF6366F1)
+        active -> EditorColors.Accent
         else -> Color.White.copy(alpha = 0.88f)
     }
-    Box(
-        modifier = modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (active) Color(0xFF6366F1).copy(alpha = 0.16f) else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(18.dp),
-        )
+    AppTooltip(text = contentDescription.orEmpty()) {
+        Box(
+            modifier = modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (active) EditorColors.Accent.copy(alpha = 0.16f) else Color.Transparent)
+                .clickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -197,10 +203,10 @@ fun PlayerPillButton(
     active: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val bg = if (active) Color(0xFF6366F1).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+    val bg = if (active) EditorColors.Accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
     val fg = when {
         !enabled -> Color.White.copy(alpha = 0.28f)
-        active -> Color(0xFFA5B4FC)
+        active -> EditorColors.TextPrimary
         else -> Color.White.copy(alpha = 0.85f)
     }
     Box(
@@ -215,6 +221,7 @@ fun PlayerPillButton(
         Text(
             text = text,
             fontSize = 11.sp,
+            style = TabularNumberStyle,
             fontWeight = FontWeight.Medium,
             color = fg,
         )
@@ -237,6 +244,7 @@ fun PlayerClock(
     Text(
         text = text,
         fontSize = 11.sp,
+        style = TabularNumberStyle,
         color = Color.White.copy(alpha = 0.75f),
         fontWeight = FontWeight.Medium,
         modifier = modifier,

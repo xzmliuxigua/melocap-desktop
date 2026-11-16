@@ -89,17 +89,24 @@ object RecordingStorage {
     /**
      * 把崩溃残留的 `.part` 救成可播文件，并顺带将遗留的房间目录迁移为主播名。
      */
-    fun recoverOrphans(rootDir: File = root(), minAgeMillis: Long = DEFAULT_MIN_AGE_MILLIS): Int {
+    fun recoverOrphans(
+        rootDir: File = root(),
+        minAgeMillis: Long = DEFAULT_MIN_AGE_MILLIS,
+        excludedSessionDirs: Set<String> = emptySet(),
+        migrateLegacy: Boolean = true,
+    ): Int {
         if (!rootDir.exists()) return 0
         // 迁移必须在**任何扫描之前**完成。Windows 下只要目录里有一个文件句柄开着
         // （启动时 `RoomDirectory.seedFrom(sessions())` 就在读 session.json），
         // 整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。
-        val migrated = migrateLegacyRoomDirs(rootDir)
-        if (migrated > 0) {
-            AppLog.i(TAG, "启动迁移：$migrated 个历史目录已改为主播名")
+        if (migrateLegacy && excludedSessionDirs.isEmpty()) {
+            val migrated = migrateLegacyRoomDirs(rootDir)
+            if (migrated > 0) {
+                AppLog.i(TAG, "启动迁移：$migrated 个历史目录已改为主播名")
+            }
         }
         return try {
-            sweep(rootDir, System.currentTimeMillis() - minAgeMillis)
+            sweep(rootDir, System.currentTimeMillis() - minAgeMillis, excludedSessionDirs)
         } catch (e: Exception) {
             AppLog.e(TAG, "扫描崩溃残留分段失败：${e.message}", e)
             0
@@ -187,11 +194,19 @@ object RecordingStorage {
         return true
     }
 
-    private fun sweep(rootDir: File, cutoffMillis: Long): Int {
+    private fun sweep(
+        rootDir: File,
+        cutoffMillis: Long,
+        excludedSessionDirs: Set<String> = emptySet(),
+    ): Int {
         var recovered = 0
         rootDir.walkTopDown()
             .filter { it.isFile && it.name.endsWith(PART_SUFFIX) }
             .forEach { part ->
+                val parentPath = part.parentFile?.absolutePath
+                if (parentPath != null && parentPath in excludedSessionDirs) {
+                    return@forEach
+                }
                 if (part.lastModified() > cutoffMillis) {
                     AppLog.i(TAG, "跳过仍在写入的分段 ${part.name}")
                     return@forEach

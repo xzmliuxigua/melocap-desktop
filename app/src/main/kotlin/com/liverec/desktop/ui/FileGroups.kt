@@ -71,6 +71,25 @@ fun groupSessions(sessions: List<SessionSummary>): List<RoomGroup> =
         // 所以两个房间最新一场时间完全相同时，顺序仍然是可复现的
         .sortedByDescending { it.latestAtMillis }
 
+
+/**
+ * 扫盘完成后校正媒体库当前选中的房间。
+ *
+ * 扫盘未完成时，空的 [groups] 只是暂时状态，必须保留选择；扫盘完成后，
+ * 选择的房间若已不存在（包括全库变空）就回到房间列表，避免新录像出现时
+ * 被旧选择自动带入场次页。
+ */
+fun resolveOpenRoomKey(
+    selectedKey: String?,
+    groups: List<RoomGroup>,
+    loaded: Boolean,
+): String? = when {
+    !loaded -> selectedKey
+    selectedKey == null -> null
+    groups.any { it.key == selectedKey } -> selectedKey
+    else -> null
+}
+
 /**
  * 分组标题用哪一场来取名字。**永远是组内最新那一场** ——
  * 主播改过名的话，新的那个才对。

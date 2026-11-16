@@ -68,9 +68,14 @@ internal fun douyinLandingHtml(client: OkHttpClient, url: String): String? = try
     null
 }
 
-internal suspend fun loadDouyinRoom(client: OkHttpClient, roomId: String): DouyinRoom? =
-    withContext(Dispatchers.IO) {
-        DouyinRoomCache.lookup(roomId, System.currentTimeMillis())?.let { return@withContext it }
+internal suspend fun loadDouyinRoom(
+    client: OkHttpClient,
+    roomId: String,
+    forStream: Boolean = false,
+): DouyinRoom? = withContext(Dispatchers.IO) {
+    DouyinRoomCache.lookup(roomId, System.currentTimeMillis(), forStream = forStream)?.let {
+        return@withContext it
+    }
 
         val endpoint = douyinEndpointOf(roomId) ?: run {
             AppLog.w(DOUYIN_LOG_TAG, "房间号缺少前缀（$roomId），无法判断该打哪个端点")

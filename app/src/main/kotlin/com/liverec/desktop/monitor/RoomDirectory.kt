@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -27,6 +28,7 @@ object RoomDirectory {
         val anchorName: String?,
         val avatarUrl: String? = null,
         val fetchedAtMillis: Long,
+        val fromNetwork: Boolean = true,
     ) {
         val negative: Boolean get() = title.isNullOrBlank() && anchorName.isNullOrBlank()
 
@@ -79,30 +81,37 @@ object RoomDirectory {
     fun keyOf(platform: PlatformId, roomId: String): String = "${platform.key}:$roomId"
 
     fun remember(sessionKey: String, info: RoomInfo, nowMillis: Long = System.currentTimeMillis()) {
-        val old = _entries.value[sessionKey]
-        put(
-            sessionKey = sessionKey,
-            title = info.title?.takeIf { it.isNotBlank() } ?: old?.title,
-            anchorName = info.anchorName?.takeIf { it.isNotBlank() } ?: old?.anchorName,
-            avatarUrl = info.avatarUrl?.takeIf { it.isNotBlank() } ?: old?.avatarUrl,
-            nowMillis = nowMillis,
-        )
+        _entries.update { current ->
+            val old = current[sessionKey]
+            current + (
+                sessionKey to Entry(
+                    title = info.title?.takeIf { it.isNotBlank() } ?: old?.title,
+                    anchorName = info.anchorName?.takeIf { it.isNotBlank() } ?: old?.anchorName,
+                    avatarUrl = info.avatarUrl?.takeIf { it.isNotBlank() } ?: old?.avatarUrl,
+                    fetchedAtMillis = nowMillis,
+                    fromNetwork = true,
+                )
+            )
+        }
     }
 
     fun restore(persisted: Map<String, Entry>, nowMillis: Long = System.currentTimeMillis()) {
         if (persisted.isEmpty()) return
         val usable = persisted.filterValues { !it.isStale(nowMillis) }
         if (usable.isEmpty()) return
-        val merged = usable.mapValues { (key, fromDisk) ->
-            val current = _entries.value[key] ?: return@mapValues fromDisk
-            Entry(
-                title = current.title ?: fromDisk.title,
-                anchorName = current.anchorName ?: fromDisk.anchorName,
-                avatarUrl = current.avatarUrl ?: fromDisk.avatarUrl,
-                fetchedAtMillis = current.fetchedAtMillis,
-            )
+        _entries.update { state ->
+            val merged = usable.mapValues { (key, fromDisk) ->
+                val current = state[key] ?: return@mapValues fromDisk
+                Entry(
+                    title = current.title ?: fromDisk.title,
+                    anchorName = current.anchorName ?: fromDisk.anchorName,
+                    avatarUrl = current.avatarUrl ?: fromDisk.avatarUrl,
+                    fetchedAtMillis = current.fetchedAtMillis,
+                    fromNetwork = current.fromNetwork || fromDisk.fromNetwork,
+                )
+            }
+            state + merged
         }
-        _entries.value = _entries.value + merged
         AppLog.i(TAG, "从盘上恢复了 ${usable.size} 个房间的资料")
     }
 
@@ -123,16 +132,19 @@ object RoomDirectory {
         val keys = titles.keys + anchors.keys
         if (keys.isEmpty()) return
 
-        val additions = keys.associateWith { key ->
-            val old = _entries.value[key]?.takeIf { !it.isStale(nowMillis) }
-            Entry(
-                title = old?.title ?: titles[key],
-                anchorName = old?.anchorName ?: anchors[key],
-                avatarUrl = old?.avatarUrl,
-                fetchedAtMillis = old?.fetchedAtMillis ?: nowMillis,
-            )
+        _entries.update { current ->
+            val additions = keys.associateWith { key ->
+                val old = current[key]?.takeIf { !it.isStale(nowMillis) }
+                Entry(
+                    title = old?.title ?: titles[key],
+                    anchorName = old?.anchorName ?: anchors[key],
+                    avatarUrl = old?.avatarUrl,
+                    fetchedAtMillis = old?.fetchedAtMillis ?: nowMillis,
+                    fromNetwork = old?.fromNetwork ?: false,
+                )
+            }
+            current + additions
         }
-        _entries.value = _entries.value + additions
         AppLog.i(TAG, "从历史录制回填了 ${keys.size} 个房间的资料")
     }
 
@@ -180,7 +192,7 @@ object RoomDirectory {
         val platformId = PlatformId.fromKey(platformKey) ?: return null
         val sessionKey = keyOf(platformId, roomId)
         val existing = get(sessionKey, nowMillis)
-        if (existing != null && !existing.avatarUrl.isNullOrBlank()) {
+        if (existing != null && (!existing.avatarUrl.isNullOrBlank() || existing.fromNetwork)) {
             return existing
         }
 
@@ -188,7 +200,7 @@ object RoomDirectory {
         val mutex = resolveLocks.computeIfAbsent(sessionKey) { Mutex() }
         return mutex.withLock {
             val fresh = get(sessionKey, nowMillis)
-            if (fresh != null && !fresh.avatarUrl.isNullOrBlank()) {
+            if (fresh != null && (!fresh.avatarUrl.isNullOrBlank() || fresh.fromNetwork)) {
                 return@withLock fresh
             }
             val info = try {
@@ -201,6 +213,11 @@ object RoomDirectory {
             }
             if (info != null || fresh == null) {
                 remember(sessionKey, info ?: RoomInfo(), nowMillis)
+            } else {
+                _entries.update { current ->
+                    val latest = current[sessionKey] ?: return@update current
+                    current + (sessionKey to latest.copy(fromNetwork = true, fetchedAtMillis = nowMillis))
+                }
             }
             get(sessionKey, nowMillis)
         }
@@ -209,21 +226,12 @@ object RoomDirectory {
     // ------------------------------------------------------------------ 维护
 
     fun forget(sessionKey: String) {
-        _entries.value = _entries.value - sessionKey
+        _entries.update { it - sessionKey }
+        resolveLocks.remove(sessionKey)
     }
 
     internal fun resetForTest() {
         _entries.value = emptyMap()
         resolveLocks.clear()
-    }
-
-    private fun put(
-        sessionKey: String,
-        title: String?,
-        anchorName: String?,
-        avatarUrl: String? = null,
-        nowMillis: Long,
-    ) {
-        _entries.value = _entries.value + (sessionKey to Entry(title, anchorName, avatarUrl, nowMillis))
     }
 }

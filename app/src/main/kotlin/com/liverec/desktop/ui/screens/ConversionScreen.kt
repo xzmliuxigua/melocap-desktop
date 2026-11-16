@@ -1,10 +1,13 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -13,6 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -23,11 +28,17 @@ import com.liverec.desktop.postprocess.ConvertPhase
 import com.liverec.desktop.postprocess.ConvertTask
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopEmptyState
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.PulsingDot
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ConversionScreen() {
     val tasks by ConversionController.tasks.collectAsState()
@@ -44,9 +55,10 @@ fun ConversionScreen() {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 顶部操作栏
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column {
                 Text(
@@ -95,15 +107,12 @@ fun ConversionScreen() {
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1f))
-
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (runningCount > 0 || queuedCount > 0) {
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = { ConversionController.cancelAll() },
-                        shape = AppDimens.RadiusControl,
+                        danger = true,
                         modifier = Modifier.height(34.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
                         Icon(imageVector = Icons.Default.Cancel, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.SystemRed)
                         Spacer(modifier = Modifier.width(4.dp))
@@ -112,12 +121,9 @@ fun ConversionScreen() {
                 }
 
                 if (completedCount > 0 || failedCount > 0) {
-                    Button(
+                    DesktopSecondaryButton(
                         onClick = { ConversionController.clearFinished() },
-                        shape = AppDimens.RadiusControl,
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SurfaceElevated),
                         modifier = Modifier.height(34.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
                         Icon(imageVector = Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(4.dp))
@@ -129,63 +135,47 @@ fun ConversionScreen() {
 
         // 任务列表
         if (tasks.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(AppDimens.RadiusCard)
-                    .background(AppleColors.CardBackground.copy(alpha = 0.5f))
-                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Autorenew,
-                        contentDescription = null,
-                        modifier = Modifier.size(46.dp),
-                        tint = AppleColors.LabelTertiary,
-                    )
-                    Text(
-                        text = "当前没有转码任务",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelPrimary,
-                    )
-                    Text(
-                        text = "在「录播媒体库」中点击「格式导出」即可加入 MP4 无损封装、MKV 软字幕或 GPU 弹幕硬压制队列",
-                        fontSize = 12.sp,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
-            }
+            DesktopEmptyState(
+                icon = Icons.Default.Autorenew,
+                title = "当前没有转码任务",
+                subtitle = "在「录播媒体库」中点击「格式导出」即可加入 MP4 无损封装、MKV 软字幕或 GPU 弹幕硬压制队列",
+                modifier = Modifier.fillMaxWidth().weight(1f),
+            )
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(tasks, key = { it.id }) { task ->
-                    MacTaskCard(
-                        task = task,
-                        onCancel = { ConversionController.cancel(task.id) },
-                        onRemove = { ConversionController.remove(task.id) },
-                        onRetry = {
-                            ConversionController.remove(task.id)
-                            ConversionController.enqueue(task.sessionDir, task.mode)
-                        },
-                        onOpenFolder = { DesktopUtils.openDirectory(task.sessionDir) },
-                        onPlayOutput = {
-                            task.outputFile?.let { DesktopUtils.openFile(it) }
-                        },
-                    )
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(tasks, key = { it.id }) { task ->
+                        MacTaskCard(
+                            modifier = Modifier.animateItem(placementSpec = AppMotion.PlacementSpring),
+                            task = task,
+                            onCancel = { ConversionController.cancel(task.id) },
+                            onRemove = { ConversionController.remove(task.id) },
+                            onRetry = {
+                                ConversionController.remove(task.id)
+                                ConversionController.enqueue(task.sessionDir, task.mode)
+                            },
+                            onOpenFolder = { DesktopUtils.openDirectory(task.sessionDir) },
+                            onPlayOutput = {
+                                task.outputFile?.let { DesktopUtils.openFile(it) }
+                            },
+                        )
+                    }
                 }
+                AppVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacTaskCard(
     task: ConvertTask,
@@ -194,6 +184,7 @@ private fun MacTaskCard(
     onRetry: () -> Unit,
     onOpenFolder: () -> Unit,
     onPlayOutput: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val phaseColor = when (task.phase) {
         ConvertPhase.RUNNING -> AppleColors.SystemGreen
@@ -212,8 +203,9 @@ private fun MacTaskCard(
     }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(animationSpec = AppMotion.ExpandSpring)
             .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
         shape = AppDimens.RadiusCard,
         colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
@@ -258,13 +250,18 @@ private fun MacTaskCard(
                     )
                 }
 
-                Box(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(AppDimens.RadiusPill)
                         .background(phaseColor.copy(alpha = 0.12f))
                         .border(0.6.dp, phaseColor.copy(alpha = 0.3f), AppDimens.RadiusPill)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 ) {
+                    if (task.phase == ConvertPhase.RUNNING) {
+                        PulsingDot(color = phaseColor, size = 5.dp, pulsing = true)
+                    }
                     Text(
                         text = phaseLabel,
                         color = phaseColor,
@@ -295,15 +292,24 @@ private fun MacTaskCard(
 
             // 进度条
             if (task.phase == ConvertPhase.RUNNING) {
+                val animatedProgress by animateFloatAsState(
+                    targetValue = task.progress.coerceIn(0f, 1f),
+                    animationSpec = AppMotion.ProgressSpring,
+                    label = "convert_progress",
+                )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = task.message ?: "正在调用 FFmpeg 流水线加速处理中…",
                             fontSize = 11.sp,
                             color = AppleColors.LabelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         Text(
                             text = "${(task.progress * 100).toInt()}%",
@@ -314,7 +320,7 @@ private fun MacTaskCard(
                         )
                     }
                     LinearProgressIndicator(
-                        progress = { task.progress },
+                        progress = { animatedProgress },
                         modifier = Modifier.fillMaxWidth().height(4.dp).clip(AppDimens.RadiusPill),
                         color = AppleColors.SystemGreen,
                         trackColor = AppleColors.SurfaceElevated,
@@ -339,19 +345,18 @@ private fun MacTaskCard(
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
             // 底部操作按钮
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (task.phase == ConvertPhase.COMPLETED && task.outputFile != null) {
                         Button(
                             onClick = onPlayOutput,
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             shape = AppDimens.RadiusControl,
                             colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                            modifier = Modifier.height(28.dp),
+                            modifier = Modifier.height(28.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
                             Spacer(modifier = Modifier.width(3.dp))
@@ -359,10 +364,9 @@ private fun MacTaskCard(
                         }
                     }
 
-                    OutlinedButton(
+                    DesktopSecondaryButton(
                         onClick = onOpenFolder,
                         contentPadding = PaddingValues(horizontal = 10.dp),
-                        shape = AppDimens.RadiusControl,
                         modifier = Modifier.height(28.dp),
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
@@ -371,10 +375,9 @@ private fun MacTaskCard(
                     }
 
                     if (task.phase == ConvertPhase.FAILED) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
                             onClick = onRetry,
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            shape = AppDimens.RadiusControl,
                             modifier = Modifier.height(28.dp),
                         ) {
                             Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.LabelSecondary)
@@ -384,10 +387,10 @@ private fun MacTaskCard(
                     }
 
                     if (task.phase == ConvertPhase.RUNNING || task.phase == ConvertPhase.QUEUED) {
-                        OutlinedButton(
+                        DesktopSecondaryButton(
                             onClick = onCancel,
+                            danger = true,
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            shape = AppDimens.RadiusControl,
                             modifier = Modifier.height(28.dp),
                         ) {
                             Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp), tint = AppleColors.SystemRed)
@@ -395,14 +398,15 @@ private fun MacTaskCard(
                             Text("取消", fontSize = 11.sp, color = AppleColors.SystemRed)
                         }
                     } else {
-                        IconButton(
-                            onClick = onRemove,
-                            modifier = Modifier.size(28.dp),
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "移除", tint = AppleColors.LabelSecondary, modifier = Modifier.size(15.dp))
+                        AppTooltip(text = "移除记录") {
+                            IconButton(
+                                onClick = onRemove,
+                                modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "移除", tint = AppleColors.LabelSecondary, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
-                }
             }
         }
     }

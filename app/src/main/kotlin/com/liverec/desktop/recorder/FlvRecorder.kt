@@ -2,6 +2,7 @@ package com.liverec.desktop.recorder
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
 import kotlinx.coroutines.Dispatchers
@@ -17,8 +18,13 @@ import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.BufferedSource
+import okio.buffer
+import okio.source
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.min
 
 /**
@@ -28,7 +34,8 @@ import kotlin.math.min
  * 1. 全局输出时间轴单调递增，跨重连把服务端的计时接续在上一段末尾。
  * 2. 单分段文件时间轴归零（fileTs = outTs - segmentStartOutTs）。
  * 3. 分段对齐：分段到达大小或时长后置位 pendingRotate，等待下一个关键帧（IDR）才切段，并重写缓存的 Sequence Headers。
- * 4. 防僵死与防前跳看门狗：流时间戳停滞超过 60s 主动断流重连；相邻 tag 时间戳前跳超 15s 按断流重新计基准。
+ * 4. 防僵死与防跳变看门狗：流时间戳停滞超过 60s 主动断流重连；相邻 tag 时间戳前跳或回退超 15s 按断流重新计基准。
+ * 5. 支持 FLV 直拉与 TS/HLS 经 FFmpeg 零重编码实时解复用为 FLV 管道。
  */
 class FlvRecorder(
     private val sessionDir: File,
@@ -37,6 +44,9 @@ class FlvRecorder(
     private val segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
     private val maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
     private val stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
+    private val ffmpegBinProvider: () -> String = {
+        com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
+    },
 ) {
 
     private val _stats = MutableStateFlow(RecorderStats())
@@ -67,6 +77,9 @@ class FlvRecorder(
 
     @Volatile
     private var activeCall: Call? = null
+
+    @Volatile
+    private var activeProcess: Process? = null
 
     private var segment: SegmentWriter? = null
     private var segmentSeq = 0
@@ -160,9 +173,15 @@ class FlvRecorder(
     fun stop() {
         stopped = true
         activeCall?.cancel()
+        activeProcess?.let { proc ->
+            runCatching { if (proc.isAlive) proc.destroyForcibly() }
+        }
     }
 
     private suspend fun pullOnce(info: StreamInfo): PullResult = withContext(Dispatchers.IO) {
+        if (info.format == StreamFormat.TS) {
+            return@withContext pullTsOnce(info)
+        }
         val request = Request.Builder()
             .url(info.url)
             .apply { info.headers.forEach { (name, value) -> header(name, value) } }
@@ -170,17 +189,6 @@ class FlvRecorder(
 
         val call = client.newCall(request)
         activeCall = call
-        var pulled = 0L
-        var firstTagOfConnection = true
-        var closedByServer = false
-
-        val connectionWallStart = System.currentTimeMillis()
-        var tagsThisConnection = 0L
-        var firstRawTs = 0L
-        var lastRawTs = 0L
-        var lastAdvanceWall = connectionWallStart
-        var jumps = 0
-
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -196,62 +204,148 @@ class FlvRecorder(
                 AppLog.i(TAG, "连接建立：HTTP ${response.code} ${response.header("Content-Type") ?: ""}$hop")
 
                 val body = response.body ?: throw IOException("HTTP 响应体为空")
-                val reader = FlvReader(body.source())
-                reader.readFileHeader()
-
-                while (!stopped && currentCoroutineContext().isActive) {
-                    val tag = reader.readTag()
-                    if (tag == null) {
-                        closedByServer = true
-                        break
-                    }
-                    val now = System.currentTimeMillis()
-                    if (firstTagOfConnection) firstRawTs = tag.timestamp
-
-                    val jumped = !firstTagOfConnection &&
-                        tag.timestamp - lastRawTs > MAX_TS_STEP_MILLIS
-
-                    if (firstTagOfConnection || jumped) {
-                        if (jumped) {
-                            jumps++
-                            AppLog.w(
-                                TAG,
-                                "流时间戳前跳 ${(tag.timestamp - lastRawTs) / 1000}s" +
-                                    "（本连接第 $tagsThisConnection 条 tag，" +
-                                    "墙钟才走了 ${(now - connectionWallStart) / 1000}s），" +
-                                    "按断流重新计基准",
-                            )
-                        }
-                        connectionOffset = (maxOutputTs + 1) - tag.timestamp
-                        if (firstTagOfConnection) {
-                            if (_stats.value.firstTagAtMillis == 0L) {
-                                _stats.update { it.copy(firstTagAtMillis = now) }
-                            }
-                        }
-                        firstTagOfConnection = false
-                    }
-
-                    if (tag.timestamp > lastRawTs) {
-                        lastRawTs = tag.timestamp
-                        lastAdvanceWall = now
-                    } else if (now - lastAdvanceWall >= stallTimeoutMillis) {
-                        AppLog.w(
-                            TAG,
-                            "流时间戳已 ${(now - lastAdvanceWall) / 1000}s 没有前进" +
-                                "（本连接已收 ${RecordingStorage.formatSize(pulled)}、" +
-                                "$tagsThisConnection 条 tag），判定僵死，主动重连",
-                        )
-                        break
-                    }
-
-                    tagsThisConnection++
-                    pulled += handleTag(tag)
-                    segment?.syncIfDue()
-                    updateSpeed()
-                }
+                consumeFlvSource(body.source())
             }
         } finally {
             activeCall = null
+        }
+    }
+
+    private suspend fun pullTsOnce(info: StreamInfo): PullResult {
+        val ffmpegBin = ffmpegBinProvider()
+        val cmd = buildList {
+            add(ffmpegBin)
+            add("-nostdin")
+            add("-hide_banner")
+            add("-loglevel"); add("error")
+            if (info.headers.isNotEmpty()) {
+                val headerText = info.headers.entries.joinToString("\r\n") { (k, v) ->
+                    "${k.replace("\r", "").replace("\n", "")}: ${v.replace("\r", "").replace("\n", "")}"
+                } + "\r\n"
+                add("-headers"); add(headerText)
+            }
+            add("-rw_timeout"); add("15000000")
+            add("-i"); add(info.url)
+            add("-c"); add("copy")
+            add("-f"); add("flv")
+            add("pipe:1")
+        }
+        AppLog.i(TAG, "启动 FFmpeg TS→FLV 管道拉流")
+        val process = ProcessBuilder(cmd)
+            .redirectErrorStream(false)
+            .start()
+        activeProcess = process
+
+        val stderrTail = ArrayDeque<String>(12)
+        val stderrThread = thread(isDaemon = true, name = "ffmpeg-ts-stderr") {
+            runCatching {
+                process.errorStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        val clean = line.trim()
+                        if (clean.isEmpty()) continue
+                        synchronized(stderrTail) {
+                            if (stderrTail.size >= 12) stderrTail.removeFirst()
+                            stderrTail.addLast(clean)
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val source = process.inputStream.source().buffer()
+            val result = try {
+                consumeFlvSource(source)
+            } catch (e: IOException) {
+                if (stopped) return PullResult(0L, closedByServer = false)
+                throw e
+            } finally {
+                runCatching { source.close() }
+            }
+            val exited = process.waitFor(3, TimeUnit.SECONDS)
+            if (exited && !stopped && process.exitValue() != 0 && result.bytes == 0L) {
+                stderrThread.join(500)
+                val detail = synchronized(stderrTail) { stderrTail.joinToString(" | ") }
+                throw IOException("FFmpeg TS 拉流退出 code=${process.exitValue()}: $detail")
+            }
+            return result
+        } finally {
+            activeProcess = null
+            if (process.isAlive) {
+                process.destroyForcibly()
+            }
+            stderrThread.join(500)
+        }
+    }
+
+    private suspend fun consumeFlvSource(source: BufferedSource): PullResult {
+        var pulled = 0L
+        var firstTagOfConnection = true
+        var closedByServer = false
+
+        val connectionWallStart = System.currentTimeMillis()
+        var tagsThisConnection = 0L
+        var firstRawTs = 0L
+        var lastRawTs = 0L
+        var lastAdvanceWall = connectionWallStart
+        var jumps = 0
+
+        try {
+            val reader = FlvReader(source)
+            reader.readFileHeader()
+
+            while (!stopped && currentCoroutineContext().isActive) {
+                val tag = reader.readTag()
+                if (tag == null) {
+                    closedByServer = true
+                    break
+                }
+                val now = System.currentTimeMillis()
+                if (firstTagOfConnection) firstRawTs = tag.timestamp
+
+                val delta = tag.timestamp - lastRawTs
+                val jumped = !firstTagOfConnection &&
+                    (delta > MAX_TS_STEP_MILLIS || delta < -MAX_TS_STEP_MILLIS)
+
+                if (firstTagOfConnection || jumped) {
+                    if (jumped) {
+                        jumps++
+                        AppLog.w(
+                            TAG,
+                            "流时间戳跳变 ${delta / 1000}s" +
+                                "（本连接第 $tagsThisConnection 条 tag，" +
+                                "墙钟才走了 ${(now - connectionWallStart) / 1000}s），" +
+                                "按断流重新计基准",
+                        )
+                    }
+                    connectionOffset = (maxOutputTs + 1) - tag.timestamp
+                    lastRawTs = tag.timestamp
+                    lastAdvanceWall = now
+                    if (firstTagOfConnection) {
+                        if (_stats.value.firstTagAtMillis == 0L) {
+                            _stats.update { it.copy(firstTagAtMillis = now) }
+                        }
+                    }
+                    firstTagOfConnection = false
+                } else if (tag.timestamp > lastRawTs) {
+                    lastRawTs = tag.timestamp
+                    lastAdvanceWall = now
+                } else if (now - lastAdvanceWall >= stallTimeoutMillis) {
+                    AppLog.w(
+                        TAG,
+                        "流时间戳已 ${(now - lastAdvanceWall) / 1000}s 没有前进" +
+                            "（本连接已收 ${RecordingStorage.formatSize(pulled)}、" +
+                            "$tagsThisConnection 条 tag），判定僵死，主动重连",
+                    )
+                    break
+                }
+
+                tagsThisConnection++
+                pulled += handleTag(tag)
+                segment?.syncIfDue()
+                updateSpeed()
+            }
+        } finally {
             val wallMillis = System.currentTimeMillis() - connectionWallStart
             if (tagsThisConnection > 0) {
                 AppLog.i(
@@ -259,11 +353,11 @@ class FlvRecorder(
                     "本次连接对账：墙钟 ${wallMillis / 1000}s / 流时钟 " +
                         "${(lastRawTs - firstRawTs) / 1000}s" +
                         "（原始时间戳 ${firstRawTs / 1000}s → ${lastRawTs / 1000}s），" +
-                        "$tagsThisConnection 条 tag，前跳 $jumps 次",
+                        "$tagsThisConnection 条 tag，跳变 $jumps 次",
                 )
             }
         }
-        PullResult(pulled, closedByServer)
+        return PullResult(pulled, closedByServer)
     }
 
     private data class PullResult(val bytes: Long, val closedByServer: Boolean)
@@ -279,7 +373,8 @@ class FlvRecorder(
             if (!canOpenSegment(tag)) return 0L
             segment = openSegment()
         } else if (pendingRotate && tag.canStartSegment(seenVideo)) {
-            closeSegment()
+            val nextOutTs = (tag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
+            closeSegment(endOutTs = nextOutTs)
             segment = openSegment()
             pendingRotate = false
         }
@@ -334,11 +429,11 @@ class FlvRecorder(
         return writer
     }
 
-    private fun closeSegment() {
+    private fun closeSegment(endOutTs: Long = maxOutputTs) {
         val seg = segment ?: return
         segment = null
-        // 时长必须在 finish() 之前取，而且用整场输出时间轴的差值
-        val spanEnd = maxOutputTs
+        // 时长必须在 finish() 之前取，而且用整场输出时间轴的差值（切段时衔接下段首帧起点，消除帧间隔误差）
+        val spanEnd = endOutTs
         val spanStart = segmentStartOutTs
         val finished = seg.finish()
         if (finished != null) {

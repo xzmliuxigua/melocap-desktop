@@ -1,6 +1,7 @@
 package com.liverec.desktop.data
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.platform.PlatformId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,8 @@ object Credentials {
 
     private const val FILE_NAME = "credentials.json"
 
+    private val initLock = Any()
+
     @Volatile
     private var store: CredentialStore? = null
 
@@ -25,14 +28,17 @@ object Credentials {
 
     fun init(configFile: File? = null) {
         if (store != null) return
-        val target = configFile ?: run {
-            val userHome = System.getProperty("user.home") ?: "."
-            val dir = File(userHome, ".liverec").apply { mkdirs() }
-            File(dir, FILE_NAME)
-        }
-        store = CredentialStore(target).also {
-            it.load()
-            if (it.hasAny()) AppLog.i(TAG, "载入 ${it.size()} 个平台的登录凭据")
+        synchronized(initLock) {
+            if (store != null) return
+            val target = configFile ?: run {
+                val userHome = System.getProperty("user.home") ?: "."
+                val dir = File(userHome, ".liverec").apply { mkdirs() }
+                File(dir, FILE_NAME)
+            }
+            store = CredentialStore(target).also {
+                it.load()
+                if (it.hasAny()) AppLog.i(TAG, "载入 ${it.size()} 个平台的登录凭据")
+            }
         }
     }
 
@@ -101,6 +107,8 @@ internal fun normalizeCookie(platform: PlatformId, raw: String): String? {
 
 internal class CredentialStore(private val file: File) {
 
+    private val stateLock = Any()
+
     @Volatile
     private var cookies: Map<PlatformId, String> = emptyMap()
 
@@ -111,13 +119,14 @@ internal class CredentialStore(private val file: File) {
     @Volatile
     private var aiKeysByProfile: Map<String, String> = emptyMap()
 
-    fun aiKey(): String? = aiKeyValue.takeIf { it.isNotBlank() }
+    fun aiKey(): String? = synchronized(stateLock) { aiKeyValue.takeIf { it.isNotBlank() } }
 
-    fun aiKeyFor(profileId: String): String? =
+    fun aiKeyFor(profileId: String): String? = synchronized(stateLock) {
         aiKeysByProfile[profileId]?.takeIf { it.isNotBlank() }
             ?: aiKeyValue.takeIf { profileId.isBlank() && it.isNotBlank() }
+    }
 
-    fun setAiKey(raw: String): Boolean {
+    fun setAiKey(raw: String): Boolean = synchronized(stateLock) {
         val cleaned = raw.trim()
         if (aiKeyValue == cleaned) return false
         aiKeyValue = cleaned
@@ -125,7 +134,7 @@ internal class CredentialStore(private val file: File) {
         return true
     }
 
-    fun setAiKeyFor(profileId: String, raw: String): Boolean {
+    fun setAiKeyFor(profileId: String, raw: String): Boolean = synchronized(stateLock) {
         if (profileId.isBlank()) return setAiKey(raw)
         val cleaned = raw.trim()
         val next = if (cleaned.isEmpty()) {
@@ -139,15 +148,15 @@ internal class CredentialStore(private val file: File) {
         return true
     }
 
-    fun cookieFor(platform: PlatformId): String? = cookies[platform]
+    fun cookieFor(platform: PlatformId): String? = synchronized(stateLock) { cookies[platform] }
 
-    fun has(platform: PlatformId): Boolean = cookies.containsKey(platform)
+    fun has(platform: PlatformId): Boolean = synchronized(stateLock) { cookies.containsKey(platform) }
 
-    fun hasAny(): Boolean = cookies.isNotEmpty()
+    fun hasAny(): Boolean = synchronized(stateLock) { cookies.isNotEmpty() }
 
-    fun size(): Int = cookies.size
+    fun size(): Int = synchronized(stateLock) { cookies.size }
 
-    fun set(platform: PlatformId, raw: String): Boolean {
+    fun set(platform: PlatformId, raw: String): Boolean = synchronized(stateLock) {
         val normalized = normalizeCookie(platform, raw) ?: return clear(platform)
         if (cookies[platform] == normalized) return false
         cookies = cookies + (platform to normalized)
@@ -155,15 +164,15 @@ internal class CredentialStore(private val file: File) {
         return true
     }
 
-    fun clear(platform: PlatformId): Boolean {
+    fun clear(platform: PlatformId): Boolean = synchronized(stateLock) {
         if (!cookies.containsKey(platform)) return false
         cookies = cookies - platform
         writeToDisk()
         return true
     }
 
-    fun load() {
-        if (!file.exists()) return
+    fun load() = synchronized(stateLock) {
+        if (!file.exists()) return@synchronized
         try {
             val root = JSONObject(file.readText())
             aiKeyValue = root.optString("aiApiKey").trim()
@@ -187,6 +196,8 @@ internal class CredentialStore(private val file: File) {
         } catch (e: Exception) {
             AppLog.e(TAG, "登录凭据文件损坏，已丢弃（重新粘贴即可）：${e.message}")
             cookies = emptyMap()
+            aiKeyValue = ""
+            aiKeysByProfile = emptyMap()
             runCatching { file.delete() }
         }
     }
@@ -213,13 +224,7 @@ internal class CredentialStore(private val file: File) {
                     },
                 )
             }
-            file.parentFile?.mkdirs()
-            val temp = File(file.parentFile, "${file.name}.tmp")
-            temp.writeText(json.toString(2))
-            if (!temp.renameTo(file)) {
-                file.writeText(json.toString(2))
-                temp.delete()
-            }
+            AtomicFiles.writeTextAtomic(file, json.toString(2), sync = true)
         } catch (e: Exception) {
             AppLog.e(TAG, "保存登录凭据失败：${e.message}", e)
         }

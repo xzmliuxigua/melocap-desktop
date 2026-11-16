@@ -25,18 +25,30 @@ internal object DouyinRoomCache {
     /** `accessOrder = true` ⇒ 命中会把它移到队尾，于是淘汰的是最久没用的那个。 */
     private val entries = LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true)
 
-    private class Entry(val room: DouyinRoom, val atMillis: Long)
+    private class Entry(
+        val room: DouyinRoom,
+        val atMillis: Long,
+        var streamServed: Boolean = false,
+    )
 
     /**
      * 命中返回缓存的解析结果，未命中或已过期返回 null。**不抛异常。**
-     * 只缓存「解析成功」的结果。
+     * 只缓存「解析成功」的结果；若 [forStream] 为 true 且该条目已被取流消费过一次，
+     * 再次取流时直接淘汰以强制重新拉页获取最新流地址。
      */
-    fun lookup(roomId: String, nowMillis: Long): DouyinRoom? = synchronized(lock) {
+    fun lookup(roomId: String, nowMillis: Long, forStream: Boolean = false): DouyinRoom? = synchronized(lock) {
         val entry = entries[roomId] ?: return null
         val age = nowMillis - entry.atMillis
         if (age < 0 || age >= TTL_MILLIS) {
             entries.remove(roomId)
             return null
+        }
+        if (forStream) {
+            if (entry.streamServed) {
+                entries.remove(roomId)
+                return null
+            }
+            entry.streamServed = true
         }
         entry.room
     }

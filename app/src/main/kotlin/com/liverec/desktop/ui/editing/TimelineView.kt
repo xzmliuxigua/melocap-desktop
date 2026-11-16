@@ -25,10 +25,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import com.liverec.desktop.ui.components.AppTooltip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -285,8 +287,8 @@ private fun TimelineToolbar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        ToolIcon(Icons.Default.Undo, "撤销", canUndo, onUndo)
-        ToolIcon(Icons.Default.Redo, "重做", canRedo, onRedo)
+        ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销", canUndo, onUndo)
+        ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做", canRedo, onRedo)
         ToolIcon(Icons.Default.ContentCut, "在播放头处分割", canSplit, onSplit)
         ToolIcon(Icons.Default.Delete, "删除选中片段", hasSelection, onDelete)
 
@@ -319,13 +321,15 @@ private fun ToolIcon(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(30.dp)) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            modifier = Modifier.size(16.dp),
-            tint = if (enabled) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.35f),
-        )
+    AppTooltip(text = description) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(30.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                modifier = Modifier.size(16.dp),
+                tint = if (enabled) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.35f),
+            )
+        }
     }
 }
 
@@ -354,7 +358,7 @@ private fun ToolChip(
     }
     val textColor = when {
         action -> EditorColors.Accent
-        checked -> Color(0xFF08170C)
+        checked -> MaterialTheme.colorScheme.onPrimary
         else -> EditorColors.TextSecondary
     }
     Box(
@@ -789,7 +793,7 @@ private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: Cov
                 }
             }
         } else {
-            val tint = remember(seed) { Color(0xFF33504C).copy(alpha = 0.55f) }
+            val tint = remember(seed) { EditorColors.ClipBase.copy(alpha = 0.85f) }
             Row(modifier = Modifier.fillMaxSize()) {
                 repeat(24) {
                     Box(modifier = Modifier.fillMaxHeight().width(28.dp).background(tint))
@@ -882,6 +886,7 @@ private fun PlayheadOverlay(
     onSeek: (Long) -> Unit,
 ) {
     val xPx = TimelineMetrics.xForTime(playheadMs, pxPerSecond)
+    val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
 
@@ -893,9 +898,12 @@ private fun PlayheadOverlay(
                 .width(PLAYHEAD_GRAB_WIDTH)
                 .fillMaxHeight()
                 .pointerInput(pxPerSecond) {
-                    var x = xPx
+                    var x = 0f
                     detectDragGestures(
-                        onDragStart = { onScrubStart() },
+                        onDragStart = {
+                            x = TimelineMetrics.xForTime(latestPlayheadMs, pxPerSecond)
+                            onScrubStart()
+                        },
                         onDrag = { change, amount ->
                             change.consume()
                             x += amount.x

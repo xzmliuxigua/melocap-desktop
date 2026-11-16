@@ -1,6 +1,7 @@
 package com.liverec.desktop.data
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,7 @@ import java.io.File
 class MonitorStore(val file: File = defaultFile()) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateLock = Any()
     private val writeLock = Mutex()
 
     @Volatile
@@ -66,15 +68,19 @@ class MonitorStore(val file: File = defaultFile()) {
 
     fun upsert(streamer: Streamer) {
         val clean = streamer.sanitized()
-        _streamers.update { current ->
-            val index = current.indexOfFirst { it.id == clean.id }
-            if (index < 0) current + clean else current.toMutableList().apply { this[index] = clean }
+        synchronized(stateLock) {
+            _streamers.update { current ->
+                val index = current.indexOfFirst { it.id == clean.id }
+                if (index < 0) current + clean else current.toMutableList().apply { this[index] = clean }
+            }
         }
         persistSoon()
     }
 
     fun remove(id: String) {
-        _streamers.update { current -> current.filterNot { it.id == id } }
+        synchronized(stateLock) {
+            _streamers.update { current -> current.filterNot { it.id == id } }
+        }
         persistSoon()
     }
 
@@ -114,47 +120,68 @@ class MonitorStore(val file: File = defaultFile()) {
 
     private fun updateStreamer(id: String, transform: (Streamer) -> Streamer) {
         var changed = false
-        _streamers.update { current ->
-            val index = current.indexOfFirst { it.id == id }
-            if (index < 0) return@update current
-            changed = true
-            current.toMutableList().apply { this[index] = transform(this[index]) }
+        synchronized(stateLock) {
+            _streamers.update { current ->
+                val index = current.indexOfFirst { it.id == id }
+                if (index < 0) return@update current
+                changed = true
+                current.toMutableList().apply { this[index] = transform(this[index]) }
+            }
         }
         if (changed) persistSoon()
     }
 
     fun updateConfig(config: MonitorConfig) {
         val sanitized = config.sanitized()
-        _config.value = sanitized
+        synchronized(stateLock) {
+            _config.value = sanitized
+        }
         RecordingStorage.setRootDirectory(File(sanitized.recordingRootPath))
         persistSoon()
     }
 
     fun updateConfig(transform: (MonitorConfig) -> MonitorConfig) {
-        updateConfig(transform(_config.value))
+        val sanitized = synchronized(stateLock) {
+            val next = transform(_config.value).sanitized()
+            _config.value = next
+            next
+        }
+        RecordingStorage.setRootDirectory(File(sanitized.recordingRootPath))
+        persistSoon()
     }
 
     fun markOnboardingSeen(atMillis: Long) {
-        _onboardingSeenAtMillis.value = atMillis
+        synchronized(stateLock) {
+            _onboardingSeenAtMillis.value = atMillis
+        }
         persistSoon()
     }
 
     fun markUpdateNotified(versionCode: Int) {
-        if (versionCode <= _lastNotifiedUpdateCode.value) return
-        _lastNotifiedUpdateCode.value = versionCode
-        persistSoon()
+        val updated = synchronized(stateLock) {
+            if (versionCode <= _lastNotifiedUpdateCode.value) return@synchronized false
+            _lastNotifiedUpdateCode.value = versionCode
+            true
+        }
+        if (updated) persistSoon()
     }
 
     fun mergeIn(incoming: List<Streamer>): Int {
-        val outcome = ConfigTransfer.merge(_streamers.value, incoming)
-        if (outcome.added == 0) return 0
-        _streamers.value = outcome.streamers
-        persistSoon()
-        return outcome.added
+        val added = synchronized(stateLock) {
+            val outcome = ConfigTransfer.merge(_streamers.value, incoming)
+            if (outcome.added > 0) {
+                _streamers.value = outcome.streamers
+            }
+            outcome.added
+        }
+        if (added > 0) persistSoon()
+        return added
     }
 
     fun updateStreamers(transform: (List<Streamer>) -> List<Streamer>) {
-        _streamers.update(transform)
+        synchronized(stateLock) {
+            _streamers.update(transform)
+        }
         persistSoon()
     }
 
@@ -175,14 +202,8 @@ class MonitorStore(val file: File = defaultFile()) {
 
     private fun writeToDisk() {
         try {
-            val text = encode().toString(2)
-            file.parentFile?.mkdirs()
-            val temp = File(file.parentFile, "${file.name}.tmp")
-            temp.writeText(text)
-            if (!temp.renameTo(file)) {
-                file.writeText(text)
-                temp.delete()
-            }
+            val text = synchronized(stateLock) { encode() }.toString(2)
+            AtomicFiles.writeTextAtomic(file, text, sync = true)
         } catch (e: Exception) {
             AppLog.e(TAG, "保存监控配置失败：${e.message}", e)
         }

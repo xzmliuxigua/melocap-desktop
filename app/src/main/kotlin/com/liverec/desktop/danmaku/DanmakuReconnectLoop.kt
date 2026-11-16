@@ -42,15 +42,21 @@ internal suspend fun runDanmakuReconnectLoop(
 
         if (isStopped() || !currentCoroutineContext().isActive) break
 
-        if (delivered > 0) consecutiveFailures = 0 else consecutiveFailures++
+        if (delivered > 0) {
+            consecutiveFailures = 0
+            val wait = DANMAKU_INITIAL_BACKOFF_MILLIS
+            AppLog.i(tag, "弹幕连接已断开，${wait / 1000} 秒后自动重连")
+            delay(wait)
+        } else {
+            consecutiveFailures++
+            if (consecutiveFailures % DANMAKU_STILL_TRYING_LOG_EVERY == 0) {
+                AppLog.w(tag, "弹幕已连续失败 $consecutiveFailures 次，仍在重试（暂时性失败不会放弃）")
+            }
 
-        if (consecutiveFailures % DANMAKU_STILL_TRYING_LOG_EVERY == 0) {
-            AppLog.w(tag, "弹幕已连续失败 $consecutiveFailures 次，仍在重试（暂时性失败不会放弃）")
+            val wait = danmakuBackoffMillis(consecutiveFailures)
+            AppLog.i(tag, "${wait / 1000} 秒后重连弹幕（连续失败 $consecutiveFailures 次）")
+            delay(wait)
         }
-
-        val wait = danmakuBackoffMillis(consecutiveFailures)
-        AppLog.i(tag, "${wait / 1000} 秒后重连弹幕（连续失败 $consecutiveFailures 次）")
-        delay(wait)
     }
 }
 

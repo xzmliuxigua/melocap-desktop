@@ -59,13 +59,20 @@ object SleepGuard {
      * 因为「该不该阻止」是由录制会话数与用户配置共同决定的，放在这里只会把两件事搅在一起。
      */
     fun setPreventSleep(enabled: Boolean) {
-        synchronized(lock) {
+        val updated = synchronized(lock) {
             if (enabled == applied) return
             val thread = ensureGuardThread()
-            applied = enabled
             // 必须由守护线程自己去调 Win32：状态绑定在调用线程上。
             // 这里把工作交给它，并等它确认完成，否则调用方返回后状态可能还没生效。
-            thread.submit(enabled)
+            val done = thread.submit(enabled)
+            if (done) {
+                applied = enabled
+            }
+            done
+        }
+        if (!updated) {
+            AppLog.w(TAG, "防睡眠守护线程响应超时，未能切换为 enabled=$enabled")
+            return
         }
         if (enabled) {
             AppLog.i(TAG, "已开启防睡眠：录制期间系统不会睡眠（屏幕仍可息屏）")
@@ -80,7 +87,7 @@ object SleepGuard {
     }
 
     private fun ensureGuardThread(): GuardThread {
-        (guardThread as? GuardThread)?.let { return it }
+        (guardThread as? GuardThread)?.takeIf { it.isAlive }?.let { return it }
         val created = GuardThread()
         created.start()
         guardThread = created
@@ -95,23 +102,26 @@ object SleepGuard {
      */
     private class GuardThread : Thread("LiveRec-SleepGuard") {
         private val queue = ArrayDeque<Boolean>()
+        private var inFlight = false
         private val lock = Object()
 
         init {
             isDaemon = true
         }
 
-        fun submit(enabled: Boolean) {
+        fun submit(enabled: Boolean): Boolean {
             synchronized(lock) {
+                if (!isAlive) return false
                 queue.addLast(enabled)
                 lock.notifyAll()
                 // 等它真正执行完。带超时以免万一卡住把调用方也拖死。
                 val deadline = System.currentTimeMillis() + 2_000
-                while (queue.isNotEmpty()) {
+                while (queue.isNotEmpty() || inFlight) {
                     val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0) break
+                    if (remaining <= 0) return false
                     lock.wait(remaining)
                 }
+                return true
             }
         }
 
@@ -127,9 +137,16 @@ object SleepGuard {
                         }
                     }
                     next = queue.removeFirst()
+                    inFlight = true
                 }
-                apply(next)
-                synchronized(lock) { lock.notifyAll() }
+                try {
+                    apply(next)
+                } finally {
+                    synchronized(lock) {
+                        inFlight = false
+                        lock.notifyAll()
+                    }
+                }
             }
         }
 

@@ -1,6 +1,7 @@
 package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -45,16 +46,8 @@ class ClipProjectStore(private val root: File) {
         }
         val file = fileOf(id)
         return runCatching {
-            file.parentFile?.mkdirs()
             val text = encodeClipProject(project)
-            // 和 MonitorStore 一样先写临时文件再改名：
-            // 写到一半被杀不会留下半截 JSON 顶掉上一版还能读的草稿
-            val temp = File(file.parentFile, "${file.name}.tmp")
-            temp.writeText(text)
-            if (!temp.renameTo(file)) {
-                file.writeText(text)
-                temp.delete()
-            }
+            AtomicFiles.writeTextAtomic(file, text)
             true
         }.getOrElse {
             AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
@@ -76,7 +69,14 @@ class ClipProjectStore(private val root: File) {
             // mkdirs 的返回值就是「这个 id 归我了」的凭据：目录已经存在时它返回 false，
             // 于是同一秒里的第二次新建会自动落到 _2 上，而不是覆盖前一个草稿
             if (!dir.mkdirs()) continue
-            write(id, ClipProject(name = cleanProjectName(name)))
+            write(
+                id,
+                ClipProject(
+                    name = cleanProjectName(name),
+                    createdAtMillis = nowMillis,
+                    updatedAtMillis = nowMillis,
+                ),
+            )
             return id
         }
         AppLog.w(TAG, "同一秒里建了太多项目，放弃：$base")

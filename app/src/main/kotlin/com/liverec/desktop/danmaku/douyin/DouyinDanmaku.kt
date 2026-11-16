@@ -55,13 +55,11 @@ class DouyinDanmaku(
     private val maskedNickLogged = AtomicBoolean(false)
 
     override suspend fun run(roomId: String, onItem: (DanmakuItem) -> Unit) {
-        var roomId19: String? = null
-
         runDanmakuReconnectLoop(
             tag = TAG,
             isStopped = { stopped },
         ) {
-            val resolved = roomId19 ?: resolveRoomId19(roomId).also { roomId19 = it }
+            val resolved = resolveRoomId19(roomId)
             connectOnce(resolved, onItem)
         }
     }

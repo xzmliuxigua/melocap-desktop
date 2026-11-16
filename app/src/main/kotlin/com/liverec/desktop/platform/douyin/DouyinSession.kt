@@ -1,6 +1,7 @@
 package com.liverec.desktop.platform.douyin
 
 import com.liverec.desktop.core.Http
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -134,6 +135,8 @@ private fun douyinProbeTtwid(
             null
         }
     }
+} catch (e: CancellationException) {
+    throw e
 } catch (e: Exception) {
     null
 }

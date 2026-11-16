@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -25,6 +26,7 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.avatarChipOf
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.PlatformBrand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -62,11 +64,13 @@ fun StreamerAvatar(
             val url = if (!effectiveUrl.isNullOrBlank()) {
                 effectiveUrl
             } else {
-                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     RoomDirectory.resolve(platformKey, roomId)?.avatarUrl
                 }
             }
-            avatarBitmap = AvatarCache.getOrFetch(sessionKey, url)
+            avatarBitmap = withContext(Dispatchers.IO) {
+                AvatarCache.getOrFetch(sessionKey, url)
+            }
         }
     }
 
@@ -102,16 +106,24 @@ fun StreamerAvatar(
         }
 
         if (platform != null && size >= 32.dp) {
+            val badgeSize = (size * 0.42f).coerceAtLeast(16.dp)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(size * 0.4f)
+                    .offset(x = 2.dp, y = 2.dp)
+                    .size(badgeSize)
                     .clip(CircleShape)
-                    .background(AppleColors.SurfaceElevated)
-                    .border(1.dp, AppleColors.CardBackground, CircleShape),
+                    .background(PlatformBrand.colorOf(platform))
+                    .border(1.5.dp, AppleColors.CardBackground, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                PlatformBadge(platform)
+                Text(
+                    text = platform.displayName.take(1),
+                    color = Color.White,
+                    fontSize = (badgeSize.value * 0.56f).sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
             }
         }
     }

@@ -1,14 +1,17 @@
 package com.liverec.desktop.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -17,7 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
 
@@ -134,15 +140,21 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
         }
 
         item {
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+            HorizontalDivider(
+                color = AppleColors.HairlineBorder,
+                thickness = 0.8.dp,
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            )
         }
 
         item {
             Button(
                 onClick = onDone,
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                shape = AppDimens.RadiusControl,
+                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().height(42.dp),
             ) {
-                Text("我知道了，开始使用")
+                Text("我知道了，开始使用", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -157,6 +169,11 @@ private fun OnboardingCard(
 ) {
     Card(
         modifier = modifier,
+        shape = AppDimens.RadiusCard,
+        border = BorderStroke(
+            0.8.dp,
+            if (notice) StatusColors.Recording.copy(alpha = 0.35f) else AppleColors.HairlineBorder,
+        ),
         colors = CardDefaults.cardColors(
             containerColor = if (notice) StatusColors.RecordingBg else AppleColors.CardBackground,
         ),
@@ -165,7 +182,7 @@ private fun OnboardingCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             content()
         }
     }

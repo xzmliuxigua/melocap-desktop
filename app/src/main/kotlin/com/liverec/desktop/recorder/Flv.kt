@@ -16,17 +16,44 @@ class FlvTag(
     val isVideo: Boolean get() = type == Flv.TAG_VIDEO
     val isScript: Boolean get() = type == Flv.TAG_SCRIPT
 
-    /** 视频关键帧：body 首字节高 4 位 FrameType == 1。分段必须从关键帧开始。 */
+    /** 视频关键帧：支持标准 FLV FrameType == 1 与 Enhanced FLV（IsExHeader == 1）。分段必须从关键帧开始。 */
     val isKeyframe: Boolean
-        get() = isVideo && data.isNotEmpty() && ((data[0].toInt() shr 4) and 0x0F) == 1
+        get() {
+            if (!isVideo || data.isEmpty()) return false
+            val b0 = data[0].toInt() and 0xFF
+            return if ((b0 and 0x80) != 0) {
+                val frameType = (b0 ushr 4) and 0x07
+                val packetType = b0 and 0x0F
+                frameType == 1 && (packetType == 1 || packetType == 3)
+            } else {
+                ((b0 ushr 4) and 0x0F) == 1
+            }
+        }
 
-    /** AVC 序列头（AVCPacketType == 0），含 SPS/PPS。视频解码必须先有它。 */
+    /** 视频序列头：支持标准 FLV AVCPacketType == 0 与 Enhanced FLV SequenceStart。视频解码必须先有它。 */
     val isVideoConfig: Boolean
-        get() = isVideo && data.size >= 2 && data[1].toInt() == 0
+        get() {
+            if (!isVideo || data.isEmpty()) return false
+            val b0 = data[0].toInt() and 0xFF
+            return if ((b0 and 0x80) != 0) {
+                (b0 and 0x0F) == 0 && data.size >= 5
+            } else {
+                data.size >= 2 && data[1].toInt() == 0
+            }
+        }
 
-    /** AAC 序列头（AACPacketType == 0），含 AudioSpecificConfig。 */
+    /** AAC / Enhanced Audio 序列头：含音频解码配置。 */
     val isAudioConfig: Boolean
-        get() = isAudio && data.size >= 2 && ((data[0].toInt() shr 4) and 0x0F) == 10 && data[1].toInt() == 0
+        get() {
+            if (!isAudio || data.isEmpty()) return false
+            val b0 = data[0].toInt() and 0xFF
+            val format = (b0 ushr 4) and 0x0F
+            return when (format) {
+                10 -> data.size >= 2 && data[1].toInt() == 0
+                9 -> (b0 and 0x0F) == 0 && data.size >= 5
+                else -> false
+            }
+        }
 
     fun canStartSegment(streamHasVideo: Boolean): Boolean = when {
         isVideo -> isKeyframe

@@ -1,6 +1,7 @@
 package com.liverec.desktop.monitor
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import org.json.JSONObject
 import java.io.File
 
@@ -24,6 +25,7 @@ class RoomDirectoryStore(private val file: File = defaultFile()) {
                     anchorName = obj.optString(KEY_ANCHOR).takeIf { it.isNotBlank() },
                     avatarUrl = obj.optString(KEY_AVATAR).takeIf { it.isNotBlank() },
                     fetchedAtMillis = fetchedAt,
+                    fromNetwork = obj.optBoolean(KEY_FROM_NETWORK, true),
                 )
                 out[key] = entry
             }
@@ -46,6 +48,7 @@ class RoomDirectoryStore(private val file: File = defaultFile()) {
                         put(KEY_ANCHOR, entry.anchorName)
                         put(KEY_AVATAR, entry.avatarUrl)
                         put(KEY_FETCHED_AT, entry.fetchedAtMillis)
+                        put(KEY_FROM_NETWORK, entry.fromNetwork)
                     },
                 )
             }
@@ -54,13 +57,7 @@ class RoomDirectoryStore(private val file: File = defaultFile()) {
                 put(KEY_ENTRIES, body)
             }.toString(2)
 
-            file.parentFile?.mkdirs()
-            val temp = File(file.parentFile, "${file.name}.tmp")
-            temp.writeText(text)
-            if (!temp.renameTo(file)) {
-                file.writeText(text)
-                temp.delete()
-            }
+            AtomicFiles.writeTextAtomic(file, text)
         } catch (e: Exception) {
             AppLog.w(TAG, "房间资料写盘失败：${e.message}", e)
         }
@@ -76,6 +73,7 @@ class RoomDirectoryStore(private val file: File = defaultFile()) {
         private const val KEY_ANCHOR = "anchorName"
         private const val KEY_AVATAR = "avatar"
         private const val KEY_FETCHED_AT = "fetchedAtMillis"
+        private const val KEY_FROM_NETWORK = "fromNetwork"
 
         fun defaultFile(): File {
             val userHome = System.getProperty("user.home") ?: "."

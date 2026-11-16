@@ -17,6 +17,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -130,16 +131,39 @@ private fun SegmentDetails(
         var text by remember(segment.id, segment.durationMillis) {
             mutableStateOf((segment.durationMillis / 1000).toString())
         }
+        var wasFocused by remember(segment.id) { mutableStateOf(false) }
+
+        fun commitStillDuration() {
+            val secs = text.toLongOrNull()
+            if (secs != null) {
+                val targetMs = secs * 1000L
+                if (targetMs != segment.durationMillis) {
+                    onStillDurationChange(targetMs)
+                }
+            } else {
+                text = (segment.durationMillis / 1000).toString()
+            }
+        }
+
+        DisposableEffect(segment.id) {
+            onDispose { onTextEditingChange(false) }
+        }
+
         OutlinedTextField(
             value = text,
             onValueChange = { text = it.filter { ch -> ch.isDigit() } },
             label = { Text("显示时长（秒）", fontSize = 11.sp) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = {
-                text.toLongOrNull()?.let { onStillDurationChange(it * 1000L) }
-            }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { onTextEditingChange(it.isFocused) },
+            keyboardActions = KeyboardActions(onDone = { commitStillDuration() }),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { state ->
+                val focused = state.isFocused
+                if (wasFocused && !focused) {
+                    commitStillDuration()
+                }
+                wasFocused = focused
+                onTextEditingChange(focused)
+            },
         )
         Text(
             text = "范围 ${ClipProject.MIN_STILL_MILLIS / 1000} 秒 .. ${ClipProject.MAX_STILL_MILLIS / 1000 / 60} 分钟",

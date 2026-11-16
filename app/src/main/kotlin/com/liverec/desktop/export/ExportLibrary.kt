@@ -1,6 +1,7 @@
 package com.liverec.desktop.export
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.recorder.RecordingStorage
 import java.io.File
@@ -25,8 +26,10 @@ object ExportLibrary {
     private const val TAG = "ExportLibrary"
     private const val DIR_NAME = "LiveRecExport"
 
-    fun root(recordingsRoot: File = RecordingStorage.root()): File =
-        File(recordingsRoot.absoluteFile.parentFile, DIR_NAME)
+    fun root(recordingsRoot: File = RecordingStorage.root()): File {
+        val abs = recordingsRoot.absoluteFile
+        return File(abs.parentFile ?: abs, DIR_NAME)
+    }
 
     /** 一份导出作品。 */
     data class Item(
@@ -63,11 +66,16 @@ object ExportLibrary {
     internal fun parse(file: File, zone: TimeZone = TimeZone.getDefault()): Item? {
         val base = file.nameWithoutExtension
         val parts = base.split('_')
-        val parsed = if (parts.size >= 2) parseTimestamp(parts[0], parts[1], zone) else null
+        val leadingParsed = if (parts.size >= 2) parseTimestamp(parts[0], parts[1], zone) else null
+        val trailingParsed = if (leadingParsed == null && parts.size >= 3) {
+            parseTimestamp(parts[parts.size - 2], parts[parts.size - 1], zone)
+        } else null
+        val parsed = leadingParsed ?: trailingParsed
 
         val label = when {
-            parts.size >= 3 -> parts.drop(2).joinToString("_")
-            parts.size == 2 -> ""
+            leadingParsed != null && parts.size >= 3 -> parts.drop(2).joinToString("_")
+            leadingParsed != null && parts.size == 2 -> ""
+            trailingParsed != null -> parts.dropLast(2).joinToString("_")
             else -> base
         }
 
@@ -120,14 +128,10 @@ object ExportLibrary {
 
         val safeName = sanitize(anchorName.ifBlank { "未知主播" })
         val stamp = stampOf(sourceStartedAtMillis, zone)
-        val target = uniqueTarget(rootDir, "${stamp}_$safeName")
 
         return runCatching {
-            java.nio.file.Files.move(
-                source.toPath(),
-                target.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
+            val target = AtomicFiles.moveUnique(source, rootDir, "${stamp}_$safeName", ".mp4")
+                ?: error("同名冲突过多，无法归档")
             AppLog.i(TAG, "切片归档：${source.name} -> ${target.name}")
             target
         }.getOrElse { e ->
@@ -171,16 +175,6 @@ object ExportLibrary {
             rootDir = rootDir,
             zone = zone,
         )
-    }
-
-    private fun uniqueTarget(dir: File, base: String): File {
-        var candidate = File(dir, "$base.mp4")
-        var n = 2
-        while (candidate.exists()) {
-            candidate = File(dir, "${base}_$n.mp4")
-            n++
-        }
-        return candidate
     }
 
     /** Windows 文件名里不能出现的字符换成下划线。 */

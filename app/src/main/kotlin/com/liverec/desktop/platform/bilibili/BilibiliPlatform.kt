@@ -69,20 +69,21 @@ class BilibiliPlatform(
             }
         }
 
-        val digits = ROOM_ID_REGEX.find(trimmed)?.groupValues?.get(1) ?: return@withContext null
-        if (digits.length < 3) return@withContext null
+        val digits = parseBilibiliLiveDigits(trimmed) ?: return@withContext null
 
         val asRoom = try {
-            roomInit(digits)
+            roomInitStatus(digits)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "探测 $digits 是不是房间号失败，按房间号处理：${e.message}", e)
             return@withContext digits
         }
-        if (asRoom != null) return@withContext digits
-
-        roomIdByMid(digits)
+        return@withContext when (asRoom) {
+            is RoomInitResult.Ok -> digits
+            is RoomInitResult.Unavailable -> roomIdByMid(digits)
+            is RoomInitResult.RateLimited, is RoomInitResult.Failed -> digits
+        }
     }
 
     private fun roomIdByMid(mid: String): String? {
@@ -99,8 +100,17 @@ class BilibiliPlatform(
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
         try {
-            val data = roomInit(roomId) ?: return@withContext LiveState.Unavailable("房间 $roomId 不存在")
-            liveStateFromRoomInit(data)
+            when (val init = roomInitStatus(roomId)) {
+                is RoomInitResult.Ok -> liveStateFromRoomInit(init.data)
+                is RoomInitResult.Unavailable -> LiveState.Unavailable(init.reason)
+                is RoomInitResult.RateLimited -> LiveState.RateLimited()
+                is RoomInitResult.Failed -> {
+                    val detail = init.message.takeIf { it.isNotBlank() }?.let { "：$it" } ?: ""
+                    LiveState.Failure("B站接口返回 code=${init.code}$detail")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: HttpStatusException) {
             if (e.code == 444 || e.code == 429) {
                 LiveState.RateLimited()
@@ -116,15 +126,27 @@ class BilibiliPlatform(
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo =
         withContext(Dispatchers.IO) {
-            val realRoomId = roomInit(roomId)?.optLong("room_id")
-                ?.takeIf { it > 0 }
-                ?: throw IOException("拿不到房间 $roomId 的真实 room_id")
+            val init = roomInitStatus(roomId)
+            val realRoomId = when (init) {
+                is RoomInitResult.Ok -> init.data.optLong("room_id").takeIf { it > 0 }
+                    ?: throw IOException("拿不到房间 $roomId 的真实 room_id")
+                is RoomInitResult.Unavailable -> throw StreamNotAvailableException(init.reason)
+                is RoomInitResult.RateLimited -> throw IOException("被B站限流 code=${init.code}")
+                is RoomInitResult.Failed -> throw IOException("room_init 失败 code=${init.code}：${init.message}")
+            }
 
-            val qn = quality?.takeIf { it > 0 } ?: ORIGINAL_QN
+            val requestedExplicitQn = quality?.takeIf { it > 0 }
+            val queryQn = requestedExplicitQn ?: ORIGINAL_QN
             val body = getJson(
                 "$PLAY_INFO_URL?room_id=$realRoomId&protocol=0,1&format=0,1,2&codec=0,1" +
-                    "&qn=$qn&platform=web&ptype=8&dolby=5&panorama=1"
+                    "&qn=$queryQn&platform=web&ptype=8&dolby=5&panorama=1"
             )
+            val playCode = body.optInt("code", -1)
+            if (playCode != 0) {
+                val msg = body.optString("message")
+                if (playCode == 60004) throw StreamNotAvailableException("房间 $roomId 不存在：$msg")
+                throw IOException("getRoomPlayInfo 失败 code=$playCode${if (msg.isBlank()) "" else "：$msg"}")
+            }
             val data = body.optJSONObject("data") ?: throw IOException("响应缺少 data")
             val title = data.optJSONObject("room_info")?.optString("title")?.takeIf { it.isNotBlank() }
 
@@ -133,7 +155,7 @@ class BilibiliPlatform(
                 ?.optJSONArray("stream")
                 ?: throw StreamNotAvailableException("响应缺少 stream 列表（房间未开播）")
 
-            pickStream(streams, "http_stream", "flv", qn)?.let { picked ->
+            pickStream(streams, "http_stream", "flv", queryQn, requestedExplicitQn)?.let { picked ->
                 AppLog.i(TAG, "取到 FLV 流（${picked.label}），长度 ${picked.url.length}")
                 return@withContext StreamInfo(
                     url = picked.url,
@@ -144,7 +166,7 @@ class BilibiliPlatform(
                     roomTitle = title,
                 )
             }
-            pickStream(streams, "http_hls", "ts", qn)?.let { picked ->
+            pickStream(streams, "http_hls", "ts", queryQn, requestedExplicitQn)?.let { picked ->
                 AppLog.i(TAG, "FLV 不可用，退到 HLS/TS（${picked.label}）")
                 return@withContext StreamInfo(
                     url = picked.url,
@@ -175,17 +197,18 @@ class BilibiliPlatform(
         streams: JSONArray,
         protocolName: String,
         formatName: String,
-        requestedQn: Int,
+        expectedQn: Int,
+        requestedQnCap: Int?,
     ): StreamCandidate? {
         val candidates = streamCandidatesIn(streams, protocolName, formatName)
         if (candidates.isEmpty()) return null
 
-        val best = pickBestCandidate(candidates, canDecode) ?: return null
+        val best = pickBestCandidate(candidates, canDecode, requestedQnCap) ?: return null
 
-        if (best.achievedQn > 0 && best.achievedQn < requestedQn) {
+        if (best.achievedQn > 0 && best.achievedQn < expectedQn) {
             AppLog.w(
                 TAG,
-                "请求 ${qnLabel(requestedQn)}（qn=$requestedQn），" +
+                "请求 ${qnLabel(expectedQn)}（qn=$expectedQn），" +
                     "服务端只给了 ${qnLabel(best.achievedQn)}（qn=${best.achievedQn}）。" +
                     "在设置页设置 SESSDATA 后可获取更高画质",
             )
@@ -219,11 +242,8 @@ class BilibiliPlatform(
         null
     }
 
-    private fun roomInit(roomId: String): JSONObject? {
-        val body = getJson("$ROOM_INIT_URL?id=$roomId")
-        if (body.optInt("code", -1) != 0) return null
-        return body.optJSONObject("data")
-    }
+    private fun roomInitStatus(roomId: String): RoomInitResult =
+        parseBilibiliRoomInit(getJson("$ROOM_INIT_URL?id=$roomId"), roomId)
 
     private fun getJson(url: String): JSONObject {
         val builder = Request.Builder()
@@ -266,8 +286,44 @@ class BilibiliPlatform(
         const val NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
         const val ORIGINAL_QN = 10000
         const val STREAM_TTL_MILLIS = 45L * 60 * 1000
-        val ROOM_ID_REGEX = Regex("""(\d{3,})""")
     }
+}
+
+internal sealed interface RoomInitResult {
+    data class Ok(val data: JSONObject) : RoomInitResult
+    data class Unavailable(val reason: String) : RoomInitResult
+    data class RateLimited(val code: Int, val message: String) : RoomInitResult
+    data class Failed(val code: Int, val message: String) : RoomInitResult
+}
+
+internal fun parseBilibiliRoomInit(body: JSONObject, roomId: String): RoomInitResult {
+    val code = body.optInt("code", -1)
+    val message = body.optString("message")
+    return when (code) {
+        0 -> body.optJSONObject("data")
+            ?.let { RoomInitResult.Ok(it) }
+            ?: RoomInitResult.Failed(0, "响应缺少 data")
+        60004 -> RoomInitResult.Unavailable("房间 $roomId 不存在")
+        -412, -352 -> RoomInitResult.RateLimited(code, message)
+        else -> RoomInitResult.Failed(code, message)
+    }
+}
+
+private val BILIBILI_LIVE_URL_REGEX = Regex(
+    """(?:https?://)?live\.bilibili\.com/(?:h5/)?(\d+)(?![0-9A-Za-z])""",
+    RegexOption.IGNORE_CASE,
+)
+private val BILIBILI_FALLBACK_DIGITS_REGEX = Regex("""(\d{3,})""")
+
+internal fun parseBilibiliLiveDigits(trimmed: String): String? {
+    BILIBILI_LIVE_URL_REGEX.find(trimmed)?.groupValues?.get(1)?.let { digits ->
+        if ((digits.toLongOrNull() ?: 0L) > 0L) return digits
+    }
+    if (trimmed.all { it.isDigit() } && (trimmed.toLongOrNull() ?: 0L) > 0L) {
+        return trimmed
+    }
+    return BILIBILI_FALLBACK_DIGITS_REGEX.find(trimmed)?.groupValues?.get(1)
+        ?.takeIf { (it.toLongOrNull() ?: 0L) > 0L }
 }
 
 fun normalizeStreamUrl(raw: String): String = when {
@@ -316,9 +372,18 @@ fun streamCandidatesIn(
             for (k in 0 until codecs.length()) {
                 val codec = codecs.optJSONObject(k) ?: continue
                 val baseUrl = codec.optString("base_url").takeIf { it.isNotEmpty() } ?: continue
-                val urlInfo = codec.optJSONArray("url_info")?.optJSONObject(0) ?: continue
-                val host = urlInfo.optString("host").takeIf { it.isNotEmpty() } ?: continue
-                val extra = urlInfo.optString("extra")
+                val urlInfos = codec.optJSONArray("url_info") ?: continue
+                var pickedHost: String? = null
+                var pickedExtra = ""
+                for (u in 0 until urlInfos.length()) {
+                    val info = urlInfos.optJSONObject(u) ?: continue
+                    val h = info.optString("host").takeIf { it.isNotEmpty() } ?: continue
+                    pickedHost = h
+                    pickedExtra = info.optString("extra")
+                    break
+                }
+                val host = pickedHost ?: continue
+                val extra = pickedExtra
 
                 val url = normalizeStreamUrl(
                     buildString {
@@ -346,10 +411,22 @@ fun streamCandidatesIn(
 fun pickBestCandidate(
     candidates: List<StreamCandidate>,
     canDecode: (String) -> Boolean,
+    requestedQn: Int? = null,
 ): StreamCandidate? {
     if (candidates.isEmpty()) return null
     val decodable = candidates.filter { canDecode(it.codecName) }
-    val pool = decodable.ifEmpty { candidates }
+    val basePool = decodable.ifEmpty { candidates }
+    val pool = if (requestedQn != null && requestedQn > 0) {
+        val withinCap = basePool.filter { it.achievedQn in 1..requestedQn }
+        if (withinCap.isNotEmpty()) {
+            withinCap
+        } else {
+            val minKnown = basePool.filter { it.achievedQn > 0 }.minByOrNull { it.achievedQn }
+            if (minKnown != null) listOf(minKnown) else basePool
+        }
+    } else {
+        basePool
+    }
     return pool.maxWithOrNull(
         compareBy({ it.achievedQn }, { -compatibilityRank(it.codecName) })
     )
@@ -365,7 +442,7 @@ fun compatibilityRank(codecName: String): Int = when (codecName.lowercase()) {
 fun parseSpaceMid(input: String): String? =
     SPACE_MID_REGEX.find(input.trim())?.groupValues?.get(1)
 
-private val SPACE_MID_REGEX = Regex("""(?:space\.bilibili\.com/|/space/)(\d{3,})""")
+private val SPACE_MID_REGEX = Regex("""(?:space\.bilibili\.com/|/space/)(\d+)""")
 
 const val AMBIGUOUS_NO_ROOM_MESSAGE =
     "查不到这个号的直播间。可能号码抄错了，也可能这位主播还没有直播间。"
@@ -430,5 +507,8 @@ fun parseNavResponse(body: JSONObject): CredentialCheck =
 fun vipNote(data: JSONObject?): String? {
     if (data == null) return null
     if (data.optInt("vipStatus", 0) != 1) return null
-    return data.optString("vip_label").takeIf { it.isNotBlank() } ?: "大会员"
+    val labelObj = data.optJSONObject("vip_label")
+    val text = labelObj?.optString("text")?.takeIf { it.isNotBlank() }
+        ?: data.optString("vip_label").takeIf { it.isNotBlank() && !it.startsWith("{") }
+    return text ?: "大会员"
 }

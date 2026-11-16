@@ -4,6 +4,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.ThreadLocalRandom
 import java.util.zip.GZIPInputStream
@@ -40,6 +41,8 @@ internal object KuaishouProtocol {
     /** 默认心跳间隔（毫秒）。若服务端 ACK 没给，照此保活。 */
     const val DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000L
 
+    internal const val MAX_INFLATED_BYTES = 8 * 1024 * 1024
+
     /**
      * 解包外层信封 `SocketMessage`。
      *
@@ -52,14 +55,14 @@ internal object KuaishouProtocol {
         val rawPayload = envelope.bytes(3) ?: return null
 
         val payload = when (compressionType) {
-            COMPRESSION_GZIP -> gunzip(rawPayload)
+            COMPRESSION_GZIP -> gunzip(rawPayload) ?: return null
             COMPRESSION_AES -> {
                 AppLog.w(TAG, "收到 AES(3) 压缩帧，跳过解析")
                 return null
             }
             else -> {
                 // 如果未标记 GZIP，但首 2 字节符合 GZIP 魔数，兼容解压
-                if (isGzip(rawPayload)) gunzip(rawPayload) else rawPayload
+                if (isGzip(rawPayload)) gunzip(rawPayload) ?: return null else rawPayload
             }
         }
 
@@ -231,10 +234,25 @@ internal object KuaishouProtocol {
     private fun isGzip(bytes: ByteArray): Boolean =
         bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
 
-    private fun gunzip(bytes: ByteArray): ByteArray {
+    private fun gunzip(bytes: ByteArray): ByteArray? {
         if (!isGzip(bytes)) return bytes
         return try {
-            GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { gis ->
+                val out = ByteArrayOutputStream(minOf(bytes.size * 4, MAX_INFLATED_BYTES))
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = gis.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_INFLATED_BYTES) {
+                        AppLog.w(TAG, "快手弹幕 GZIP 解压超过上限 $MAX_INFLATED_BYTES 字节，丢弃该帧")
+                        return null
+                    }
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
         } catch (_: IOException) {
             bytes
         }

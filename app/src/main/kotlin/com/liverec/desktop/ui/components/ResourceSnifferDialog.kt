@@ -22,6 +22,7 @@ import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.sniffer.ResourceSnifferEngine
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -57,6 +58,37 @@ fun ResourceSnifferDialog(
 
     val activeProcess = remember { mutableStateOf<Process?>(null) }
     val isCancelled = remember { AtomicBoolean(false) }
+
+    fun stopDownloadProcess(proc: Process?) {
+        proc ?: return
+        coroutineScope.launch(Dispatchers.IO) {
+            runCatching {
+                proc.outputStream.write("q\n".toByteArray(Charsets.US_ASCII))
+                proc.outputStream.flush()
+            }
+            val exited = runCatching {
+                proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+            }.getOrDefault(false)
+            if (!exited && proc.isAlive) {
+                proc.destroy()
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isCancelled.set(true)
+            activeProcess.value?.let { proc ->
+                if (proc.isAlive) {
+                    runCatching {
+                        proc.outputStream.write("q\n".toByteArray(Charsets.US_ASCII))
+                        proc.outputStream.flush()
+                    }
+                    proc.destroy()
+                }
+            }
+        }
+    }
 
     Dialog(onDismissRequest = {
         if (!isDownloadRunning) onDismissRequest()
@@ -99,8 +131,10 @@ fun ResourceSnifferDialog(
                         )
                     }
                     if (!isDownloadRunning) {
-                        IconButton(onClick = onDismissRequest, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = AppleColors.LabelSecondary)
+                        AppTooltip("关闭") {
+                            IconButton(onClick = onDismissRequest, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "关闭", tint = AppleColors.LabelSecondary)
+                            }
                         }
                     }
                 }
@@ -283,7 +317,7 @@ fun ResourceSnifferDialog(
                         Button(
                             onClick = {
                                 isCancelled.set(true)
-                                activeProcess.value?.destroy()
+                                stopDownloadProcess(activeProcess.value)
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
                             shape = AppDimens.RadiusControl,
@@ -302,6 +336,10 @@ fun ResourceSnifferDialog(
                                     errorMessage = "请先输入待下载的视频或直播流媒体链接"
                                     return@Button
                                 }
+                                if (!ResourceSnifferEngine.isValidUrl(target)) {
+                                    errorMessage = "请输入合法的 http:// 或 https:// 协议网络链接"
+                                    return@Button
+                                }
                                 isDownloadRunning = true
                                 isCancelled.set(false)
                                 completedFile = null
@@ -309,25 +347,27 @@ fun ResourceSnifferDialog(
                                 downloadedBytes = 0L
                                 elapsedSeconds = 0L
 
-                                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                                val exportDir = ExportLibrary.root()
-                                exportDir.mkdirs()
-                                val outputFile = File(exportDir, "嗅探下载_${stamp}.mp4")
-
                                 coroutineScope.launch {
+                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
+                                    val outputFile = withContext(Dispatchers.IO) {
+                                        val exportDir = ExportLibrary.root()
+                                        exportDir.mkdirs()
+                                        File(exportDir, "嗅探下载_${stamp}.mp4")
+                                    }
+
                                     // 轮询统计文件大小与已耗时
                                     val tracker = launch {
                                         val start = System.currentTimeMillis()
                                         while (isDownloadRunning) {
                                             delay(1000L)
                                             elapsedSeconds = (System.currentTimeMillis() - start) / 1000L
-                                            if (outputFile.exists()) {
-                                                downloadedBytes = outputFile.length()
+                                            downloadedBytes = withContext(Dispatchers.IO) {
+                                                if (outputFile.exists()) outputFile.length() else downloadedBytes
                                             }
                                         }
                                     }
 
-                                    val ok = withContext(Dispatchers.IO) {
+                                    val completed = withContext(Dispatchers.IO) {
                                         val ffmpegBin = FFmpegEngine.resolveFfmpegPath()
                                         val cmd = listOf(ffmpegBin) + ResourceSnifferEngine.buildFfmpegArgs(
                                             targetUrl = target,
@@ -348,9 +388,11 @@ fun ResourceSnifferDialog(
                                             }
                                             val code = proc.waitFor()
                                             drainThread.join(500)
-                                            code == 0 || (isCancelled.get() && outputFile.exists() && outputFile.length() > 0)
+                                            val saved = (code == 0 || isCancelled.get()) &&
+                                                outputFile.exists() && outputFile.length() > 0L
+                                            if (saved) outputFile else null
                                         } catch (e: Exception) {
-                                            false
+                                            null
                                         } finally {
                                             activeProcess.value = null
                                         }
@@ -359,8 +401,8 @@ fun ResourceSnifferDialog(
                                     tracker.cancel()
                                     isDownloadRunning = false
 
-                                    if (outputFile.exists() && outputFile.length() > 0) {
-                                        completedFile = outputFile
+                                    if (completed != null) {
+                                        completedFile = completed
                                     } else {
                                         errorMessage = "下载失败：流地址不可访问或网络中断"
                                     }

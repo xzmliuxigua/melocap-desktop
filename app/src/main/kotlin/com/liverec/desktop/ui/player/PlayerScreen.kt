@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Bookmark
@@ -37,10 +37,11 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,11 +103,19 @@ import com.liverec.desktop.player.formatSpeedLabel
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.StatusColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private val quickClipExportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /**
  * 内嵌播放器整屏。
@@ -143,7 +152,7 @@ fun PlayerScreen(
         FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
     }
 
-    val controller = remember(files) { PlaybackController(ffmpegPath, files) }
+    val controller = remember(ffmpegPath, files) { PlaybackController(ffmpegPath, files) }
     val state by controller.state.collectAsState()
     val frame by controller.frame.collectAsState()
 
@@ -246,10 +255,26 @@ fun PlayerScreen(
     LaunchedEffect(sleepTimer, controller) {
         when (val t = sleepTimer) {
             PlaybackSleepTimer.OFF -> Unit
-            PlaybackSleepTimer.END_OF_SEGMENT -> Unit
+            PlaybackSleepTimer.END_OF_SEGMENT -> {
+                var baselineSeg: Int? = null
+                snapshotFlow { controller.state.value }.first { s ->
+                    if (baselineSeg == null) {
+                        if (s.isPlaying || s.phase == PlaybackPhase.PAUSED) {
+                            baselineSeg = s.segmentIndex
+                        }
+                        false
+                    } else {
+                        s.segmentIndex != baselineSeg || s.phase == PlaybackPhase.ENDED
+                    }
+                }
+                controller.pause()
+                sleepTimer = PlaybackSleepTimer.OFF
+                hudText = "本段播完，睡眠定时已暂停"
+            }
             else -> {
                 delay(t.durationMillis)
                 controller.pause()
+                sleepTimer = PlaybackSleepTimer.OFF
                 hudText = "睡眠定时到，已暂停"
             }
         }
@@ -276,9 +301,19 @@ fun PlayerScreen(
     }
 
     // ---- 控制栏自动隐藏 ----
-    LaunchedEffect(controlsVisible, state.isPlaying) {
+    var pointerActivityTick by remember { mutableStateOf(0L) }
+    LaunchedEffect(
+        controlsVisible,
+        state.isPlaying,
+        settingsOpen,
+        speedMenuOpen,
+        bookmarkMenuOpen,
+        densityOpen,
+        isClipping,
+        pointerActivityTick,
+    ) {
         if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
-            !bookmarkMenuOpen && !densityOpen
+            !bookmarkMenuOpen && !densityOpen && !isClipping
         ) {
             delay(2_500)
             controlsVisible = false
@@ -287,6 +322,9 @@ fun PlayerScreen(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) runCatching { focusRequester.requestFocus() }
+    }
 
     // 控制栏可见时把弹幕整体下压，避免压在标题上
     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -303,7 +341,10 @@ fun PlayerScreen(
             .background(Color.Black)
             .focusRequester(focusRequester)
             .focusable()
-            .onPointerEvent(PointerEventType.Move) { controlsVisible = true }
+            .onPointerEvent(PointerEventType.Move) {
+                controlsVisible = true
+                pointerActivityTick++
+            }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
@@ -344,7 +385,14 @@ fun PlayerScreen(
                     }
 
                     Key.Escape -> {
-                        if (fullscreen) applyFullscreen(false) else onBack()
+                        when {
+                            settingsOpen -> settingsOpen = false
+                            bookmarkMenuOpen -> bookmarkMenuOpen = false
+                            speedMenuOpen -> speedMenuOpen = false
+                            clipConfirm -> clipConfirm = false
+                            fullscreen -> applyFullscreen(false)
+                            else -> onBack()
+                        }
                         true
                     }
 
@@ -410,7 +458,7 @@ fun PlayerScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     androidx.compose.material3.CircularProgressIndicator(
-                        color = Color(0xFF6366F1),
+                        color = EditorColors.Accent,
                         modifier = Modifier.size(36.dp),
                         strokeWidth = 3.dp,
                     )
@@ -423,7 +471,7 @@ fun PlayerScreen(
         // 出错
         state.error?.let { err ->
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(err, color = Color(0xFFFCA5A5), fontSize = 13.sp)
+                Text(err, color = StatusColors.Error, fontSize = 13.sp)
             }
         }
 
@@ -438,7 +486,7 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PlayerIconButton(
-                        icon = Icons.Default.ArrowBack,
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
                         onClick = onBack,
                         contentDescription = "返回",
                     )
@@ -470,13 +518,15 @@ fun PlayerScreen(
                         }
                     }
                     Spacer(modifier = Modifier.weight(1f))
-                    PlayerIconButton(
-                        icon = Icons.Default.ClosedCaption,
-                        onClick = { danmakuOn = !danmakuOn },
-                        active = danmakuOn,
-                        contentDescription = "弹幕",
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    if (danmaku.isNotEmpty()) {
+                        PlayerIconButton(
+                            icon = Icons.Default.ClosedCaption,
+                            onClick = { danmakuOn = !danmakuOn },
+                            active = danmakuOn,
+                            contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    }
                     PlayerIconButton(
                         icon = Icons.Default.Settings,
                         onClick = { settingsOpen = true },
@@ -599,14 +649,28 @@ fun PlayerScreen(
                     Box {
                         PlayerIconButton(
                             icon = if (state.bookmarks.isEmpty()) Icons.Default.BookmarkBorder else Icons.Default.Bookmark,
-                            onClick = { controller.addBookmarkHere() },
-                            active = state.bookmarks.isNotEmpty(),
-                            contentDescription = "加书签",
+                            onClick = { bookmarkMenuOpen = !bookmarkMenuOpen },
+                            active = state.bookmarks.isNotEmpty() || bookmarkMenuOpen,
+                            contentDescription = "书签管理（按 B 快速打点）",
                         )
                         DropdownMenu(
                             expanded = bookmarkMenuOpen,
                             onDismissRequest = { bookmarkMenuOpen = false },
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "在此处添加书签 (${formatPlayerClock(state.positionMillis)})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                },
+                                onClick = {
+                                    controller.addBookmarkHere()
+                                    bookmarkMenuOpen = false
+                                },
+                            )
+                            HorizontalDivider()
                             if (state.bookmarks.isEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text("还没有书签（按 B 打点）", fontSize = 12.sp) },
@@ -624,6 +688,7 @@ fun PlayerScreen(
                                             PlayerIconButton(
                                                 icon = Icons.Default.Close,
                                                 onClick = { controller.removeBookmarkAt(bm.id) },
+                                                contentDescription = "删除书签",
                                             )
                                         },
                                     )
@@ -650,7 +715,7 @@ fun PlayerScreen(
 
                     // 音量
                     PlayerIconButton(
-                        icon = if (state.muted || state.volume <= 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        icon = if (state.muted || state.volume <= 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         onClick = { controller.toggleMute() },
                         contentDescription = "静音",
                     )
@@ -690,62 +755,70 @@ fun PlayerScreen(
                     clipConfirm = false
                     val dir = sessionDir
                     if (dir != null) {
-                        coroutineScope.launch {
-                            hudText = "正在导出 ${clipPicker.ranges.size} 个切片..."
-                            val targetVideo = withContext(Dispatchers.IO) {
-                                RecordingStorage.bestVideoIn(dir) ?: files.firstOrNull()
-                            }
-                            if (targetVideo != null) {
-                                var successCount = 0
-                                var archivedCount = 0
-                                withContext(Dispatchers.IO) {
-                                    clipPicker.ranges.forEach { range ->
-                                        val nextIndex = RecordingStorage.nextClipIndexIn(dir)
-                                        val outputFile = RecordingStorage.clipIn(dir, nextIndex)
-                                        val startSec = range.startMillis / 1000L
-                                        val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
+                        val rangesSnapshot = clipPicker.ranges.toList()
+                        val burnSnapshot = clipBurn
+                        val danmakuSnapshot = danmaku
+                        val fallbackFiles = files.toList()
+                        val titleSnapshot = title
+                        val exportDeferred = quickClipExportScope.async {
+                            val targetVideo = RecordingStorage.bestVideoIn(dir) ?: fallbackFiles.firstOrNull()
+                                ?: return@async "未找到可供截取的视频源文件"
+                            var successCount = 0
+                            var archivedCount = 0
+                            rangesSnapshot.forEach { range ->
+                                val nextIndex = RecordingStorage.nextClipIndexIn(dir)
+                                val outputFile = RecordingStorage.clipIn(dir, nextIndex)
+                                val startSec = range.startMillis / 1000L
+                                val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
 
-                                        val tempDanmaku = if (clipBurn && danmaku.isNotEmpty()) {
-                                            val startMs = range.startMillis
-                                            val endMs = range.endMillis
-                                            val filtered = danmaku.filter { it.atMillis >= startMs && it.atMillis < endMs }
-                                                .map { it.copy(atMillis = it.atMillis - startMs) }
-                                            File.createTempFile("liverec-clip-danmaku-", ".ass").apply {
-                                                writeText(com.liverec.desktop.danmaku.DanmakuExport.toAss(filtered, 1920, 1080), Charsets.UTF_8)
-                                            }
-                                        } else null
-
-                                        val ok = FFmpegEngine.cutClip(
-                                            inputFile = targetVideo,
-                                            outputFile = outputFile,
-                                            startSeconds = startSec,
-                                            durationSeconds = durSec,
-                                            burnDanmakuFile = tempDanmaku,
+                                val tempDanmaku = if (burnSnapshot && danmakuSnapshot.isNotEmpty()) {
+                                    val startMs = range.startMillis
+                                    val endMs = range.endMillis
+                                    val filtered = danmakuSnapshot
+                                        .filter { it.atMillis >= startMs && it.atMillis < endMs }
+                                        .map { it.copy(atMillis = it.atMillis - startMs) }
+                                    File.createTempFile("liverec-clip-danmaku-", ".ass").apply {
+                                        writeText(
+                                            com.liverec.desktop.danmaku.DanmakuExport.toAss(filtered, 1920, 1080),
+                                            Charsets.UTF_8,
                                         )
-                                        tempDanmaku?.delete()
-
-                                        if (ok) {
-                                            successCount++
-                                            // 归档到统一导出目录，名字用**源直播时刻**（开录 + 片内偏移）。
-                                            // 归档失败时切片原地不动，不影响已成功的导出
-                                            if (ExportLibrary.archiveClip(
-                                                    clipFile = outputFile,
-                                                    sessionDir = dir,
-                                                    offsetInVideoMillis = range.startMillis,
-                                                    fallbackAnchorName = title,
-                                                ) != null
-                                            ) archivedCount++
-                                        }
                                     }
+                                } else null
+
+                                val ok = try {
+                                    FFmpegEngine.cutClip(
+                                        inputFile = targetVideo,
+                                        outputFile = outputFile,
+                                        startSeconds = startSec,
+                                        durationSeconds = durSec,
+                                        burnDanmakuFile = tempDanmaku,
+                                    )
+                                } finally {
+                                    tempDanmaku?.delete()
                                 }
-                                hudText = when {
-                                    successCount == 0 -> "切片导出失败，详情见日志"
-                                    archivedCount == successCount -> "已导出 $successCount 个切片至「导出作品」"
-                                    else -> "已导出 $successCount 个切片（$archivedCount 个已归档）"
+
+                                if (ok) {
+                                    successCount++
+                                    // 归档到统一导出目录，名字用**源直播时刻**（开录 + 片内偏移）。
+                                    // 归档失败时切片原地不动，不影响已成功的导出
+                                    if (ExportLibrary.archiveClip(
+                                            clipFile = outputFile,
+                                            sessionDir = dir,
+                                            offsetInVideoMillis = range.startMillis,
+                                            fallbackAnchorName = titleSnapshot,
+                                        ) != null
+                                    ) archivedCount++
                                 }
-                            } else {
-                                hudText = "未找到可供截取的视频源文件"
                             }
+                            when {
+                                successCount == 0 -> "切片导出失败，详情见日志"
+                                archivedCount == successCount -> "已导出 $successCount 个切片至「导出作品」"
+                                else -> "已导出 $successCount 个切片（$archivedCount 个已归档）"
+                            }
+                        }
+                        coroutineScope.launch {
+                            hudText = "正在导出 ${rangesSnapshot.size} 个切片..."
+                            hudText = exportDeferred.await()
                             delay(3500)
                             hudText = null
                         }

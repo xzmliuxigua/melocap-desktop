@@ -1,6 +1,7 @@
 package com.liverec.desktop.danmaku
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.core.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -26,6 +27,7 @@ internal object EmoteImages {
     const val DIR_NAME = "emote_cache"
     const val MAX_CONCURRENCY = 4
     const val MEMORY_MAX = 64
+    const val MAX_SESSION_EMOTES = 256
 
     fun defaultCacheDir(): File =
         File(System.getProperty("user.home"), ".liverec/$DIR_NAME")
@@ -46,10 +48,16 @@ internal object EmoteImages {
         images.mapValues { aspectRatio(it.value.width, it.value.height) }
 
     suspend fun preload(items: List<DanmakuItem>, dir: File = defaultCacheDir()): Map<String, BufferedImage> {
-        val urls = urlsOf(items)
-        if (urls.isEmpty()) {
+        val allUrls = urlsOf(items)
+        if (allUrls.isEmpty()) {
             AppLog.i(TAG, "这批弹幕里没有表情，不用取图")
             return emptyMap()
+        }
+        val urls = if (allUrls.size > MAX_SESSION_EMOTES) {
+            AppLog.w(TAG, "本场表情数 ${allUrls.size} 超过上限 $MAX_SESSION_EMOTES，只预载前 $MAX_SESSION_EMOTES 张")
+            allUrls.take(MAX_SESSION_EMOTES)
+        } else {
+            allUrls
         }
 
         val out = HashMap<String, BufferedImage>(urls.size)
@@ -124,11 +132,17 @@ internal object EmoteImages {
 
         val image = runCatching { decode(bytes) }.getOrNull() ?: return null
 
-        runCatching {
-            val tmp = File(dir, cacheName(url) + ".tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) tmp.delete()
-        }.onFailure { AppLog.w(TAG, "表情缓存写不进去：${it.message}", it) }
+        val tmp = runCatching { File.createTempFile(cacheName(url) + ".", ".tmp", dir) }.getOrNull()
+        if (tmp != null) {
+            try {
+                tmp.writeBytes(bytes)
+                AtomicFiles.promoteTemp(tmp, file, replaceExisting = true)
+            } catch (e: Exception) {
+                AppLog.w(TAG, "表情缓存写不进去：${e.message}", e)
+            } finally {
+                runCatching { if (tmp.exists()) tmp.delete() }
+            }
+        }
 
         return image
     }
@@ -142,11 +156,13 @@ internal object EmoteImages {
     }
 
     private suspend fun httpGet(url: String): ByteArray? = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
-            .header("Referer", "https://live.bilibili.com/")
             .header("User-Agent", Http.DESKTOP_UA)
-            .build()
+        if (isBilibiliHost(url)) {
+            builder.header("Referer", "https://live.bilibili.com/")
+        }
+        val request = builder.build()
         Http.client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 AppLog.w(TAG, "表情返回 ${response.code}：$url")
@@ -177,6 +193,11 @@ internal object EmoteImages {
                 map.remove(oldest)
             }
         }
+    }
+
+    private fun isBilibiliHost(url: String): Boolean {
+        val lower = url.lowercase()
+        return "bilibili.com" in lower || "hdslb.com" in lower || "biliimg.com" in lower
     }
 
     private const val TAG = "EmoteImages"

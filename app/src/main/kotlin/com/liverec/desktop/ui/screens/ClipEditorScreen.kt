@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Warning
@@ -58,6 +58,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -121,11 +122,16 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+
+/** 用于在页面离开或切出组合树时兜底落盘，避免阻塞 UI 线程或因作用域取消丢改动。 */
+private val editorSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 /** 时间线至少要有这么高（工具条 34 + 间隔 6 + 标尺 22 + 轨道 76 + 上下 padding 12）。 */
 private const val MIN_TIMELINE_HEIGHT_DP = 156f
@@ -160,13 +166,17 @@ fun ClipEditorScreen(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val config by MonitorHost.config.collectAsState()
+    val ffmpegPath = remember(config.ffmpegPath) {
+        FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+    }
     val store = remember { EditingStorage.projects() }
     val projectDir = remember(projectId) { EditingStorage.projectDir(projectId) }
-    val resolver = remember(projectDir) {
-        ClipMaterialResolver(RecordingStorage.root(), projectDir)
+    val resolver = remember(projectDir, ffmpegPath) {
+        ClipMaterialResolver(RecordingStorage.root(), projectDir) { ffmpegPath }
     }
     val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
-    val previewPlayer = remember(projectId) { PreviewPlayer(FFmpegEngine.resolveFfmpegPath()) }
+    val previewPlayer = remember(projectId, ffmpegPath) { PreviewPlayer(ffmpegPath) }
     val previewFrame by previewPlayer.frame.collectAsState()
     val previewPlaying by previewPlayer.playing.collectAsState()
     val previewPosition by previewPlayer.positionMillis.collectAsState()
@@ -189,11 +199,12 @@ fun ClipEditorScreen(
     // 不跟着播放头或缩放重算 —— 重算要重读整个弹幕文件。
     var danmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
 
-    val config by MonitorHost.config.collectAsState()
-
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
-    val tailPaddingPx = with(LocalDensity.current) { 240.dp.toPx() }
+    var editorRootOrigin by remember { mutableStateOf(Offset.Zero) }
+    val density = LocalDensity.current
+    val tailPaddingPx = with(density) { 240.dp.toPx() }
+    val minTimelinePx = with(density) { MIN_TIMELINE_HEIGHT_DP.dp.toPx() }
 
     // 工作台板块可拉伸比例：上下分栏（stageFraction 占上半）与上半三栏权重（material/preview/inspector）
     var stageFraction by remember { mutableFloatStateOf(0.56f) }
@@ -205,8 +216,8 @@ fun ClipEditorScreen(
     var upperRowWidthPx by remember { mutableFloatStateOf(1200f) }
 
     // 窗口变矮时把上半占比收回合法区间，否则时间线会被挤成一条细线
-    LaunchedEffect(containerHeightPx) {
-        stageFraction = clampStageFraction(stageFraction, containerHeightPx, MIN_TIMELINE_HEIGHT_DP)
+    LaunchedEffect(containerHeightPx, minTimelinePx) {
+        stageFraction = clampStageFraction(stageFraction, containerHeightPx, minTimelinePx)
     }
 
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
@@ -219,7 +230,7 @@ fun ClipEditorScreen(
     val editorFocus = remember { FocusRequester() }
     var rootFocused by remember { mutableStateOf(false) }
     var textEditing by remember { mutableStateOf(false) }
-    LaunchedEffect(projectId) {
+    LaunchedEffect(projectId, loading) {
         if (!loading) runCatching { editorFocus.requestFocus() }
     }
 
@@ -259,19 +270,23 @@ fun ClipEditorScreen(
     val latestProject by rememberUpdatedState(project)
     val latestDirty by rememberUpdatedState(dirty)
 
-    /** 把尚未落盘的改动立即写进去。已保存过就什么都不做。 */
+    /** 把尚未落盘的改动异步提交到持久化线程，避免在 onDispose / 返回时阻塞 EDT。 */
     fun flushIfDirty() {
         if (!latestDirty) return
         val snapshot = latestProject ?: return
-        store.write(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
         dirty = false
+        val targetId = projectId
+        editorSaveScope.launch {
+            store.write(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
+        }
     }
 
     DisposableEffect(projectId) {
-        onDispose {
-            flushIfDirty()
-            previewPlayer.release()
-        }
+        onDispose { flushIfDirty() }
+    }
+
+    DisposableEffect(previewPlayer) {
+        onDispose { previewPlayer.release() }
     }
 
     /**
@@ -323,7 +338,7 @@ fun ClipEditorScreen(
             return ClipSegment.Still(source = item.source, durationMillis = 3000L)
         }
         val info = withContext(Dispatchers.IO) {
-            MediaProbe.probe(item.file, FFmpegEngine.resolveFfmpegPath())
+            MediaProbe.probe(item.file, ffmpegPath)
         }
         if (info.durationMillis <= 0L) {
             message = "这份素材量不出时长，可能文件还没写完或已损坏"
@@ -398,8 +413,11 @@ fun ClipEditorScreen(
             when (segment) {
                 is ClipSegment.Still -> {
                     if (segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.FILE) {
-                        val file = RecordingStorage.resolveRelative(projectDir, segment.source.ref)
-                        if (file != null && file.isFile) covers[segment.id] = file
+                        val file = withContext(Dispatchers.IO) {
+                            RecordingStorage.resolveRelative(projectDir, segment.source.ref)
+                                ?.takeIf { it.isFile }
+                        }
+                        if (file != null) covers[segment.id] = file
                     }
                 }
                 is ClipSegment.Video -> {
@@ -425,7 +443,7 @@ fun ClipEditorScreen(
     val current = project
     val segments = current?.segments.orEmpty()
     val selectedSegment = segments.getOrNull(selectedIndex)
-    val selectedMaterialLabel = remember(selectedSegment) {
+    val selectedMaterialLabel = remember(selectedSegment, materials) {
         selectedSegment?.let { seg ->
             materials.firstOrNull { it.source.ref == seg.source.ref }?.title ?: seg.source.ref.substringAfterLast('/')
         }
@@ -434,7 +452,7 @@ fun ClipEditorScreen(
     // 所以中栏看到的就是导出后的成片。
     // 算切片表要跑 ffprobe（量分段时长），不能在组合线程上做。
     var previewSlices by remember(projectId) { mutableStateOf<List<ExportSlice>>(emptyList()) }
-    LaunchedEffect(project) {
+    LaunchedEffect(project, resolver) {
         val p = project ?: return@LaunchedEffect
         val slices = withContext(Dispatchers.IO) {
             val plan = planExport(p) { source -> resolver.resolve(source) }
@@ -449,23 +467,50 @@ fun ClipEditorScreen(
         if (previewPlaying) playheadMs = previewPosition
     }
 
+    var isScrubbing by remember(projectId) { mutableStateOf(false) }
+    var debouncedScrubTargetMs by remember(projectId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(debouncedScrubTargetMs, previewPlayer) {
+        val target = debouncedScrubTargetMs ?: return@LaunchedEffect
+        delay(50)
+        previewPlayer.seekTo(target)
+        debouncedScrubTargetMs = null
+    }
+
     fun seekTo(timeMs: Long) {
         // 用 project 的最新值，而不是外层的 `current`。
         // `seekTo` 会被捕进 `pointerInput` 闭包，拉长片段后闭包里的总时长还是旧的，
         // 于是点在拉长出来的那一段上会被夹回旧末尾 —— 表现就是「指针移不到拉长后的位置」。
         val total = project?.durationMillis ?: 0L
         playheadMs = timeMs.coerceIn(0L, total)
-        previewPlayer.seekTo(playheadMs)
+        if (isScrubbing) {
+            debouncedScrubTargetMs = playheadMs
+        } else {
+            debouncedScrubTargetMs = null
+            previewPlayer.seekTo(playheadMs)
+        }
         resolvePlayheadSegment(project?.segments.orEmpty(), playheadMs)?.let { (index, _) ->
             selectedIndex = index
         }
+    }
+
+    fun beginTimelineScrub() {
+        isScrubbing = true
+        previewPlayer.beginScrub()
+    }
+
+    fun endTimelineScrub() {
+        val pending = debouncedScrubTargetMs
+        isScrubbing = false
+        debouncedScrubTargetMs = null
+        if (pending != null) previewPlayer.seekTo(pending)
+        previewPlayer.endScrub()
     }
 
     fun splitAtPlayhead() {
         val located = resolvePlayheadSegment(segments, playheadMs)
         val index = located?.first
         val target = index?.let { segments.getOrNull(it) }
-        val halves = if (target != null && located != null) splitSegment(target, located.second) else null
+        val halves = located?.let { (_, offset) -> target?.let { splitSegment(it, offset) } }
         when {
             located == null -> message = "先把播放头点到要切开的位置"
             halves == null -> message = if (target is ClipSegment.Still) {
@@ -549,7 +594,10 @@ fun ClipEditorScreen(
                     handleShortcut(shortcut)
                     true
                 }
-                .onGloballyPositioned { containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f) },
+                .onGloballyPositioned {
+                    editorRootOrigin = it.positionInRoot()
+                    containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f)
+                },
         ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -560,20 +608,22 @@ fun ClipEditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(EditorColors.Raised)
-                        .clickable { flushIfDirty(); onBack() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowBack,
-                        contentDescription = "返回剪辑列表",
-                        tint = EditorColors.TextPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
+                com.liverec.desktop.ui.components.AppTooltip(text = "返回剪辑列表") {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(EditorColors.Raised)
+                            .clickable { flushIfDirty(); onBack() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回剪辑列表",
+                            tint = EditorColors.TextPrimary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -668,6 +718,7 @@ fun ClipEditorScreen(
                             dragGhost = null
                             dropAt(item, position)
                         },
+                        onDragCancel = { dragGhost = null },
                         modifier = Modifier.weight(materialWeight).fillMaxSize(),
                     )
 
@@ -695,9 +746,10 @@ fun ClipEditorScreen(
                         hasContent = previewSlices.isNotEmpty(),
                         onTogglePlay = { previewPlayer.togglePlay() },
                         onSeek = { targetMs ->
-                            previewPlayer.seekTo(targetMs)
-                            playheadMs = targetMs
+                            if (!isScrubbing) beginTimelineScrub()
+                            seekTo(targetMs)
                         },
+                        onSeekFinished = { endTimelineScrub() },
                         modifier = Modifier.weight(previewWeight).fillMaxSize(),
                     )
 
@@ -745,7 +797,7 @@ fun ClipEditorScreen(
                         stageFraction = clampStageFraction(
                             fraction = stageFraction + dy / containerHeightPx,
                             containerHeightPx = containerHeightPx,
-                            minTimelinePx = MIN_TIMELINE_HEIGHT_DP,
+                            minTimelinePx = minTimelinePx,
                         )
                     },
                     modifier = Modifier.padding(horizontal = 12.dp),
@@ -768,8 +820,8 @@ fun ClipEditorScreen(
                         selectedIndex = index
                     },
                     onSeek = { seekTo(it) },
-                    onScrubStart = { previewPlayer.beginScrub() },
-                    onScrubEnd = { previewPlayer.endScrub() },
+                    onScrubStart = { beginTimelineScrub() },
+                    onScrubEnd = { endTimelineScrub() },
                     onMove = { from, to ->
                         val reordered = reorderSegments(segments, from, to)
                         mutate { it.copy(segments = reordered) }
@@ -819,25 +871,30 @@ fun ClipEditorScreen(
                         .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                 )
             }
+        }
 
-            // 素材拖到轨道时的跟随卡片：让用户看清正在拖什么、落点在哪
-            dragGhost?.let { (item, position) ->
-                Column(
-                    modifier = Modifier
-                        .offset { IntOffset((position.x + 12f).roundToInt(), (position.y + 12f).roundToInt()) }
-                        .width(96.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(EditorColors.Raised.copy(alpha = 0.92f))
-                        .padding(6.dp),
-                ) {
-                    Text(
-                        text = item.title,
-                        color = EditorColors.TextPrimary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    )
-                }
+        // 素材拖到轨道时的跟随卡片：挂在根 Overlay Box，才能悬浮覆盖侧栏、预览与时间线之上
+        dragGhost?.let { (item, position) ->
+            Column(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (position.x - editorRootOrigin.x + 12f).roundToInt(),
+                            (position.y - editorRootOrigin.y + 12f).roundToInt(),
+                        )
+                    }
+                    .width(96.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(EditorColors.Raised.copy(alpha = 0.92f))
+                    .padding(6.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    color = EditorColors.TextPrimary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
         }
     }

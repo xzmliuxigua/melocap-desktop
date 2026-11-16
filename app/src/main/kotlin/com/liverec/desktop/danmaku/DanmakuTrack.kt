@@ -59,6 +59,34 @@ internal fun splitSegments(
                 )
             }
         }
+        val collapsed = COLLAPSED_SUFFIX_REGEX.matchEntire(text)
+        if (collapsed != null) {
+            val base = collapsed.groupValues[1]
+            val suffix = collapsed.groupValues[2]
+            emotes[base]?.let { spec ->
+                val fallback = spec.descript.ifEmpty { base }
+                val width = emoteWidth(spec)
+                return if (width != null && width > 0f) {
+                    Split(
+                        listOf(
+                            Segment.Emote(base, spec.url, fallback, width),
+                            Segment.Text(suffix, measure(suffix)),
+                        ),
+                        matched = 1,
+                        degraded = 0,
+                        wholeCount = 1,
+                    )
+                } else {
+                    val degradedText = fallback + suffix
+                    Split(
+                        listOf(Segment.Text(degradedText, measure(degradedText))),
+                        matched = 1,
+                        degraded = 1,
+                        wholeCount = 1,
+                    )
+                }
+            }
+        }
     }
 
     val out = ArrayList<Segment>(4)
@@ -109,6 +137,7 @@ internal fun splitSegments(
 }
 
 private val EMPTY_SPLIT = Split(emptyList(), matched = 0, degraded = 0)
+private val COLLAPSED_SUFFIX_REGEX = Regex("""^(.+?)( \(x\d+\))$""")
 
 internal data class EmoteStats(
     val itemCount: Int,

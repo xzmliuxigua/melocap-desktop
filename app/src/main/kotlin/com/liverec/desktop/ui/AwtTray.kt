@@ -21,7 +21,6 @@ import javax.swing.JDialog
 import javax.swing.JMenuItem
 import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
-import javax.swing.UIManager
 import javax.swing.event.PopupMenuEvent
 import javax.swing.event.PopupMenuListener
 
@@ -44,36 +43,36 @@ internal class AwtTray(
     private val onActivate: () -> Unit,
 ) {
 
+    @Volatile
     private var trayIcon: TrayIcon? = null
-    private val popupMenu = JPopupMenu()
-    private val dummyDialog = JDialog().apply {
-        isUndecorated = true
-        size = Dimension(1, 1)
-        type = Window.Type.UTILITY
-        focusableWindowState = true
-        addWindowFocusListener(object : WindowFocusListener {
-            override fun windowGainedFocus(e: WindowEvent) {}
-            override fun windowLostFocus(e: WindowEvent) {
-                dismissMenu()
-            }
-        })
-    }
+    private val popupMenu: JPopupMenu
+    private val dummyDialog: JDialog
 
     init {
-        // 尝试采用系统 LookAndFeel，获得与 Windows 原生一致的菜单质感
-        runCatching {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
+        // LookAndFeel 应在创建 Swing 组件前由启动入口设置，这里直接构造菜单与隐形宿主窗口
+        popupMenu = JPopupMenu().apply {
+            addPopupMenuListener(object : PopupMenuListener {
+                override fun popupMenuWillBecomeVisible(e: PopupMenuEvent) {}
+                override fun popupMenuWillBecomeInvisible(e: PopupMenuEvent) {
+                    dummyDialog.isVisible = false
+                }
+                override fun popupMenuCanceled(e: PopupMenuEvent) {
+                    dummyDialog.isVisible = false
+                }
+            })
         }
-
-        popupMenu.addPopupMenuListener(object : PopupMenuListener {
-            override fun popupMenuWillBecomeVisible(e: PopupMenuEvent) {}
-            override fun popupMenuWillBecomeInvisible(e: PopupMenuEvent) {
-                dummyDialog.isVisible = false
-            }
-            override fun popupMenuCanceled(e: PopupMenuEvent) {
-                dummyDialog.isVisible = false
-            }
-        })
+        dummyDialog = JDialog().apply {
+            isUndecorated = true
+            size = Dimension(1, 1)
+            type = Window.Type.UTILITY
+            focusableWindowState = true
+            addWindowFocusListener(object : WindowFocusListener {
+                override fun windowGainedFocus(e: WindowEvent) {}
+                override fun windowLostFocus(e: WindowEvent) {
+                    dismissMenu()
+                }
+            })
+        }
     }
 
     fun update(
@@ -120,8 +119,6 @@ internal class AwtTray(
 
         val created = TrayIcon(iconImage, tooltip).apply {
             isImageAutoSize = true
-            // 左键点击 / 双击恢复窗口
-            addActionListener { onActivate() }
             addMouseListener(object : MouseAdapter() {
                 override fun mouseReleased(e: MouseEvent) {
                     if (e.isPopupTrigger || e.button == MouseEvent.BUTTON3) {
@@ -180,17 +177,23 @@ internal class AwtTray(
     }
 
     fun notify(title: String, message: String) {
-        runCatching {
-            trayIcon?.displayMessage(title, message, TrayIcon.MessageType.INFO)
-        }.onFailure { AppLog.w(TAG, "托盘通知失败：${it.message}") }
+        val task = Runnable {
+            runCatching {
+                trayIcon?.displayMessage(title, message, TrayIcon.MessageType.INFO)
+            }.onFailure { AppLog.w(TAG, "托盘通知失败：${it.message}") }
+        }
+        if (SwingUtilities.isEventDispatchThread()) task.run() else SwingUtilities.invokeLater(task)
     }
 
     fun remove() {
-        dismissMenu()
-        runCatching { dummyDialog.dispose() }
-        val tray = trayIcon ?: return
-        runCatching { SystemTray.getSystemTray().remove(tray) }
-        trayIcon = null
+        val task = Runnable {
+            dismissMenu()
+            runCatching { dummyDialog.dispose() }
+            val tray = trayIcon ?: return@Runnable
+            trayIcon = null
+            runCatching { SystemTray.getSystemTray().remove(tray) }
+        }
+        if (SwingUtilities.isEventDispatchThread()) task.run() else SwingUtilities.invokeLater(task)
     }
 
     private fun menuFont(): Font {

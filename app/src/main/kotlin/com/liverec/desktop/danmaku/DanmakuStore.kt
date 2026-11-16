@@ -63,6 +63,7 @@ class DanmakuStore private constructor(private val file: File) {
             try {
                 out.write(json.toString())
                 out.write("\n")
+                out.flush()
                 count++
                 if (item.emotes.isNotEmpty()) emoteCount++
             } catch (e: IOException) {

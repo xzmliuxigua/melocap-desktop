@@ -9,7 +9,11 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.AppleColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 手动录制：输房间号，点开始。
@@ -32,7 +36,8 @@ fun ManualRecordDialog(
     var isStarting by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (!isStarting) onDismissRequest() },
+        containerColor = AppleColors.CardBackground,
         title = { Text("手动录制") },
         text = {
             Column(
@@ -55,7 +60,7 @@ fun ManualRecordDialog(
                         readOnly = true,
                         label = { Text("直播平台") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = platformExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
                     )
                     ExposedDropdownMenu(
                         expanded = platformExpanded,
@@ -112,8 +117,9 @@ fun ManualRecordDialog(
                     isStarting = true
                     coroutineScope.launch {
                         try {
-                            val live = Platforms.get(selectedPlatform)
-                            val normalizedId = live.normalizeRoomId(trimmed)
+                            val normalizedId = withContext(Dispatchers.IO) {
+                                Platforms.get(selectedPlatform).normalizeRoomId(trimmed)
+                            }
                             if (normalizedId == null) {
                                 errorMessage = "无法识别该 ${selectedPlatform.displayName} 房间号或链接"
                                 isStarting = false
@@ -143,12 +149,14 @@ fun ManualRecordDialog(
                     }
                 },
                 enabled = !isStarting,
+                shape = AppDimens.RadiusControl,
+                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
             ) {
                 Text(if (isStarting) "启动中…" else "开始录制")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismissRequest) { Text("取消") }
+            TextButton(onClick = onDismissRequest, enabled = !isStarting) { Text("取消") }
         },
     )
 }

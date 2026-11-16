@@ -3,6 +3,7 @@ package com.liverec.desktop.platform.xiaohongshu
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
 import com.liverec.desktop.platform.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -33,8 +34,11 @@ class XiaohongshuPlatform(
         if (trimmed.isEmpty()) return@withContext null
 
         if (isXhsShortLink(trimmed)) {
-            // 短链原样存下去：每次取流都重新跟随重定向，拿到最新的 xsec_token。
-            return@withContext resolveShortLinkRoomId(trimmed) ?: trimmed
+            val shortUrl = extractXhsShortUrl(trimmed) ?: return@withContext null
+            // 验证短链确实能跳到直播间后再保留短链，避免把整段分享文案写入配置或丢弃 xsec_token。
+            val resolved = resolveShortLinkRoomId(shortUrl) ?: return@withContext null
+            AppLog.i(TAG, "小红书短链校验成功：$shortUrl -> $resolved")
+            return@withContext shortUrl
         }
 
         extractXhsRoomId(trimmed)
@@ -47,9 +51,13 @@ class XiaohongshuPlatform(
      * 才能抓到 SSR 数据，而 token 是跟随重定向时才能拿到的。
      */
     private fun resolveShortLink(shortUrl: String): String? {
-        val urlToFetch = if (!shortUrl.startsWith("http://") && !shortUrl.startsWith("https://")) {
+        val urlToFetch = if (!shortUrl.startsWith("http://", ignoreCase = true) &&
+            !shortUrl.startsWith("https://", ignoreCase = true)
+        ) {
             "https://$shortUrl"
-        } else shortUrl
+        } else {
+            shortUrl
+        }
 
         val req = Request.Builder()
             .url(urlToFetch)
@@ -60,6 +68,8 @@ class XiaohongshuPlatform(
             client.newCall(req).execute().use { response ->
                 response.request.url.toString()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "解析小红书短链失败：$shortUrl", e)
             null
@@ -71,24 +81,34 @@ class XiaohongshuPlatform(
         return extractXhsRoomId(resolved)
     }
 
+    private sealed interface PageFetch {
+        data class Html(val body: String) : PageFetch
+        data object RateLimited : PageFetch
+        data class Failed(val reason: String, val cause: Throwable? = null) : PageFetch
+    }
+
     /**
      * 拿到直播间 SSR 页面 HTML。
      *
      * 必须用**移动端 UA**：桌面 UA 会拿到一个 223KB 的空壳 SPA，
      * 里面 `roomId: 0`、没有 `liveStream` 数据。移动端 UA 才会走 SSR 渲染。
      */
-    private fun fetchLivePage(roomRef: String): String? {
+    private fun fetchLivePage(roomRef: String): PageFetch {
         // roomRef 可能是短链，也可能是已解析的完整 URL。
         val pageUrl = if (isXhsShortLink(roomRef)) {
-            resolveShortLink(roomRef) ?: return null
+            val clean = extractXhsShortUrl(roomRef)
+                ?: return PageFetch.Failed("非法的小红书短链：$roomRef")
+            resolveShortLink(clean) ?: return PageFetch.Failed("小红书短链重定向失败")
         } else {
             roomRef
         }
 
-        val finalUrl = if (pageUrl.startsWith("http://") || pageUrl.startsWith("https://")) {
+        val finalUrl = if (pageUrl.startsWith("http://", ignoreCase = true) ||
+            pageUrl.startsWith("https://", ignoreCase = true)
+        ) {
             pageUrl
         } else {
-            // 只有 roomId时，拼不出带 token 的落地页。直接试普通页面，
+            // 只有 roomId 时，拼不出带 token 的落地页。直接试普通页面，
             // 实测对正在直播的房间仍可能拿到数据。
             "https://www.xiaohongshu.com/livestream/$pageUrl"
         }
@@ -101,47 +121,74 @@ class XiaohongshuPlatform(
 
         return try {
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) {
+                    AppLog.w(TAG, "小红书直播页限流 HTTP 429")
+                    return PageFetch.RateLimited
+                }
                 if (!resp.isSuccessful) {
                     AppLog.w(TAG, "小红书直播页 HTTP ${resp.code}")
-                    return null
+                    return PageFetch.Failed("小红书直播页 HTTP ${resp.code}")
                 }
-                resp.body?.string()
+                val body = resp.body?.string()
+                if (body.isNullOrEmpty()) {
+                    PageFetch.Failed("小红书直播页返回空响应")
+                } else {
+                    PageFetch.Html(body)
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             AppLog.w(TAG, "抓小红书直播页失败：${e.message}")
-            null
+            PageFetch.Failed("抓小红书直播页失败：${e.message}", e)
         }
     }
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
-        val html = fetchLivePage(roomId)
-            ?: return@withContext LiveState.Failure("无法获取小红书直播页")
-
-        val info = parseXhsPageStream(html, roomId)
-        if (info != null) {
-            LiveState.Living()
-        } else {
-            // 页面能拿到但解析不出流，就是未开播或已下播。
-            LiveState.Offline
+        when (val res = fetchLivePage(roomId)) {
+            PageFetch.RateLimited -> LiveState.RateLimited()
+            is PageFetch.Failed -> LiveState.Failure(res.reason, res.cause)
+            is PageFetch.Html -> {
+                val root = extractXhsInitialState(res.body)
+                if (root == null || root.optJSONObject("liveStream") == null) {
+                    return@withContext LiveState.Failure("小红书页面未返回直播状态（可能触发风控或页面结构变更）")
+                }
+                if (parseXhsPageStream(res.body, roomId) != null) {
+                    LiveState.Living()
+                } else {
+                    LiveState.Offline
+                }
+            }
         }
     }
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo = withContext(Dispatchers.IO) {
-        val html = fetchLivePage(roomId)
-            ?: throw IOException("无法获取小红书直播页")
-
-        parseXhsPageStream(html, roomId)
-            ?: throw StreamNotAvailableException("小红书主播当前未开播或房间已失效")
+        when (val res = fetchLivePage(roomId)) {
+            PageFetch.RateLimited -> throw IOException("小红书请求被限流（HTTP 429），稍后重试")
+            is PageFetch.Failed -> throw IOException(res.reason, res.cause)
+            is PageFetch.Html -> {
+                val root = extractXhsInitialState(res.body)
+                if (root == null || root.optJSONObject("liveStream") == null) {
+                    throw IOException("小红书页面未返回直播状态（可能被拦截）")
+                }
+                parseXhsPageStream(res.body, roomId)
+                    ?: throw StreamNotAvailableException("小红书主播当前未开播或房间已失效")
+            }
+        }
     }
 
     override suspend fun roomInfo(roomId: String): RoomInfo? = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val stream = resolveStream(roomId)
             RoomInfo(
                 title = stream.roomTitle,
                 anchorName = stream.anchorName,
             )
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private companion object {
