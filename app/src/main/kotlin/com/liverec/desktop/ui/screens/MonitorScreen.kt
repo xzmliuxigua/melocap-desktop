@@ -142,6 +142,7 @@ fun MonitorScreen() {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 顶部工具栏 (标题与统计 + 快捷操作按钮组同行)
+        com.liverec.desktop.ui.components.StudioBreadcrumb("主播监控")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -149,11 +150,11 @@ fun MonitorScreen() {
         ) {
             Column {
                 Text(
-                    text = "主播监控中心",
+                    text = "主播监控",
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Normal,
                     color = AppleColors.LabelPrimary,
-                    letterSpacing = (-0.4).sp,
+                    letterSpacing = 0.sp,
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Row(
@@ -220,7 +221,7 @@ fun MonitorScreen() {
                 ) {
                     Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("一键全检")
+                    Text("批量检测")
                 }
 
                 // 手动录制
@@ -283,6 +284,14 @@ fun MonitorScreen() {
                 }
             }
         }
+
+        val studioConfig by MonitorHost.config.collectAsState()
+        com.liverec.desktop.ui.components.StudioSummary(listOf(
+            "主播" to "${streamers.size} 位",
+            "录制中" to "$recordingCount 路",
+            "待录制" to "${statuses.values.count { it.phase == MonitorPhase.QUEUED }} 路",
+            "录制并发" to if (studioConfig.maxConcurrentRecordings == 0) "无限制" else "${studioConfig.maxConcurrentRecordings} 路",
+        ))
 
         // 筛选工具栏：搜索、状态滑动分段与轻量平台胶囊
         FlowRow(
@@ -359,9 +368,13 @@ fun MonitorScreen() {
                             ) {
                                 PulsingDot(color = AppleColors.SystemOrange, size = 8.dp, pulsing = true)
                                 Text(
-                                    text = "【开播提醒】${s.displayName.ifBlank { s.roomId }} 正在直播中（当前设为仅检测提醒）",
+                                    text = "${roomLabelsOf(s.platform.key, s.roomId, s.displayName.takeIf { it.isNotBlank() }, directory).main} 正在直播 · 仅提醒",
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 18.sp,
+                                    modifier = Modifier.padding(end = 12.dp),
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Normal,
                                     color = AppleColors.LabelPrimary,
                                 )
                             }
@@ -383,11 +396,11 @@ fun MonitorScreen() {
                                     colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
                                     shape = AppDimens.RadiusControl,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(26.dp).pointerHoverIcon(PointerIcon.Hand),
+                                    modifier = Modifier.height(30.dp).pointerHoverIcon(PointerIcon.Hand),
                                 ) {
                                     Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Normal, color = Color.White)
                                 }
                             }
                         }
@@ -418,7 +431,10 @@ fun MonitorScreen() {
                 } else null,
             )
         } else {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val showContext = maxWidth >= 1000.dp
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                Box(Modifier.weight(1f).fillMaxHeight()) {
                 LazyVerticalGrid(
                     state = gridState,
                     columns = GridCells.Adaptive(minSize = 320.dp),
@@ -480,6 +496,11 @@ fun MonitorScreen() {
                     gridState = gridState,
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
                 )
+                }
+                if (showContext) {
+                    MonitorContextPanel(streamers, statuses, modifier = Modifier.width(242.dp).fillMaxHeight())
+                }
+                }
             }
         }
     }
@@ -544,7 +565,7 @@ fun MonitorScreen() {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MacStreamerCard(
+internal fun MacStreamerCard(
     streamer: Streamer,
     status: RoomStatus?,
     activeSession: RecordingSession?,
@@ -626,112 +647,44 @@ private fun MacStreamerCard(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 卡片头部
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // 平台与状态独立一行，长状态不再挤压主播名和房间号。
+                Row(Modifier.fillMaxWidth().heightIn(min = 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        // 统一复用 StreamerAvatar，外层保留开播/录制状态环
-                        val avatarBorder = when {
-                            isRecording -> Modifier.border(1.5.dp, AppleColors.SystemRed, CircleShape)
-                            isLiving -> Modifier.border(1.5.dp, AppleColors.SystemGreen, CircleShape)
-                            else -> Modifier.border(0.8.dp, AppleColors.HairlineBorder, CircleShape)
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .then(avatarBorder)
-                                .padding(1.5.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            StreamerAvatar(
-                                name = labels.main,
-                                size = 40.dp,
-                                platformKey = streamer.platform.key,
-                                roomId = streamer.roomId,
-                                avatarUrl = avatarUrl,
-                            )
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = labels.main,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = AppleColors.LabelPrimary,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                PlatformBadge(streamer.platform)
-                            }
-                            Text(
-                                text = labels.sub,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 11.sp,
-                                color = AppleColors.LabelSecondary,
-                                style = TabularNumberStyle,
-                            )
-                        }
-                    }
-
-                    // 状态徽标 (Apple Pill)
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    PlatformBadge(streamer.platform)
                     when {
-                        isRecording -> {
-                            StatusBadgePill(
-                                text = "录制中",
-                                color = AppleColors.SystemRed,
-                                isPulsing = true,
-                            )
+                        isRecording -> StatusBadgePill("录制中", AppleColors.SystemRed, isPulsing = true)
+                        isLiving -> StatusBadgePill(
+                            if (streamer.autoRecord) "直播中" else "直播中 · 仅提醒",
+                            if (streamer.autoRecord) AppleColors.Accent else AppleColors.SystemOrange,
+                            isPulsing = !streamer.autoRecord,
+                        )
+                        else -> Text("未开播", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelTertiary)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StreamerAvatar(name = labels.main, size = 40.dp,
+                        platformKey = streamer.platform.key, roomId = streamer.roomId, avatarUrl = avatarUrl)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        AppTooltip(labels.main) {
+                            Text(labels.main, fontSize = 14.sp, lineHeight = 20.sp,
+                                fontWeight = FontWeight.Normal, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, color = AppleColors.LabelPrimary)
                         }
-                        isLiving -> {
-                            if (streamer.autoRecord) {
-                                StatusBadgePill(
-                                    text = "直播中",
-                                    color = AppleColors.SystemGreen,
-                                    isPulsing = false,
-                                )
-                            } else {
-                                StatusBadgePill(
-                                    text = "直播中 · 仅提醒",
-                                    color = AppleColors.SystemOrange,
-                                    isPulsing = true,
-                                )
-                            }
-                        }
-                        else -> {
-                            Text(
-                                text = "未开播",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleColors.LabelTertiary,
-                            )
+                        AppTooltip("房间 ${streamer.roomId}") {
+                            Text("房间 ${streamer.roomId}", fontSize = 11.sp, lineHeight = 16.sp,
+                                color = AppleColors.LabelSecondary, style = TabularNumberStyle,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-
-                // 直播标题
-                if (!liveTitle.isNullOrBlank()) {
-                    Text(
-                        text = liveTitle,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val roomTitle = directory[streamer.sessionKey]?.title?.takeIf { it.isNotBlank() }
+                    ?: liveTitle ?: "暂无直播标题"
+                AppTooltip(roomTitle) {
+                    Text(roomTitle, modifier = Modifier.fillMaxWidth(), fontSize = 12.sp, lineHeight = 18.sp,
+                        minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = AppleColors.LabelSecondary)
                 }
 
                 // 活跃录制实时遥测条 (时长 / 码率 / 写入体积)
@@ -805,7 +758,7 @@ private fun MacStreamerCard(
                 // 窄卡片操作区可换行，确保所有动作可达。
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -837,7 +790,7 @@ private fun MacStreamerCard(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("停止录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("停止录制", fontSize = 11.sp, fontWeight = FontWeight.Normal, color = Color.White)
                         }
                     } else if (!streamer.autoRecord) {
                         // 设为了「仅检测提醒」：若正在直播，直接给醒目的绿色「立即录制」按钮
@@ -861,7 +814,7 @@ private fun MacStreamerCard(
                                 ) {
                                     Icon(Icons.Default.FiberManualRecord, contentDescription = null, modifier = Modifier.size(10.dp), tint = Color.White)
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text("立即录制", fontSize = 11.sp, fontWeight = FontWeight.Normal, color = Color.White)
                                 }
                             } else {
                                 DesktopSecondaryButton(
@@ -964,17 +917,17 @@ internal fun compactDisplayBadgesOf(streamer: Streamer): List<StreamerBadge> {
 private fun MacTagBadge(badge: StreamerBadge) {
     val bg = when {
         badge.isProtected -> AppleColors.SystemTeal.copy(alpha = 0.12f)
-        badge.active -> AppleColors.SystemGreen.copy(alpha = 0.12f)
+        badge.active -> AppleColors.Accent.copy(alpha = 0.12f)
         else -> AppleColors.SurfaceElevated
     }
     val border = when {
         badge.isProtected -> AppleColors.SystemTeal.copy(alpha = 0.35f)
-        badge.active -> AppleColors.SystemGreen.copy(alpha = 0.35f)
+        badge.active -> AppleColors.Accent.copy(alpha = 0.35f)
         else -> AppleColors.HairlineBorder
     }
     val textCol = when {
         badge.isProtected -> AppleColors.SystemTeal
-        badge.active -> AppleColors.SystemGreen
+        badge.active -> AppleColors.Accent
         else -> AppleColors.LabelSecondary
     }
 
@@ -988,7 +941,9 @@ private fun MacTagBadge(badge: StreamerBadge) {
         Text(
             text = badge.text,
             fontSize = 11.sp,
-            fontWeight = if (badge.active || badge.isProtected) FontWeight.SemiBold else FontWeight.Normal,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            fontWeight = FontWeight.Normal,
             color = textCol,
             style = TabularNumberStyle,
         )

@@ -779,7 +779,7 @@ private fun ClipBlock(
 /** 胶片条：能读到封面就平铺，读不到就画一层中性条纹（等比观感不依赖封面是否生成成功）。 */
 @Composable
 private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: CoverFrameCache) {
-    val bitmap = rememberCoverBitmap(cache, video = cover)
+    val bitmap = rememberCoverBitmap(cache, video = null, still = cover)
     Box(modifier = modifier.clipToBounds()) {
         if (bitmap != null) {
             Row(modifier = Modifier.fillMaxSize()) {

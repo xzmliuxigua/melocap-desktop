@@ -14,6 +14,22 @@ internal object ConfigCodec {
     // ------------------------------------------------------------------ 配置
 
     fun encodeConfig(config: MonitorConfig): JSONObject = JSONObject().apply {
+        put("aiProfiles", JSONArray().apply { config.aiProfiles.forEach { p -> put(JSONObject().apply {
+            put("id", p.id); put("name", p.name); put("protocol", p.protocol.key)
+            put("baseUrl", p.baseUrl); put("model", p.model)
+            put("customHeaders", p.customHeaders); put("localNoKey", p.localNoKey)
+        }) } })
+        put("activeAiProfileId", config.activeAiProfileId)
+        put("visionAiProfileId", config.visionAiProfileId)
+        put("aiFrameCount", config.aiFrameCount)
+        put("autoSubtitle", config.autoSubtitle)
+        put("subtitleProjectPath", config.subtitleProjectPath)
+        put("subtitlePythonPath", config.subtitlePythonPath)
+        put("subtitleLanguage", config.subtitleLanguage)
+        put("subtitleTranslate", config.subtitleTranslate)
+        put("subtitleAllowNetwork", config.subtitleAllowNetwork)
+        put("subtitleExportMode", config.subtitleExportMode)
+        put("subtitleEnabled", config.subtitleEnabled)
         put("monitoringEnabled", config.monitoringEnabled)
         put("pollIntervalSeconds", config.pollIntervalSeconds)
         put("maxConcurrentRecordings", config.maxConcurrentRecordings)
@@ -49,6 +65,25 @@ internal object ConfigCodec {
     }
 
     fun decodeConfig(json: JSONObject) = MonitorConfig(
+        aiProfiles = json.optJSONArray("aiProfiles")?.let { array -> (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.let { p -> AiProfile(
+                id = p.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                name = p.optString("name", "模型"), protocol = AiProtocol.fromKey(p.optString("protocol")),
+                baseUrl = p.optString("baseUrl"), model = p.optString("model"),
+                customHeaders = p.optString("customHeaders"), localNoKey = p.optBoolean("localNoKey", false),
+            ).sanitized() }
+        } }.orEmpty(),
+        activeAiProfileId = json.optString("activeAiProfileId"),
+        visionAiProfileId = json.optString("visionAiProfileId"),
+        aiFrameCount = json.optInt("aiFrameCount", 12),
+        autoSubtitle = json.optBoolean("autoSubtitle", false),
+        subtitleProjectPath = json.optString("subtitleProjectPath", ""),
+        subtitlePythonPath = json.optString("subtitlePythonPath", ""),
+        subtitleLanguage = json.optString("subtitleLanguage", "auto"),
+        subtitleTranslate = json.optBoolean("subtitleTranslate", false),
+        subtitleAllowNetwork = json.optBoolean("subtitleAllowNetwork", false),
+        subtitleExportMode = json.optString("subtitleExportMode", "soft"),
+        subtitleEnabled = json.optBoolean("subtitleEnabled", true),
         monitoringEnabled = json.optBoolean("monitoringEnabled", true),
         pollIntervalSeconds = json.optInt("pollIntervalSeconds", MonitorConfig.DEFAULT_POLL_SECONDS),
         maxConcurrentRecordings = json.optInt(

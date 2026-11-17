@@ -77,13 +77,16 @@ import java.io.File
 import javax.swing.JFileChooser
 
 enum class SettingsTab(val title: String, val icon: ImageVector) {
-    RECORDING("录制与调度", Icons.Default.Tune),
+    RECORDING("录制与并发", Icons.Default.Tune),
+    DANMAKU("弹幕与礼物", Icons.Default.Subtitles),
+    SUBTITLE("语音字幕", Icons.Default.Subtitles),
+    AI("AI 模型", Icons.Default.AutoAwesome),
     STORAGE("存储与硬件", Icons.Default.Folder),
     PLATFORMS("平台与互通", Icons.Default.VpnKey),
     GENERAL("常规与系统", Icons.Default.Settings),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
     val coroutineScope = rememberCoroutineScope()
@@ -128,15 +131,16 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         val compactSettings = maxWidth < 900.dp
         Column(Modifier.fillMaxSize()) {
             if (compactSettings) {
-                DesktopSegmentedControl(
-                    options = SettingsTab.entries,
-                    selected = selectedTab,
-                    labelFor = { it.title },
-                    onSelect = { selectedTab = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
-                    fillWidth = true,
-                    iconFor = { it.icon },
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SettingsTab.entries.forEach { tab ->
+                        DesktopFilterPill(selectedTab == tab, { selectedTab = tab }, tab.title,
+                            leadingIcon = tab.icon)
+                    }
+                }
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
             }
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -144,7 +148,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         // 左侧二级子菜单导航
         Column(
             modifier = Modifier
-                .width(190.dp)
+                .width(166.dp)
                 .fillMaxHeight()
                 .background(AppleColors.SidebarBackground)
                 .padding(vertical = 20.dp, horizontal = 12.dp),
@@ -152,7 +156,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "系统设置",
+                    text = "设置",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
@@ -167,7 +171,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                     val isHovered by interactionSource.collectIsHoveredAsState()
                     val bg by animateColorAsState(
                         targetValue = when {
-                            isSelected -> AppleColors.CardBackground
+                            isSelected -> AppleColors.AccentSoft
                             isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.6f)
                             else -> Color.Transparent
                         },
@@ -214,7 +218,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                             imageVector = tab.icon,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp),
-                            tint = if (isSelected) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+                            tint = if (isSelected) AppleColors.Accent else AppleColors.LabelSecondary,
                         )
                         Text(
                             text = tab.title,
@@ -249,16 +253,13 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                     .verticalScroll(rightScrollState)
                     .padding(horizontal = if (compactSettings) 24.dp else 32.dp, vertical = if (compactSettings) 16.dp else 24.dp),
             ) {
-                AnimatedContent(
-                    targetState = selectedTab,
-                    transitionSpec = { AppMotion.pageTransitionSpec() },
-                    label = "settings_tab_content",
-                ) { activeTab ->
+                key(selectedTab) {
+                    val activeTab = selectedTab
                     Column(
                         modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        // 右侧标题条
+                        com.liverec.desktop.ui.components.StudioBreadcrumb("设置 / ${activeTab.title}")
                         Column {
                             Text(
                                 text = activeTab.title,
@@ -270,7 +271,10 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = when (activeTab) {
-                                    SettingsTab.RECORDING -> "配置自动录制轮询周期、分段时长与录制并发限制"
+                                    SettingsTab.RECORDING -> "录制调度、分段与并发额度"
+                                    SettingsTab.DANMAKU -> "普通弹幕、礼物门槛与醒目留言"
+                                    SettingsTab.SUBTITLE -> "连接翻译软件，生成、显示与导出语音字幕"
+                                    SettingsTab.AI -> "分别选择分析模型与图像识别模型"
                                     SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
                                     SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
                                     SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
@@ -282,6 +286,13 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
 
                         when (activeTab) {
                             SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
+                            SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
+                            SettingsTab.SUBTITLE -> SettingsSection("语音字幕", Icons.Default.Subtitles) {
+                                com.liverec.desktop.ui.components.SubtitleSettings(config)
+                            }
+                            SettingsTab.AI -> SettingsSection("模型与画面识别", Icons.Default.AutoAwesome) {
+                                com.liverec.desktop.ui.components.AiModelSettings()
+                            }
                             SettingsTab.STORAGE -> StorageSettingsTab(
                                 config = config,
                                 detectedEncoder = detectedEncoder,
@@ -484,17 +495,17 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("同时录制路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "超出额度的主播会显示为排队，等有空位再自动开录",
+                        "超出额度时排队；无限制不设软件上限，实际受网络与磁盘能力限制",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                val recChoices = remember { (1..MonitorConfig.MAX_CONCURRENT_LIMIT).toList() }
+                val recChoices = remember { (1..MonitorConfig.MAX_CONCURRENT_LIMIT).toList() + MonitorConfig.UNLIMITED_CONCURRENCY }
                 DesktopDropdown(
                     options = recChoices,
                     selected = config.maxConcurrentRecordings,
-                    labelFor = { "$it 路" },
+                    labelFor = { if (it == MonitorConfig.UNLIMITED_CONCURRENCY) "无限制" else "$it 路" },
                     onSelect = { n ->
                         MonitorHost.store.updateConfig { it.copy(maxConcurrentRecordings = n) }
                     },
@@ -513,17 +524,17 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("同时转换路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "录完自动转 MP4 时，允许同时跑几个 FFmpeg 进程",
+                        "限制同时执行的转换任务；无限制会同时启动多个 FFmpeg，受 CPU、显存和磁盘能力限制",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                val convChoices = remember { (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() }
+                val convChoices = remember { (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + MonitorConfig.UNLIMITED_CONCURRENCY }
                 DesktopDropdown(
                     options = convChoices,
                     selected = config.maxConcurrentConversions,
-                    labelFor = { "$it 路" },
+                    labelFor = { if (it == MonitorConfig.UNLIMITED_CONCURRENCY) "无限制" else "$it 路" },
                     onSelect = { n ->
                         MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) }
                     },
@@ -531,8 +542,12 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 )
             }
 
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+        }
+}
 
+@Composable
+private fun DanmakuSettingsTab(config: MonitorConfig) {
+    SettingsSection(title = "弹幕与礼物", icon = Icons.Default.Subtitles) {
             // 默认弹幕抓取
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -542,7 +557,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("默认抓取并保存同期弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "录制中流式写入 danmaku.jsonl，结束后自动导出为标准 ASS 与 XML 字幕",
+                        "随录像保存，结束后生成 ASS 与 XML 弹幕文件",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -653,7 +668,7 @@ SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                             Text("弹幕刷屏去重与折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(
-                                "开启后将 3 秒内连续重复弹幕合并为一条并显示次数 (如 \"666 (x15)\")，大幅减少视线遮挡；关闭则保留原始满屏弹幕",
+                                "导出时合并重复普通弹幕；礼物与 SC 单独保留",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1230,12 +1245,7 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                                             MonitorHost.store.updateStreamers { outcome.streamers }
                                             if (imported.config != null) {
                                                 MonitorHost.store.updateConfig { local ->
-                                                    local.copy(
-                                                        pollIntervalSeconds = imported.config.pollIntervalSeconds,
-                                                        maxConcurrentRecordings = imported.config.maxConcurrentRecordings,
-                                                        segmentMinutes = imported.config.segmentMinutes,
-                                                        recordDanmaku = imported.config.recordDanmaku,
-                                                    )
+                                                    ConfigTransfer.applyImportedConfig(local, imported)
                                                 }
                                             }
                                             onSnackbar("导入成功！新增 ${outcome.added} 位主播，跳过 ${outcome.duplicates} 位已存在主播")

@@ -8,11 +8,11 @@ import org.junit.Test
 class SettingsTabTest {
 
     @Test
-    fun `settings has exactly 4 organized tabs with distinct titles and icons`() {
+    fun `settings exposes recording gifts models storage platforms and general controls`() {
         val tabs = SettingsTab.entries
-        assertEquals(4, tabs.size)
+        assertEquals(setOf("RECORDING", "DANMAKU", "SUBTITLE", "AI", "STORAGE", "PLATFORMS", "GENERAL"), tabs.map { it.name }.toSet())
         val titles = tabs.map { it.title }.toSet()
-        assertEquals("Each tab must have a unique title", 4, titles.size)
+        assertEquals("Each tab must have a unique title", tabs.size, titles.size)
         tabs.forEach {
             assertNotNull(it.icon)
             assertTrue(it.title.isNotBlank())

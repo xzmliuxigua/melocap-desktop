@@ -107,6 +107,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        com.liverec.desktop.ui.components.StudioBreadcrumb("导出作品")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -178,7 +179,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 LazyVerticalGrid(
                     state = gridState,
                     modifier = Modifier.fillMaxSize(),
-                    columns = GridCells.Fixed(2),
+                    columns = GridCells.Adaptive(minSize = 310.dp),
                     contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -283,7 +284,7 @@ private fun ExportGridCard(
         val file = media?.thumbnail
         coverBitmap = if (file != null) {
             withContext(Dispatchers.IO) {
-                runCatching { SkiaImage.makeFromEncoded(file.readBytes()).toComposeImageBitmap() }.getOrNull()
+                com.liverec.desktop.ui.components.ThumbnailCache.load(file)
             }
         } else null
     }

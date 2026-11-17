@@ -208,9 +208,9 @@ fun ClipEditorScreen(
 
     // 工作台板块可拉伸比例：上下分栏（stageFraction 占上半）与上半三栏权重（material/preview/inspector）
     var stageFraction by remember { mutableFloatStateOf(0.56f) }
-    var materialWeight by remember { mutableFloatStateOf(0.38f) }
-    var previewWeight by remember { mutableFloatStateOf(0.36f) }
-    var inspectorWeight by remember { mutableFloatStateOf(0.26f) }
+    var materialWeight by remember { mutableFloatStateOf(0.23f) }
+    var previewWeight by remember { mutableFloatStateOf(0.53f) }
+    var inspectorWeight by remember { mutableFloatStateOf(0.24f) }
 
     var containerHeightPx by remember { mutableFloatStateOf(800f) }
     var upperRowWidthPx by remember { mutableFloatStateOf(1200f) }
@@ -397,17 +397,23 @@ fun ClipEditorScreen(
                 message = "导入失败：读不到这份文件，或者它本身是空的"
                 return@launch
             }
+            try {
+                withContext(Dispatchers.IO) { com.liverec.desktop.translate.copySubtitleSidecar(picked, landed) }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "视频已导入，字幕复制失败：${e.message}" }
             mediaVersion++
         }
     }
 
     // 片段块的封面帧：按「素材 + 入点秒」抽一次，结果由缓存兜住。
     // inMillis 必须进 key：左边缘裁剪若总时长恰好不变，只比 durationMillis 会停在旧帧。
-    val segmentsKey = project?.segments
+    // 裁剪手势期间保留后台素材快照，时间线仍使用实时 project 更新。
+    val previewProject = resizeSnapshot ?: project
+    val segmentsKey = previewProject?.segments
         ?.joinToString("|") { "${it.id}:${it.range.startMillis}:${it.durationMillis}:${it.source.ref}" }
         .orEmpty()
     LaunchedEffect(segmentsKey, projectDir) {
-        val segments = project?.segments.orEmpty().take(24)
+        val segments = previewProject?.segments.orEmpty().take(24)
         val covers = mutableMapOf<String, File>()
         for (segment in segments) {
             when (segment) {
@@ -434,7 +440,7 @@ fun ClipEditorScreen(
 
     // 弹幕时间戳只在切片结构变化时重算。跨源场次的时间映射见 projectDanmakuTimestamps。
     LaunchedEffect(segmentsKey) {
-        val snapshot = project?.segments.orEmpty()
+        val snapshot = previewProject?.segments.orEmpty()
         danmakuTimestamps = withContext(Dispatchers.IO) {
             projectDanmakuTimestamps(snapshot)
         }
@@ -451,12 +457,18 @@ fun ClipEditorScreen(
     // 预览吃的是导出同一份切片表：裁剪、拼接、图片时长全在里面，
     // 所以中栏看到的就是导出后的成片。
     // 算切片表要跑 ffprobe（量分段时长），不能在组合线程上做。
+    var previewSubtitleCues by remember(projectId) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
     var previewSlices by remember(projectId) { mutableStateOf<List<ExportSlice>>(emptyList()) }
-    LaunchedEffect(project, resolver) {
-        val p = project ?: return@LaunchedEffect
+    LaunchedEffect(previewProject?.segments, resolver) {
+        val p = previewProject ?: return@LaunchedEffect
         val slices = withContext(Dispatchers.IO) {
             val plan = planExport(p) { source -> resolver.resolve(source) }
             (plan as? ExportPlan.Ready)?.slices.orEmpty()
+        }
+        previewSubtitleCues = withContext(Dispatchers.IO) {
+            try { com.liverec.desktop.translate.mapSliceSubtitles(slices) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "字幕读取失败：${e.message}"; emptyList() }
         }
         previewSlices = slices
         previewPlayer.setSlices(slices, p.durationMillis)
@@ -468,26 +480,13 @@ fun ClipEditorScreen(
     }
 
     var isScrubbing by remember(projectId) { mutableStateOf(false) }
-    var debouncedScrubTargetMs by remember(projectId) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(debouncedScrubTargetMs, previewPlayer) {
-        val target = debouncedScrubTargetMs ?: return@LaunchedEffect
-        delay(50)
-        previewPlayer.seekTo(target)
-        debouncedScrubTargetMs = null
-    }
-
     fun seekTo(timeMs: Long) {
         // 用 project 的最新值，而不是外层的 `current`。
         // `seekTo` 会被捕进 `pointerInput` 闭包，拉长片段后闭包里的总时长还是旧的，
         // 于是点在拉长出来的那一段上会被夹回旧末尾 —— 表现就是「指针移不到拉长后的位置」。
         val total = project?.durationMillis ?: 0L
         playheadMs = timeMs.coerceIn(0L, total)
-        if (isScrubbing) {
-            debouncedScrubTargetMs = playheadMs
-        } else {
-            debouncedScrubTargetMs = null
-            previewPlayer.seekTo(playheadMs)
-        }
+        previewPlayer.seekTo(playheadMs)
         resolvePlayheadSegment(project?.segments.orEmpty(), playheadMs)?.let { (index, _) ->
             selectedIndex = index
         }
@@ -499,11 +498,25 @@ fun ClipEditorScreen(
     }
 
     fun endTimelineScrub() {
-        val pending = debouncedScrubTargetMs
         isScrubbing = false
-        debouncedScrubTargetMs = null
-        if (pending != null) previewPlayer.seekTo(pending)
+        previewPlayer.seekTo(playheadMs)
         previewPlayer.endScrub()
+    }
+
+    var highlightSource by remember { mutableStateOf<ClipSegment.Video?>(null) }
+    var highlightFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var highlightDir by remember { mutableStateOf<File?>(null) }
+    highlightSource?.let { origin ->
+        com.liverec.desktop.ui.components.HighlightAnalysisDialog(
+            highlightFiles, highlightDir, onDismiss = { highlightSource = null },
+            onAdd = { suggestion ->
+                mutate { p -> p.copy(segments = p.segments + ClipSegment.Video(
+                    id = java.util.UUID.randomUUID().toString(), source = origin.source,
+                    range = ClipRange(suggestion.startMillis, suggestion.endMillis),
+                )) }
+                message = "已加入剪辑"
+            },
+        )
     }
 
     fun splitAtPlayhead() {
@@ -643,6 +656,17 @@ fun ClipEditorScreen(
                     )
                 }
 
+                TextButton(enabled = selectedSegment is ClipSegment.Video, onClick = {
+                    val origin = selectedSegment as? ClipSegment.Video ?: return@TextButton
+                    previewPlayer.pause()
+                    scope.launch {
+                        val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
+                        if (material == null) { message = "素材不可用"; return@launch }
+                        highlightFiles = material.parts.map { it.file }
+                        highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
+                        highlightSource = origin
+                    }
+                }) { Text("AI 爆点") }
                 Button(
                     onClick = { exportNow() },
                     enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
@@ -737,6 +761,7 @@ fun ClipEditorScreen(
                     )
 
                     PreviewPanel(
+                        subtitleCues = previewSubtitleCues,
                         frame = previewFrame,
                         playing = previewPlaying,
                         label = selectedSegment?.let { "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}" }

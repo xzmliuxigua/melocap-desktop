@@ -27,7 +27,7 @@ import org.jetbrains.skia.Image as SkiaImage
  */
 class CoverFrameCache(private val cacheDir: File) {
 
-    private val known = mutableMapOf<String, File>()
+    private val known = java.util.concurrent.ConcurrentHashMap<String, File>()
 
     suspend fun frameFor(video: File, offsetSeconds: Int = 3): File? = withContext(Dispatchers.IO) {
         val key = keyOf(video, offsetSeconds)
@@ -73,7 +73,7 @@ fun rememberFileBitmap(file: File?): ImageBitmap? {
     LaunchedEffect(file?.path, file?.lastModified()) {
         bitmap = withContext(Dispatchers.IO) {
             val target = file?.takeIf { it.isFile && it.length() in 1..(16L shl 20) } ?: return@withContext null
-            runCatching { SkiaImage.makeFromEncoded(target.readBytes()).toComposeImageBitmap() }.getOrNull()
+            com.liverec.desktop.ui.components.ThumbnailCache.load(target)
         }
     }
     return bitmap

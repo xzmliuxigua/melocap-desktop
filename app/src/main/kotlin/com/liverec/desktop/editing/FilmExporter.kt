@@ -119,6 +119,8 @@ internal fun buildExportArgs(
     encoder: GpuEncoder,
     output: File,
     filterScriptFile: File? = null,
+    subtitleFile: File? = null,
+    subtitleMode: String = "none",
 ): List<String> {
     require(plan.slices.isNotEmpty()) { "空计划不该走到导出" }
 
@@ -158,13 +160,21 @@ internal fun buildExportArgs(
         }
     }
 
+    val soft = subtitleFile != null && subtitleMode == "soft"
+    val burn = subtitleFile != null && subtitleMode == "burn"
+    val subtitleInputIndex = plan.slices.size + silentAudioIndex.size
+    if (soft) args += listOf("-i", subtitleFile!!.absolutePath)
+
     // 3. 归一化链 + concat（支持走脚本文件规避 Windows 32KB 命令行上限）
     if (filterScriptFile != null) {
         args += listOf("-filter_complex_script", filterScriptFile.absolutePath)
     } else {
-        args += listOf("-filter_complex", buildFilterGraph(plan, shapes, canvas, silentAudioIndex))
+        val graph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex) +
+            if (burn) ";[vout]subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile!!)}[vsub]" else ""
+        args += listOf("-filter_complex", graph)
     }
-    args += listOf("-map", "[vout]", "-map", "[aout]")
+    args += listOf("-map", if (burn) "[vsub]" else "[vout]", "-map", "[aout]")
+    if (soft) args += listOf("-map", "$subtitleInputIndex:s:0", "-c:s", "mov_text", "-metadata:s:s:0", "title=字幕")
     // 输出名字是 `xxx.mp4.tmp`，而 FFmpeg 只认**最后一个扩展名**：
     // `.tmp` 它不认识，于是报「Unable to choose an output format」并以 -22 退出。
     // 不能改成先写 `.mp4` 再改名 —— 那样半成品会被 `listFilms()` 当成成片列出来。
@@ -214,12 +224,15 @@ object FilmExporter {
         ffmpegBin: String = FFmpegEngine.resolveFfmpegPath(),
         hardwareAcceleration: String = "auto",
         onProgress: (Float) -> Unit = {},
+        subtitleMode: String = "soft",
+        burnDanmakuFile: File? = null,
     ): FilmOutcome {
         if (plan.slices.isEmpty()) return FilmOutcome.Failed("这份剪辑没有可导出的画面")
 
         output.parentFile?.mkdirs()
         val tmp = File(output.parentFile, output.name + TEMP_SUFFIX)
         val filterFile = File(output.parentFile, output.name + FILTER_SCRIPT_SUFFIX)
+        val subtitleFile = File.createTempFile("liverec-film-subtitles-", ".srt")
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
@@ -235,7 +248,17 @@ object FilmExporter {
                     silentAudioIndex[i] = plan.slices.size + silentAudioIndex.size
                 }
             }
-            val filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
+            val cues = if (subtitleMode != "none") com.liverec.desktop.translate.mapSliceSubtitles(plan.slices) else emptyList()
+            val activeSubtitle = subtitleFile.takeIf { cues.isNotEmpty() }
+            if (activeSubtitle != null) subtitleFile.writeText(com.liverec.desktop.translate.formatSrt(cues), Charsets.UTF_8)
+            var filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
+            if (burnDanmakuFile != null) {
+                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
+                    ";[vbase]${FFmpegEngine.assFilterFor(burnDanmakuFile)}[vout]"
+            }
+            if (activeSubtitle != null && subtitleMode == "burn") {
+                filterGraph += ";[vout]subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile)}[vsub]"
+            }
             filterFile.writeText(filterGraph, Charsets.UTF_8)
 
             val primary = when (hardwareAcceleration.lowercase()) {
@@ -255,7 +278,7 @@ object FilmExporter {
 
             val timeout = timeoutFor(plan.filmMillis)
             for (encoder in encodersToTry) {
-                val args = buildExportArgs(plan, shapes, canvas, encoder, tmp, filterFile)
+                val args = buildExportArgs(plan, shapes, canvas, encoder, tmp, filterFile, activeSubtitle, subtitleMode)
                 val okOrTimeout = withTimeoutOrNull(timeout) {
                     FFmpegEngine.execute(
                         args = args,
@@ -272,6 +295,13 @@ object FilmExporter {
 
                 if (okOrTimeout && tmp.exists() && tmp.length() > 0L) {
                     promote(tmp, output)?.let { return it }
+                    if (cues.isNotEmpty()) {
+                        try {
+                            com.liverec.desktop.core.AtomicFiles.writeTextAtomic(File(output.parentFile, output.nameWithoutExtension + ".srt"), com.liverec.desktop.translate.formatSrt(cues))
+                        } catch (e: Exception) {
+                            return FilmOutcome.Done(output, output.length(), plan.filmMillis, plan.notes + "视频已导出，外挂字幕写入失败：${e.message}")
+                        }
+                    }
                     AppLog.i(TAG, "成片导出完成：${output.name}（${RecordingStorageSize.of(output.length())}）")
                     return FilmOutcome.Done(output, output.length(), plan.filmMillis, plan.notes)
                 }
@@ -288,6 +318,7 @@ object FilmExporter {
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这一句收尾
             if (tmp.exists()) tmp.delete()
             if (filterFile.exists()) filterFile.delete()
+            subtitleFile.delete()
         }
     }
 

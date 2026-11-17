@@ -32,6 +32,7 @@ fun PlatformBadge(
             text = platform.displayName,
             color = brandColor,
             fontSize = 11.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.Bold,
         )
     }

@@ -75,7 +75,7 @@ class ClipMaterialResolver(
             val dir = RecordingStorage.resolveRelative(recordingsRoot, source.ref) ?: return null
             RecordingStorage.bestVideoIn(dir)?.let { return stampOf(it) }
             val files = RecordingStorage.segments(dir)
-            if (files.isEmpty()) null else files.joinToString("|") { stampOf(it) }
+            if (files.isEmpty()) null else files.joinToString("|") { stampOf(it) } + "|" + stampOf(File(dir,"session.json"))
         }
         ClipSourceKind.FILE -> {
             val file = RecordingStorage.resolveRelative(projectDir, source.ref) ?: return null
@@ -104,6 +104,14 @@ class ClipMaterialResolver(
 
         val files = RecordingStorage.segments(dir)
         if (files.isEmpty()) return null
+
+        val spans = com.liverec.desktop.data.SessionMetaStore.read(dir)?.segments.orEmpty().associateBy { it.name }
+        if (files.all { (spans[it.name]?.durationMillis ?: 0L) > 0L }) {
+            return ClipMaterial(files.map { file ->
+                val span = spans.getValue(file.name)
+                MaterialPart(file, span.startMillis, span.endMillis)
+            }, seekable = false)
+        }
 
         // 分段的时间轴各自从 0 开始，所以要累加成整场坐标。
         // 时长用 MediaProbe（ffprobe）量：实测误差约 1 帧。

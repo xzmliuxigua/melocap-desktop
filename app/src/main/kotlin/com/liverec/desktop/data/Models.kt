@@ -104,6 +104,20 @@ data class MonitorConfig(
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
     val themeMode: String = "dark", // 界面视觉风格：dark (黑), light (白)
 
+    val autoSubtitle: Boolean = false,
+    val subtitleProjectPath: String = "",
+    val subtitlePythonPath: String = "",
+    val subtitleLanguage: String = "auto",
+    val subtitleTranslate: Boolean = false,
+    val subtitleAllowNetwork: Boolean = false,
+    val subtitleExportMode: String = "soft",
+    val subtitleEnabled: Boolean = true,
+
+    val aiProfiles: List<AiProfile> = emptyList(),
+    val activeAiProfileId: String = "",
+    val visionAiProfileId: String = "",
+    val aiFrameCount: Int = 12,
+
     // 弹幕录制高级偏好
     val recordDanmakuGift: Boolean = false, // 礼物录制（默认关，避免小礼物刷屏）
     val minGiftPriceRmb: Int = 1,           // 最低礼物价值门槛（元）
@@ -111,9 +125,11 @@ data class MonitorConfig(
     val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
 ) {
     fun sanitized(): MonitorConfig = copy(
+        aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
+        aiFrameCount = aiFrameCount.coerceIn(4, 24),
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
-        maxConcurrentRecordings = maxConcurrentRecordings.coerceIn(1, MAX_CONCURRENT_LIMIT),
-        maxConcurrentConversions = maxConcurrentConversions.coerceIn(1, MAX_CONVERSION_CONCURRENT_LIMIT),
+        maxConcurrentRecordings = sanitizeConcurrency(maxConcurrentRecordings, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_RECORDINGS),
+        maxConcurrentConversions = sanitizeConcurrency(maxConcurrentConversions, MAX_CONVERSION_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_CONVERSIONS),
         segmentMinutes = sanitizeSegmentMinutes(segmentMinutes),
         cleanup = cleanup.copy(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
@@ -125,6 +141,8 @@ data class MonitorConfig(
         const val MIN_POLL_SECONDS = 10
         const val MAX_POLL_SECONDS = 1800
         const val DEFAULT_POLL_SECONDS = 30
+
+        const val UNLIMITED_CONCURRENCY = 0
 
         const val MAX_CONCURRENT_LIMIT = 10
         const val DEFAULT_MAX_CONCURRENT_RECORDINGS = 3
@@ -188,3 +206,10 @@ internal fun effectiveSwitch(perRoom: Int, global: Boolean): Boolean =
         else -> global
     }
 
+
+/** 0 表示不设软件上限；损坏的负值不得意外放开并发。 */
+internal fun sanitizeConcurrency(value: Int, maximum: Int, default: Int): Int = when {
+    value == MonitorConfig.UNLIMITED_CONCURRENCY -> value
+    value < 0 -> default
+    else -> value.coerceAtMost(maximum)
+}

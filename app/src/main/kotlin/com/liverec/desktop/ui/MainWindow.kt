@@ -5,6 +5,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -111,7 +113,7 @@ fun MainWindow(
 
     val totalKbps = sessions.sumOf { it.stats.kbps }
     val rootDir = remember(config.recordingRootPath) { RecordingStorage.root() }
-    val diskSpace by produceState(initialValue = 0L to 0L, rootDir, sessions) {
+    val diskSpace by produceState(initialValue = 0L to 0L, rootDir) {
         while (true) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 rootDir.usableSpace to rootDir.totalSpace
@@ -177,7 +179,7 @@ fun MainWindow(
                 isLowDisk = isLowDisk,
                 isDark = isDark,
                 modifier = Modifier
-                    .width(216.dp)
+                    .width(190.dp)
                     .fillMaxHeight(),
             )
 
@@ -196,19 +198,10 @@ fun MainWindow(
                     .fillMaxHeight()
                     .background(AppleColors.WindowBackground),
             ) {
-                AnimatedContent(
-                    targetState = usageOpen to selectedNav,
-                    transitionSpec = {
-                        if (initialState.first != targetState.first) {
-                            AppMotion.drillTransitionSpec(
-                                isForward = isDrillForwardTransition(initialState.first, targetState.first),
-                            )
-                        } else {
-                            AppMotion.pageTransitionSpec()
-                        }
-                    },
-                    label = "main_content_transition",
-                ) { (isUsage, nav) ->
+                // 导航即时替换，避免新旧页面同时测量、绘制和运行副作用。
+                key(usageOpen, selectedNav) {
+                    val isUsage = usageOpen
+                    val nav = selectedNav
                     if (isUsage) {
                         UsageScreen(onBack = { usageOpen = false })
                     } else {
@@ -276,7 +269,8 @@ private fun MacSidebar(
                 .padding(vertical = 20.dp, horizontal = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 // 顶部品牌 Logo 与标题 (纯净精致，无三色信号灯)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -284,7 +278,7 @@ private fun MacSidebar(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {
                     com.liverec.desktop.ui.components.WatermelonLogo(
-                        size = 36.dp,
+                        size = 32.dp,
                         drawBackground = true,
                     )
 
@@ -297,7 +291,7 @@ private fun MacSidebar(
                             letterSpacing = 0.2.sp,
                         )
                         Text(
-                            text = "LiveRec Desktop",
+                            text = "录制 / 内容工作台",
                             fontSize = 11.sp,
                             color = AppleColors.LabelSecondary,
                         )
@@ -309,10 +303,15 @@ private fun MacSidebar(
                 // 侧边导航选项
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     NavItem.entries.forEach { item ->
+                        if (item == NavItem.MONITOR || item == NavItem.SETTINGS) {
+                            Text(if (item == NavItem.MONITOR) "工作空间" else "偏好设置",
+                                fontSize = 10.sp, color = AppleColors.LabelTertiary,
+                                modifier = Modifier.padding(start = 10.dp, top = if (item == NavItem.SETTINGS) 14.dp else 0.dp, bottom = 5.dp))
+                        }
                         val isSelected = selected == item
                         val badge = when (item) {
-                            NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge 直播" else null
-                            NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge 队列" else null
+                            NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge" else null
+                            NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge" else null
                             else -> null
                         }
 
@@ -333,6 +332,7 @@ private fun MacSidebar(
                 }
             }
 
+            Spacer(Modifier.height(16.dp))
             // 底部运行心跳与微型大盘指示
             Column(
                 modifier = Modifier
@@ -498,131 +498,34 @@ private fun MacSidebar(
 }
 
 @Composable
-private fun MacSidebarItem(
+internal fun MacSidebarItem(
     item: NavItem,
     selected: Boolean,
     badge: String?,
     badgeColor: Color,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.CardBackground
-            isHovered -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(140),
-        label = "nav_bg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) AppleColors.HairlineBorder else Color.Transparent,
-        animationSpec = tween(140),
-        label = "nav_border",
-    )
-    val textColor by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.LabelPrimary
-            isHovered -> AppleColors.LabelPrimary
-            else -> AppleColors.LabelSecondary
-        },
-        animationSpec = tween(140),
-        label = "nav_text",
-    )
-    val iconColor by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.SystemGreen
-            isHovered -> AppleColors.LabelPrimary
-            else -> AppleColors.LabelSecondary
-        },
-        animationSpec = tween(140),
-        label = "nav_icon",
-    )
-
-    val indicatorHeight by animateDpAsState(
-        targetValue = if (selected) 16.dp else 0.dp,
-        animationSpec = AppMotion.ControlSpring,
-        label = "nav_indicator_h",
-    )
-    val contentOffset by animateDpAsState(
-        targetValue = if (selected) 2.dp else 0.dp,
-        animationSpec = AppMotion.ControlSpring,
-        label = "nav_content_offset",
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .desktopPressScale(interactionSource, targetScale = 0.98f)
-            .clip(AppDimens.RadiusControl)
-            .background(bgColor)
-            .border(0.8.dp, borderColor, AppDimens.RadiusControl)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(start = 6.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            modifier = Modifier.offset(x = contentOffset),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (indicatorHeight > 0.dp) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .height(indicatorHeight)
-                            .clip(CircleShape)
-                            .background(AppleColors.SystemGreen),
-                    )
-                }
-            }
-            Icon(
-                imageVector = item.icon,
-                contentDescription = item.title,
-                tint = iconColor,
-                modifier = Modifier.size(17.dp),
-            )
-            Text(
-                text = item.title,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                color = textColor,
-                letterSpacing = 0.1.sp,
-            )
-        }
-
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    // 导航反馈即时生效，不在透明背景与表面色之间插值，也不改变命中区域。
+    val background = when {
+        selected -> AppleColors.AccentSoft
+        hovered -> AppleColors.SurfaceHover
+        else -> AppleColors.SidebarBackground
+    }
+    val ink = if (selected) AppleColors.Accent else AppleColors.LabelSecondary
+    Row(Modifier.fillMaxWidth().clip(AppDimens.RadiusControl).background(background)
+        .pointerHoverIcon(PointerIcon.Hand)
+        .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+        .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(item.icon, contentDescription = null, tint = ink, modifier = Modifier.size(17.dp))
+        Text(item.title, fontSize = 12.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = ink, modifier = Modifier.weight(1f), maxLines = 1)
         if (badge != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(AppDimens.RadiusPill)
-                    .background(badgeColor.copy(alpha = 0.12f))
-                    .border(0.6.dp, badgeColor.copy(alpha = 0.28f), AppDimens.RadiusPill)
-                    .padding(horizontal = 7.dp, vertical = 1.5.dp),
-            ) {
-                Text(
-                    text = badge,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = badgeColor,
-                    style = TabularNumberStyle,
-                )
-            }
+            Text(badge, fontSize = 10.sp, style = TabularNumberStyle, color = AppleColors.LabelPrimary,
+                modifier = Modifier.clip(AppDimens.RadiusControl).background(badgeColor.copy(alpha = 0.12f))
+                    .padding(horizontal = 6.dp, vertical = 1.dp))
         }
     }
 }

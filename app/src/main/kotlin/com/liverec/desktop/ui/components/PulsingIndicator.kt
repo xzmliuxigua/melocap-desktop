@@ -117,6 +117,7 @@ fun StatusBadgePill(
             text = text,
             color = color,
             fontSize = 11.sp,
+            lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
         )

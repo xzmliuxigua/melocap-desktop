@@ -91,7 +91,7 @@ object RecordingCleaner {
     }
 
     private fun activeSessionPaths(): Set<String> =
-        activePathsProvider() + convertingPathsProvider()
+        activePathsProvider() + convertingPathsProvider() + com.liverec.desktop.translate.SubtitleService.activePaths()
 
     internal fun candidatesFrom(
         sessions: List<SessionSummary>,

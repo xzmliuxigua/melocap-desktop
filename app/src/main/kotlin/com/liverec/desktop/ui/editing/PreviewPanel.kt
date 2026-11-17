@@ -54,16 +54,17 @@ fun PreviewPanel(
     onSeek: (Long) -> Unit = {},
     onSeekFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
+    subtitleCues: List<com.liverec.desktop.translate.SubtitleCue> = emptyList(),
 ) {
     Surface(color = EditorColors.Panel, shape = AppDimens.RadiusCard, modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().padding(10.dp),
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
+                    .weight(1f)
                     .background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
@@ -85,6 +86,7 @@ fun PreviewPanel(
                         fontSize = 13.sp,
                     )
                 }
+                com.liverec.desktop.ui.components.SubtitleOverlay(subtitleCues, playheadMs)
             }
 
             // 播放器预览进度条（可拖拽 / 可点击跳转）

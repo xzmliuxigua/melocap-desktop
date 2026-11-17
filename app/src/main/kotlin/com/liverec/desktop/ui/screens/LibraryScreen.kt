@@ -202,6 +202,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // ---------------- 顶部操作栏 ----------------
+        com.liverec.desktop.ui.components.StudioBreadcrumb("录播媒体库")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -590,7 +591,6 @@ private fun RoomGroupRow(
                 platformKey = group.platformKey,
                 roomId = group.roomId,
                 size = 46.dp,
-                platform = platform,
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -715,7 +715,6 @@ private fun RoomBackBar(
                 platformKey = group.platformKey,
                 roomId = group.roomId,
                 size = 36.dp,
-                platform = platform,
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -774,7 +773,7 @@ private fun RoomSessionsGrid(
     LazyVerticalGrid(
         state = state,
         modifier = modifier,
-        columns = GridCells.Fixed(2),
+        columns = GridCells.Adaptive(minSize = 310.dp),
         contentPadding = PaddingValues(end = 10.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -876,7 +875,7 @@ private fun SessionGridCard(
         val file = media?.thumbnail
         coverBitmap = if (file != null) {
             withContext(Dispatchers.IO) {
-                runCatching { SkiaImage.makeFromEncoded(file.readBytes()).toComposeImageBitmap() }.getOrNull()
+                com.liverec.desktop.ui.components.ThumbnailCache.load(file)
             }
         } else null
     }
@@ -1101,6 +1100,14 @@ private fun SessionDetailSheet(
     onBurnDanmaku: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    var subtitleOpen by remember { mutableStateOf(false) }
+    if (subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(
+        playbackRequestOf(summary).files, summary.dir, onDismiss = { subtitleOpen = false })
+    var highlightsOpen by remember { mutableStateOf(false) }
+    if (highlightsOpen) {
+        com.liverec.desktop.ui.components.HighlightAnalysisDialog(
+            playbackRequestOf(summary).files, summary.dir, onDismiss = { highlightsOpen = false })
+    }
     val labels = roomLabelsOf(summary, directory)
     val platform = PlatformId.fromKey(summary.platformKey) ?: PlatformId.BILIBILI
     val streamers by MonitorHost.streamers.collectAsState()
@@ -1173,6 +1180,8 @@ private fun SessionDetailSheet(
                     DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4)
                     DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
                     DetailAction("弹幕硬压制", Icons.Default.LocalFireDepartment, onBurnDanmaku)
+                    DetailAction("语音字幕", Icons.Default.Subtitles, { subtitleOpen = true })
+                    DetailAction("AI 爆点", Icons.Default.AutoAwesome, { highlightsOpen = true })
                     DetailAction("高光切片", Icons.Default.ContentCut, onOpenClipDialog)
                     DetailAction("删除本场", Icons.Default.DeleteOutline, onDelete, danger = true)
                 }

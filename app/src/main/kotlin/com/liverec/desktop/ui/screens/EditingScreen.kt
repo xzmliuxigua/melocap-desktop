@@ -157,6 +157,7 @@ fun EditingScreen(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        com.liverec.desktop.ui.components.StudioBreadcrumb("剪辑专区")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

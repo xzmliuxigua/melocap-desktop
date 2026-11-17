@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 /**
  * 剪辑工作台的深色 token。
@@ -15,17 +16,17 @@ import androidx.compose.ui.graphics.Color
  * （AGENTS.md §5.1 禁止在 Screen 里写字面十六进制）。
  */
 object EditorColors {
-    val Background = Color(0xFF1B1B1F)
-    val Panel = Color(0xFF242428)
-    val Raised = Color(0xFF2B2B31)
-    val Track = Color(0xFF202024)
-    val ClipBase = Color(0xFF2B3A3A)
-    val ClipStroke = Color(0xFF34C759)
-    val Accent = Color(0xFF34C759)
-    val TextPrimary = Color(0xFFE5E5EA)
-    val TextSecondary = Color(0xFF9A9AA2)
+    val Background = Color(0xFF172024)
+    val Panel = Color(0xFF202C30)
+    val Raised = Color(0xFF2B383C)
+    val Track = Color(0xFF192529)
+    val ClipBase = Color(0xFF28453F)
+    val ClipStroke = Color(0xFF83D9C4)
+    val Accent = Color(0xFF83D9C4)
+    val TextPrimary = Color(0xFFE5EEEE)
+    val TextSecondary = Color(0xFF9BAFB2)
     val Playhead = Color(0xFFFF3B30)
-    val Divider = Color(0xFF32323A)
+    val Divider = Color(0xFF34474B)
     val Danger = Color(0xFFFF453A)
 }
 
@@ -33,6 +34,7 @@ object EditorColors {
 @Composable
 fun EditorTheme(content: @Composable () -> Unit) {
     MaterialTheme(
+        typography = DesktopTypography,
         colorScheme = darkColorScheme(
             primary = EditorColors.Accent,
             onPrimary = Color(0xFF08170C),
@@ -44,6 +46,11 @@ fun EditorTheme(content: @Composable () -> Unit) {
             onSurfaceVariant = EditorColors.TextSecondary,
             outline = EditorColors.Divider,
             error = EditorColors.Danger,
+        ),
+        shapes = androidx.compose.material3.Shapes(
+            small = AppDimens.RadiusControl,
+            medium = AppDimens.RadiusCard,
+            large = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
         ),
         content = content,
     )

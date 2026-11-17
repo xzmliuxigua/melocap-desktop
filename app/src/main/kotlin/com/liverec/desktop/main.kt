@@ -40,6 +40,7 @@ private fun finishBackendShutdown() {
     runCatching {
         kotlinx.coroutines.runBlocking {
             RecordingController.stopAllAndJoin(4_500L)
+            com.liverec.desktop.translate.SubtitleService.shutdown()
             MonitorHost.shutdownAndFlush(2_000L)
         }
     }

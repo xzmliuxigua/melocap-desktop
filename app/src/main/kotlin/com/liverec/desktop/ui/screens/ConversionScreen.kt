@@ -55,6 +55,7 @@ fun ConversionScreen() {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // 顶部操作栏
+        com.liverec.desktop.ui.components.StudioBreadcrumb("转码队列")
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -62,7 +63,7 @@ fun ConversionScreen() {
         ) {
             Column {
                 Text(
-                    text = "格式转换与转码中心",
+                    text = "转换队列",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
@@ -133,12 +134,28 @@ fun ConversionScreen() {
             }
         }
 
+        val config by com.liverec.desktop.monitor.MonitorHost.config.collectAsState()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("任务状态", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("同时转换", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                com.liverec.desktop.ui.components.DesktopDropdown(
+                    options = (1..com.liverec.desktop.data.MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + 0,
+                    selected = config.maxConcurrentConversions,
+                    labelFor = { if (it == 0) "无限制" else "$it 路" },
+                    onSelect = { n -> com.liverec.desktop.monitor.MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) } },
+                    modifier = Modifier.width(120.dp),
+                )
+            }
+        }
+
         // 任务列表
         if (tasks.isEmpty()) {
             DesktopEmptyState(
                 icon = Icons.Default.Autorenew,
                 title = "当前没有转码任务",
-                subtitle = "在「录播媒体库」中点击「格式导出」即可加入 MP4 无损封装、MKV 软字幕或 GPU 弹幕硬压制队列",
+                subtitle = "打开一场录播的详情，选择 MP4 转封装、MKV 软字幕或弹幕硬压制。",
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
         } else {

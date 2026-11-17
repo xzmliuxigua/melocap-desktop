@@ -193,7 +193,7 @@ class MonitorEngine(
         }
 
         val max = store.config.value.maxConcurrentRecordings
-        if (inFlight() >= max) {
+        if (max != 0 && inFlight() >= max) {
             update(streamer.id) {
                 it.copy(phase = MonitorPhase.QUEUED, note = "已开播，但并发额度已满（${inFlight()}/$max）")
             }

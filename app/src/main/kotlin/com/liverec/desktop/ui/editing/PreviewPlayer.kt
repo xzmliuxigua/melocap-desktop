@@ -25,7 +25,6 @@ import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 编辑页中栏的实时预览播放器。
@@ -77,7 +76,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private var scrubJob: Job? = null
 
     /** 拖动中要追到的最新位置；追帧协程每解完一帧就来取一次，取走即清零。 */
-    private val scrubTarget = AtomicLong(-1L)
+    private val scrubQueue = LatestScrubQueue()
 
     /** 开始拖动前是否在播。松手时要还原成同样的状态。 */
     private var resumeAfterScrub = false
@@ -169,7 +168,6 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     /** 拖动结束。拖动前在播就从当前位置接着播。 */
     fun endScrub() {
-        scrubTarget.set(-1L)
         if (resumeAfterScrub && slices.isNotEmpty()) {
             resumeAfterScrub = false
             play()
@@ -185,21 +183,17 @@ class PreviewPlayer(private val ffmpegPath: String) {
      */
     private fun scrubTo(millis: Long) {
         _positionMillis.value = millis.coerceIn(0L, totalMillis)
-        scrubTarget.set(millis)
+        scrubQueue.request(millis)
         if (scrubJob?.isActive == true) return
         scrubJob = scope.launch {
-            while (isActive) {
-                val target = scrubTarget.getAndSet(-1L)
-                if (target < 0L) break
-                decodeFrameAt(target)
-            }
+            scrubQueue.consume { target -> decodeFrameAt(target) }
         }
     }
 
     fun release() {
         released = true
         generation++
-        scrubTarget.set(-1L)
+        scrubQueue.clear()
         scrubJob?.cancel()
         scrubJob = null
         job?.cancel()
@@ -234,7 +228,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         generation++
         job?.cancel()
         job = null
-        scrubTarget.set(-1L)
+        scrubQueue.clear()
         scrubJob?.cancel()
         scrubJob = null
         val oldSource = source
@@ -269,7 +263,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             return
         }
         if (slice.isStill) {
-            if (gen == generation) _frame.value = loadStill(slice.file)
+            if (gen == generation && scrubQueue.isLatest(millis)) _frame.value = loadStill(slice.file)
             return
         }
         val info = probeOf(slice.file)
@@ -282,7 +276,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         try {
             src.start(local)
             val bytes = src.readFrame() ?: return
-            if (gen == generation) {
+            if (gen == generation && scrubQueue.isLatest(millis)) {
                 _frame.value = toImageBitmap(bytes, info.width, info.height)
             }
         } catch (e: Exception) {

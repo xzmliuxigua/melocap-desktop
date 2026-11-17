@@ -169,6 +169,19 @@ fun PlayerScreen(
     var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
     var nudgeStep by remember { mutableStateOf(PlaybackNudgeStep.DEFAULT) }
     var sleepTimer by remember { mutableStateOf(PlaybackSleepTimer.OFF) }
+    var highlightsOpen by remember { mutableStateOf(false) }
+    var subtitleOpen by remember { mutableStateOf(false) }
+    var subtitleRevision by remember { mutableStateOf(0) }
+    var subtitleCues by remember(files) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
+    val subtitleJobs by com.liverec.desktop.translate.SubtitleService.jobs.collectAsState()
+    val subtitleCompletion = subtitleJobs.filterValues { !it.busy }
+    LaunchedEffect(files, subtitleRevision, subtitleCompletion, ffmpegPath) {
+        subtitleCues = withContext(Dispatchers.IO) {
+            try { com.liverec.desktop.translate.loadPlaylistCues(files, ffmpegPath) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { AppLog.w("PlayerScreen", "字幕读取失败：${e.message}"); emptyList() }
+        }
+    }
     var settingsOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
@@ -335,9 +348,10 @@ fun PlayerScreen(
         else -> with(density) { 66.dp.toPx() }
     }
 
+    Row(Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f).fillMaxHeight()
             .background(Color.Black)
             .focusRequester(focusRequester)
             .focusable()
@@ -386,6 +400,7 @@ fun PlayerScreen(
 
                     Key.Escape -> {
                         when {
+                            highlightsOpen -> highlightsOpen = false
                             settingsOpen -> settingsOpen = false
                             bookmarkMenuOpen -> bookmarkMenuOpen = false
                             speedMenuOpen -> speedMenuOpen = false
@@ -418,6 +433,9 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
             danmakuTopInset = danmakuInset,
         )
+
+        if (config.subtitleEnabled) com.liverec.desktop.ui.components.SubtitleOverlay(
+            subtitleCues, state.positionMillis, bottomInset = if (controlsVisible) 110 else 24)
 
         // 点击画面：切播放/暂停 + 唤出控制栏
         Box(
@@ -491,9 +509,11 @@ fun PlayerScreen(
                         contentDescription = "返回",
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = title,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -517,7 +537,12 @@ fun PlayerScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    PlayerPillButton(text = "字幕", onClick = { subtitleOpen = true }, active = config.subtitleEnabled)
+                    if (subtitleCues.isNotEmpty()) PlayerPillButton(text = if (config.subtitleEnabled) "隐藏字幕" else "显示字幕", onClick = {
+                        MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
+                    })
+                    PlayerPillButton(text = "AI 爆点", onClick = { controller.pause(); highlightsOpen = true })
                     if (danmaku.isNotEmpty()) {
                         PlayerIconButton(
                             icon = Icons.Default.ClosedCaption,
@@ -763,6 +788,10 @@ fun PlayerScreen(
                         val exportDeferred = quickClipExportScope.async {
                             val targetVideo = RecordingStorage.bestVideoIn(dir) ?: fallbackFiles.firstOrNull()
                                 ?: return@async "未找到可供截取的视频源文件"
+                            val clipFiles = fallbackFiles.map { file ->
+                                file to com.liverec.desktop.player.MediaProbe.probe(file, ffmpegPath).durationMillis
+                            }
+                            val precise = subtitleCues.isNotEmpty() || clipFiles.size > 1
                             var successCount = 0
                             var archivedCount = 0
                             rangesSnapshot.forEach { range ->
@@ -786,12 +815,21 @@ fun PlayerScreen(
                                 } else null
 
                                 val ok = try {
-                                    FFmpegEngine.cutClip(
+                                    if (precise) {
+                                        val slices = com.liverec.desktop.translate.quickClipSlices(clipFiles, range.startMillis, range.endMillis)
+                                        val duration = slices.sumOf { it.durationMillis }
+                                        val plan = com.liverec.desktop.editing.ExportPlan.Ready(slices, emptyList(), duration, 0)
+                                        com.liverec.desktop.editing.FilmExporter.export(
+                                            plan, outputFile, ffmpegPath, config.hardwareAcceleration,
+                                            subtitleMode = "soft", burnDanmakuFile = tempDanmaku,
+                                        ) is com.liverec.desktop.editing.FilmOutcome.Done
+                                    } else FFmpegEngine.cutClip(
                                         inputFile = targetVideo,
                                         outputFile = outputFile,
                                         startSeconds = startSec,
                                         durationSeconds = durSec,
                                         burnDanmakuFile = tempDanmaku,
+                                        ffmpegBin = ffmpegPath,
                                     )
                                 } finally {
                                     tempDanmaku?.delete()
@@ -842,6 +880,9 @@ fun PlayerScreen(
             }
         }
 
+        if (subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(files, sessionDir,
+            onDismiss = { subtitleOpen = false }, onChanged = { subtitleRevision++ })
+
         // ---- 设置菜单 ----
         if (settingsOpen) {
             PlayerSettingsSheet(
@@ -879,4 +920,12 @@ fun PlayerScreen(
             )
         }
     }
+    if (highlightsOpen) {
+        com.liverec.desktop.ui.components.HighlightAnalysisDialog(files, sessionDir,
+            onDismiss = { highlightsOpen = false },
+            onPreview = { controller.seekTo(it.startMillis) },
+            docked = true, modifier = Modifier.width(310.dp).fillMaxHeight())
+    }
+    }
+
 }

@@ -122,6 +122,7 @@ object EditingExportController {
                     ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) }
                         ?: FFmpegEngine.resolveFfmpegPath(),
                     hardwareAcceleration = config?.hardwareAcceleration ?: "auto",
+                    subtitleMode = config?.subtitleExportMode ?: "soft",
                     onProgress = { p -> mutate(id) { it.copy(progress = p) } },
                 )
                 when (outcome) {

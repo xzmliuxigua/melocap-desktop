@@ -82,7 +82,7 @@ fun DesktopFilterPill(
 
     val bg by animateColorAsState(
         targetValue = when {
-            selected -> AppleColors.SystemGreen.copy(alpha = 0.14f)
+            selected -> AppleColors.Accent.copy(alpha = 0.14f)
             hovered && enabled -> AppleColors.SurfaceHover
             else -> AppleColors.CardBackground
         },
@@ -91,7 +91,7 @@ fun DesktopFilterPill(
     )
     val border by animateColorAsState(
         targetValue = when {
-            selected -> AppleColors.SystemGreen.copy(alpha = 0.55f)
+            selected -> AppleColors.Accent.copy(alpha = 0.55f)
             hovered && enabled -> AppleColors.HairlineActive
             else -> AppleColors.HairlineBorder
         },
@@ -101,7 +101,7 @@ fun DesktopFilterPill(
     val textColor by animateColorAsState(
         targetValue = when {
             !enabled -> AppleColors.LabelTertiary
-            selected -> AppleColors.SystemGreen
+            selected -> AppleColors.Accent
             hovered -> AppleColors.LabelPrimary
             else -> AppleColors.LabelSecondary
         },
@@ -277,7 +277,7 @@ fun <T> DesktopDropdown(
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            expanded -> AppleColors.SystemGreen
+            expanded -> AppleColors.Accent
             hovered && dropdownEnabled -> AppleColors.HairlineActive
             else -> AppleColors.HairlineBorder
         },
@@ -329,7 +329,7 @@ fun <T> DesktopDropdown(
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,
                 contentDescription = null,
-                tint = if (expanded) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+                tint = if (expanded) AppleColors.Accent else AppleColors.LabelSecondary,
                 modifier = Modifier.size(16.dp).rotate(chevronRotation),
             )
         }
@@ -354,14 +354,14 @@ fun <T> DesktopDropdown(
                                 text = labelFor(option),
                                 fontSize = 12.5.sp,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isCurrent) AppleColors.SystemGreen else AppleColors.LabelPrimary,
+                                color = if (isCurrent) AppleColors.Accent else AppleColors.LabelPrimary,
                             )
                             if (isCurrent) {
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = null,
-                                    tint = AppleColors.SystemGreen,
+                                    tint = AppleColors.Accent,
                                     modifier = Modifier.size(14.dp),
                                 )
                             }
@@ -392,7 +392,7 @@ fun DesktopSwitch(
 
     val trackColor by animateColorAsState(
         targetValue = when {
-            checked -> AppleColors.SystemGreen
+            checked -> AppleColors.Accent
             hovered && enabled -> AppleColors.HairlineActive
             else -> AppleColors.LabelTertiary.copy(alpha = 0.36f)
         },
@@ -499,8 +499,10 @@ fun DesktopSecondaryButton(
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             ProvideTextStyle(
                 value = TextStyle(
+                    fontFamily = com.liverec.desktop.ui.theme.DesktopFontFamily,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Normal,
                     color = contentColor,
                 ),
             ) {
@@ -538,13 +540,13 @@ fun DesktopEmptyState(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(AppleColors.SystemGreen.copy(alpha = 0.12f)),
+                    .background(AppleColors.Accent.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = AppleColors.SystemGreen,
+                    tint = AppleColors.Accent,
                     modifier = Modifier.size(22.dp),
                 )
             }

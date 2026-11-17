@@ -132,6 +132,15 @@ object ExportLibrary {
         return runCatching {
             val target = AtomicFiles.moveUnique(source, rootDir, "${stamp}_$safeName", ".mp4")
                 ?: error("同名冲突过多，无法归档")
+            val captions = File(source.parentFile, source.nameWithoutExtension + ".srt")
+            if (captions.isFile) {
+                val targetCaptions = File(target.parentFile, target.nameWithoutExtension + ".srt")
+                try {
+                    java.nio.file.Files.move(captions.toPath(), targetCaptions.toPath())
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "视频已归档，字幕保留在原目录：${captions.name}（${e.message}）", e)
+                }
+            }
             AppLog.i(TAG, "切片归档：${source.name} -> ${target.name}")
             target
         }.getOrElse { e ->

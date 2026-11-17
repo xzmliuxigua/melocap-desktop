@@ -362,6 +362,16 @@ object RecordingController {
                 ),
                 ffmpegBinProvider = ffmpegPathProvider,
             )
+            val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
+            if (subtitleConfig?.autoSubtitle == true) {
+                val options = com.liverec.desktop.translate.SubtitleOptions(
+                    subtitleConfig.subtitleProjectPath, subtitleConfig.subtitlePythonPath,
+                    subtitleConfig.subtitleLanguage, subtitleConfig.subtitleTranslate, subtitleConfig.subtitleAllowNetwork,
+                )
+                recorder.onSegmentClosed = { file, offset ->
+                    com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
+                }
+            }
             synchronized(lock) { recorders[key] = recorder }
             recorderRef = recorder
 
@@ -445,6 +455,7 @@ object RecordingController {
                         segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                     )
                     SessionMetaStore.write(dir, finalMeta)
+                    com.liverec.desktop.translate.SubtitleService.finishSession(dir)
 
                     // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
                     runCatching {
@@ -506,28 +517,10 @@ object RecordingController {
             return
         }
 
-        val allowGift = effectiveSwitch(overrides.recordDanmakuGift, recordDanmakuGiftProvider())
-        val allowSc = effectiveSwitch(overrides.recordDanmakuSuperChat, recordDanmakuSuperChatProvider())
-        val minPrice = minGiftPriceRmbProvider()
-
-        val store = DanmakuStore.open(sessionDir)
-        try {
-            client.run(roomId) { item ->
-                if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT && (!allowGift || item.price < minPrice)) return@run
-                if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT && !allowSc) return@run
-                store.append(item)
-                store.syncIfDue()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "弹幕采集结束：${e.message}", e)
-        } finally {
-            val file = store.finish()
-            if (file != null) {
-                AppLog.i(TAG, "弹幕已保存：${store.count} 条（其中带表情 ${store.emoteCount} 条）")
-            }
-        }
+        collectRecordedDanmaku(
+            client, roomId, sessionDir, overrides,
+            recordDanmakuGiftProvider(), recordDanmakuSuperChatProvider(), minGiftPriceRmbProvider(),
+        )
     }
 
     private fun mutate(key: String, transform: (RecordingSession) -> RecordingSession) {
@@ -535,6 +528,40 @@ object RecordingController {
             val index = current.indexOfFirst { it.key == key }
             if (index < 0) current
             else current.toMutableList().apply { this[index] = transform(this[index]) }
+        }
+    }
+}
+
+/** 实际采集、过滤与收尾入口；传入协议客户端便于离线回放验证。 */
+internal suspend fun collectRecordedDanmaku(
+    client: com.liverec.desktop.danmaku.DanmakuClient,
+    roomId: String,
+    sessionDir: File,
+    overrides: RoomOverrides,
+    globalGift: Boolean,
+    globalSc: Boolean,
+    minGiftPriceRmb: Int,
+) {
+    val allowGift = effectiveSwitch(overrides.recordDanmakuGift, globalGift)
+    val allowSc = effectiveSwitch(overrides.recordDanmakuSuperChat, globalSc)
+    val minPrice = minGiftPriceRmb
+
+    val store = DanmakuStore.open(sessionDir)
+    try {
+        client.run(roomId) { item ->
+            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT && (!allowGift || item.price < minPrice)) return@run
+            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT && !allowSc) return@run
+            store.append(item)
+            store.syncIfDue()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w("RecordingController", "弹幕采集结束：${e.message}", e)
+    } finally {
+        val file = store.finish()
+        if (file != null) {
+            AppLog.i("RecordingController", "弹幕已保存：${store.count} 条（其中带表情 ${store.emoteCount} 条）")
         }
     }
 }

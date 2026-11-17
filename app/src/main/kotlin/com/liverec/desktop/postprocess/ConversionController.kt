@@ -92,7 +92,17 @@ object ConversionController {
         runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
 
     /** 确保 `init` 在主进程启动时即执行，避免首次打开界面前录制结束漏掉自动转封装。 */
-    fun ensureRegistered() = Unit
+    private var configObserver: Job? = null
+
+    fun ensureRegistered() {
+        synchronized(lock) {
+            if (configObserver == null) {
+                configObserver = scope.launch {
+                    MonitorHost.store.config.collect { gate.notifyLimitChanged() }
+                }
+            }
+        }
+    }
 
     val activeCount: Int
         get() = _tasks.value.count { it.phase == ConvertPhase.RUNNING || it.phase == ConvertPhase.QUEUED }
@@ -130,7 +140,10 @@ object ConversionController {
         val mutex = sessionMutexes.computeIfAbsent(sessionKey) { Mutex() }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             mutex.withLock {
-                gate.withSlot { runTask(task, sessionKey) }
+                com.liverec.desktop.translate.SubtitleService.queue.awaitIdle(task.sessionDir)
+                com.liverec.desktop.translate.SubtitleMediaLocks.forDir(task.sessionDir).withLock {
+                    gate.withSlot { runTask(task, sessionKey) }
+                }
             }
         }
 

@@ -212,7 +212,7 @@ fun PlayerPillButton(
     Box(
         modifier = modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 9.dp),

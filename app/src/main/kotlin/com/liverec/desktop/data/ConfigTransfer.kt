@@ -59,6 +59,14 @@ internal object ConfigTransfer {
             minGiftPriceRmb = if (raw.has("minGiftPriceRmb")) decoded.minGiftPriceRmb else local.minGiftPriceRmb,
             recordDanmakuSuperChat = if (raw.has("recordDanmakuSuperChat")) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
             filterDuplicateDanmaku = if (raw.has("filterDuplicateDanmaku")) decoded.filterDuplicateDanmaku else local.filterDuplicateDanmaku,
+            autoSubtitle = if (raw.has("autoSubtitle")) decoded.autoSubtitle else local.autoSubtitle,
+            subtitleProjectPath = if (raw.has("subtitleProjectPath")) decoded.subtitleProjectPath else local.subtitleProjectPath,
+            subtitlePythonPath = if (raw.has("subtitlePythonPath")) decoded.subtitlePythonPath else local.subtitlePythonPath,
+            subtitleLanguage = if (raw.has("subtitleLanguage")) decoded.subtitleLanguage else local.subtitleLanguage,
+            subtitleTranslate = if (raw.has("subtitleTranslate")) decoded.subtitleTranslate else local.subtitleTranslate,
+            subtitleAllowNetwork = if (raw.has("subtitleAllowNetwork")) decoded.subtitleAllowNetwork else local.subtitleAllowNetwork,
+            subtitleExportMode = if (raw.has("subtitleExportMode")) decoded.subtitleExportMode else local.subtitleExportMode,
+            subtitleEnabled = if (raw.has("subtitleEnabled")) decoded.subtitleEnabled else local.subtitleEnabled,
             cleanup = if (cRaw != null) {
                 local.cleanup.copy(
                     enabled = if (cRaw.has("enabled")) decoded.cleanup.enabled else local.cleanup.enabled,
