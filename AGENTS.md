@@ -24,43 +24,32 @@
 
 ### C. 与「西瓜翻译」（`E:\翻译`）的联动
 
-`E:\翻译` 是同一家族的第三个成员（源码注释自称「西瓜翻译」，内部大量标注
-「对齐手机端 `AAAtranslator` / `SrtFormatter.kt` / `VideoSubtitleMode`」）。
-它有一条**不依赖 PyQt** 的纯逻辑流水线，桌面端直接复用：
+桌面端实际启动电脑版 `LiveTranslator.exe` 的无界面字幕命令。模型、VAD、解码和翻译由西瓜翻译提供，LiveRec 负责队列、进度和字幕落盘。
 
 ```
-FFmpeg 解码 → Silero VAD 切句 → SenseVoice 识别 → 逐句翻译 → 字幕时间轴 → .srt
+LiveRec → LiveTranslator.exe --liverec-cli recognize
+        → FFmpeg → 本地 ONNX VAD / ASR → 可选翻译 → JSONL 事件 → SRT
 ```
 
-**接入方式**：`app/src/main/resources/subtitle_bridge.py` 打进 jar，运行时落到临时目录，
-由 `translate/SubtitleBridge.kt` 用 `build_venv/Scripts/python.exe` 拉起子进程，
-stdout 逐行 JSON 回传进度。触发点在「导出作品」与「媒体库」卡片的右键菜单。
+- `translate/TranslatorInstallation.kt` 发现 EXE，先验证同目录 `liverec-cli.json` 的协议和 EXE SHA-256，再运行 `capabilities`。旧 EXE 不自动执行未知参数；缺少标记提示升级。
+- `translate/SubtitleBridge.kt` 使用独立临时事件文件，不依赖 windowed EXE 的 stdout。`SubtitleCliProtocol.kt` 校验 request ID、序号、版本、构建标识、最终 cue 和唯一终态。
+- `subtitleExecutablePath` 仅保存到本机配置，不参与跨设备导入导出。旧源码目录仅作为发现线索，旧 Python 字段可读取但不执行；JAR 不再包含 Python 桥接脚本。
+- 默认仅本地识别。CLI 使用配置快照而不写回翻译软件配置；启用联网翻译必须同时有 `subtitleTranslate` 和 `subtitleAllowNetwork`。LiveRec 不读取翻译软件密钥。
+- 模型缺失、初始化或解码失败明确报错，不下载模型、不回退云 ASR。翻译逐句失败保留原文并告警。
+- 取消先写任务取消文件，有限等待后结束本任务进程树；失败、取消和有效静音都保留已有字幕。
+- 设置页参考手机版的识别与翻译、字幕生成、字幕导出三部分。版本来自匹配的 EXE 握手；下载入口使用电脑版 Releases；模型按钮通过 `--open-settings models` 定位翻译软件核心引擎页。
+- `burn_subtitles` 继续使用 `cwd=work_dir` 和相对路径，避免 Windows 盘符冒号破坏 FFmpeg 滤镜语法。
 
-**四条不能踩的线**：
-1. **不改用户的全局配置**。`asr_engine` 配的是 `aliyun_fun_asr`（流式回调式），而批处理
-   流水线要的是同步 `transcribe()`。桥接脚本**只在本次调用内**选本地 `local_sensevoice`
-   （`models/sensevoice_onnx/model.int8.onnx`，228MB），不动 `%APPDATA%\live-translator\config.json`。
-2. **必须用 `build_venv` 的 Python**。系统 `C:\Program Files\Python311` 里 numpy / httpx /
-   sherpa_onnx 一个都没有，只有 venv 装了全套。
-3. **子进程必须带 `-u`**。否则 Python 块缓冲，进度要等进程结束才一次性吐出来，
-   进度条全程不动。
-4. **`burn_subtitles` 用 `cwd=work_dir` + 相对路径**。Windows 盘符里的冒号会被
-   ffmpeg 的滤镜语法当成参数分隔符 —— 这个坑上游已经踩过并绕开了，别改回绝对路径。
+跨端对齐的是字幕产物（同名 `.srt`，双语原文在上、译文在下），进程协议各自独立。
 
-> 契约对齐的是**产物**（与视频同名的 `.srt`，双语时原文在上、译文在下），不是进程间协议。
-> 这和移动端 ↔ 桌面端的做法一致：各自独立实现，产物互通。
+### D. 录制期自动字幕与 AI 爆点分析
 
-### D. 录制期自动字幕与 AI 爆点分析（2026-10-31 新增）
+**录制期自动字幕**（`translate/SubtitleService.kt`）：
 
-**录制期自动字幕**（`translate/AutoSubtitleService.kt`）：
-
-- 每一个分段封口后（`FlvRecorder.onSegmentClosed`）把它丢进单并发队列（容量 8，满了就丢弃，录制优先），
-  单工作线程跑完识别后追加写 `subtitles.jsonl`（`{"s","e","x","y"}`）。
-- 会话结束时（`RecordingController` 收尾）合并成 `session.srt`。
-- **为什么写 JSONL 不直接写 SRT**：分段是一个个来的，而 SRT 编号与时间轴必须全局连续；
-  JSONL 可以无脑追加，收尾时一次性合并。
-- **不改全局配置**：录制期字幕走 `--asr-engine` / `--asr-only` 覆盖本次调用的引擎，
-  绝不写回 `%APPDATA%\live-translator\config.json`。译文引擎起不来时降级为原文字幕。
+- `FlvRecorder.onSegmentClosed` 在分段封口后入队。单 worker、容量 8，队列满不阻塞录制。
+- 每段完成后原子合并 `subtitles.jsonl`（`s/e/x/y`）并重新发布 `session.srt`，不是只在整场结束时写 SRT。
+- 录制结束有限等待；后台剩余任务完成仍更新字幕。退出取消任务，下次可手动重新生成。
+- 自动和手动任务共用 EXE 桥接、配置快照和同场媒体锁；转封装先等本场字幕任务排空，避免删掉正在识别的输入。
 
 **AI 爆点分析**（`analysis/HighlightPrompt.kt` + `analysis/AiClient.kt`）：
 
@@ -71,9 +60,7 @@ stdout 逐行 JSON 回传进度。触发点在「导出作品」与「媒体库�
 - 结果存 `highlights.json`，与移动端共用同一契约。
 
 **两个 Windows 特有的坑**：
-1. **Python 输出到管道默认用 cp936**。子进程回传的 `srt` 路径里中文会变成乱码，
-   Java 侧按 UTF-8 读完 `File.isFile` 判假——明明写出来了却报「没产出」。
-   脚本里 `_force_utf8_stdio()` + Kotlin 侧 `PYTHONIOENCODING=utf-8` 双保险。
+1. **windowed EXE 没有可靠 stdout**。使用显式 UTF-8 JSONL 事件文件，每条换行并刷新；接收端保留跨读取块的字节，拒绝截断末行和非法 UTF-8。
 2. **`SessionMeta` 的分段时长要用 `maxOutputTs` 差值**，不能用 `SegmentWriter.durationMillis()`——
    后者每段丢一个帧间隔，累计下来字幕与弹幕会逐渐错位。
 
@@ -105,7 +92,7 @@ stdout 逐行 JSON 回传进度。触发点在「导出作品」与「媒体库�
 | **配置互通** | JSON 导入导出（含增量合并） | JSON 导入导出 (`ConfigTransfer.kt`) | ✅ 格式无缝兼容 |
 | **剪辑专区** | 多项目剪辑器（Media3 Transformer） | 多项目剪辑器（FFmpeg filter_complex） | ⚠️ 功能对齐，引擎不同（见 §5） |
 | **弹幕密度图** | 播放器进度条上方 + 剪辑时间线刻度尺下方，点波峰直达 | 播放器与剪辑时间线可下拉展开，点波峰直达 | ✅ 语义一致（分桶公式逐字对齐） |
-| **录制期字幕** | 分段封口即用 sherpa-onnx 本地离线识别，收尾合并 `session.srt` | 分段封口即调西瓜翻译子进程，收尾合并 `session.srt` | ✅ 产物互通（引擎不同：手机纯离线 / 桌面调 Python） |
+| **录制期字幕** | 分段封口即用 sherpa-onnx 本地离线识别，收尾合并 `session.srt` | 分段封口即调西瓜翻译 EXE，每段更新 `session.srt` | ✅ 产物互通（桌面通过 EXE 调用本地识别） |
 | **AI 爆点分析** | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | ✅ 契约一致（四种协议、多套配置） |
 | **播放字幕开关** | 播放器控制栏「字幕开 N / 字幕关」，无字幕时不出现 | 顶栏 CC 按钮，无字幕时不出现 | ✅ 行为一致 |
 

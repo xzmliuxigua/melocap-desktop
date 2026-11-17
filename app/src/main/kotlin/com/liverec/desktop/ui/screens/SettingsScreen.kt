@@ -287,9 +287,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         when (activeTab) {
                             SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
                             SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
-                            SettingsTab.SUBTITLE -> SettingsSection("语音字幕", Icons.Default.Subtitles) {
-                                com.liverec.desktop.ui.components.SubtitleSettings(config)
-                            }
+                            SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
                             SettingsTab.AI -> SettingsSection("模型与画面识别", Icons.Default.AutoAwesome) {
                                 com.liverec.desktop.ui.components.AiModelSettings()
                             }

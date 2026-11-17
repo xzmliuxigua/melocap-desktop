@@ -25,6 +25,7 @@ internal object ConfigCodec {
         put("autoSubtitle", config.autoSubtitle)
         put("subtitleProjectPath", config.subtitleProjectPath)
         put("subtitlePythonPath", config.subtitlePythonPath)
+        put("subtitleExecutablePath", config.subtitleExecutablePath)
         put("subtitleLanguage", config.subtitleLanguage)
         put("subtitleTranslate", config.subtitleTranslate)
         put("subtitleAllowNetwork", config.subtitleAllowNetwork)
@@ -79,6 +80,7 @@ internal object ConfigCodec {
         autoSubtitle = json.optBoolean("autoSubtitle", false),
         subtitleProjectPath = json.optString("subtitleProjectPath", ""),
         subtitlePythonPath = json.optString("subtitlePythonPath", ""),
+        subtitleExecutablePath = json.optString("subtitleExecutablePath", ""),
         subtitleLanguage = json.optString("subtitleLanguage", "auto"),
         subtitleTranslate = json.optBoolean("subtitleTranslate", false),
         subtitleAllowNetwork = json.optBoolean("subtitleAllowNetwork", false),

@@ -107,6 +107,7 @@ data class MonitorConfig(
     val autoSubtitle: Boolean = false,
     val subtitleProjectPath: String = "",
     val subtitlePythonPath: String = "",
+    val subtitleExecutablePath: String = "",
     val subtitleLanguage: String = "auto",
     val subtitleTranslate: Boolean = false,
     val subtitleAllowNetwork: Boolean = false,

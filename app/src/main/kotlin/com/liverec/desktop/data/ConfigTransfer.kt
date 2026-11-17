@@ -22,7 +22,7 @@ internal object ConfigTransfer {
             put("kind", KIND)
             put("version", FORMAT_VERSION)
             put("exportedAtMillis", nowMillis)
-            put("config", ConfigCodec.encodeConfig(config))
+            put("config", ConfigCodec.encodeConfig(config).apply { remove("subtitleExecutablePath") })
             put("streamers", ConfigCodec.encodeStreamers(streamers))
         }.toString(2)
 

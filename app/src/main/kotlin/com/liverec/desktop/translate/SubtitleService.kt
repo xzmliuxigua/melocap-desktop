@@ -14,7 +14,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-fun MonitorConfig.subtitleOptions() = SubtitleOptions(subtitleProjectPath, subtitlePythonPath, subtitleLanguage, subtitleTranslate, subtitleAllowNetwork)
+fun MonitorConfig.subtitleOptions() = SubtitleOptions(projectPath=subtitleProjectPath, language=subtitleLanguage, translate=subtitleTranslate, allowNetwork=subtitleAllowNetwork, executablePath=subtitleExecutablePath)
 
 /** Shared with conversion: a recognizer's source must not be deleted underneath it. */
 object SubtitleMediaLocks {

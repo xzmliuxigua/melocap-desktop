@@ -1,5 +1,7 @@
 package com.liverec.desktop.recorder
 
+import com.liverec.desktop.translate.subtitleOptions
+
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuClients
@@ -364,10 +366,7 @@ object RecordingController {
             )
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
             if (subtitleConfig?.autoSubtitle == true) {
-                val options = com.liverec.desktop.translate.SubtitleOptions(
-                    subtitleConfig.subtitleProjectPath, subtitleConfig.subtitlePythonPath,
-                    subtitleConfig.subtitleLanguage, subtitleConfig.subtitleTranslate, subtitleConfig.subtitleAllowNetwork,
-                )
+                val options = subtitleConfig.subtitleOptions()
                 recorder.onSegmentClosed = { file, offset ->
                     com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
                 }
