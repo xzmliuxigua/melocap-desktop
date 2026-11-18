@@ -67,7 +67,8 @@ internal class SubtitleCliProtocol(
 
 /** The protocol consists of flat JSON objects with scalar fields. org.json's
  * permissive parser alone accepts single quotes and ignores trailing content. */
-private class StrictEventJson(private val text: String) {
+internal class StrictEventJson(private val text: String, private val allowNested: Boolean = false) {
+    private var depth=0
     private var at=0
     private fun whitespace() {while(at<text.length && text[at] in " \t\r\n") at++}
     private fun take(c: Char): Boolean {
@@ -99,6 +100,15 @@ private class StrictEventJson(private val text: String) {
         whitespace()
         check(at<text.length) {"字幕事件值缺失"}
         if(text[at]=='"') {string();return}
+        if(allowNested && (text[at]=='{' || text[at]=='[')) {
+            check(++depth <= 6) { "字幕 JSON 嵌套过深" }
+            if(text[at]=='{') obj() else {
+                requireChar('[')
+                if(!take(']')) {do {value()} while(take(','));requireChar(']')}
+            }
+            depth--
+            return
+        }
         for(literal in listOf("true","false","null")) {
             if(text.startsWith(literal,at)) {at+=literal.length;return}
         }
@@ -106,12 +116,15 @@ private class StrictEventJson(private val text: String) {
         check(match!=null && match.range.first==at) {"字幕事件值无效"}
         at=match.range.last+1
     }
-    fun parse(): JSONObject {
+    private fun obj() {
         requireChar('{')
         if(!take('}')) {
             do {string();requireChar(':');value()} while(take(','))
             requireChar('}')
         }
+    }
+    fun parse(): JSONObject {
+        obj()
         whitespace()
         check(at==text.length) {"字幕事件含尾随内容"}
         return JSONObject(text)

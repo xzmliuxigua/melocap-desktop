@@ -3,6 +3,7 @@ package com.liverec.desktop.data
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
+import com.liverec.desktop.translate.isSafeSubtitleBaseUrl
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +30,14 @@ internal object ConfigCodec {
         put("subtitleLanguage", config.subtitleLanguage)
         put("subtitleTranslate", config.subtitleTranslate)
         put("subtitleAllowNetwork", config.subtitleAllowNetwork)
+        put("subtitleModelMode", config.subtitleModelMode)
+        put("subtitleAsrModelOverride", config.subtitleAsrModelOverride)
+        put("subtitleTranslationBackendOverride", config.subtitleTranslationBackendOverride)
+        put("subtitleTranslationModelOverride", config.subtitleTranslationModelOverride)
+        put("subtitleTranslationBaseUrlOverride", config.subtitleTranslationBaseUrlOverride.takeIf(::isSafeSubtitleBaseUrl).orEmpty())
+        put("subtitleSourceLanguageOverride", config.subtitleSourceLanguageOverride)
+        put("subtitleTargetLanguageOverride", config.subtitleTargetLanguageOverride)
+        put("subtitleDomainStyleOverride", config.subtitleDomainStyleOverride)
         put("subtitleExportMode", config.subtitleExportMode)
         put("subtitleEnabled", config.subtitleEnabled)
         put("monitoringEnabled", config.monitoringEnabled)
@@ -84,6 +93,14 @@ internal object ConfigCodec {
         subtitleLanguage = json.optString("subtitleLanguage", "auto"),
         subtitleTranslate = json.optBoolean("subtitleTranslate", false),
         subtitleAllowNetwork = json.optBoolean("subtitleAllowNetwork", false),
+        subtitleModelMode = modelMode(json),
+        subtitleAsrModelOverride = json.optString("subtitleAsrModelOverride", ""),
+        subtitleTranslationBackendOverride = json.optString("subtitleTranslationBackendOverride", ""),
+        subtitleTranslationModelOverride = json.optString("subtitleTranslationModelOverride", ""),
+        subtitleTranslationBaseUrlOverride = json.optString("subtitleTranslationBaseUrlOverride", "").takeIf(::isSafeSubtitleBaseUrl).orEmpty(),
+        subtitleSourceLanguageOverride = json.optString("subtitleSourceLanguageOverride", ""),
+        subtitleTargetLanguageOverride = json.optString("subtitleTargetLanguageOverride", ""),
+        subtitleDomainStyleOverride = json.optString("subtitleDomainStyleOverride", ""),
         subtitleExportMode = json.optString("subtitleExportMode", "soft"),
         subtitleEnabled = json.optBoolean("subtitleEnabled", true),
         monitoringEnabled = json.optBoolean("monitoringEnabled", true),
@@ -124,6 +141,13 @@ internal object ConfigCodec {
         recordDanmakuSuperChat = json.optBoolean("recordDanmakuSuperChat", true),
         filterDuplicateDanmaku = json.optBoolean("filterDuplicateDanmaku", true),
     ).sanitized()
+
+    private fun modelMode(json: JSONObject): String {
+        if(json.has("subtitleModelMode")) return if(json.optString("subtitleModelMode")=="override") "override" else "follow"
+        val fields=listOf("subtitleAsrModelOverride","subtitleTranslationBackendOverride","subtitleTranslationModelOverride",
+            "subtitleTranslationBaseUrlOverride","subtitleSourceLanguageOverride","subtitleTargetLanguageOverride","subtitleDomainStyleOverride")
+        return if(json.optString("subtitleLanguage","auto")!="auto" || fields.any {json.optString(it).isNotBlank()}) "override" else "follow"
+    }
 
     // ------------------------------------------------------------------ 主播
 

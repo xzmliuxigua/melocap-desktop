@@ -19,20 +19,31 @@ import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
 @Composable
-fun SubtitleSettings(config: MonitorConfig) {
+fun SubtitleSettings(config: MonitorConfig,
+    onConfigChange: (MonitorConfig)->Unit = {updated -> MonitorHost.store.updateConfig {updated}},
+    detect: suspend (SubtitleOptions, Boolean)->TranslatorState = {options,refresh -> TranslatorInstallation.detect(options,refresh)},
+) {
     var state by remember { mutableStateOf(TranslatorState(TranslatorStatus.CHECKING,"检测中…")) }
     var refresh by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf("") }
+    var editingModels by remember { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
-    LaunchedEffect(config.subtitleExecutablePath,config.subtitleProjectPath,refresh) {
+    LaunchedEffect(config.subtitleExecutablePath,config.subtitleProjectPath,config.subtitleModelMode,config.subtitleAsrModelOverride,refresh) {
         state=state.copy(status=TranslatorStatus.CHECKING,message="检测中…")
-        state=TranslatorInstallation.detect(config.subtitleOptions(),refresh>0)
+        state=detect(config.subtitleOptions(),refresh>0)
     }
     SubtitleSettingsContent(config,state,message,
-        onChange={updated -> MonitorHost.store.updateConfig {updated}},
+        onChange=onConfigChange,
         onRefresh={refresh++},
         onOpen={models -> scope.launch {
-            message=withContext(Dispatchers.IO) {TranslatorInstallation.open(state,models)}.orEmpty()
+            message=withContext(Dispatchers.IO) {TranslatorInstallation.open(state,false)}.orEmpty()
+        }},
+        onOpenModels={scope.launch {
+            state=state.copy(status=TranslatorStatus.CHECKING,message="读取当前模型设置…")
+            val current=detect(config.subtitleOptions(),true)
+            state=current
+            if(current.jobOverridesSupported && current.status in listOf(TranslatorStatus.READY,TranslatorStatus.DEPENDENCY_MISSING)) editingModels=true
+            else message=current.message
         }},
         onDownload={DesktopUtils.openUrl(SUBTITLE_TRANSLATOR_RELEASES)},
         onBrowse={
@@ -45,6 +56,19 @@ fun SubtitleSettings(config: MonitorConfig) {
                 MonitorHost.store.updateConfig {it.copy(subtitleExecutablePath=chooser.selectedFile.absolutePath)}
             }
         })
+    if(editingModels) SubtitleModelSettingsDialog(config,state.modelSettings,onSave={ updated ->
+        onConfigChange(config.copy(
+            subtitleModelMode=updated.subtitleModelMode, subtitleAsrModelOverride=updated.subtitleAsrModelOverride,
+            subtitleTranslationBackendOverride=updated.subtitleTranslationBackendOverride,
+            subtitleTranslationModelOverride=updated.subtitleTranslationModelOverride,
+            subtitleTranslationBaseUrlOverride=updated.subtitleTranslationBaseUrlOverride,
+            subtitleSourceLanguageOverride=updated.subtitleSourceLanguageOverride,
+            subtitleTargetLanguageOverride=updated.subtitleTargetLanguageOverride,
+            subtitleDomainStyleOverride=updated.subtitleDomainStyleOverride, subtitleLanguage=updated.subtitleLanguage,
+        ))
+        editingModels=false
+        refresh++
+    },onDismiss={editingModels=false})
 }
 
 /** Pure card content: no process, browser, configuration store or physical input. */
@@ -57,6 +81,7 @@ fun SubtitleSettingsContent(
     onChange: (MonitorConfig)->Unit,
     onRefresh: ()->Unit,
     onOpen: (Boolean)->Unit,
+    onOpenModels: ()->Unit = {},
     onDownload: ()->Unit,
     onBrowse: ()->Unit,
 ) {
@@ -79,8 +104,10 @@ fun SubtitleSettingsContent(
                 TextButton(onClick=onDownload) {Text("下载电脑版")}
                 TextButton(onClick=onRefresh,enabled=state.status!=TranslatorStatus.CHECKING) {Text("重新检测")}
             }
-            Button(onClick={onOpen(true)},enabled=state.opensModels,modifier=Modifier.fillMaxWidth(),shape=AppDimens.RadiusControl) {Text("语音识别与翻译模型")}
-            Text("识别模型、翻译模型和目标语言在西瓜翻译中配置。识别音频始终在本机处理。",color=AppleColors.LabelSecondary,style=MaterialTheme.typography.bodySmall)
+            Button(onClick=onOpenModels,enabled=state.jobOverridesSupported && state.status in listOf(TranslatorStatus.READY,TranslatorStatus.DEPENDENCY_MISSING),modifier=Modifier.fillMaxWidth(),shape=AppDimens.RadiusControl) {Text("语音识别与翻译模型")}
+            Text(if(config.subtitleModelMode=="override") "配置来源：录制端独立覆盖" else "配置来源：跟随西瓜翻译",color=AppleColors.Accent,style=MaterialTheme.typography.bodySmall)
+            Text("跟随西瓜翻译或仅为录制端设置独立模型。API Key 仍由西瓜翻译读取，不会复制。",color=AppleColors.LabelSecondary,style=MaterialTheme.typography.bodySmall)
+            if(state.ready && !state.jobOverridesSupported) Text("此版本支持字幕生成，但独立模型设置需要更新电脑版西瓜翻译。",color=StatusColors.Queued,style=MaterialTheme.typography.bodySmall)
             if(message.isNotBlank()) Text(message,color=StatusColors.Error,style=MaterialTheme.typography.bodySmall)
             TextButton(onClick={advanced=!advanced}) {Text(if(advanced) "收起高级连接设置" else "高级连接设置")}
             if(advanced) {
@@ -104,7 +131,7 @@ fun SubtitleSettingsContent(
                     onSelect={onChange(config.copy(subtitleLanguage=it))},modifier=Modifier.width(145.dp))
             }
             SubtitleToggle("生成双语对照字幕",config.subtitleTranslate) {onChange(config.copy(subtitleTranslate=it))}
-            Text("关闭时仅保留原文；开启时沿用西瓜翻译的翻译配置。",color=AppleColors.LabelSecondary,style=MaterialTheme.typography.bodySmall)
+            Text("关闭时仅保留原文；开启时使用上方选择的翻译配置。",color=AppleColors.LabelSecondary,style=MaterialTheme.typography.bodySmall)
             if(config.subtitleTranslate) {
                 SubtitleToggle("允许联网翻译",config.subtitleAllowNetwork) {onChange(config.copy(subtitleAllowNetwork=it))}
                 Text("开启后，在线翻译后端会把识别文字发送到对应服务；关闭时只允许本地翻译。",color=AppleColors.LabelSecondary,style=MaterialTheme.typography.bodySmall)

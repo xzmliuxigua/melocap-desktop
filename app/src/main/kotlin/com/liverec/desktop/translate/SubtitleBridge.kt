@@ -15,6 +15,9 @@ data class SubtitleOptions(
     val translate: Boolean = false,
     val allowNetwork: Boolean = false,
     val executablePath: String = "",
+    val modelSettings: EffectiveSubtitleSettings? = null,
+    val modelOverridesRequested: Boolean = false,
+    val requestedAsrModel: String = "",
 )
 data class SubtitleResult(val cues: List<SubtitleCue>, val warnings: List<String> = emptyList())
 data class SubtitleInstallGuidance(val downloadUrl: String, val message: String)
@@ -29,33 +32,54 @@ object SubtitleBridge {
         require(video.isFile) {"视频不存在"}
         val state=TranslatorInstallation.detect(options)
         check(state.ready) {state.message}
-        execute(state,"recognize",6*60*60*1000L,onProgress) { events,cancel,id ->
+        check(!options.modelOverridesRequested || state.jobOverridesSupported) {
+            "当前电脑版西瓜翻译不支持录制端独立模型，请升级翻译软件"
+        }
+        check(options.modelSettings == null || state.jobOverridesSupported) {"字幕模型快照接口已变化，请重新生成"}
+        check(!options.modelOverridesRequested || options.modelSettings != null) {"缺少录制端模型快照，请重新生成"}
+        val effectiveSettings = options.modelSettings
+        execute(state,"recognize",6*60*60*1000L,onProgress,effectiveSettings) { events,cancel,id,jobConfig ->
             buildList {
                 addAll(command(state,"recognize",events,id))
                 addAll(listOf("--cancel-file",cancel.absolutePath,"--video",video.absolutePath,"--language",options.language))
                 if(options.translate) add("--translate")
                 if(options.allowNetwork) add("--allow-network")
+                if(jobConfig != null) addAll(listOf("--job-config",jobConfig.absolutePath))
             }
         }.first
     }
-    internal suspend fun probe(state: TranslatorState): JSONObject = execute(state,"capabilities",30000) {events,_,id ->
+    internal suspend fun probe(state: TranslatorState): JSONObject = execute(state,"capabilities",30000) {events,_,id,_ ->
         command(state,"capabilities",events,id)
     }.second ?: error("缺少字幕能力信息")
 
     private fun command(state: TranslatorState, action: String, events: File, id: String)=listOf(
         state.executable!!.absolutePath,"--liverec-cli",action,"--protocol","1","--request-id",id,"--events",events.absolutePath)
 
-    private suspend fun execute(state: TranslatorState, action: String, timeout: Long,
-        progress: (String,Float)->Unit = {_,_->}, args: (File,File,String)->List<String>): Pair<SubtitleResult,JSONObject?> {
+    internal suspend fun execute(state: TranslatorState, action: String, timeout: Long,
+        progress: (String,Float)->Unit = {_,_->}, modelSettings: EffectiveSubtitleSettings? = null,
+        args: (File,File,String,File?)->List<String>): Pair<SubtitleResult,JSONObject?> {
         val dir=Files.createTempDirectory("liverec-subtitle-").toFile()
         val events=File(dir,"events.jsonl").apply {createNewFile()}
         val cancel=File(dir,"cancel")
+        val jobConfig=File(dir,"job-config.json")
         val id=UUID.randomUUID().toString()
         val parser=SubtitleCliProtocol(id,state.buildId,action,progress,expectedVersion=state.version)
         try {
-            val result=runProcess(args(events,cancel,id),events,cancel,timeout,parser)
+            val jobFile=if(action=="recognize" && modelSettings != null) jobConfig.apply {
+                writeText(modelSettings.toJobJson(),Charsets.UTF_8)
+            } else null
+            val result=runProcess(args(events,cancel,id,jobFile),events,cancel,timeout,parser)
             return result to parser.capabilities
-        } finally {dir.deleteRecursively()}
+        } finally {
+            withContext(NonCancellable+Dispatchers.IO) {
+                // Windows may briefly retain the redirected log handles after process exit.
+                var removed=dir.deleteRecursively()
+                repeat(20) {
+                    if(!removed) {delay(50);removed=dir.deleteRecursively()}
+                }
+                check(removed || !dir.exists()) {"字幕任务临时文件清理失败，请重试"}
+            }
+        }
     }
 
     internal suspend fun runProcess(command: List<String>, events: File, cancel: File, timeoutMillis: Long,

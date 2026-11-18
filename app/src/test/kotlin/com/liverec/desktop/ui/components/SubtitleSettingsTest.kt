@@ -46,8 +46,11 @@ class SubtitleSettingsTest {
         }
         private val scene=CanvasLayersComposeScene(density=Density(1f),size=IntSize(width,height),composeSceneContext=context)
         init {scene.setContent(content)}
+        private var frameTime=System.nanoTime()
         fun render(time: Long): org.jetbrains.skia.Image {
-            scene.render(surface.canvas.asComposeCanvas(),time)
+            frameTime=maxOf(frameTime+100_000_000L,time)
+            surface.canvas.clear(org.jetbrains.skia.Color.TRANSPARENT)
+            scene.render(surface.canvas.asComposeCanvas(),frameTime)
             return surface.makeImageSnapshot()
         }
         fun close() {scene.close();surface.close()}
@@ -65,6 +68,86 @@ class SubtitleSettingsTest {
         assertEquals(true,node.config[SemanticsActions.OnClick].action?.invoke())
         render(scene)
     }
+    @Test fun modelsEditorCopiesEditsSavesAndRestoresWithoutOpeningTranslator() {
+        for(dark in listOf(false,true)) SwingUtilities.invokeAndWait {
+            var config=MonitorConfig()
+            var saved: MonitorConfig?=null
+            var closed=false
+            val snapshot=TranslatorInstallation.parseModelSettings(modelCapabilities())!!
+            val scene=SnapshotScene(660,560) {
+                LiveRecDesktopTheme(dark) {
+                    androidx.compose.material3.Surface(color=AppleColors.CardBackground) {
+                        SubtitleModelSettingsContent(config,snapshot,onSave={saved=it},onDismiss={closed=true})
+                    }
+                }
+            }
+            try {
+                render(scene)
+                assertTrue(nodes(scene).any {text(it).contains("跟随西瓜翻译")})
+                click(scene,"复制当前设置到录制端")
+                assertNull(saved)
+                click(scene,"SenseVoice · 可用")
+                click(scene,"Whisper Tiny · 可用")
+                click(scene,"保存覆盖")
+                assertEquals("whisper-tiny",saved!!.subtitleAsrModelOverride)
+                assertEquals("override",saved!!.subtitleModelMode)
+                assertEquals("sensevoice-small",snapshot.settings.localAsrModel)
+                assertEquals("follow",config.subtitleModelMode)
+                val captures=System.getProperty("subtitle.captures")?.let(::File)?.apply {mkdirs()}
+                captures?.let {out -> scene.render(System.nanoTime()).use {img -> img.encodeToData()!!.use {data ->
+                    File(out,"models-${if(dark) "dark" else "light"}.png").writeBytes(data.bytes)
+                } } }
+                click(scene,"恢复跟随西瓜翻译")
+                assertEquals("follow",saved!!.subtitleModelMode)
+                assertEquals("",saved!!.subtitleAsrModelOverride)
+            } finally {scene.close()}
+        }
+    }
+
+    @Test fun openingModelsRefreshesSnapshotBeforeCopying() {
+        var probes=0
+        var latest=TranslatorInstallation.parseModelSettings(modelCapabilities())!!
+        var saved: MonitorConfig?=null
+        lateinit var scene: SnapshotScene
+        SwingUtilities.invokeAndWait {
+            scene=SnapshotScene(742,640) {LiveRecDesktopTheme(true) {
+                SubtitleSettings(MonitorConfig(),onConfigChange={saved=it},detect={_,_->
+                    probes++
+                    TranslatorState(TranslatorStatus.READY,"connected",modelSettings=latest)
+                })
+            }}
+            render(scene)
+        }
+        // Let LaunchedEffect run on Swing without sleeping or injecting physical input.
+        repeat(4) {SwingUtilities.invokeAndWait {render(scene)}}
+        latest=latest.copy(settings=latest.settings.copy(localAsrModel="whisper-tiny"))
+        SwingUtilities.invokeAndWait {click(scene,"语音识别与翻译模型")}
+        repeat(4) {SwingUtilities.invokeAndWait {render(scene)}}
+        try {
+            SwingUtilities.invokeAndWait {
+                click(scene,"复制当前设置到录制端");click(scene,"保存覆盖")
+                assertEquals("whisper-tiny",saved!!.subtitleAsrModelOverride)
+                assertTrue(probes>=2)
+            }
+        } finally {SwingUtilities.invokeAndWait {scene.close()}}
+    }
+
+    @Test fun missingSelectedModelDisablesSaveAndCancelDoesNotSave() = SwingUtilities.invokeAndWait {
+        val snapshot=TranslatorInstallation.parseModelSettings(modelCapabilities())!!
+        val config=MonitorConfig().copyTranslatorModels(snapshot).copy(subtitleAsrModelOverride="not-installed")
+        var saved=false
+        var dismissed=false
+        val scene=SnapshotScene(660,560) {LiveRecDesktopTheme(true) {
+            SubtitleModelSettingsContent(config,snapshot,onSave={saved=true},onDismiss={dismissed=true})
+        }}
+        try {
+            render(scene)
+            assertTrue(nodes(scene).first {text(it)=="保存覆盖"}.config.contains(SemanticsProperties.Disabled))
+            click(scene,"取消")
+            assertFalse(saved);assertTrue(dismissed)
+        } finally {scene.close()}
+    }
+
     @Test fun cardsRenderInBothThemesAndButtonsDispatchCorrectActions() {
         val dir=Files.createTempDirectory("subtitle-settings").toFile()
         val exe=File(dir,"LiveTranslator.exe").apply {writeText("fixture")}
@@ -72,14 +155,15 @@ class SubtitleSettingsTest {
         try {
             for(dark in listOf(false,true)) SwingUtilities.invokeAndWait {
                 var config by mutableStateOf(MonitorConfig())
-                var state by mutableStateOf(TranslatorState(TranslatorStatus.READY,"已连接，本地字幕识别可用",exe,"v5.4.2","test",true))
+                var state by mutableStateOf(TranslatorState(TranslatorStatus.READY,"已连接，本地字幕识别可用",exe,"v5.4.2","test",true,modelSettings=TranslatorInstallation.parseModelSettings(modelCapabilities())))
                 val opened=mutableListOf<Boolean>()
+                var modelEditors=0
                 var downloads=0;var refreshes=0;var browses=0
                 val scene=SnapshotScene(742,640) {
                     LiveRecDesktopTheme(dark) {
                         Column(Modifier.fillMaxSize().background(AppleColors.WindowBackground).verticalScroll(rememberScrollState()).padding(16.dp)) {
                             SubtitleSettingsContent(config,state,onChange={config=it},onRefresh={refreshes++},
-                                onOpen={opened+=it},onDownload={downloads++},onBrowse={browses++})
+                                onOpen={opened+=it},onOpenModels={modelEditors++},onDownload={downloads++},onBrowse={browses++})
                         }
                     }
                 }
@@ -89,7 +173,7 @@ class SubtitleSettingsTest {
                     assertTrue(titles.containsAll(listOf("识别与翻译","字幕生成","字幕导出")))
                     click(scene,"打开西瓜翻译");click(scene,"语音识别与翻译模型")
                     click(scene,"下载电脑版");click(scene,"重新检测")
-                    assertEquals(listOf(false,true),opened);assertEquals(1,downloads);assertEquals(1,refreshes)
+                    assertEquals(listOf(false),opened);assertEquals(1,modelEditors);assertEquals(1,downloads);assertEquals(1,refreshes)
                     click(scene,"高级连接设置");click(scene,"浏览…");assertEquals(1,browses)
                     val input=nodes(scene).first {it.config.getOrNull(SemanticsActions.SetText)!=null}
                     input.config[SemanticsActions.SetText].action!!.invoke(androidx.compose.ui.text.AnnotatedString("E:/中文 路径/LiveTranslator.exe"))

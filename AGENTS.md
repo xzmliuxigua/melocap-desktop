@@ -34,10 +34,12 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
 - `translate/TranslatorInstallation.kt` 发现 EXE，先验证同目录 `liverec-cli.json` 的协议和 EXE SHA-256，再运行 `capabilities`。旧 EXE 不自动执行未知参数；缺少标记提示升级。
 - `translate/SubtitleBridge.kt` 使用独立临时事件文件，不依赖 windowed EXE 的 stdout。`SubtitleCliProtocol.kt` 校验 request ID、序号、版本、构建标识、最终 cue 和唯一终态。
 - `subtitleExecutablePath` 仅保存到本机配置，不参与跨设备导入导出。旧源码目录仅作为发现线索，旧 Python 字段可读取但不执行；JAR 不再包含 Python 桥接脚本。
+- `capabilities` 的 `job_overrides_version=1` 和 `model_settings_json` 字符串提供安全设置/模型目录，保持事件协议 v1 标量格式。LiveRec 通过临时 `--job-config` 传递覆盖，任务结束删除。
+- 每场录制异步探测一次并冻结模型设置，探测失败仅使字幕失败，不能阻塞录制；手动任务使用相同快照计算。跟随模式下新任务刷新翻译端当前设置，覆盖模式保持本地选择。
 - 默认仅本地识别。CLI 使用配置快照而不写回翻译软件配置；启用联网翻译必须同时有 `subtitleTranslate` 和 `subtitleAllowNetwork`。LiveRec 不读取翻译软件密钥。
 - 模型缺失、初始化或解码失败明确报错，不下载模型、不回退云 ASR。翻译逐句失败保留原文并告警。
 - 取消先写任务取消文件，有限等待后结束本任务进程树；失败、取消和有效静音都保留已有字幕。
-- 设置页参考手机版的识别与翻译、字幕生成、字幕导出三部分。版本来自匹配的 EXE 握手；下载入口使用电脑版 Releases；模型按钮通过 `--open-settings models` 定位翻译软件核心引擎页。
+- 设置页参考手机版的识别与翻译、字幕生成、字幕导出三部分。版本来自匹配的 EXE 握手；下载入口使用电脑版 Releases；模型按钮打开 LiveRec 独立设置对话框，读取翻译端当前配置后可复制并保存录制端覆盖；“打开西瓜翻译”保留独立入口。
 - `burn_subtitles` 继续使用 `cwd=work_dir` 和相对路径，避免 Windows 盘符冒号破坏 FFmpeg 滤镜语法。
 
 跨端对齐的是字幕产物（同名 `.srt`，双语原文在上、译文在下），进程协议各自独立。

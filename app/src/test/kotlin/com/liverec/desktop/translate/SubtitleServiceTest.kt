@@ -5,6 +5,19 @@ import org.junit.Test
 import java.nio.file.Files
 import java.io.File
 class SubtitleServiceTest {
+ @Test fun immediatelyFailedWorkerCannotBeOverwrittenByQueuedState() = runBlocking {
+  val dir=Files.createTempDirectory("subtitle-immediate-failure").toFile()
+  val scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
+  val queue=SubtitleTaskQueue(scope) {_,_,_->error("immediate failure")}
+  try {
+   val video=File(dir,"a.mp4").apply {writeText("fixture")}
+   assertTrue(queue.submit(dir,listOf(video to 0L),SubtitleOptions()))
+   queue.awaitIdle(dir)
+   assertEquals("失败",queue.jobs.value[dir.canonicalPath]!!.phase)
+   assertFalse(queue.jobs.value[dir.canonicalPath]!!.busy)
+  } finally {scope.cancel();dir.deleteRecursively()}
+ }
+
  @Test fun duplicateTargetRejectedAndFailurePreservesPriorSubtitles() = runBlocking {
   val dir=Files.createTempDirectory("subtitle-job").toFile()
   val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)

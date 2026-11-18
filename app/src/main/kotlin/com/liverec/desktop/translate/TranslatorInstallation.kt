@@ -4,7 +4,6 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 
 enum class TranslatorStatus { CHECKING,MISSING,UNSUPPORTED,VERIFIED,DEPENDENCY_MISSING,READY,FAILED }
 data class TranslatorState(
@@ -14,10 +13,16 @@ data class TranslatorState(
     val version: String="",
     val buildId: String="",
     val opensModels: Boolean=false,
-) { val ready get()=status==TranslatorStatus.READY }
+    val modelSettings: TranslatorSettingsSnapshot? = null,
+) {
+    val ready get()=status==TranslatorStatus.READY
+    val jobOverridesSupported get()=modelSettings?.jobOverridesVersion == 1
+}
 
 object TranslatorInstallation {
-    private val cache=ConcurrentHashMap<String,TranslatorState>()
+    internal fun parseModelSettings(event: JSONObject): TranslatorSettingsSnapshot? = try {
+        parseTranslatorSettingsSnapshot(event)
+    } catch (_: Exception) { error("西瓜翻译返回了无效的模型设置，请升级或重新检测") }
     fun inspect(exe: File): TranslatorState {
         if(!exe.isFile) return TranslatorState(TranslatorStatus.MISSING,"未找到电脑版西瓜翻译",exe)
         val unsupported=TranslatorState(TranslatorStatus.UNSUPPORTED,"已找到程序，字幕接口未验证，请更新兼容版本",exe)
@@ -56,16 +61,20 @@ object TranslatorInstallation {
     suspend fun detect(options: SubtitleOptions, refresh: Boolean=false): TranslatorState = withContext(Dispatchers.IO) {
         val state=locate(options)
         if(state.status!=TranslatorStatus.VERIFIED) return@withContext state
-        val exe=state.executable!!
-        val marker=File(exe.parentFile,"liverec-cli.json")
-        val key="${exe.canonicalPath}|${exe.length()}|${exe.lastModified()}|${marker.length()}|${marker.lastModified()}"
-        if(!refresh) cache[key]?.let {return@withContext it}
+        // Settings are intentionally probed on every detection; executable readiness is not configuration freshness.
         try {
             val caps=SubtitleBridge.probe(state)
-            val missing=listOf("local_asr" to "本地识别模型","vad" to "VAD","ffmpeg" to "FFmpeg","ffprobe" to "ffprobe").filter {!caps.optBoolean(it.first)}.map {it.second}
+            val snapshot=parseModelSettings(caps)
+            val selected=options.modelSettings?.localAsrModel
+                ?: options.requestedAsrModel.takeIf {it.isNotBlank()} ?: snapshot?.settings?.localAsrModel
+            val localReady=if(snapshot!=null) snapshot.asrModels.any {it.id==selected && it.available} else caps.optBoolean("local_asr")
+            val missing=buildList {
+                if(!localReady) add("所选本地识别模型")
+                listOf("vad" to "VAD","ffmpeg" to "FFmpeg","ffprobe" to "ffprobe").filter {!caps.optBoolean(it.first)}.forEach {add(it.second)}
+            }
             state.copy(status=if(missing.isEmpty()) TranslatorStatus.READY else TranslatorStatus.DEPENDENCY_MISSING,
                 message=if(missing.isEmpty()) "已连接，本地字幕识别可用" else "缺少${missing.joinToString("、")}，请在西瓜翻译中配置",
-                opensModels=caps.optBoolean("open_settings_models")).also {cache[key]=it}
+                opensModels=caps.optBoolean("open_settings_models"),modelSettings=snapshot)
         } catch(e: CancellationException) {throw e}
         catch(e: Exception) {state.copy(status=TranslatorStatus.FAILED,message=e.message ?: "字幕接口检测失败")}
     }

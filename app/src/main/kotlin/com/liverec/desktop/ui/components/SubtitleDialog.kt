@@ -20,7 +20,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: ()->Unit, on
     val scope=rememberCoroutineScope()
     var message by remember {mutableStateOf("")}
     var installation by remember { mutableStateOf(TranslatorState(TranslatorStatus.CHECKING,"检测中…")) }
-    LaunchedEffect(config.subtitleExecutablePath, config.subtitleProjectPath) {
+    LaunchedEffect(config.subtitleExecutablePath, config.subtitleProjectPath, config.subtitleModelMode, config.subtitleAsrModelOverride) {
         installation=TranslatorInstallation.detect(config.subtitleOptions())
     }
     var count by remember {mutableStateOf(0)}
@@ -39,7 +39,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: ()->Unit, on
         Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
             Text("已有 $count 句字幕")
             Text("电脑版西瓜翻译：${installation.message}",style=MaterialTheme.typography.bodySmall)
-            Text("识别在本机运行。${if(config.subtitleTranslate) "翻译沿用翻译软件配置，"+(if(config.subtitleAllowNetwork) "已允许联网翻译。" else "仅允许本地翻译。") else "当前只识别原文。"}",style=MaterialTheme.typography.bodySmall)
+            Text("识别在本机运行。${if(config.subtitleTranslate) "翻译使用字幕模型设置，"+(if(config.subtitleAllowNetwork) "已允许联网翻译。" else "仅允许本地翻译。") else "当前只识别原文。"}",style=MaterialTheme.typography.bodySmall)
             state?.let {Text("${it.phase} · ${it.message}");if(busy) LinearProgressIndicator(progress={it.progress},modifier=Modifier.fillMaxWidth())}
             if(message.isNotBlank()) Text(message,style=MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

@@ -111,6 +111,14 @@ data class MonitorConfig(
     val subtitleLanguage: String = "auto",
     val subtitleTranslate: Boolean = false,
     val subtitleAllowNetwork: Boolean = false,
+    val subtitleModelMode: String = "follow",
+    val subtitleAsrModelOverride: String = "",
+    val subtitleTranslationBackendOverride: String = "",
+    val subtitleTranslationModelOverride: String = "",
+    val subtitleTranslationBaseUrlOverride: String = "",
+    val subtitleSourceLanguageOverride: String = "",
+    val subtitleTargetLanguageOverride: String = "",
+    val subtitleDomainStyleOverride: String = "",
     val subtitleExportMode: String = "soft",
     val subtitleEnabled: Boolean = true,
 
@@ -132,6 +140,7 @@ data class MonitorConfig(
         maxConcurrentRecordings = sanitizeConcurrency(maxConcurrentRecordings, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_RECORDINGS),
         maxConcurrentConversions = sanitizeConcurrency(maxConcurrentConversions, MAX_CONVERSION_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_CONVERSIONS),
         segmentMinutes = sanitizeSegmentMinutes(segmentMinutes),
+        subtitleModelMode = if (subtitleModelMode == "override") "override" else "follow",
         cleanup = cleanup.copy(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
             maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),

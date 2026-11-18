@@ -366,7 +366,7 @@ object RecordingController {
             )
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
             if (subtitleConfig?.autoSubtitle == true) {
-                val options = subtitleConfig.subtitleOptions()
+                val options = com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
                 recorder.onSegmentClosed = { file, offset ->
                     com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
                 }
