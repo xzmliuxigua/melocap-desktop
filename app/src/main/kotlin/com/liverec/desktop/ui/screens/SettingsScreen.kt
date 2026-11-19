@@ -80,7 +80,7 @@ enum class SettingsTab(val title: String, val icon: ImageVector) {
     RECORDING("录制与并发", Icons.Default.Tune),
     DANMAKU("弹幕与礼物", Icons.Default.Subtitles),
     SUBTITLE("语音字幕", Icons.Default.Subtitles),
-    AI("AI 模型", Icons.Default.AutoAwesome),
+    AI("AI 模型 · 敬请期待", Icons.Default.AutoAwesome),
     STORAGE("存储与硬件", Icons.Default.Folder),
     PLATFORMS("平台与互通", Icons.Default.VpnKey),
     GENERAL("常规与系统", Icons.Default.Settings),
@@ -274,7 +274,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                                     SettingsTab.RECORDING -> "录制调度、分段与并发额度"
                                     SettingsTab.DANMAKU -> "普通弹幕、礼物门槛与醒目留言"
                                     SettingsTab.SUBTITLE -> "连接翻译软件，生成、显示与导出语音字幕"
-                                    SettingsTab.AI -> "分别选择分析模型与图像识别模型"
+                                    SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
                                     SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
                                     SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
                                     SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
@@ -288,7 +288,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                             SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
                             SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
                             SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
-                            SettingsTab.AI -> SettingsSection("模型与画面识别", Icons.Default.AutoAwesome) {
+                            SettingsTab.AI -> SettingsSection("AI 爆点", Icons.Default.AutoAwesome) {
                                 com.liverec.desktop.ui.components.AiModelSettings()
                             }
                             SettingsTab.STORAGE -> StorageSettingsTab(

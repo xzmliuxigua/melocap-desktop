@@ -542,7 +542,7 @@ fun PlayerScreen(
                     if (subtitleCues.isNotEmpty()) PlayerPillButton(text = if (config.subtitleEnabled) "隐藏字幕" else "显示字幕", onClick = {
                         MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
                     })
-                    PlayerPillButton(text = "AI 爆点", onClick = { controller.pause(); highlightsOpen = true })
+                    PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
                     if (danmaku.isNotEmpty()) {
                         PlayerIconButton(
                             icon = Icons.Default.ClosedCaption,
@@ -928,4 +928,11 @@ fun PlayerScreen(
     }
     }
 
+}
+
+@Composable
+internal fun PlayerAiHighlightsAction(onClick: () -> Unit) {
+    val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
+    PlayerPillButton(text = availability.actionLabel,
+        onClick = { if (availability.enabled) onClick() }, enabled = availability.enabled)
 }

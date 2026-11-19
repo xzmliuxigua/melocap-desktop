@@ -656,8 +656,8 @@ fun ClipEditorScreen(
                     )
                 }
 
-                TextButton(enabled = selectedSegment is ClipSegment.Video, onClick = {
-                    val origin = selectedSegment as? ClipSegment.Video ?: return@TextButton
+                ClipAiHighlightsAction(selectedSegment is ClipSegment.Video) {
+                    val origin = selectedSegment as? ClipSegment.Video ?: return@ClipAiHighlightsAction
                     previewPlayer.pause()
                     scope.launch {
                         val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
@@ -666,7 +666,7 @@ fun ClipEditorScreen(
                         highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
                         highlightSource = origin
                     }
-                }) { Text("AI 爆点") }
+                }
                 Button(
                     onClick = { exportNow() },
                     enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
@@ -984,3 +984,10 @@ private fun ExportBanner(
 }
 
 private val ClipSource.refOrEmpty: String get() = ref
+
+@Composable
+internal fun ClipAiHighlightsAction(hasVideo: Boolean, onClick: () -> Unit) {
+    val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
+    TextButton(enabled = availability.enabled && hasVideo,
+        onClick = { if (availability.enabled && hasVideo) onClick() }) { Text(availability.actionLabel) }
+}

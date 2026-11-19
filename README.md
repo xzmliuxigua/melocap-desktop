@@ -79,7 +79,7 @@ E:\AI！/
 │   └── src/test/kotlin/                # 自动化测试套件 (FlvTest, QrCodeTest, WbiTest, HuyaAntiCodeTest 等)
 ├── 启动西瓜录制.bat                     # 双击直接启动独立桌面应用
 ├── 运行调试.bat                         # 控制台调试模式启动（查看实时日志与流式 Tag）
-├── 打包编译.bat                         # 一键执行自动化测试并打包全量独立 UberJar
+├── 打包编译.bat                         # 打包独立 UberJar（测试需单独执行）
 ├── gradlew.bat                         # Gradle Wrapper (Gradle 9.7.1)
 └── build.gradle.kts                    # 根构建配置
 ```
@@ -97,10 +97,10 @@ E:\AI！/
 * **控制台调试启动**：双击 **`运行调试.bat`**。该模式会打开黑底控制台窗口，实时滚动显示拉流、解析、切段与写入日志，方便排查问题。
 
 ### 2. 自动化构建与测试
-* 双击 **`打包编译.bat`**，系统将自动执行：
-  1. 单元测试校验 (`gradlew.bat test`)，验证 FLV 关键帧识别、Wbi 签名与崩溃恢复；
-  2. 独立 UberJar 打包 (`gradlew.bat packageUberJarForCurrentOS`)；
-  3. 产物输出至：`app/build/compose/jars/LiveRecDesktop-windows-x64-1.0.0.jar` (约 77MB 单文件绿色版，开箱即用)。
+* 双击 **`打包编译.bat`** 仅执行 `packageUberJarForCurrentOS`，不会自动执行测试。
+* 开发验证需先显式运行 `gradlew.bat test`，再执行打包。依赖本机工具的测试须准备隔离目录和合成媒体夹具，核对跳过数。
+* 默认 JAR 输出至 `app/build/compose/jars/LiveRecDesktop-windows-x64-1.0.0.jar`。JAR 不包含 JVM，单独使用需要 Java 21；独立便携 ZIP 随包带运行时、启动脚本和 FFmpeg 工具。
+* 本次发布分支的 AI 爆点入口和专用模型设置显示“敬请期待”；普通弹幕密度、手动剪辑及语音字幕照常保留。
 
 ---
 

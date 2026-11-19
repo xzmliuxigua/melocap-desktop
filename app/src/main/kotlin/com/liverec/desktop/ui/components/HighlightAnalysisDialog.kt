@@ -23,6 +23,10 @@ fun HighlightAnalysisDialog(
     docked: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    if (!AiHighlightsAvailability.enabled) {
+        AiHighlightsComingSoonPanel(onDismiss, docked, modifier)
+        return
+    }
     val config by MonitorHost.config.collectAsState()
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }

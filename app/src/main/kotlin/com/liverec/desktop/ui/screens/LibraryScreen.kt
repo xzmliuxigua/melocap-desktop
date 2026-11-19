@@ -1181,7 +1181,7 @@ private fun SessionDetailSheet(
                     DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
                     DetailAction("弹幕硬压制", Icons.Default.LocalFireDepartment, onBurnDanmaku)
                     DetailAction("语音字幕", Icons.Default.Subtitles, { subtitleOpen = true })
-                    DetailAction("AI 爆点", Icons.Default.AutoAwesome, { highlightsOpen = true })
+                    LibraryAiHighlightsAction { highlightsOpen = true }
                     DetailAction("高光切片", Icons.Default.ContentCut, onOpenClipDialog)
                     DetailAction("删除本场", Icons.Default.DeleteOutline, onDelete, danger = true)
                 }
@@ -1225,4 +1225,11 @@ private fun DetailAction(
         Spacer(Modifier.width(4.dp))
         Text(label, fontSize = 11.5.sp)
     }
+}
+
+@Composable
+internal fun LibraryAiHighlightsAction(onClick: () -> Unit) {
+    val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
+    DetailAction(availability.actionLabel, Icons.Default.AutoAwesome,
+        { if (availability.enabled) onClick() }, enabled = availability.enabled)
 }

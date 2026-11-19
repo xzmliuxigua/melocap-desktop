@@ -15,6 +15,10 @@ import com.liverec.desktop.analysis.AiClient
 
 @Composable
 fun AiModelSettings() {
+    if (!com.liverec.desktop.analysis.AiHighlightsAvailability.enabled) {
+        AiHighlightsComingSoon()
+        return
+    }
     val config by MonitorHost.config.collectAsState()
     var editing by remember { mutableStateOf<AiProfile?>(null) }
     var status by remember { mutableStateOf("") }

@@ -9,3 +9,8 @@ local.properties
 .workbuddy-ai/
 .kotlin/
 .superpowers/
+
+# 独立便携发行产物（不纳入源码提交）
+/LiveRecDesktop-*-portable/
+/LiveRecDesktop-*-portable.zip
+/LiveRecDesktop-*-portable.zip.sha256

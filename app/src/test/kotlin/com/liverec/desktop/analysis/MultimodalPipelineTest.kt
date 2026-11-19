@@ -51,7 +51,7 @@ class MultimodalPipelineTest {
             val analysis = AiProfile(id="analysis", baseUrl=base, model="analysis-test", localNoKey=true)
             val vision = AiProfile(id="vision", baseUrl=base, model="vision-test", localNoKey=true)
             val config = MonitorConfig(aiProfiles=listOf(analysis,vision),activeAiProfileId="analysis",visionAiProfileId="vision",aiFrameCount=4,ffmpegPath=ffmpeg)
-            val result = MultimodalHighlights.analyze(listOf(video), dir, config, HighlightTemplate.DEFAULT, {})
+            val result = MultimodalHighlights.analyzeCore(listOf(video), dir, config, HighlightTemplate.DEFAULT, {})
             assertTrue(result.toString(), result is AiClient.Result.Ok)
             assertEquals(2, requests.size)
             val images = requests[0].getJSONArray("messages").getJSONObject(0).getJSONArray("content")

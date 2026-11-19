@@ -55,6 +55,8 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
 
 **AI 爆点分析**（`analysis/HighlightPrompt.kt` + `analysis/AiClient.kt`）：
 
+- 本发布分支暂不开放 AI 爆点，入口和专用模型设置显示“敬请期待”；`AiHighlightsAvailability` 集中关闭公开操作，核心实现及旧配置/结果保留。完整功能开发分支为 `fix/library-empty-selection`，不把发布占位反向合并为开发功能删除。
+
 - 弹幕与字幕先按**分钟聚合**成摘要（`buildTimelineDigest`）再喂给模型，
   不直接丢原始 JSONL——一场 3 小时直播有几万条弹幕，超上下窗。
 - 超预算时**优先保留弹幕峰值分钟**（`continue` 跳过而不是 `break`）。
@@ -95,7 +97,7 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
 | **剪辑专区** | 多项目剪辑器（Media3 Transformer） | 多项目剪辑器（FFmpeg filter_complex） | ⚠️ 功能对齐，引擎不同（见 §5） |
 | **弹幕密度图** | 播放器进度条上方 + 剪辑时间线刻度尺下方，点波峰直达 | 播放器与剪辑时间线可下拉展开，点波峰直达 | ✅ 语义一致（分桶公式逐字对齐） |
 | **录制期字幕** | 分段封口即用 sherpa-onnx 本地离线识别，收尾合并 `session.srt` | 分段封口即调西瓜翻译 EXE，每段更新 `session.srt` | ✅ 产物互通（桌面通过 EXE 调用本地识别） |
-| **AI 爆点分析** | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | ✅ 契约一致（四种协议、多套配置） |
+| **AI 爆点分析** | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | 发布分支显示“敬请期待”；完整实现保留在 `fix/library-empty-selection` | ⚠️ 发布版暂不开放，开发分支保留原契约 |
 | **播放字幕开关** | 播放器控制栏「字幕开 N / 字幕关」，无字幕时不出现 | 顶栏 CC 按钮，无字幕时不出现 | ✅ 行为一致 |
 
 > **关于「100% 对齐」**：早期版本这张表每行都写着✅ 100%，但实际上平台接口、

@@ -63,6 +63,14 @@ object MultimodalHighlights {
     suspend fun analyze(
         files: List<File>, sessionDir: File?, config: MonitorConfig,
         template: HighlightTemplate, onProgress: (String) -> Unit, importedSubtitles: List<SubtitleCue>? = null,
+    ): AiClient.Result {
+        if (!AiHighlightsAvailability.enabled) return AiClient.Result.Failed(AiHighlightsAvailability.message)
+        return analyzeCore(files, sessionDir, config, template, onProgress, importedSubtitles)
+    }
+
+    internal suspend fun analyzeCore(
+        files: List<File>, sessionDir: File?, config: MonitorConfig,
+        template: HighlightTemplate, onProgress: (String) -> Unit, importedSubtitles: List<SubtitleCue>? = null,
     ): AiClient.Result = withContext(Dispatchers.IO) {
         require(files.isNotEmpty()) { "没有视频素材" }
         val profile = config.aiProfiles.firstOrNull { it.id == config.activeAiProfileId }
@@ -93,7 +101,7 @@ object MultimodalHighlights {
             val summaries = mutableListOf<String>()
             for ((index, batch) in frames.chunked(4).withIndex()) {
                 onProgress("识别画面 ${index + 1}/${(frames.size + 3) / 4}")
-                summaries += AiClient.describeImages(vision, batch)
+                summaries += AiClient.describeImagesCore(vision, batch)
             }
             visual = summaries.joinToString("\n")
         }
@@ -103,7 +111,7 @@ object MultimodalHighlights {
         onProgress("综合分析")
         val prompt = buildPrompt(null, digest, subtitles.isNotEmpty(), total, template) +
             "\n画面抽样（非完整视频，未采样处不推测）：\n$visual\n综合可用的弹幕、字幕与画面；理由一句话，只保留具体依据。"
-        val result = AiClient.analyze(profile, prompt, total)
+        val result = AiClient.analyzeCore(profile, prompt, total)
         if (result is AiClient.Result.Ok && sessionDir != null) {
             AtomicFiles.writeTextAtomic(File(dir, "highlights.json"), encodeHighlights(profile.model, result.items), Charsets.UTF_8)
         }
