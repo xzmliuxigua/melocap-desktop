@@ -37,6 +37,7 @@ import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -211,6 +212,7 @@ private fun DanmakuLayer(
     val prepared = remember(danmaku, widthPx, heightPx, fontPx, areaRatio, topInsetPx, emoteBitmaps) {
         val style = TextStyle(
             color = Color.White,
+            fontFamily = DesktopFontFamily,
             fontSize = fontSp,
             fontWeight = FontWeight.Medium,
         )

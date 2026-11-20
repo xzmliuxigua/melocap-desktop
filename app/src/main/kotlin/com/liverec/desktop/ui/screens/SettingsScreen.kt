@@ -34,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1535,39 +1534,45 @@ SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(240.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(EditorColors.Background)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
-                    .padding(8.dp),
-            ) {
-                LazyColumn(
-                    state = logListState,
-                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                ) {
-                    items(logLines) { line ->
-                        Text(
-                            text = line,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = when {
-                                line.contains(" ERROR ") || line.contains(" 失败") -> StatusColors.Error
-                                line.contains(" WARN ") -> StatusColors.Queued
-                                line.contains("开新分段") || line.contains("分段收尾") -> StatusColors.Live
-                                else -> EditorColors.TextSecondary
-                            },
-                        )
-                    }
-                }
-                AppVerticalScrollbar(
-                    listState = logListState,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+            SystemLogViewport(logLines, logListState)
+        }
+}
+
+@Composable
+internal fun SystemLogViewport(logLines: List<String>, logListState: LazyListState) {
+    val logStyle = LocalTextStyle.current.merge(TabularNumberStyle)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(240.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(EditorColors.Background)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+            .padding(8.dp),
+    ) {
+        LazyColumn(
+            state = logListState,
+            modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+        ) {
+            items(logLines) { line ->
+                Text(
+                    text = line,
+                    style = logStyle,
+                    fontSize = 11.sp,
+                    color = when {
+                        line.contains(" ERROR ") || line.contains(" 失败") -> StatusColors.Error
+                        line.contains(" WARN ") -> StatusColors.Queued
+                        line.contains("开新分段") || line.contains("分段收尾") -> StatusColors.Live
+                        else -> EditorColors.TextSecondary
+                    },
                 )
             }
         }
+        AppVerticalScrollbar(
+            listState = logListState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
 }
 
 @Composable

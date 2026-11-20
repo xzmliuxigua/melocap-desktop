@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -485,7 +484,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     Text(
                         text = "Java ${System.getProperty("java.version")} · Skia GPU 加速",
                         fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        style = TabularNumberStyle,
                         color = AppleColors.LabelSecondary,
                     )
                 }
@@ -522,7 +521,7 @@ private fun AboutPropertyRow(label: String, value: String) {
         Text(
             text = value,
             fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace,
+            style = TabularNumberStyle,
             color = AppleColors.LabelPrimary,
         )
     }

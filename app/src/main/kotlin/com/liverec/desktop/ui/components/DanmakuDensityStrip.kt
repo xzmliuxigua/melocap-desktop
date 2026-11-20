@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DensityBucket
 import com.liverec.desktop.danmaku.densityBucketsFor
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import java.util.Locale
 
 /**
@@ -68,7 +69,11 @@ fun DanmakuDensityStrip(
         val peakColor = AppleColors.SystemRed
         val playheadColor = AppleColors.LabelPrimary
         val tooltipBg = AppleColors.CardBackground.copy(alpha = 0.96f)
-        val tooltipStyle = TextStyle(fontSize = 10.sp, color = AppleColors.LabelPrimary)
+        val tooltipStyle = TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 10.sp,
+            color = AppleColors.LabelPrimary,
+        )
 
         Canvas(
             modifier = Modifier

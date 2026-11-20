@@ -8,6 +8,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.*
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
+import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.postprocess.ConversionController
@@ -16,8 +17,10 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.MainWindow
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.player.PlaybackRequest
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -327,14 +330,22 @@ fun main(args: Array<String>) {
                 }
                 MainWindow(windowState, startupPlayback)
 
-                pendingUpdateInfo?.let { info ->
-                    com.liverec.desktop.ui.components.UpdateDialog(
-                        updateInfo = info,
-                        onDismiss = { pendingUpdateInfo = null },
-                    )
-                }
+                StartupUpdateDialog(
+                    updateInfo = pendingUpdateInfo,
+                    themeMode = config.themeMode,
+                    onDismiss = { pendingUpdateInfo = null },
+                )
             }
         }
+    }
+}
+
+@Composable
+internal fun StartupUpdateDialog(updateInfo: RemoteUpdateInfo?, themeMode: String, onDismiss: () -> Unit) {
+    if (updateInfo == null) return
+    // The startup notice is a sibling of MainWindow, not inside its theme.
+    LiveRecDesktopTheme(isDark = themeMode != "light") {
+        UpdateDialog(updateInfo, onDismiss)
     }
 }
 
