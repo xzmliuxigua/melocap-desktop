@@ -35,35 +35,35 @@ class AppColors(
 // 方案 B：macOS 原生磨砂白 (Light Mode)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFF3F5F5),   // 柔和浅曜银灰 (System Gray 6)
-    sidebarBackground = Color(0xFFEFF3F2),  // 侧边栏通透轻曜白
-    cardBackground = Color(0xFFFFFFFF),     // 悬浮纯白卡片
-    surfaceElevated = Color(0xFFE9EEEE),    // 浅层抬升面板/输入框内嵌底色
-    surfaceHover = Color(0xFFE0E9E6),       // 悬浮高亮反馈态
-    hairlineBorder = Color(0xFFDCE4E4),     // 柔和 1px 细线
-    hairlineBorderLight = Color(0xFFCBD8D4),
-    hairlineActive = Color(0x66127968),
-    labelPrimary = Color(0xFF182C2D),       // 一级主标题/正文
-    labelSecondary = Color(0xFF576F71),     // 二级辅助描述
-    labelTertiary = Color(0xFF6B8284),      // 三级次要说明
-    labelQuaternary = Color(0xFF93A4A5),    // 四级弱文本
+    windowBackground = Color(0xFFF5F6F9),   // 清爽中性浅底
+    sidebarBackground = Color(0xFFEEF0F5),  // 侧边栏柔和浅雾灰
+    cardBackground = Color(0xFFFFFFFF),     // 纯净白卡片
+    surfaceElevated = Color(0xFFE6E9F0),    // 控件/输入框内嵌底色
+    surfaceHover = Color(0xFFDCE0E8),       // 悬浮高亮反馈态
+    hairlineBorder = Color(0xFFDFE3EB),     // 柔和 1px 细线
+    hairlineBorderLight = Color(0xFFCAD1DE),
+    hairlineActive = Color(0x660E744E),
+    labelPrimary = Color(0xFF151922),       // 一级主标题/正文
+    labelSecondary = Color(0xFF555F71),     // 二级辅助描述
+    labelTertiary = Color(0xFF707B8E),      // 三级次要说明
+    labelQuaternary = Color(0xFF96A0B2),    // 四级弱文本
 )
 
 // 方案 A：剪映/OBS/Linear 专业深色流媒体工作室 (Dark Mode - 强烈推荐)
 val DarkAppColors = AppColors(
     isDark = true,
-    windowBackground = Color(0xFF172024),   // 深邃纯净底板 (Obsidian Canvas)
-    sidebarBackground = Color(0xFF1C272B),  // 侧边栏暗夜磨砂灰
-    cardBackground = Color(0xFF202C30),     // 悬浮暗调卡片 (提升与底板的明度阶梯)
-    surfaceElevated = Color(0xFF2B383C),    // 抬升/输入框底色
-    surfaceHover = Color(0xFF334448),       // 悬浮高亮反馈态
-    hairlineBorder = Color(0xFF34474B),     // 发丝细边框
-    hairlineBorderLight = Color(0xFF496165),
-    hairlineActive = Color(0x8083D9C4),
-    labelPrimary = Color(0xFFE5EEEE),       // 高纯度主文字
-    labelSecondary = Color(0xFFA5B9BB),     // 次级描述灰 (清晰不刺眼)
-    labelTertiary = Color(0xFF91A8AB),      // 弱化标注
-    labelQuaternary = Color(0xFF627B7F),    // 占位弱文本
+    windowBackground = Color(0xFF111317),   // 纯净深炭底板 (Neutral Obsidian)
+    sidebarBackground = Color(0xFF161920),  // 侧边栏深邃静谧灰
+    cardBackground = Color(0xFF1C2028),     // 抬升卡片 (与底板清晰分层)
+    surfaceElevated = Color(0xFF242933),    // 控件/输入框底色
+    surfaceHover = Color(0xFF2C323F),       // 悬浮高亮反馈态
+    hairlineBorder = Color(0xFF2B313D),     // 发丝细边框
+    hairlineBorderLight = Color(0xFF3E4656),
+    hairlineActive = Color(0x7842D697),
+    labelPrimary = Color(0xFFECEFF4),       // 高纯度主文字
+    labelSecondary = Color(0xFFA0A9B8),     // 次级描述灰 (清晰不刺眼)
+    labelTertiary = Color(0xFF7D8798),      // 弱化标注
+    labelQuaternary = Color(0xFF565F6F),    // 占位弱文本
 )
 
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
@@ -91,10 +91,11 @@ object AppleColors {
     val LabelTertiary: Color @Composable get() = LocalAppColors.current.labelTertiary
     val LabelQuaternary: Color @Composable get() = LocalAppColors.current.labelQuaternary
 
-    // 系统语义高亮色（双模共用，录制红与生机绿）
-    val SystemGreen = Color(0xFF127968)
-    val Accent: Color @Composable get() = if (isDark) Color(0xFF83D9C4) else SystemGreen
-    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF28453F) else Color(0xFFE0F2EC)
+    // 系统语义高亮色（双模共用，录制红与西瓜翠绿）
+    val SystemGreen = Color(0xFF0E744E)
+    val AccentDark = Color(0xFF42D697)
+    val Accent: Color @Composable get() = if (isDark) AccentDark else SystemGreen
+    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF183529) else Color(0xFFE1F3EB)
     val SystemRed = Color(0xFFFF453A)
     val SystemBlue = Color(0xFF0A84FF)
     val SystemOrange = Color(0xFFFF9F0A)
@@ -118,6 +119,8 @@ object StatusColors {
     val Queued = AppleColors.SystemOrange
     val QueuedBg = Color(0x18FF9F0A)
 
+    val Info = AppleColors.SystemBlue
+    val InfoBg = Color(0x180A84FF)
     val Conversion = AppleColors.SystemIndigo
     val Disk = AppleColors.SystemTeal
     val Offline = AppleColors.SystemGray
@@ -131,7 +134,7 @@ object StatusColors {
 
     val SurfaceBorder: Color @Composable get() = AppleColors.HairlineBorder
     val SurfaceBorderLight: Color @Composable get() = AppleColors.HairlineBorderLight
-    val SurfaceBorderFocused = AppleColors.SystemGreen
+    val SurfaceBorderFocused: Color @Composable get() = AppleColors.Accent
 }
 
 /**
@@ -185,9 +188,9 @@ fun LiveRecDesktopTheme(
     val colors = if (isDark) DarkAppColors else LightAppColors
     val materialScheme = if (isDark) {
         darkColorScheme(
-            primary = Color(0xFF83D9C4),
-            secondary = Color(0xFF83D9C4),
-            onPrimary = Color(0xFF182C2D),
+            primary = AppleColors.AccentDark,
+            secondary = AppleColors.AccentDark,
+            onPrimary = Color(0xFF0A1F16),
             background = colors.windowBackground,
             onBackground = colors.labelPrimary,
             surface = colors.cardBackground,
@@ -201,7 +204,7 @@ fun LiveRecDesktopTheme(
     } else {
         lightColorScheme(
             primary = AppleColors.SystemGreen,
-            secondary = if (isDark) Color(0xFF83D9C4) else AppleColors.SystemGreen,
+            secondary = AppleColors.SystemGreen,
             onPrimary = Color.White,
             background = colors.windowBackground,
             onBackground = colors.labelPrimary,

@@ -12,6 +12,31 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
+/**
+ * Shared page shell for non-editor workspaces. It deliberately does not own scrolling;
+ * callers retain ownership of their existing list/detail scroll states.
+ */
+@Composable
+fun StudioWorkspace(
+    title: String,
+    description: String? = null,
+    breadcrumb: String? = null,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = modifier) {
+        DesktopPageHeader(
+            title = title,
+            description = description,
+            breadcrumb = breadcrumb,
+            actions = actions,
+        )
+        Spacer(Modifier.height(16.dp))
+        content()
+    }
+}
+
 @Composable
 fun StudioBreadcrumb(section: String) {
     Text("工作空间 / $section", fontSize = 11.sp, color = AppleColors.LabelTertiary)

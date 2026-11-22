@@ -523,49 +523,9 @@ fun DesktopEmptyState(
     modifier: Modifier = Modifier,
     action: (@Composable () -> Unit)? = null,
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(AppDimens.RadiusCard)
-            .background(AppleColors.CardBackground)
-            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
-            .padding(vertical = 44.dp, horizontal = 24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(AppleColors.Accent.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = AppleColors.Accent,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AppleColors.LabelPrimary,
-            )
-            Text(
-                text = subtitle,
-                fontSize = 12.5.sp,
-                color = AppleColors.LabelSecondary,
-            )
-            if (action != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                action()
-            }
-        }
-    }
+    DesktopStatePanel(
+        state = DesktopContentState.Empty(icon, title, subtitle),
+        modifier = modifier,
+        action = action,
+    )
 }

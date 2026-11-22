@@ -51,6 +51,13 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.avatarChipOf
+import com.liverec.desktop.ui.components.AppSearchField
+import com.liverec.desktop.ui.components.DesktopPageHeader
+import com.liverec.desktop.ui.components.StudioSummary
+import com.liverec.desktop.ui.components.MediaViewSelector
+import com.liverec.desktop.ui.components.MediaLoadPanel
+import com.liverec.desktop.ui.components.MediaListItem
+import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
@@ -88,17 +95,41 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<ExportLibrary.Item>>(emptyList()) }
     var loaded by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanError by remember { mutableStateOf<Throwable?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var viewMode by remember { mutableStateOf(MediaViewMode.Grid) }
     val gridState = rememberLazyGridState()
     val zone = remember { TimeZone.getDefault() }
     // 预览图和时长按文件缓存。挂上 refreshTrigger 后点击刷新可重新探测更新后的文件。
     val mediaCache = remember(refreshTrigger) { mutableStateMapOf<String, ExportMedia>() }
 
     LaunchedEffect(refreshTrigger) {
-        items = withContext(Dispatchers.IO) { ExportLibrary.items() }
-        loaded = true
+        scanning = true
+        scanError = null
+        try {
+            items = withContext(Dispatchers.IO) {
+                requireReadableMediaDirectory(ExportLibrary.root())
+                ExportLibrary.items()
+            }
+            loaded = true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            scanError = failure
+        } finally {
+            scanning = false
+        }
     }
 
-    val days = remember(items, zone) { exportDaysOf(items, zone) }
+    val visibleItems = remember(items, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) items else items.filter {
+            it.label.contains(query, true) || it.file.name.contains(query, true) || it.originName?.contains(query, true) == true
+        }
+    }
+    val contentState = mediaLoadState(loaded && !(scanning && items.isEmpty()), scanError, visibleItems.size, searchQuery)
+    val days = remember(visibleItems, zone) { exportDaysOf(visibleItems, zone) }
     // 「今天/昨天」相对**现在**算。进页面时取一次就够，不该随重组跳
     val now = remember(refreshTrigger) { System.currentTimeMillis() }
     val totalBytes = remember(items) { items.sumOf { it.sizeBytes } }
@@ -107,44 +138,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        com.liverec.desktop.ui.components.StudioBreadcrumb("导出作品")
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column {
-                Text(
-                    text = "导出作品",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.LabelPrimary,
-                    letterSpacing = (-0.3).sp,
-                )
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${items.size} 个作品",
-                        fontSize = 13.sp,
-                        color = AppleColors.LabelSecondary,
-                        style = TabularNumberStyle,
-                    )
-                    if (totalBytes > 0L) {
-                        Text(text = "•", color = AppleColors.LabelTertiary)
-                        Text(
-                            text = "占用：${Format.formatBytes(totalBytes)}",
-                            fontSize = 13.sp,
-                            color = AppleColors.SystemGreen,
-                            fontWeight = FontWeight.Bold,
-                            style = TabularNumberStyle,
-                        )
-                    }
-                }
-            }
-
+        DesktopPageHeader("导出作品", null, null, actions = {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -165,21 +159,23 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     }
                 }
             }
+        })
+        StudioSummary(listOf("作品" to "${items.size} 个", "占用" to Format.formatBytes(totalBytes)) +
+            if (searchQuery.isNotBlank()) listOf("匹配" to "${visibleItems.size} 个") else emptyList())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppSearchField(searchQuery, { searchQuery = it }, placeholder = "搜索作品、文件名…", modifier = Modifier.weight(1f))
+            MediaViewSelector(viewMode) { viewMode = it }
         }
 
-        if (loaded && items.isEmpty()) {
-            DesktopEmptyState(
-                icon = Icons.Default.MovieFilter,
-                title = "还没有导出作品",
-                subtitle = "在媒体库里切一段高光，或在剪辑专区导出一条成片，就会出现在这里",
-                modifier = Modifier.weight(1f),
-            )
+        if (contentState != MediaLoadState.Ready) {
+            MediaLoadPanel(contentState, "作品", scanError, Modifier.fillMaxWidth().weight(1f),
+                onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
         } else {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 LazyVerticalGrid(
                     state = gridState,
                     modifier = Modifier.fillMaxSize(),
-                    columns = GridCells.Adaptive(minSize = 310.dp),
+                    columns = if (viewMode == MediaViewMode.List) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 310.dp),
                     contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -211,6 +207,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     ffmpegPath = ffmpegPath,
                                     refreshTrigger = refreshTrigger,
                                     mediaCache = mediaCache,
+                                    compact = viewMode == MediaViewMode.List,
                                     onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
                                 )
                             }
@@ -227,18 +224,19 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 }
 
 /** 一条作品的预览图与时长。读盘贵，按文件缓存。 */
-private data class ExportMedia(val thumbnail: File?, val durationMillis: Long)
+private data class ExportMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = thumbnail?.lastModified() ?: 0L)
 
 private suspend fun loadExportMedia(
     item: ExportLibrary.Item,
     ffmpegPath: String,
+    forceThumbnail: Boolean = false,
 ): ExportMedia = withContext(Dispatchers.IO) {
     // 缩略图落在系统临时目录，不污染导出目录：那一页只该有 .mp4
     val cacheDir = File(System.getProperty("java.io.tmpdir") ?: ".", "liverec-export-thumbs").apply { mkdirs() }
     val thumb = File(cacheDir, item.file.nameWithoutExtension + ".jpg")
 
     val thumbnail = when {
-        thumb.exists() && thumb.length() > 0L && thumb.lastModified() >= item.file.lastModified() -> thumb
+        !forceThumbnail && thumb.exists() && thumb.length() > 0L && thumb.lastModified() >= item.file.lastModified() -> thumb
         else -> if (FFmpegEngine.extractCover(item.file, thumb, ffmpegBin = ffmpegPath)) thumb else null
     }
 
@@ -267,32 +265,39 @@ private fun ExportGridCard(
     ffmpegPath: String,
     refreshTrigger: Int,
     mediaCache: MutableMap<String, ExportMedia>,
+    compact: Boolean,
     onPlay: () -> Unit,
 ) {
     val path = item.file.absolutePath
+    var retry by remember(path) { mutableIntStateOf(0) }
+    val onRetryThumbnail: () -> Unit = { mediaCache.remove(path); retry++ }
     val media by produceState<ExportMedia?>(
-        initialValue = mediaCache[path],
-        key1 = path,
-        key2 = refreshTrigger,
-        key3 = ffmpegPath,
+        initialValue = mediaCache[path], key1 = path, key2 = refreshTrigger, key3 = ffmpegPath to retry,
     ) {
-        value = mediaCache[path] ?: loadExportMedia(item, ffmpegPath).also { mediaCache[path] = it }
+        value = null
+        try {
+            value = mediaCache[path] ?: loadExportMedia(item, ffmpegPath, retry > 0).also { mediaCache[path] = it }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            value = ExportMedia(null, 0L)
+        }
     }
 
-    var coverBitmap by remember(media?.thumbnail?.path) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(media?.thumbnail?.path) {
+    var coverBitmap by remember(media) { mutableStateOf<ImageBitmap?>(null) }
+    var coverLoading by remember(media) { mutableStateOf(media?.thumbnail != null) }
+    LaunchedEffect(media) {
         val file = media?.thumbnail
         coverBitmap = if (file != null) {
-            withContext(Dispatchers.IO) {
-                com.liverec.desktop.ui.components.ThumbnailCache.load(file)
-            }
+            withContext(Dispatchers.IO) { com.liverec.desktop.ui.components.ThumbnailCache.load(file) }
         } else null
+        coverLoading = false
     }
 
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
     val cardBorderColor by animateColorAsState(
-        targetValue = if (cardHovered && item.isPlayable) AppleColors.SystemGreen.copy(alpha = 0.45f) else AppleColors.HairlineBorder,
+        targetValue = if (cardHovered && item.isPlayable) AppleColors.Accent.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
         animationSpec = tween(140),
         label = "export_card_border",
     )
@@ -305,7 +310,13 @@ private fun ExportGridCard(
             )
         },
     ) {
-        Card(
+        if (compact) {
+            val openFolder: () -> Unit = { DesktopUtils.openDirectory(item.file.parentFile) }
+            MediaListItem(item.label.ifBlank { item.file.nameWithoutExtension }, item.file.name,
+                "${sessionTimeText(item.atMillis, zone)} · ${durationBadgeOf(media?.durationMillis ?: 0L)} · ${Format.formatBytes(item.sizeBytes)}",
+                coverBitmap, media == null || coverLoading, onPlay, openFolder, onRetryThumbnail,
+                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolder() })
+        } else Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .desktopPressScale(cardInteraction, enabled = item.isPlayable, targetScale = 0.985f)
@@ -337,51 +348,35 @@ private fun ExportGridCard(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                         )
-                    } else {
-                        // 拍不出来时退回名字首字色块 —— 和媒体库同一套色，一屏里认得出谁是谁
-                        val chip = avatarChipOf(item.label.ifBlank { item.file.name })
+                        // 仅在有真实封面图时绘制底部渐变遮罩，避免空占位图出现生硬黑带
                         Box(
-                            Modifier.fillMaxSize().background(AvatarTones[chip.toneIndex].copy(alpha = 0.35f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(AvatarTones[chip.toneIndex]),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = chip.glyph,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 20.sp,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-
-                    // 底部渐变遮罩，保证高光封面上角标对比清晰
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .align(Alignment.BottomCenter)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    } else {
+                        MediaThumbnailPlaceholder(media == null || coverLoading, onRetryThumbnail, Modifier.fillMaxSize())
+                    }
 
                     Text(
                         text = durationBadgeOf(media?.durationMillis ?: 0L),
                         fontSize = 11.sp,
-                        color = Color.White,
+                        color = if (bm != null) Color.White else AppleColors.LabelPrimary,
                         style = TabularNumberStyle,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.Black.copy(alpha = 0.56f))
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (bm != null) Color.Black.copy(alpha = 0.6f) else AppleColors.CardBackground)
+                            .then(
+                                if (bm == null) Modifier.border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(5.dp)) else Modifier,
+                            )
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
 
@@ -423,26 +418,28 @@ private fun ExportGridCard(
                     }
                 }
 
-                Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = item.label.ifBlank { "未命名成片" },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            // 名字先让位：时间在它右边，而时间是这一格上更该看见的那个
                             modifier = Modifier.weight(1f, fill = false),
                             color = AppleColors.LabelPrimary,
                         )
-                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = sessionTimeText(item.atMillis, zone),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppleColors.SystemRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppleColors.LabelSecondary,
                             maxLines = 1,
                             style = TabularNumberStyle,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AppleColors.SurfaceElevated)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
                     Text(

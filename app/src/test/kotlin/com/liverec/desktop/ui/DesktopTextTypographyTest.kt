@@ -41,7 +41,7 @@ class DesktopTextTypographyTest {
                 assertEquals("App font for '$text'", DesktopFontFamily, scene.layout(text).layoutInput.style.fontFamily)
             }
             val versionStyle = scene.layout("最新版本：1.0.1").layoutInput.style
-            assertEquals(if (dark) Color(0xFF83D9C4) else AppleColors.SystemGreen, versionStyle.color)
+            assertEquals(if (dark) AppleColors.AccentDark else AppleColors.SystemGreen, versionStyle.color)
             val before = dismissals
             scene.click("稍后提醒")
             assertEquals(before + 1, dismissals)

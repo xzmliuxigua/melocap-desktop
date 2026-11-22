@@ -16,6 +16,10 @@ class NavigationAndAboutTest {
     @Test
     fun `导航菜单移除大盘并包含关于`() {
         val titles = NavItem.entries.map { it.title }
+        assertEquals(
+            listOf("主播监控", "录播媒体库", "剪辑专区", "导出作品", "转码队列", "系统设置", "关于"),
+            titles,
+        )
         assertFalse("菜单不应再包含录制大盘", titles.contains("录制大盘"))
         assertTrue("菜单应包含主播监控", titles.contains("主播监控"))
         assertTrue("菜单应包含录播媒体库", titles.contains("录播媒体库"))

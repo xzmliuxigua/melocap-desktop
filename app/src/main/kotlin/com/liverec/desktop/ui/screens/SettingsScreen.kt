@@ -44,7 +44,15 @@ import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
 import com.liverec.desktop.ui.components.AppMotion
-import com.liverec.desktop.ui.components.AppToastHost
+import com.liverec.desktop.ui.components.AppFeedbackToastHost
+import com.liverec.desktop.ui.components.DesktopPageHeader
+import com.liverec.desktop.ui.components.DesktopFeedbackTone
+import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.DesktopStatusBadge
+import com.liverec.desktop.ui.components.DesktopStatusModel
+import com.liverec.desktop.ui.components.DesktopStatusTone
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.focus.onFocusChanged
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopDropdown
 import com.liverec.desktop.ui.components.DesktopFilterPill
@@ -77,7 +85,7 @@ import javax.swing.JFileChooser
 
 enum class SettingsTab(val title: String, val icon: ImageVector) {
     RECORDING("录制与并发", Icons.Default.Tune),
-    DANMAKU("弹幕与礼物", Icons.Default.Subtitles),
+    DANMAKU("弹幕与礼物", Icons.Default.Forum),
     SUBTITLE("语音字幕", Icons.Default.Subtitles),
     AI("AI 模型 · 敬请期待", Icons.Default.AutoAwesome),
     STORAGE("存储与硬件", Icons.Default.Folder),
@@ -102,6 +110,11 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
     var probingGpu by remember { mutableStateOf(false) }
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
+    var failureMessage by remember { mutableStateOf<FeedbackMessage?>(null) }
+    fun showFailure(text: String) {
+        snackbarMessage = null
+        failureMessage = FeedbackMessage(DesktopFeedbackTone.Error, text, persistent = true)
+    }
 
     val updateChecker = remember { UpdateChecker() }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -127,19 +140,11 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
             .background(AppleColors.WindowBackground),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compactSettings = maxWidth < 900.dp
+        val compactSettings = maxWidth < 700.dp
         Column(Modifier.fillMaxSize()) {
             if (compactSettings) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SettingsTab.entries.forEach { tab ->
-                        DesktopFilterPill(selectedTab == tab, { selectedTab = tab }, tab.title,
-                            leadingIcon = tab.icon)
-                    }
-                }
+                SettingsCategoryPicker(selectedTab, { selectedTab = it },
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp))
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
             }
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -147,10 +152,10 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         // 左侧二级子菜单导航
         Column(
             modifier = Modifier
-                .width(166.dp)
+                .width(184.dp)
                 .fillMaxHeight()
                 .background(AppleColors.SidebarBackground)
-                .padding(vertical = 20.dp, horizontal = 12.dp),
+                .padding(vertical = 20.dp, horizontal = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -166,6 +171,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
 
                 SettingsTab.entries.forEach { tab ->
                     val isSelected = selectedTab == tab
+                    var tabFocused by remember { mutableStateOf(false) }
                     val interactionSource = remember { MutableInteractionSource() }
                     val isHovered by interactionSource.collectIsHoveredAsState()
                     val bg by animateColorAsState(
@@ -178,7 +184,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         label = "settings_tab_bg",
                     )
                     val border by animateColorAsState(
-                        targetValue = if (isSelected) AppleColors.HairlineBorder else Color.Transparent,
+                        targetValue = if (tabFocused) StatusColors.SurfaceBorderFocused else if (isSelected) AppleColors.HairlineBorder else Color.Transparent,
                         animationSpec = tween(AppMotion.QuickDurationMs),
                         label = "settings_tab_border",
                     )
@@ -197,6 +203,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                             .border(0.8.dp, border, AppDimens.RadiusControl)
                             .hoverable(interactionSource)
                             .pointerHoverIcon(PointerIcon.Hand)
+                            .onFocusChanged { tabFocused = it.isFocused }
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null,
@@ -211,7 +218,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                                 .width(3.dp)
                                 .height(indicatorHeight)
                                 .clip(AppDimens.RadiusPill)
-                                .background(AppleColors.SystemGreen),
+                                .background(AppleColors.Accent),
                         )
                         Icon(
                             imageVector = tab.icon,
@@ -221,9 +228,10 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         )
                         Text(
                             text = tab.title,
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                            maxLines = 1,
                         )
                     }
                 }
@@ -258,30 +266,21 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         modifier = Modifier.widthIn(max = 900.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        com.liverec.desktop.ui.components.StudioBreadcrumb("设置 / ${activeTab.title}")
-                        Column {
-                            Text(
-                                text = activeTab.title,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AppleColors.LabelPrimary,
-                                letterSpacing = (-0.3).sp,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = when (activeTab) {
-                                    SettingsTab.RECORDING -> "录制调度、分段与并发额度"
-                                    SettingsTab.DANMAKU -> "普通弹幕、礼物门槛与醒目留言"
-                                    SettingsTab.SUBTITLE -> "连接翻译软件，生成、显示与导出语音字幕"
-                                    SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
-                                    SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
-                                    SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
-                                    SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AppleColors.LabelSecondary,
-                            )
-                        }
+                        DesktopPageHeader(
+                            title = activeTab.title,
+                            breadcrumb = "设置 / ${activeTab.title}",
+                            description = when (activeTab) {
+                                SettingsTab.RECORDING -> "录制调度、分段与并发额度"
+                                SettingsTab.DANMAKU -> "普通弹幕、礼物门槛与醒目留言"
+                                SettingsTab.SUBTITLE -> "连接翻译软件，生成、显示与导出语音字幕"
+                                SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
+                                SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
+                                SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
+                                SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
+                            },
+                            actions = {},
+                        )
+                        failureMessage?.let { SettingsFeedbackPanel(it, { failureMessage = null }) }
 
                         when (activeTab) {
                             SettingsTab.RECORDING -> RecordingSettingsTab(config = config)
@@ -297,16 +296,22 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                                 onProbeGpu = {
                                     coroutineScope.launch {
                                         probingGpu = true
-                                        val resolved = FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
-                                        val enc = withContext(Dispatchers.IO) {
-                                            FFmpegEngine.detectEncoder(resolved)
-                                        }
-                                        detectedEncoder = enc
-                                        probingGpu = false
-                                        snackbarMessage = "检测完成：${enc.displayName} (${enc.codecName})"
+                                        try {
+                                            val enc = withContext(Dispatchers.IO) {
+                                                FFmpegEngine.detectEncoder(FFmpegEngine.resolveFfmpegPath(config.ffmpegPath))
+                                            }
+                                            detectedEncoder = enc
+                                            failureMessage = null
+                                            snackbarMessage = "检测完成：${enc.displayName} (${enc.codecName})"
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (error: Exception) {
+                                            showFailure("硬件检测失败：${error.message ?: "请检查 FFmpeg 路径后重试"}")
+                                        } finally { probingGpu = false }
                                     }
                                 },
-                                onSnackbar = { snackbarMessage = it },
+                                onSnackbar = { failureMessage = null; snackbarMessage = it },
+                                onError = ::showFailure,
                             )
                             SettingsTab.PLATFORMS -> PlatformsSettingsTab(
                                 config = config,
@@ -315,7 +320,8 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                                     manualCookieText = Credentials.cookieFor(it) ?: ""
                                     showManualCookieDialog = it
                                 },
-                                onSnackbar = { snackbarMessage = it },
+                                onSnackbar = { failureMessage = null; snackbarMessage = it },
+                                onError = ::showFailure,
                             )
                             SettingsTab.GENERAL -> GeneralSettingsTab(
                                 config = config,
@@ -324,22 +330,24 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                                 onCheckUpdate = {
                                     coroutineScope.launch {
                                         isCheckingUpdate = true
-                                        val result = withContext(Dispatchers.IO) {
-                                            updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
-                                        }
-                                        isCheckingUpdate = false
-                                        when (result) {
-                                            is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
-                                            is UpdateCheckResult.AlreadyLatest ->
-                                                snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
-                                            is UpdateCheckResult.Failed ->
-                                                snackbarMessage = "暂时无法连接更新服务，请稍后再试"
-                                        }
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                                            }
+                                            when (result) {
+                                                is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
+                                                is UpdateCheckResult.AlreadyLatest -> {
+                                                    failureMessage = null
+                                                    snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
+                                                }
+                                                is UpdateCheckResult.Failed -> showFailure("检查更新失败：${result.reason}。请稍后重试。")
+                                            }
+                                        } finally { isCheckingUpdate = false }
                                     }
                                 },
                                 logLines = logLines,
                                 logListState = logListState,
-                                onSnackbar = { snackbarMessage = it },
+                                onSnackbar = { failureMessage = null; snackbarMessage = it },
                             )
                         }
                     }
@@ -374,12 +382,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("请直接粘贴完整 Cookie 字符串：", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
-                        value = manualCookieText,
-                        onValueChange = { manualCookieText = it },
-                        modifier = Modifier.fillMaxWidth().height(140.dp),
-                        maxLines = 6,
-                    )
+                    SettingsCredentialInput(manualCookieText, { manualCookieText = it })
                 }
             },
             confirmButton = {
@@ -394,6 +397,7 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
                         showManualCookieDialog = null
                         snackbarMessage = "已保存 ${platform.displayName} 凭据"
                     },
+                    shape = AppDimens.RadiusControl,
                 ) {
                     Text("保存")
                 }
@@ -413,14 +417,55 @@ fun SettingsScreen(onOpenUsage: () -> Unit = {}) {
         )
     }
 
-    AppToastHost(
-        message = snackbarMessage,
+    AppFeedbackToastHost(
+        feedback = snackbarMessage?.let { FeedbackMessage(DesktopFeedbackTone.Success, it) },
         onDismiss = { snackbarMessage = null },
         modifier = Modifier.align(Alignment.BottomCenter),
     )
     }
 }
 
+@Composable
+internal fun SettingsCategoryPicker(selected: SettingsTab, onSelect: (SettingsTab) -> Unit, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(onClick = { expanded = true }, shape = AppDimens.RadiusControl) {
+            Text("分类：${selected.title}", fontSize = 13.sp, lineHeight = 19.sp)
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SettingsTab.entries.forEach { tab ->
+                DropdownMenuItem(text = { Text(tab.title) },
+                    leadingIcon = { Icon(tab.icon, null, Modifier.size(18.dp)) },
+                    onClick = { expanded = false; onSelect(tab) })
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsFeedbackPanel(feedback: FeedbackMessage, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val tone = when (feedback.tone) {
+        DesktopFeedbackTone.Error -> DesktopStatusTone.Critical
+        DesktopFeedbackTone.Warning -> DesktopStatusTone.Warning
+        DesktopFeedbackTone.Success -> DesktopStatusTone.Good
+        DesktopFeedbackTone.Info -> DesktopStatusTone.Info
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        DesktopStatusBadge(DesktopStatusModel(
+            if (feedback.tone == DesktopFeedbackTone.Error) "操作未完成" else "操作提示", tone, feedback.tone.icon))
+        Text(feedback.text, color = AppleColors.LabelPrimary, fontSize = 12.sp, lineHeight = 18.sp)
+        TextButton(onClick = onDismiss) { Text("关闭提示") }
+    }
+}
+
+@Composable
+internal fun SettingsCredentialInput(value: String, onValueChange: (String) -> Unit) {
+    OutlinedTextField(value = value, onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().height(140.dp), maxLines = 6,
+        label = { Text("凭据 / Cookie（已遮蔽）") }, visualTransformation = PasswordVisualTransformation())
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -690,6 +735,7 @@ private fun StorageSettingsTab(
     probingGpu: Boolean,
     onProbeGpu: () -> Unit,
     onSnackbar: (String) -> Unit,
+    onError: (String) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
     var isCleaningNow by remember { mutableStateOf(false) }
@@ -836,14 +882,17 @@ SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Fold
                                 coroutineScope.launch {
                                     try {
                                         val report = RecordingCleaner.run(policy = config.cleanup)
-                                        val msg = when {
-                                            report.deletedCount > 0 ->
-                                                "清理完成：删除 ${report.deletedCount} 场，释放 ${Format.formatBytes(report.deletedBytes)}"
-                                            report.failures.isNotEmpty() ->
-                                                "清理遇到 ${report.failures.size} 项失败，请查看日志"
-                                            else -> "当前没有超出上限的旧录播"
+                                        if (report.failures.isNotEmpty()) {
+                                            onError("清理完成 ${report.deletedCount} 场，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。")
+                                        } else if (report.deletedCount > 0) {
+                                            onSnackbar("清理完成：删除 ${report.deletedCount} 场，释放 ${Format.formatBytes(report.deletedBytes)}")
+                                        } else {
+                                            onSnackbar("当前没有超出上限的旧录播")
                                         }
-                                        onSnackbar(msg)
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        onError("清理失败：${error.message ?: "请查看系统运行日志"}")
                                     } finally {
                                         isCleaningNow = false
                                     }
@@ -889,16 +938,18 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                 Button(
                     onClick = onProbeGpu,
                     enabled = !probingGpu,
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    shape = AppDimens.RadiusControl,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     if (probingGpu) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary)
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("探测中…")
+                        Text("探测中…", fontSize = 12.sp)
                     } else {
-                        Icon(imageVector = Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("探测 GPU 编码器")
+                        Text("探测 GPU 编码器", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1002,15 +1053,15 @@ SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Def
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(AppleColors.SystemGreen.copy(alpha = 0.12f))
+                            .background(AppleColors.AccentSoft)
                             .padding(12.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = AppleColors.SystemGreen, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(20.dp))
                             Text(
                                 text = "当前环境已就绪：检测到 ${enc.displayName}（编码器参数 ${enc.codecName}），已支持高速弹幕硬压制",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = AppleColors.SystemGreen,
+                                color = AppleColors.Accent,
                             )
                         }
                     }
@@ -1073,6 +1124,7 @@ private fun PlatformsSettingsTab(
     onShowBilibiliQr: () -> Unit,
     onShowManualCookie: (PlatformId) -> Unit,
     onSnackbar: (String) -> Unit,
+    onError: (String) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
 SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Default.VpnKey) {
@@ -1087,7 +1139,7 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                         Text("哔哩哔哩 (Bilibili)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         val masked = Credentials.maskedFor(PlatformId.BILIBILI)
                         if (masked != null) {
-                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.SystemGreen)
+                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
                         } else {
                             Text("未登录 (默认仅能录制常规画质)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1102,11 +1154,13 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { onShowBilibiliQr() },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        shape = AppDimens.RadiusControl,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Icon(imageVector = Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("扫码登录")
+                        Text("扫码登录", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (Credentials.has(PlatformId.BILIBILI)) {
@@ -1136,7 +1190,7 @@ SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Defaul
                         Text("抖音 (Douyin)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         val masked = Credentials.maskedFor(PlatformId.DOUYIN)
                         if (masked != null) {
-                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.SystemGreen)
+                            Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
                         } else {
                             Text("免登录可用", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -1176,7 +1230,7 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
                     Text("双端主播与监控配置互通", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "与西瓜录制手机版（E:\\AI）格式 100% 兼容。支持一键导出或从手机端导出的 JSON 导入，智能去重合并房间列表",
+                        "与西瓜录制手机版使用同一配置格式。支持导出或导入 JSON 配置，去重合并房间列表",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1212,7 +1266,7 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                                     targetName.onSuccess {
                                         onSnackbar("已导出 ${currentStreamers.size} 位主播配置到：$it")
                                     }.onFailure {
-                                        onSnackbar("导出失败：${it.message}")
+                                        onError("导出失败：${it.message}。请检查目标文件夹权限后重试。")
                                     }
                                 }
                             }
@@ -1247,19 +1301,23 @@ SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", i
                                             }
                                             onSnackbar("导入成功！新增 ${outcome.added} 位主播，跳过 ${outcome.duplicates} 位已存在主播")
                                         } else {
-                                            onSnackbar("无法解析该配置文件，请确认格式是否正确")
+                                            onError("无法解析该配置文件，请选择西瓜录制导出的 JSON 配置后重试。")
                                         }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
                                     } catch (e: Exception) {
-                                        onSnackbar("导入失败：${e.message}")
+                                        onError("导入失败：${e.message}。请检查文件格式与访问权限。")
                                     }
                                 }
                             }
                         },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        shape = AppDimens.RadiusControl,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("从文件导入")
+                        Text("从文件导入", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1358,11 +1416,13 @@ SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Ico
                                 onSnackbar("已配置播放器：${chooser.selectedFile.name}")
                             }
                         },
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        shape = AppDimens.RadiusControl,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("浏览选择")
+                        Text("浏览选择", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
                     if (config.customPlayerPath.isNotBlank()) {
@@ -1594,7 +1654,7 @@ private fun SettingsSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(imageVector = icon, contentDescription = null, tint = AppleColors.SystemGreen, modifier = Modifier.size(18.dp))
+                Icon(imageVector = icon, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(18.dp))
                 Text(
                     text = title,
                     fontSize = 15.sp,

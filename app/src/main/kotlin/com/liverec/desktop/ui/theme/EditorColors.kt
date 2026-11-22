@@ -16,17 +16,17 @@ import androidx.compose.ui.unit.dp
  * （AGENTS.md §5.1 禁止在 Screen 里写字面十六进制）。
  */
 object EditorColors {
-    val Background = Color(0xFF172024)
-    val Panel = Color(0xFF202C30)
-    val Raised = Color(0xFF2B383C)
-    val Track = Color(0xFF192529)
-    val ClipBase = Color(0xFF28453F)
-    val ClipStroke = Color(0xFF83D9C4)
-    val Accent = Color(0xFF83D9C4)
-    val TextPrimary = Color(0xFFE5EEEE)
-    val TextSecondary = Color(0xFF9BAFB2)
+    val Background = Color(0xFF111317)
+    val Panel = Color(0xFF181B22)
+    val Raised = Color(0xFF242933)
+    val Track = Color(0xFF14171D)
+    val ClipBase = Color(0xFF183529)
+    val ClipStroke = Color(0xFF42D697)
+    val Accent = Color(0xFF42D697)
+    val TextPrimary = Color(0xFFECEFF4)
+    val TextSecondary = Color(0xFFA0A9B8)
     val Playhead = Color(0xFFFF3B30)
-    val Divider = Color(0xFF34474B)
+    val Divider = Color(0xFF2B313D)
     val Danger = Color(0xFFFF453A)
 }
 

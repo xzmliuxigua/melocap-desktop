@@ -97,22 +97,11 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
             .fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 顶部大标题
-        Column {
-            Text(
-                text = "关于西瓜录制",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppleColors.LabelPrimary,
-                letterSpacing = (-0.3).sp,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "LiveRec Desktop · 纯粹、无声、7x24 小时可靠录制",
-                fontSize = 13.sp,
-                color = AppleColors.LabelSecondary,
-            )
-        }
+        com.liverec.desktop.ui.components.DesktopPageHeader(
+            title = "关于西瓜录制",
+            description = "LiveRec Desktop · 纯粹、无声、7x24 小时可靠录制",
+            breadcrumb = null, actions = {},
+        )
 
         // 1. 作者信息与使用方法卡片 (对齐手机版 spec §7.6)
         Card(
@@ -193,13 +182,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         Text(
                             text = "访问主页",
                             fontSize = 12.sp,
-                            color = AppleColors.SystemGreen,
+                            color = AppleColors.Accent,
                             fontWeight = FontWeight.Medium,
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
-                            tint = AppleColors.SystemGreen,
+                            tint = AppleColors.Accent,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -331,20 +320,17 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(
-                            text = "检查云端更新",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelPrimary,
-                        )
-                        if (statusMessage != null) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = statusMessage!!,
-                                fontSize = 11.sp,
-                                color = if (statusIsError) AppleColors.SystemRed else AppleColors.SystemGreen,
-                            )
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("检查云端更新", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
+                        statusMessage?.let { message ->
+                            Spacer(Modifier.height(6.dp))
+                            com.liverec.desktop.ui.components.DesktopStatusBadge(
+                                com.liverec.desktop.ui.components.DesktopStatusModel(
+                                    if (statusIsError) "检查失败" else "已检查",
+                                    if (statusIsError) com.liverec.desktop.ui.components.DesktopStatusTone.Critical else com.liverec.desktop.ui.components.DesktopStatusTone.Good,
+                                    if (statusIsError) Icons.Default.Error else Icons.Default.CheckCircle,
+                                ))
+                            Text(message, fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
                         }
                     }
 
@@ -372,19 +358,18 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
                         shape = AppDimens.RadiusControl,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand),
                     ) {
                         if (isCheckingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("检查中…", fontSize = 12.sp, color = Color.White)
+                            Text("检查中…", fontSize = 12.sp)
                         } else {
-                            Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                            Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("检查新版本", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("检查新版本", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

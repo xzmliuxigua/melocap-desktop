@@ -2,6 +2,11 @@ package com.liverec.desktop.ui.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -175,13 +180,17 @@ fun PlayerIconButton(
         active -> EditorColors.Accent
         else -> Color.White.copy(alpha = 0.88f)
     }
+    var focused by remember { mutableStateOf(false) }
     AppTooltip(text = contentDescription.orEmpty()) {
         Box(
             modifier = modifier
                 .size(30.dp)
                 .clip(RoundedCornerShape(7.dp))
                 .background(if (active) EditorColors.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                .clickable(enabled = enabled, onClick = onClick),
+                .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, RoundedCornerShape(7.dp))
+                .onFocusChanged { focused = it.isFocused }
+                .semantics { selected = active }
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

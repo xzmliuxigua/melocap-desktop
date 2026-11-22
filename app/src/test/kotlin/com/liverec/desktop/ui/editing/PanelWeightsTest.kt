@@ -2,6 +2,17 @@ package com.liverec.desktop.ui.editing
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.Assert.assertTrue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.dp
+import com.liverec.desktop.ui.forEachTypographyAppearance
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 
 /**
  * 面板权重与时间线最小高度。
@@ -77,5 +88,30 @@ class PanelWeightsTest {
     fun `容器高度为零时不崩且回到原区间`() {
         assertEquals(0.28f, clampStageFraction(0.1f, 0f, 156f), 0.0001f)
         assertEquals(0.78f, clampStageFraction(0.9f, 0f, 156f), 0.0001f)
+    }
+
+    @Test fun `splitters provide non-pointer resize actions in physical callback units`() {
+        for (vertical in listOf(true, false)) {
+            var delta = 0f
+            forEachTypographyAppearance(400, 160, { dark ->
+                LiveRecDesktopTheme(dark) {
+                    Box(Modifier.size(300.dp, 100.dp)) {
+                        if (vertical) VerticalSplitter({ delta += it }) else HorizontalSplitter({ delta += it })
+                    }
+                }
+            }) { scene, _, scale ->
+                val label = if (vertical) "调整左右面板宽度" else "调整时间线高度"
+                val node = scene.semanticsNodes().single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf(label)
+                }
+                assertTrue(node.config[SemanticsActions.RequestFocus].action?.invoke() == true)
+                scene.render()
+                val before = delta
+                scene.press(Key.PageDown)
+                assertEquals(before + 16f * scale, delta, 0.01f)
+                scene.press(Key.PageUp)
+                assertEquals(before, delta, 0.01f)
+            }
+        }
     }
 }

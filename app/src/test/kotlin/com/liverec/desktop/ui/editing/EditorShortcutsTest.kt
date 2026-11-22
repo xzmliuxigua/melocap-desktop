@@ -3,6 +3,20 @@ package com.liverec.desktop.ui.editing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.Assert.*
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.runtime.*
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
+import com.liverec.desktop.ui.forEachTypographyAppearance
+import com.liverec.desktop.ui.player.PlayerIconButton
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import com.liverec.desktop.ui.typographyCaptureName
 
 /**
  * 键盘命令解析。
@@ -70,5 +84,52 @@ class EditorShortcutsTest {
     fun `无关按键不产生命令`() {
         assertNull(EditorShortcut.resolve("Q", ctrl = false, shift = false, textEditing = false))
         assertNull(EditorShortcut.resolve("Enter", ctrl = false, shift = false, textEditing = false))
+    }
+
+    @Test fun `timeline magnet and fit are separate keyboard reachable controls`() {
+        var toggles = 0
+        var fits = 0
+        forEachTypographyAppearance(600, 160, { dark ->
+            LiveRecDesktopTheme(dark) {
+                var checked by remember { mutableStateOf(true) }
+                Row {
+                    TimelineToolChip("磁吸", checked, { checked = !checked; toggles++ })
+                    TimelineToolChip("适配", false, { fits++ }, action = true)
+                }
+            }
+        }) { scene, dark, scale ->
+            assertTrue(scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.On })
+            val before = toggles
+            scene.press(Key.Tab)
+            scene.press(Key.Enter)
+            assertEquals(before + 1, toggles)
+            assertTrue(scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.ToggleableState) == ToggleableState.Off })
+            val beforeFit = fits
+            scene.press(Key.Tab)
+            scene.press(Key.Enter)
+            assertEquals(beforeFit + 1, fits)
+            scene.capture(typographyCaptureName("timeline-keyboard-controls", dark, scale))
+        }
+        assertEquals(4, toggles)
+        assertEquals(4, fits)
+    }
+
+    @Test fun `player icon exposes button identity active state and keyboard activation`() {
+        var clicks = 0
+        forEachTypographyAppearance(200, 120, { dark ->
+            LiveRecDesktopTheme(dark) {
+                PlayerIconButton(Icons.Default.PlayArrow, { clicks++ }, active = true, contentDescription = "播放/暂停")
+            }
+        }) { scene, _, _ ->
+            val button = scene.semanticsNodes().single { it.config.getOrNull(SemanticsProperties.Role) == Role.Button }
+            assertTrue(button.config[SemanticsProperties.Selected])
+            assertEquals(listOf("播放/暂停"), button.config[SemanticsProperties.ContentDescription])
+            val before = clicks
+            scene.press(Key.Tab)
+            assertTrue(scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.Focused) == true })
+            scene.press(Key.Enter)
+            assertEquals(before + 1, clicks)
+        }
+        assertEquals(4, clicks)
     }
 }

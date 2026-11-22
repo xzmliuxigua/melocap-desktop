@@ -5,6 +5,9 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.platform.PlatformContext
 import androidx.compose.ui.platform.WindowInfo
@@ -80,11 +83,19 @@ internal class TypographyScene(
         return layouts.single()
     }
 
-    private fun nodesWithText(text: String): List<SemanticsNode> {
+    fun press(key: Key) {
+        scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown))
+        scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp))
+        render()
+    }
+
+    fun semanticsNodes(): List<SemanticsNode> {
         fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
-        return owners.flatMap { walk(it.rootSemanticsNode) }.filter { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text
-        }
+        return owners.flatMap { walk(it.rootSemanticsNode) }
+    }
+
+    private fun nodesWithText(text: String): List<SemanticsNode> = semanticsNodes().filter { node ->
+        node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text } == text
     }
 
     fun snapshot(): BufferedImage = pngBytes().inputStream().use { checkNotNull(ImageIO.read(it)) }

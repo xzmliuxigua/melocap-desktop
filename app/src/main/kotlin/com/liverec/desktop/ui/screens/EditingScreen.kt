@@ -13,8 +13,6 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,11 +28,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,16 +59,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.editing.ClipProjectEntry
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPhase
-import com.liverec.desktop.editing.FilmEntry
-import com.liverec.desktop.editing.FilmExporter
 import com.liverec.desktop.editing.cleanProjectName
-import com.liverec.desktop.editing.listFilms
-import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
@@ -88,28 +77,11 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
- * 剪辑专区：**草稿列表 + 成片库**。
- *
- * ## 为什么草稿和成片在同一页，却分成两块
- *
- * 用户找草稿的时候想的是「我那个还没剪完的」，找成片的时候想的是「我上周导出的」。
- * 两件事的心智模型不一样，混成一个列表会让两边都难扫。
- *
- * 更关键的是：**删草稿绝不能连成片一起删**。成片落在 `films/`（跟草稿目录平级），
- * 就是这个规则的物理保证 —— 不是靠这里写对一次删除逻辑。
- *
- * ## 成片的日期为什么单独占一列
- *
- * 用户原话「日期也要标注上」。文件名里钉着导出时刻（见 `FilmLibrary`），
- * 这里把它显示出来，而且**排在名字前面** —— 他要按日期扫。
+ * 剪辑专区只管理草稿与工作台入口；已导出的作品统一在「导出作品」页查看。
+ * 删除草稿仍只影响工程及其导入副本，不触及已导出文件。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditingScreen(
     onOpenEditor: (String) -> Unit,
@@ -118,30 +90,18 @@ fun EditingScreen(
     val scope = rememberCoroutineScope()
     var refreshToken by remember { mutableIntStateOf(0) }
     var projects by remember { mutableStateOf<List<ClipProjectEntry>>(emptyList()) }
-    var films by remember { mutableStateOf<List<FilmEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
     var showNewDialog by remember { mutableStateOf(false) }
     var creatingProject by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ClipProjectEntry?>(null) }
     var deletingProject by remember { mutableStateOf<ClipProjectEntry?>(null) }
-    var deletingFilm by remember { mutableStateOf<FilmEntry?>(null) }
 
     val jobs by EditingExportController.jobs.collectAsState()
 
     LaunchedEffect(refreshToken) {
         loading = true
-        val (loadedProjects, loadedFilms) = withContext(Dispatchers.IO) {
-            val store = EditingStorage.projects()
-            // 成片现在落在**统一导出目录**（和高光切片同住一屋），
-            // 这一页要跟着改，否则这里会一直空着
-            val filmsDir = ExportLibrary.root().apply { mkdirs() }
-            // 上一次被杀进程留下的半截成片，趁进页面时清掉（排除当前仍在导出的输出文件）
-            runCatching { FilmExporter.sweepFilms(filmsDir, EditingExportController::isOutputBusy) }
-            store.list() to listFilms(filmsDir)
-        }
-        projects = loadedProjects
-        films = loadedFilms
+        projects = withContext(Dispatchers.IO) { EditingStorage.projects().list() }
         loading = false
     }
 
@@ -157,51 +117,25 @@ fun EditingScreen(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        com.liverec.desktop.ui.components.StudioBreadcrumb("剪辑专区")
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column {
-                Text(
-                    text = "剪辑专区",
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.LabelPrimary,
-                    letterSpacing = (-0.3).sp,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${projects.size} 个草稿 · ${films.size} 部成片",
-                    fontSize = 12.sp,
-                    color = AppleColors.LabelSecondary,
-                    style = TabularNumberStyle,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DesktopSecondaryButton(
-                    onClick = { refreshToken++ },
-                    modifier = Modifier.height(34.dp),
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("刷新", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+        com.liverec.desktop.ui.components.DesktopPageHeader(
+            title = "剪辑专区", description = null, breadcrumb = null,
+            actions = {
+                DesktopSecondaryButton(onClick = { refreshToken++ }, modifier = Modifier.height(34.dp)) {
+                    Icon(Icons.Default.Refresh, null, Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+                    Spacer(Modifier.width(5.dp))
+                    Text("刷新", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
                 }
-                Button(
-                    onClick = { showNewDialog = true },
-                    shape = AppDimens.RadiusControl,
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("新建剪辑", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Button(onClick = { showNewDialog = true }, shape = AppDimens.RadiusControl,
+                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent),
+                    contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.height(34.dp)) {
+                    Icon(Icons.Default.Add, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("新建剪辑", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                 }
-            }
-        }
+            },
+        )
+        Text("${projects.size} 个草稿", fontSize = 12.sp, lineHeight = 18.sp,
+            color = AppleColors.LabelSecondary, style = TabularNumberStyle)
 
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -241,43 +175,6 @@ fun EditingScreen(
                             onOpen = { onOpenEditor(entry.id) },
                             onRename = { renaming = entry },
                             onDelete = { deletingProject = entry },
-                        )
-                    }
-                }
-
-                item {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SectionHeader(
-                        title = "成片",
-                        subtitle = "导出的视频都集中在这里，按导出日期排",
-                    )
-                }
-
-                if (films.isEmpty()) {
-                    item { DesktopEmptyState(
-                        icon = Icons.Default.Movie,
-                        title = "还没有导出的成片",
-                        subtitle = "在草稿中导出成片，完成后会显示在这里。",
-                    ) }
-                } else {
-                    items(films, key = { it.file.absolutePath }) { film ->
-                        FilmCard(
-                            modifier = Modifier.animateItem(placementSpec = AppMotion.PlacementSpring),
-                            film = film,
-                            onPlay = {
-                                if (film.isPlayable) {
-                                    onRequestPlay(
-                                        PlaybackRequest(
-                                            files = listOf(film.file),
-                                            sessionDir = null,
-                                            title = film.name,
-                                            subtitle = Format.formatBytes(film.sizeBytes),
-                                        ),
-                                    )
-                                }
-                            },
-                            onOpenFolder = { DesktopUtils.openDirectory(film.file.parentFile) },
-                            onDelete = { deletingFilm = film },
                         )
                     }
                 }
@@ -354,22 +251,6 @@ fun EditingScreen(
             },
         )
     }
-
-    deletingFilm?.let { film ->
-        ConfirmDialog(
-            title = "删除这部成片？",
-            body = "「${film.name}」会被永久删除，删掉之后找不回来。",
-            confirmText = "删除成片",
-            onDismiss = { deletingFilm = null },
-            onConfirm = {
-                scope.launch {
-                    withContext(Dispatchers.IO) { film.file.delete() }
-                    deletingFilm = null
-                    refreshToken++
-                }
-            },
-        )
-    }
 }
 
 @Composable
@@ -403,7 +284,7 @@ private fun ProjectCard(
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
     val cardBorder by animateColorAsState(
-        targetValue = if (cardHovered) AppleColors.SystemGreen.copy(alpha = 0.45f) else AppleColors.HairlineBorder,
+        targetValue = if (cardHovered) AppleColors.Accent.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "project_card_border",
     )
@@ -441,20 +322,20 @@ private fun ProjectCard(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(AppDimens.RadiusControl)
-                        .background(AppleColors.SystemGreen.copy(alpha = 0.10f)),
+                        .background(AppleColors.AccentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (running) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = AppleColors.SystemGreen,
+                            color = AppleColors.Accent,
                         )
                     } else {
                         Icon(
                             imageVector = Icons.Default.ContentCut,
                             contentDescription = null,
-                            tint = AppleColors.SystemGreen,
+                            tint = AppleColors.Accent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -463,8 +344,8 @@ private fun ProjectCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.project.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -477,7 +358,7 @@ private fun ProjectCard(
                             append(" · 改于 ")
                             append(Format.formatShortDate(entry.updatedAtMillis))
                         },
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = AppleColors.LabelSecondary,
                         style = TabularNumberStyle,
                     )
@@ -487,145 +368,27 @@ private fun ProjectCard(
                     Text(
                         text = "导出中",
                         fontSize = 11.sp,
-                        color = AppleColors.SystemGreen,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-
-                TextButton(onClick = onRename, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) { Text("改名", fontSize = 11.sp) }
-                TextButton(onClick = onDelete, modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)) {
-                    Text("删除", fontSize = 11.sp, color = AppleColors.SystemRed)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilmCard(
-    film: FilmEntry,
-    onPlay: () -> Unit,
-    onOpenFolder: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val cardInteraction = remember { MutableInteractionSource() }
-    val cardHovered by cardInteraction.collectIsHoveredAsState()
-    val cardBorder by animateColorAsState(
-        targetValue = if (cardHovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
-        animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "film_card_border",
-    )
-
-    ContextMenuArea(
-        items = {
-            buildList {
-                if (film.isPlayable) {
-                    add(ContextMenuItem("播放") { onPlay() })
-                }
-                add(ContextMenuItem("在资源管理器中打开") { onOpenFolder() })
-                add(ContextMenuItem("删除成片") { onDelete() })
-            }
-        },
-    ) {
-        Card(
-            modifier = modifier
-                .fillMaxWidth()
-                .hoverable(cardInteraction)
-                .border(0.8.dp, cardBorder, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // 日期单独占一块，排在最前面 —— 用户按日期扫这个库
-                Column(
-                    modifier = Modifier
-                        .width(76.dp)
-                        .clip(AppDimens.RadiusControl)
-                        .background(AppleColors.SurfaceElevated)
-                        .border(0.6.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = SimpleDateFormat("MM-dd", Locale.getDefault())
-                            .format(Date(film.createdAtMillis)),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AppleColors.LabelPrimary,
-                        style = TabularNumberStyle,
-                    )
-                    Text(
-                        text = SimpleDateFormat("HH:mm", Locale.getDefault())
-                            .format(Date(film.createdAtMillis)),
-                        fontSize = 11.sp,
-                        color = AppleColors.LabelSecondary,
-                        style = TabularNumberStyle,
+                        color = AppleColors.Accent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(AppDimens.RadiusPill)
+                            .background(AppleColors.AccentSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = film.name,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    if (film.isPlayable) {
-                        Text(
-                            text = Format.formatBytes(film.sizeBytes),
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelSecondary,
-                            style = TabularNumberStyle,
-                        )
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = AppleColors.SystemOrange,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "没导成（0 字节）",
-                                fontSize = 11.sp,
-                                color = AppleColors.SystemOrange,
-                            )
-                        }
-                    }
-                }
-
-                if (film.isPlayable) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     DesktopSecondaryButton(
-                        onClick = onPlay,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        onClick = onRename,
                         modifier = Modifier.height(30.dp),
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.SystemGreen)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("播放", fontSize = 11.sp, color = AppleColors.LabelPrimary)
-                    }
-                }
-                TextButton(
-                    onClick = onOpenFolder,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.height(30.dp).pointerHoverIcon(PointerIcon.Hand),
-                ) { Text("打开位置", fontSize = 11.sp) }
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.height(30.dp).pointerHoverIcon(PointerIcon.Hand),
-                ) {
-                    Text("删除", fontSize = 11.sp, color = AppleColors.SystemRed)
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) { Text("改名", fontSize = 11.5.sp) }
+                    DesktopSecondaryButton(
+                        onClick = onDelete,
+                        danger = true,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) { Text("删除", fontSize = 11.5.sp) }
                 }
             }
         }
@@ -660,6 +423,7 @@ private fun NewProjectDialog(busy: Boolean, onDismiss: () -> Unit, onCreate: (St
             Button(
                 onClick = { onCreate(name.ifBlank { "未命名剪辑" }) },
                 enabled = !busy,
+                shape = AppDimens.RadiusControl,
             ) { Text(if (busy) "创建中…" else "建好并进入") }
         },
         dismissButton = {
@@ -690,7 +454,10 @@ private fun RenameProjectDialog(
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(name.ifBlank { initial }) }) { Text("保存") }
+            Button(
+                onClick = { onConfirm(name.ifBlank { initial }) },
+                shape = AppDimens.RadiusControl,
+            ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
         containerColor = AppleColors.CardBackground,
@@ -712,6 +479,7 @@ private fun ConfirmDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                shape = AppDimens.RadiusControl,
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                     containerColor = AppleColors.SystemRed,
                 ),

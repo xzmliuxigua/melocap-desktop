@@ -2,6 +2,10 @@ package com.liverec.desktop.ui.editing
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -294,8 +298,8 @@ private fun TimelineToolbar(
 
         Spacer(modifier = Modifier.width(8.dp))
 
-        ToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
-        ToolChip("适配", checked = false, onClick = onFit, action = true)
+        TimelineToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
+        TimelineToolChip("适配", checked = false, onClick = onFit, action = true)
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -343,7 +347,7 @@ private fun ToolIcon(
  * 之前两者合并成一个参数，导致磁吸一旦关掉就再也点不开。
  */
 @Composable
-private fun ToolChip(
+internal fun TimelineToolChip(
     label: String,
     checked: Boolean,
     onClick: () -> Unit,
@@ -361,27 +365,27 @@ private fun ToolChip(
         checked -> MaterialTheme.colorScheme.onPrimary
         else -> EditorColors.TextSecondary
     }
-    Box(
-        modifier = Modifier
-            .height(24.dp)
-            .background(background, RoundedCornerShape(12.dp))
-            .border(
-                width = if (action) 1.dp else 0.dp,
-                color = if (action) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
-                shape = RoundedCornerShape(12.dp),
-            )
-            .then(
-                if (enabled) Modifier.pointerInput(onClick) { detectTapGestures { onClick() } }
-                else Modifier
-            )
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (enabled) textColor else textColor.copy(alpha = 0.35f),
-            fontSize = 11.sp,
-        )
+    var focused by remember { mutableStateOf(false) }
+    val control = if (action) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
+    AppTooltip(if (action) "适配：在视口中显示完整剪辑时间线" else "磁吸：拖动时对齐到临近片段边缘与播放头") {
+        Box(
+            modifier = Modifier
+                .height(24.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(background)
+                .border(
+                    width = if (focused) 1.5.dp else if (action) 1.dp else 0.dp,
+                    color = if (focused) EditorColors.TextPrimary else if (action) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .then(control)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.35f), fontSize = 11.sp, lineHeight = 16.sp)
+        }
     }
 }
 

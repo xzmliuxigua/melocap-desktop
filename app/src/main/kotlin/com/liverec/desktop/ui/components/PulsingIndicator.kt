@@ -115,7 +115,7 @@ fun StatusBadgePill(
         )
         Text(
             text = text,
-            color = color,
+            color = com.liverec.desktop.ui.theme.AppleColors.LabelPrimary,
             fontSize = 11.sp,
             lineHeight = 16.sp,
             fontWeight = FontWeight.SemiBold,

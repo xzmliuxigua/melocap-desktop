@@ -1,11 +1,38 @@
 package com.liverec.desktop.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.liverec.desktop.data.*
+import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.platform.PlatformId
-import com.liverec.desktop.ui.screens.StreamerBadge
+import com.liverec.desktop.recorder.Phase
+import com.liverec.desktop.recorder.RecorderStats
+import com.liverec.desktop.recorder.RecordingSession
+import com.liverec.desktop.ui.screens.MonitorRoomAction
+import com.liverec.desktop.ui.screens.MonitorWorkbench
 import com.liverec.desktop.ui.screens.streamerBadgesOf
+import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import org.junit.Assert.*
 import org.junit.Test
+import javax.swing.SwingUtilities
 
 class StreamerBadgesTest {
 
@@ -93,4 +120,247 @@ class StreamerBadgesTest {
         val texts = badges.map { it.text }
         assertTrue(texts.contains("自动转MP4"))
     }
+
+    @Test
+    fun `compact rows retain platform identity real telemetry and usable action columns`() {
+        val a = sampleStreamer().copy(id = "z")
+        val b = a.copy(id = "a", platform = PlatformId.DOUYIN)
+        val c = a.copy(id = "m", roomId = "12346", displayName = "连接异常")
+        val session = RecordingSession(
+            key = "DOUYIN:12345", platform = b.platform, roomInput = b.roomInput,
+            phase = Phase.RECORDING, qualityLabel = "原画",
+            stats = RecorderStats(outputDurationMillis = 95_000, kbps = 1800, bytesTotal = 16L * 1024 * 1024),
+        )
+        forEachTypographyAppearance(980, 640, { dark ->
+            fixture(
+                dark, listOf(a, b, c), mapOf(
+                    a.id to RoomStatus(a.id, MonitorPhase.RECORDING),
+                    b.id to RoomStatus(b.id, MonitorPhase.WAITING, note = "未开播"),
+                    c.id to RoomStatus(c.id, MonitorPhase.BACKOFF, lastError = "连接超时", rateLimited = true),
+                ), sessions = listOf(session),
+            )
+        }) { scene, dark, scale ->
+            val rows = listOf("z", "a", "m").map { scene.tagged("monitor-row:$it") }
+            assertTrue(rows.zipWithNext().all { (first, next) -> first.positionInRoot.y < next.positionInRoot.y })
+            assertTrue(rows[0].texts().containsAll(listOf("测试主播", "B站", "准备录制")))
+            assertTrue(rows[1].texts().containsAll(listOf("测试主播", "抖音", "录制中", "00:01:35", "1800 kbps", "16 MB")))
+            assertTrue("A lagging offline note must read as historical", rows[1].texts().contains("上次检测：未开播"))
+            assertFalse(rows[0].texts().any { "kbps" in it || "00:00" in it })
+            assertTrue(rows[2].texts().any { "连接超时" in it && "平台限流" in it })
+            assertFalse(scene.hasTag("monitor-pulse:z"))
+            assertTrue(scene.hasTag("monitor-pulse:a"))
+            for (id in listOf("z", "a", "m")) {
+                scene.tagged("monitor-row:$id").assertInsidePage(scale)
+                scene.tagged("monitor-details:$id").assertInsidePage(scale)
+                scene.tagged("monitor-more:$id").assertInsidePage(scale)
+            }
+            assertTrue(rows[1].texts().containsAll(listOf("详情", "更多", "停止录制")))
+            assertTrue(rows[2].texts().contains("重新检测"))
+            assertTrue(scene.semanticsNodes().any { it.textsSelf().contains("1 路") })
+            scene.capture(typographyCaptureName("monitor-compact", dark, scale))
+        }
+    }
+
+    @Test
+    fun `paused monitoring actions fit the actual minimum native client area`() {
+        val streamer = sampleStreamer(autoRecord = false).copy(displayName = "合成验收超长中文名称仅末尾可区分".repeat(4))
+        forEachTypographyAppearance(958, 584, { dark ->
+            fixture(dark, listOf(streamer), emptyMap(), isMonitoring = false)
+        }) { scene, dark, scale ->
+            for (label in listOf("详情", "设为自动录", "更多")) {
+                val layout = scene.layout(label)
+                // Fractional glyph advances can exceed rounded text bounds by <1px;
+                // reject real clipping (the native counterexample loses an entire character).
+                assertTrue("$label must fit: size=${layout.size}, lineRight=${layout.getLineRight(0)}, lineBottom=${layout.getLineBottom(0)}",
+                    layout.getLineRight(0) <= layout.size.width + 1f && layout.getLineBottom(0) <= layout.size.height + 1f && !layout.isLineEllipsized(0))
+            }
+            scene.capture(typographyCaptureName("monitor-native-client", dark, scale))
+        }
+    }
+
+    @Test
+    fun `reduced motion freezes the real recording indicator without removing its status text`() {
+        val s = sampleStreamer()
+        val session = RecordingSession(s.sessionKey, s.platform, s.roomInput, phase = Phase.RECORDING)
+        val allowPulse = mutableStateOf(true)
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(980, 640), 1f) {
+                fixture(false, listOf(s), emptyMap(), sessions = listOf(session), allowRecordingPulse = allowPulse.value)
+            }.use { scene ->
+                fun badgePixels(): IntArray {
+                    val badge = scene.tagged("monitor-pulse:${s.id}")
+                    assertTrue("录制中" in badge.texts())
+                    val origin = badge.positionInRoot
+                    val (w, h) = badge.size
+                    return scene.snapshot().getRGB(origin.x.toInt(), origin.y.toInt(), w, h, null, 0, w)
+                }
+                scene.render()
+                val moving = badgePixels()
+                scene.render()
+                assertFalse("Actual recording should pulse when motion is enabled", moving.contentEquals(badgePixels()))
+                allowPulse.value = false
+                scene.render()
+                val still = badgePixels()
+                scene.render()
+                assertArrayEquals("Reduced motion must not animate the badge", still, badgePixels())
+            }
+        }
+    }
+
+    @Test
+    fun `keyboard opens exact compact detail and Escape restores that trigger after phase changes`() {
+        val prefix = "仅在末尾能区分的超长主播名".repeat(12)
+        val first = sampleStreamer().copy(id = "z", displayName = "${prefix}甲")
+        val second = first.copy(id = "a", platform = PlatformId.DOUYIN, displayName = "${prefix}乙")
+        val statuses = mutableStateOf(mapOf(first.id to RoomStatus(first.id, MonitorPhase.CHECKING)))
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(980, 640), 1f) { fixture(false, listOf(first, second), statuses.value) }.use { scene ->
+                scene.render()
+                scene.tabTo("monitor-details:a")
+                scene.press(Key.Enter)
+                val detail = scene.tagged("monitor-detail")
+                assertFalse(detail.texts().contains(first.displayName))
+                val name = detail.descendants().single { second.displayName in it.textsSelf() }
+                val layouts = mutableListOf<TextLayoutResult>()
+                assertTrue(name.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts) == true)
+                assertFalse(layouts.single().hasVisualOverflow)
+                assertTrue(scene.tagged("monitor-dialog-close").isFocused())
+                statuses.value = mapOf(first.id to RoomStatus(first.id, MonitorPhase.DEAD, lastError = "连接失败"))
+                scene.render()
+                scene.capture("monitor-detail-long-name-light-100.png")
+                scene.press(Key.Escape)
+                assertFalse(scene.hasTag("monitor-detail"))
+                assertTrue(scene.tagged("monitor-details:a").isFocused())
+                assertFalse(scene.tagged("monitor-details:z").isFocused())
+                scene.press(Key.Enter)
+                assertTrue(scene.tagged("monitor-detail").texts().contains(second.displayName))
+            }
+        }
+    }
+
+    @Test
+    fun `attention exposes the correct retry and listen only actions even with no search matches`() {
+        val problem = sampleStreamer().copy(id = "failed")
+        val watch = problem.copy(id = "watch", platform = PlatformId.DOUYIN, autoRecord = false)
+        val calls = mutableListOf<Pair<String, MonitorRoomAction>>()
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(1470, 960), 1.5f) {
+                fixture(true, listOf(problem, watch), mapOf(
+                    problem.id to RoomStatus(problem.id, MonitorPhase.DEAD, lastError = "连接失败"),
+                    watch.id to RoomStatus(watch.id, MonitorPhase.WATCH_ONLY),
+                ), onRoomAction = { streamer, action -> calls += streamer.id to action })
+            }.use { scene ->
+                scene.render()
+                val search = scene.semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
+                assertTrue(search.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("无匹配条目")) == true)
+                scene.render()
+                assertFalse(scene.hasTag("monitor-row:failed"))
+                assertTrue(scene.semanticsNodes().any { "没有符合条件的主播" in it.textsSelf() })
+                scene.tagged("monitor-attention").assertInsidePage(1.5f)
+                scene.tabTo("monitor-attention")
+                scene.press(Key.Enter)
+                assertTrue(scene.tagged("monitor-context").texts().containsAll(listOf("需要关注", "连接失败", "仅监听")))
+                scene.capture("monitor-attention-no-matches-dark-150.png")
+                scene.tabTo("monitor-retry:failed")
+                scene.press(Key.Enter)
+                scene.tabTo("monitor-start:watch")
+                scene.press(Key.Enter)
+                assertEquals(listOf("failed" to MonitorRoomAction.Check, "watch" to MonitorRoomAction.Start), calls)
+                scene.press(Key.Escape)
+                assertTrue(scene.tagged("monitor-attention").isFocused())
+            }
+        }
+    }
+
+    @Test
+    fun `wide detail stays in panel and empty compact view retains add action`() {
+        val s = sampleStreamer()
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(1380, 640), 1f) { fixture(false, listOf(s), emptyMap()) }.use { scene ->
+                scene.render()
+                assertTrue(scene.hasTag("monitor-context"))
+                scene.tabTo("monitor-details:${s.id}")
+                scene.press(Key.Enter)
+                assertTrue(scene.tagged("monitor-detail").texts().contains("测试主播"))
+                assertTrue(scene.tagged("monitor-detail").positionInRoot.x > scene.tagged("monitor-row:${s.id}").positionInRoot.x)
+                scene.capture("monitor-wide-detail-light-100.png")
+            }
+            TypographyScene(IntSize(980, 640), 1f) { fixture(false, emptyList(), emptyMap()) }.use { scene ->
+                scene.render()
+                assertTrue(scene.semanticsNodes().any { "尚未添加任何监控主播" in it.textsSelf() })
+                assertTrue(scene.semanticsNodes().any { "添加主播" in it.textsSelf() && it.config.getOrNull(SemanticsActions.OnClick) != null })
+            }
+        }
+    }
+
+    @Test
+    fun `all live filter retains active current and legacy sessions while engine phase lags`() {
+        val streamer = sampleStreamer()
+        for (phase in listOf(MonitorPhase.WAITING, MonitorPhase.BACKOFF)) {
+            for (key in listOf(streamer.sessionKey, "BILIBILI:${streamer.roomId}")) {
+                val session = RecordingSession(key = key, platform = streamer.platform, roomInput = streamer.roomInput,
+                    phase = Phase.RECORDING, stats = RecorderStats(outputDurationMillis = 1000L, bytesTotal = 1024L))
+                forEachTypographyAppearance(980, 640, { dark ->
+                    fixture(dark, listOf(streamer), mapOf(streamer.id to RoomStatus(streamer.id, phase, note = "未开播")), sessions = listOf(session))
+                }) { scene, _, _ ->
+                    assertTrue(scene.hasTag("monitor-row:${streamer.id}"))
+                    scene.click("状态：全部")
+                    scene.click("状态：直播中（全部）")
+                    assertTrue("Actual recording must stay in the all-live filter", scene.hasTag("monitor-row:${streamer.id}"))
+                }
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun fixture(
+        dark: Boolean,
+        streamers: List<Streamer>,
+        statuses: Map<String, RoomStatus>,
+        sessions: List<RecordingSession> = emptyList(),
+        directory: Map<String, RoomDirectory.Entry> = emptyMap(),
+        allowRecordingPulse: Boolean = false,
+        isMonitoring: Boolean = true,
+        onRoomAction: (Streamer, MonitorRoomAction) -> Unit = { _, _ -> },
+    ) {
+        LiveRecDesktopTheme(isDark = dark) {
+            Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                Spacer(Modifier.width(191.dp)) // MainWindow's sidebar + divider, without starting the app.
+                Box(Modifier.weight(1f)) {
+                    MonitorWorkbench(
+                        streamers = streamers, statuses = statuses, activeSessions = sessions, directory = directory,
+                        config = MonitorConfig(), isMonitoring = isMonitoring, allowRecordingPulse = allowRecordingPulse,
+                        onAdd = {}, onBatchCheck = {}, onManualRecord = {}, onSniffer = {}, onToggleScheduling = {},
+                        onRoomAction = onRoomAction, onOpenSettings = {},
+                    )
+                }
+            }
+        }
+    }
+
+    private fun TypographyScene.tagged(tag: String): SemanticsNode =
+        semanticsNodes().single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+    private fun TypographyScene.hasTag(tag: String): Boolean =
+        semanticsNodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+    private fun TypographyScene.tabTo(tag: String) {
+        repeat(60) {
+            if (tagged(tag).isFocused()) return
+            press(Key.Tab)
+        }
+        fail("Tab never focused $tag; focused: ${semanticsNodes().filter { it.isFocused() }.map { it.config.getOrNull(SemanticsProperties.TestTag) to it.textsSelf() }}")
+    }
+
+    private fun SemanticsNode.assertInsidePage(scale: Float) {
+        val x = positionInRoot.x
+        val y = positionInRoot.y
+        assertTrue("$x + ${size.width} horizontally outside the content area", x >= 190 * scale && x + size.width <= 980 * scale && size.width > 0)
+        assertTrue("$y + ${size.height} vertically outside the fixture", y >= 0 && y + size.height <= 640 * scale && size.height > 0)
+    }
+
+    private fun SemanticsNode.isFocused() = config.getOrNull(SemanticsProperties.Focused) == true
+    private fun SemanticsNode.textsSelf() = config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+    private fun SemanticsNode.descendants(): Sequence<SemanticsNode> = sequenceOf(this) + children.asSequence().flatMap { it.descendants() }
+    private fun SemanticsNode.texts(): List<String> = descendants().flatMap { it.textsSelf() }.toList()
 }

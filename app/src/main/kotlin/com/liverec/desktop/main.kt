@@ -320,6 +320,17 @@ fun main(args: Array<String>) {
                 LaunchedEffect(Unit) {
                     window.minimumSize = java.awt.Dimension(980, 640)
                 }
+                val isDarkTheme = config.themeMode != "light"
+                LaunchedEffect(isOpen, isDarkTheme) {
+                    if (isOpen) {
+                        val caption = if (isDarkTheme) {
+                            com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
+                        } else {
+                            com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
+                        }
+                        com.liverec.desktop.ui.WindowsWindowTheme.apply(window, isDarkTheme, caption)
+                    }
+                }
                 LaunchedEffect(isOpen) {
                     if (isOpen) {
                         runCatching {

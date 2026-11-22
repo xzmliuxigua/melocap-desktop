@@ -1,6 +1,19 @@
 package com.liverec.desktop.ui.editing
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
@@ -34,11 +47,13 @@ fun VerticalSplitter(
 ) {
     var isHovered by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
+    var isFocused by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .width(8.dp)
             .fillMaxHeight()
+            .keyboardResize("调整左右面板宽度", onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -66,9 +81,9 @@ fun VerticalSplitter(
     ) {
         Box(
             modifier = Modifier
-                .width(if (isHovered || isDragging) 2.dp else 1.dp)
+                .width(if (isHovered || isDragging || isFocused) 2.dp else 1.dp)
                 .fillMaxHeight()
-                .background(if (isHovered || isDragging) EditorColors.Accent else EditorColors.Divider),
+                .background(if (isHovered || isDragging || isFocused) EditorColors.Accent else EditorColors.Divider),
         )
     }
 }
@@ -84,11 +99,13 @@ fun HorizontalSplitter(
 ) {
     var isHovered by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
+    var isFocused by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(8.dp)
+            .keyboardResize("调整时间线高度", onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)))
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -117,8 +134,32 @@ fun HorizontalSplitter(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isHovered || isDragging) 2.dp else 1.dp)
-                .background(if (isHovered || isDragging) EditorColors.Accent else EditorColors.Divider),
+                .height(if (isHovered || isDragging || isFocused) 2.dp else 1.dp)
+                .background(if (isHovered || isDragging || isFocused) EditorColors.Accent else EditorColors.Divider),
         )
     }
+}
+
+/** Page keys deliberately avoid the editor's existing arrow-key frame nudge shortcuts. */
+@Composable
+private fun Modifier.keyboardResize(label: String, onDelta: (Float) -> Unit, onFocus: (Boolean) -> Unit): Modifier {
+    val step = with(LocalDensity.current) { 16.dp.toPx() }
+    return this
+        .semantics {
+            contentDescription = label
+            stateDescription = "Page Up 向左或向上移动，Page Down 向右或向下移动，每次 16 dp"
+            customActions = listOf(
+                CustomAccessibilityAction("向左或向上移动分隔条") { onDelta(-step); true },
+                CustomAccessibilityAction("向右或向下移动分隔条") { onDelta(step); true },
+            )
+        }
+        .onFocusChanged { onFocus(it.isFocused) }
+        .onKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+                Key.PageUp -> { onDelta(-step); true }
+                Key.PageDown -> { onDelta(step); true }
+                else -> false
+            }
+        }
+        .focusable()
 }
