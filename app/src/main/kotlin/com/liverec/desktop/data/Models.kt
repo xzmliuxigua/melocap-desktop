@@ -6,6 +6,7 @@ import com.liverec.desktop.platform.QUALITY_AUTO
 import java.io.File
 
 const val SEGMENT_INHERIT = -1
+const val SEGMENT_NEVER = -2
 const val DANMAKU_INHERIT = -1
 const val DANMAKU_OFF = 0
 const val DANMAKU_ON = 1
@@ -63,6 +64,119 @@ internal fun sanitizeQuality(platform: PlatformId, quality: Int): Int {
     return if (known) quality else QUALITY_AUTO
 }
 
+enum class SubtitleAlign(val id: String) {
+    CENTER("center"),
+    LEFT("left"),
+    RIGHT("right");
+
+    companion object {
+        fun fromId(id: String): SubtitleAlign =
+            entries.firstOrNull { it.id == id } ?: CENTER
+    }
+}
+
+/**
+ * 字幕视觉微调样式（与移动端 `SubtitleStyleConfig` 逐字段对齐）。
+ */
+data class SubtitleStyleConfig(
+    val posYPercent: Int = 80,
+    val alignMode: SubtitleAlign = SubtitleAlign.CENTER,
+    val fontSizeSp: Int = 16,
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    val bgOpacityPercent: Int = 65,
+    val hasShadow: Boolean = true,
+    val posXPercent: Float? = null,
+) {
+    fun sanitized(): SubtitleStyleConfig = copy(
+        posXPercent = posXPercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
+        posYPercent = posYPercent.coerceIn(0, 100),
+        fontSizeSp = fontSizeSp.coerceIn(12, 28),
+        bgOpacityPercent = bgOpacityPercent.coerceIn(0, 100),
+    )
+}
+
+/** 支持的全局语音识别源语言列表（兼容手机端空串与桌面端 auto）。 */
+val SUBTITLE_LANGUAGES: List<Pair<String, String>> = listOf(
+    "auto" to "自动识别",
+    "zh" to "中文",
+    "en" to "英语",
+    "ja" to "日语",
+    "ko" to "韩语",
+    "yue" to "粤语",
+)
+
+val TARGET_LANGUAGE_CHOICES: List<Pair<String, String>> = listOf(
+    "zh-Hans" to "简体中文",
+    "en" to "English",
+    "ja" to "日本語",
+    "ko" to "한국어",
+    "zh-Hant" to "繁體中文",
+)
+
+internal fun sanitizeSubtitleLanguage(value: String): String {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) return "auto"
+    return if (trimmed in SUBTITLE_LANGUAGES.map { it.first }) trimmed else "auto"
+}
+
+/**
+ * 西瓜录制支持的语音识别 (ASR) 引擎。
+ */
+enum class AsrEngine(val id: String, val displayName: String) {
+    SENSEVOICE_LOCAL("sensevoice_local", "SenseVoice 离线小模型"),
+    FUNASR_CLOUD("funasr_cloud", "阿里 FunASR 在线 API"),
+    SILICONFLOW_ASR("siliconflow_asr", "硅基流动 SenseVoice 云端"),
+    WHISPER_API("whisper_api", "OpenAI Whisper 兼容接口"),
+    VOLCENGINE_ASR("volcengine_asr", "火山引擎大模型 ASR");
+
+    companion object {
+        fun fromId(id: String): AsrEngine = entries.firstOrNull { it.id == id } ?: SENSEVOICE_LOCAL
+    }
+}
+
+/** 单个翻译引擎槽位的独立配置（切换引擎时互不覆盖）。 */
+data class EngineSlotConfig(
+    val model: String = "",
+    val baseUrl: String = "",
+    val thinking: Boolean = false,
+)
+
+/** 单个云端 ASR 引擎槽位的独立配置（切换 ASR 引擎时互不覆盖）。 */
+data class AsrSlotConfig(
+    val model: String = "",
+    val endpoint: String = "",
+    val workspaceId: String = "",
+    val appId: String = "",
+)
+
+/** 完整内置识别与翻译大模型配置（与移动端 `SubtitleModelConfig` 逐字段对齐）。 */
+data class SubtitleModelConfig(
+    val asrEngine: AsrEngine = AsrEngine.SENSEVOICE_LOCAL,
+    val asrEndpoint: String = "",
+    val asrModel: String = "SenseVoiceSmall",
+    val enableVad: Boolean = true,
+    val enableTranslation: Boolean = false,
+    val translationProvider: String = "ZHIPU",
+    val translationBaseUrl: String = "",
+    val translationModel: String = "glm-4-flash",
+    val targetLang: String = "zh-Hans",
+    val glossaryPrompt: String = "",
+    val asrLocalModelId: String = "sensevoice-small",
+    val vadMinSilenceSec: Float = 0.35f,
+    val vadMaxSpeechSec: Int = 5,
+    val aiDeepThinking: Boolean = false,
+    val asrWorkspaceId: String = "",
+    val asrAppId: String = "",
+    val engineConfigs: Map<String, EngineSlotConfig> = emptyMap(),
+    val asrConfigs: Map<String, AsrSlotConfig> = emptyMap(),
+) {
+    fun sanitized(): SubtitleModelConfig = copy(
+        asrLocalModelId = asrLocalModelId.trim().ifBlank { "sensevoice-small" },
+        vadMinSilenceSec = vadMinSilenceSec.takeIf { !it.isNaN() }?.coerceIn(0.10f, 1.50f) ?: 0.35f,
+        vadMaxSpeechSec = vadMaxSpeechSec.coerceIn(1, 15),
+    )
+}
+
 data class CleanupPolicy(
     val enabled: Boolean = false,
     val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
@@ -105,6 +219,15 @@ data class MonitorConfig(
     val themeMode: String = "dark", // 界面视觉风格：dark (黑), light (白)
 
     val autoSubtitle: Boolean = false,
+    val subtitleModuleEnabled: Boolean = true,
+    val subtitleEngineMode: String = "local",
+    val subtitleAsrApiUrl: String = "",
+    val subtitleAsrApiKey: String = "",
+    val subtitleAsrModel: String = "",
+    val subtitleTranslateApiUrl: String = "",
+    val subtitleTranslateApiKey: String = "",
+    val subtitleTranslateModel: String = "",
+    val subtitleTargetLanguage: String = "zh-Hans",
     val subtitleProjectPath: String = "",
     val subtitlePythonPath: String = "",
     val subtitleExecutablePath: String = "",
@@ -121,6 +244,9 @@ data class MonitorConfig(
     val subtitleDomainStyleOverride: String = "",
     val subtitleExportMode: String = "soft",
     val subtitleEnabled: Boolean = true,
+    val subtitleRecognizeOnly: Boolean = false,
+    val subtitleModel: SubtitleModelConfig = SubtitleModelConfig(),
+    val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
 
     val aiProfiles: List<AiProfile> = emptyList(),
     val activeAiProfileId: String = "",
@@ -140,7 +266,17 @@ data class MonitorConfig(
         maxConcurrentRecordings = sanitizeConcurrency(maxConcurrentRecordings, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_RECORDINGS),
         maxConcurrentConversions = sanitizeConcurrency(maxConcurrentConversions, MAX_CONVERSION_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_CONVERSIONS),
         segmentMinutes = sanitizeSegmentMinutes(segmentMinutes),
+        subtitleEngineMode = if (subtitleEngineMode == "cloud") "cloud" else "local",
+        subtitleAsrApiUrl = subtitleAsrApiUrl.trim(),
+        subtitleAsrApiKey = subtitleAsrApiKey.trim(),
+        subtitleAsrModel = subtitleAsrModel.trim(),
+        subtitleTranslateApiUrl = subtitleTranslateApiUrl.trim(),
+        subtitleTranslateApiKey = subtitleTranslateApiKey.trim(),
+        subtitleTranslateModel = subtitleTranslateModel.trim(),
+        subtitleTargetLanguage = subtitleTargetLanguage.trim().ifBlank { "zh-Hans" },
         subtitleModelMode = if (subtitleModelMode == "override") "override" else "follow",
+        subtitleModel = subtitleModel.sanitized(),
+        subtitleStyle = subtitleStyle.sanitized(),
         cleanup = cleanup.copy(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
             maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
@@ -164,7 +300,7 @@ data class MonitorConfig(
         const val MAX_SEGMENT_MINUTES = 240
         const val DEFAULT_SEGMENT_MINUTES = 30
 
-        val SEGMENT_MINUTE_CHOICES = listOf(5, 10, 30, 60, 120)
+        val SEGMENT_MINUTE_CHOICES = listOf(5, 10, 30, 60, 120, SEGMENT_NEVER)
 
         fun defaultRecordingRoot(): String {
             val userHome = System.getProperty("user.home") ?: "C:"
@@ -179,7 +315,8 @@ data class MonitorConfig(
 }
 
 internal fun sanitizeSegmentMinutes(minutes: Int): Int =
-    minutes.coerceIn(MonitorConfig.MIN_SEGMENT_MINUTES, MonitorConfig.MAX_SEGMENT_MINUTES)
+    if (minutes == SEGMENT_NEVER) SEGMENT_NEVER
+    else minutes.coerceIn(MonitorConfig.MIN_SEGMENT_MINUTES, MonitorConfig.MAX_SEGMENT_MINUTES)
 
 internal fun sanitizePerRoomSegmentMinutes(minutes: Int): Int =
     if (minutes == SEGMENT_INHERIT) SEGMENT_INHERIT else sanitizeSegmentMinutes(minutes)
@@ -187,8 +324,28 @@ internal fun sanitizePerRoomSegmentMinutes(minutes: Int): Int =
 internal fun effectiveSegmentMinutes(perRoom: Int, global: Int): Int =
     sanitizeSegmentMinutes(if (perRoom == SEGMENT_INHERIT) global else perRoom)
 
-internal fun resolveSegmentMillis(minutes: Int): Long =
-    sanitizeSegmentMinutes(minutes).toLong() * 60_000L
+internal fun resolveSegmentMillis(minutes: Int): Long {
+    val clean = sanitizeSegmentMinutes(minutes)
+    return if (clean == SEGMENT_NEVER) Long.MAX_VALUE else clean.toLong() * 60_000L
+}
+
+private const val SEGMENT_BYTES_PER_MINUTE_BUDGET = 128L * 1024L * 1024L
+
+internal fun resolveMaxSegmentBytes(minutes: Int): Long {
+    val defaultCap = com.liverec.desktop.recorder.FlvRecorder.DEFAULT_MAX_SEGMENT_BYTES
+    val clean = sanitizeSegmentMinutes(minutes)
+    if (clean == SEGMENT_NEVER) return defaultCap
+    return maxOf(defaultCap, clean.toLong() * SEGMENT_BYTES_PER_MINUTE_BUDGET)
+}
+
+internal fun formatSegmentMinutesLabel(
+    minutes: Int,
+    inheritLabel: String = "跟随全局默认",
+): String = when (minutes) {
+    SEGMENT_INHERIT -> inheritLabel
+    SEGMENT_NEVER -> "不切割"
+    else -> "$minutes 分钟"
+}
 
 internal fun sanitizePerRoomRecordDanmaku(value: Int): Int = when (value) {
     DANMAKU_INHERIT -> DANMAKU_INHERIT

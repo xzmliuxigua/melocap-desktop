@@ -1,0 +1,131 @@
+package com.liverec.desktop.ui.screens
+
+import com.liverec.desktop.editing.ExportJob
+import com.liverec.desktop.editing.ExportPhase
+import com.liverec.desktop.postprocess.ConvertPhase
+import com.liverec.desktop.postprocess.ConvertTask
+import com.liverec.desktop.translate.SubtitleTaskState
+import java.io.File
+
+enum class UnifiedTaskKind(val label: String) {
+    CONVERT("转码"),
+    EXPORT("剪辑导出"),
+    SUBTITLE("语音字幕"),
+}
+
+data class UnifiedTaskItem(
+    val id: String,
+    val kind: UnifiedTaskKind,
+    val title: String,
+    val subtitle: String,
+    val folder: File?,
+    val outputFile: File?,
+    val state: ConversionUiState,
+    val progress: Float,
+    val message: String?,
+    val canCancel: Boolean,
+    val canDismiss: Boolean,
+)
+
+data class UnifiedTaskSummary(
+    val total: Int,
+    val active: Int,
+    val convertActive: Int,
+    val exportActive: Int,
+    val subtitleActive: Int,
+)
+
+fun activeBackgroundTaskCount(
+    convertTasks: List<ConvertTask>,
+    exportJobs: List<ExportJob>,
+    subtitleJobs: Map<String, SubtitleTaskState>,
+): Int = unifiedTaskSummary(convertTasks, exportJobs, subtitleJobs).active
+
+fun unifiedTaskSummary(
+    convertTasks: List<ConvertTask>,
+    exportJobs: List<ExportJob>,
+    subtitleJobs: Map<String, SubtitleTaskState>,
+): UnifiedTaskSummary {
+    val convertActive = convertTasks.count { it.phase == ConvertPhase.QUEUED || it.phase == ConvertPhase.RUNNING }
+    val exportActive = exportJobs.count { it.phase == ExportPhase.RUNNING }
+    val subtitleActive = subtitleJobs.values.count { it.busy }
+    return UnifiedTaskSummary(
+        total = convertTasks.size + exportJobs.size + subtitleJobs.size,
+        active = convertActive + exportActive + subtitleActive,
+        convertActive = convertActive,
+        exportActive = exportActive,
+        subtitleActive = subtitleActive,
+    )
+}
+
+internal fun mapSubtitleUiState(state: SubtitleTaskState): ConversionUiState = when {
+    state.busy && state.phase == "排队中" -> ConversionUiState.Queued
+    state.busy -> ConversionUiState.Running
+    state.phase == "失败" || state.phase == "未完成" -> ConversionUiState.Failed
+    state.phase == "已取消" -> ConversionUiState.Cancelled
+    else -> ConversionUiState.Completed
+}
+
+internal fun mapExtraUnifiedTasks(
+    exportJobs: List<ExportJob>,
+    subtitleJobs: Map<String, SubtitleTaskState>,
+): List<UnifiedTaskItem> {
+    val exportItems = exportJobs.map { job ->
+        val uiState = when (job.phase) {
+            ExportPhase.RUNNING -> ConversionUiState.Running
+            ExportPhase.COMPLETED -> ConversionUiState.Completed
+            ExportPhase.FAILED -> ConversionUiState.Failed
+            ExportPhase.CANCELLED -> ConversionUiState.Cancelled
+        }
+        UnifiedTaskItem(
+            id = job.id,
+            kind = UnifiedTaskKind.EXPORT,
+            title = job.projectName.ifBlank { "剪辑成片" },
+            subtitle = "项目 ID：${job.projectId}",
+            folder = job.output?.parentFile,
+            outputFile = job.output,
+            state = uiState,
+            progress = job.progress.coerceIn(0f, 1f),
+            message = job.message,
+            canCancel = job.phase == ExportPhase.RUNNING,
+            canDismiss = job.phase != ExportPhase.RUNNING,
+        )
+    }
+
+    val subtitleItems = subtitleJobs.entries.map { (key, s) ->
+        val target = File(key)
+        val isSingleVideoKey = key.endsWith(".mp4", ignoreCase = true) ||
+            key.endsWith(".flv", ignoreCase = true) ||
+            key.endsWith(".mkv", ignoreCase = true)
+        val folder = if (target.isFile || isSingleVideoKey) target.parentFile else target
+        val msg = buildString {
+            append(s.phase)
+            if (s.message.isNotBlank()) append(" · ").append(s.message)
+            if (s.count > 0 && !s.busy) append("（${s.count} 句）")
+        }
+        UnifiedTaskItem(
+            id = key,
+            kind = UnifiedTaskKind.SUBTITLE,
+            title = target.name.ifBlank { key },
+            subtitle = "位置：${target.absolutePath}",
+            folder = folder,
+            outputFile = null,
+            state = mapSubtitleUiState(s),
+            progress = s.progress.coerceIn(0f, 1f),
+            message = msg,
+            canCancel = s.busy,
+            canDismiss = false,
+        )
+    }
+
+    return (exportItems + subtitleItems).sortedBy { item ->
+        when (item.state) {
+            ConversionUiState.Running -> 0
+            ConversionUiState.Queued -> 1
+            ConversionUiState.Failed -> 2
+            ConversionUiState.Cancelled -> 3
+            ConversionUiState.Completed -> 4
+            ConversionUiState.Empty -> 5
+        }
+    }
+}

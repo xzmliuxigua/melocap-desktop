@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +41,13 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.DISCLAIMER_TEXT
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.UpdateDialog
+import com.liverec.desktop.ui.components.WatermelonLogo
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -83,25 +88,90 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(24.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-    Column(
-        modifier = Modifier
-            .widthIn(max = 860.dp)
-            .fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        com.liverec.desktop.ui.components.DesktopPageHeader(
+    val checkUpdate: () -> Unit = {
+        isCheckingUpdate = true
+        statusMessage = null
+        statusIsError = false
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+            }
+            isCheckingUpdate = false
+            when (result) {
+                is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
+                is UpdateCheckResult.AlreadyLatest -> {
+                    statusIsError = false
+                    statusMessage = "当前已是最新版本 (v${AppVersion.NAME})"
+                }
+                is UpdateCheckResult.Failed -> {
+                    statusIsError = true
+                    statusMessage = "检查更新失败：${result.reason}"
+                }
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        DesktopTopBar(
             title = "关于西瓜录制",
-            description = "LiveRec Desktop · 纯粹、无声、7x24 小时可靠录制",
-            breadcrumb = null, actions = {},
+            subtitle = "MeloCap · 纯粹、无声、7x24 小时可靠录制",
         )
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .desktopSmoothWheelScroll(scrollState, pass = PointerEventPass.Main)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 780.dp)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
+                shape = AppDimens.RadiusCard,
+                colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    WatermelonLogo(size = 60.dp, drawBackground = true)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "西瓜录制 · MeloCap",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppleColors.LabelPrimary,
+                            )
+                            Text(
+                                text = "v${AppVersion.NAME}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppleColors.Accent,
+                                style = TabularNumberStyle,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(AppleColors.AccentSoft)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            text = "多平台无人值守直播录制与离线剪辑工作台",
+                            fontSize = 12.sp,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                }
+            }
 
         // 1. 作者信息与使用方法卡片 (对齐手机版 spec §7.6)
         Card(
@@ -115,11 +185,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 // 作者署名行：整行可点击直达 B站主页
                 val authorInteraction = remember { MutableInteractionSource() }
                 val authorHovered by authorInteraction.collectIsHoveredAsState()
-                val authorBg by animateColorAsState(
-                    targetValue = if (authorHovered) AppleColors.SurfaceElevated.copy(alpha = 0.55f) else Color.Transparent,
-                    animationSpec = tween(AppMotion.QuickDurationMs),
-                    label = "about_author_hover",
-                )
+                val authorBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = authorHovered)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -199,11 +265,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 // 使用方法入口行：整行可点击进入使用指南
                 val usageInteraction = remember { MutableInteractionSource() }
                 val usageHovered by usageInteraction.collectIsHoveredAsState()
-                val usageBg by animateColorAsState(
-                    targetValue = if (usageHovered) AppleColors.SurfaceElevated.copy(alpha = 0.55f) else Color.Transparent,
-                    animationSpec = tween(AppMotion.QuickDurationMs),
-                    label = "about_usage_hover",
-                )
+                val usageBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = usageHovered)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -334,36 +396,12 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         }
                     }
 
-                    Button(
+                    DesktopPrimaryButton(
                         enabled = !isCheckingUpdate,
-                        onClick = {
-                            isCheckingUpdate = true
-                            statusMessage = null
-                            statusIsError = false
-                            coroutineScope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
-                                }
-                                isCheckingUpdate = false
-                                when (result) {
-                                    is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
-                                    is UpdateCheckResult.AlreadyLatest -> {
-                                        statusIsError = false
-                                        statusMessage = "当前已是最新版本 (v${AppVersion.NAME})"
-                                    }
-                                    is UpdateCheckResult.Failed -> {
-                                        statusIsError = true
-                                        statusMessage = "检查更新失败：${result.reason}"
-                                    }
-                                }
-                            }
-                        },
-                        shape = AppDimens.RadiusControl,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand),
+                        onClick = checkUpdate,
                     ) {
                         if (isCheckingUpdate) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("检查中…", fontSize = 12.sp)
                         } else {
@@ -481,6 +519,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
         scrollState = scrollState,
         modifier = Modifier.align(Alignment.CenterEnd),
     )
+    }
     }
 
     manualUpdateInfo?.let { info ->

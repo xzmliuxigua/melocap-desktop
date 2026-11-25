@@ -5,14 +5,24 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Assert.assertFalse
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.IntSize
+import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.forEachTypographyAppearance
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.DesktopFeedbackTone
+import kotlinx.coroutines.flow.MutableStateFlow
+import javax.swing.SwingUtilities
 
 class SettingsTabTest {
 
@@ -71,6 +81,32 @@ class SettingsTabTest {
             LiveRecDesktopTheme(dark) { SettingsCredentialInput("synthetic-cookie-123", {}) }
         }) { scene, _, _ ->
             assertTrue(scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.Password) != null })
+        }
+    }
+
+    @Test
+    fun `settings full layout renders cleanly in light and dark captures`() {
+        for (dark in listOf(false, true)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(1060, 720), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                            SettingsScreen(
+                                onOpenUsage = {},
+                                configFlow = MutableStateFlow(MonitorConfig()),
+                                streamersFlow = MutableStateFlow(emptyList()),
+                            )
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val texts = scene.semanticsNodes().flatMap {
+                        it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                    }
+                    assertTrue(texts.any { it.contains("系统设置") })
+                    scene.capture(if (dark) "settings-layout-dark.png" else "settings-layout-light.png")
+                }
+            }
         }
     }
 }

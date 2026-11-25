@@ -1,7 +1,16 @@
 package com.liverec.desktop.ui.screens
 
+import com.liverec.desktop.export.ExportLibrary
+import com.liverec.desktop.recorder.SessionSummary
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+/** 进程级媒体列表快照缓存：切回录播库或作品页时先秒开上次结果，再后台静默刷新。 */
+internal object MediaScreenCache {
+    val librarySessionsByRoot = ConcurrentHashMap<String, List<SessionSummary>>()
+    val exportItemsByRoot = ConcurrentHashMap<String, List<ExportLibrary.Item>>()
+}
 
 enum class MediaViewMode { Grid, List }
 enum class MediaLoadState { Loading, Ready, Empty, NoMatch, Error }

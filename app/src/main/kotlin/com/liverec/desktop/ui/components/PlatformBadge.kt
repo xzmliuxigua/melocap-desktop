@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.PlatformBrand
 
 @Composable
@@ -21,16 +22,16 @@ fun PlatformBadge(
     platform: PlatformId,
     modifier: Modifier = Modifier,
 ) {
-    val brandColor = PlatformBrand.colorOf(platform)
+    val (bgColor, fgColor) = PlatformBrand.badgeColorsOf(platform, AppleColors.isDark)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(brandColor.copy(alpha = 0.2f))
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(
             text = platform.displayName,
-            color = brandColor,
+            color = fgColor,
             fontSize = 11.sp,
             lineHeight = 16.sp,
             fontWeight = FontWeight.Bold,

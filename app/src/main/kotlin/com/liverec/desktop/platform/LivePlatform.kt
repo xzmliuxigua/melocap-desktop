@@ -11,6 +11,7 @@ enum class PlatformId(val displayName: String, val key: String) {
     DOUYIN("抖音", "douyin"),
     XIAOHONGSHU("小红书", "xiaohongshu"),
     CHANNELS("视频号", "channels"),
+    MISSEVAN("猫耳FM", "missevan"),
     ;
 
     companion object {
@@ -20,7 +21,11 @@ enum class PlatformId(val displayName: String, val key: String) {
 
 fun webUrlOf(platform: PlatformId, roomId: String): String = when (platform) {
     PlatformId.BILIBILI -> "https://live.bilibili.com/$roomId"
-    PlatformId.DOUYIN -> "https://live.douyin.com/$roomId"
+    PlatformId.DOUYIN -> when {
+        roomId.startsWith("web:") -> "https://live.douyin.com/${roomId.removePrefix("web:")}"
+        roomId.startsWith("room:") -> "https://webcast.amemv.com/douyin/webcast/reflow/${roomId.removePrefix("room:")}"
+        else -> "https://live.douyin.com/$roomId"
+    }
     PlatformId.HUYA -> "https://www.huya.com/$roomId"
     PlatformId.DOUYU -> "https://www.douyu.com/$roomId"
     PlatformId.KUAISHOU -> "https://live.kuaishou.com/u/$roomId"
@@ -37,6 +42,7 @@ fun webUrlOf(platform: PlatformId, roomId: String): String = when (platform) {
             else -> "https://channels.weixin.qq.com"
         }
     }
+    PlatformId.MISSEVAN -> "https://fm.missevan.com/live/$roomId"
 }
 
 enum class StreamFormat { FLV, TS }

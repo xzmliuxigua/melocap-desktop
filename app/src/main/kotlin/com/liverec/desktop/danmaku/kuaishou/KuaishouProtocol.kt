@@ -162,7 +162,7 @@ internal object KuaishouProtocol {
             user = userName.ifEmpty { principalId },
             uid = uid,
             kind = DanmakuKind.GIFT,
-            price = 0,
+            price = DanmakuItem.PRICE_UNKNOWN,
         )
     }
 

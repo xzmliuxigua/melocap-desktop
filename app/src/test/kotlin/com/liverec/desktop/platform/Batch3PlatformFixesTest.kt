@@ -6,6 +6,7 @@ import com.liverec.desktop.platform.bilibili.parseBilibiliLiveDigits
 import com.liverec.desktop.platform.bilibili.parseBilibiliRoomInit
 import com.liverec.desktop.platform.bilibili.parseSpaceMid
 import com.liverec.desktop.platform.bilibili.pickBestCandidate
+import com.liverec.desktop.platform.bilibili.selectBilibiliStream
 import com.liverec.desktop.platform.bilibili.streamCandidatesIn
 import com.liverec.desktop.platform.bilibili.vipNote
 import com.liverec.desktop.platform.channels.ChannelsPlatform
@@ -133,6 +134,74 @@ class Batch3PlatformFixesTest {
         assertEquals("77", parseBilibiliLiveDigits("77"))
         assertNull(parseBilibiliLiveDigits("0"))
         assertEquals("12", parseSpaceMid("https://space.bilibili.com/12"))
+
+        // B站纯 fmp4 直播间（跳过 FFmpeg→FLV 不兼容的 av1，回落 avc/hevc 并走 StreamFormat.TS 管道）
+        val fmp4OnlyStreams = JSONArray(
+            """
+            [
+              {
+                "protocol_name": "http_hls",
+                "format": [{
+                  "format_name": "fmp4",
+                  "codec": [
+                    {"codec_name": "avc", "current_qn": 250, "base_url": "/live/avc.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": "a=1"}]},
+                    {"codec_name": "hevc", "current_qn": 250, "base_url": "/live/hevc.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": "h=1"}]},
+                    {"codec_name": "av1", "current_qn": 400, "base_url": "/live/av1.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": "v=1"}]}
+                  ]
+                }]
+              }
+            ]
+            """.trimIndent(),
+        )
+        val pickedFmp4 = selectBilibiliStream(fmp4OnlyStreams, { true })
+        assertNotNull(pickedFmp4)
+        assertEquals(StreamFormat.TS, pickedFmp4!!.first)
+        assertEquals("avc", pickedFmp4.second.codecName)
+        assertEquals(250, pickedFmp4.second.achievedQn)
+
+        val fmp4HevcHighStreams = JSONArray(
+            """
+            [
+              {
+                "protocol_name": "http_hls",
+                "format": [{
+                  "format_name": "fmp4",
+                  "codec": [
+                    {"codec_name": "avc", "current_qn": 400, "base_url": "/live/avc.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": ""}]},
+                    {"codec_name": "hevc", "current_qn": 10000, "base_url": "/live/hevc.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": ""}]}
+                  ]
+                }]
+              }
+            ]
+            """.trimIndent(),
+        )
+        val pickedHevc = selectBilibiliStream(fmp4HevcHighStreams, { true })
+        assertEquals(StreamFormat.TS, pickedHevc?.first)
+        assertEquals("hevc", pickedHevc?.second?.codecName)
+        assertEquals(10000, pickedHevc?.second?.achievedQn)
+
+        val av1OnlyStreams = JSONArray(
+            """
+            [
+              {
+                "protocol_name": "http_hls",
+                "format": [{
+                  "format_name": "fmp4",
+                  "codec": [
+                    {"codec_name": "av1", "current_qn": 400, "base_url": "/live/av1.m3u8", "url_info": [{"host": "https://cdn.example.com", "extra": ""}]}
+                  ]
+                }]
+              }
+            ]
+            """.trimIndent(),
+        )
+        assertNull(selectBilibiliStream(av1OnlyStreams, { true }))
+
+        val flvAndFmp4Streams = JSONArray(streams.toString()).apply {
+            put(fmp4OnlyStreams.getJSONObject(0))
+        }
+        val preferFlv = selectBilibiliStream(flvAndFmp4Streams, { true })
+        assertEquals(StreamFormat.FLV, preferFlv?.first)
     }
 
     @Test

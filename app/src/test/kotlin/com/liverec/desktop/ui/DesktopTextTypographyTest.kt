@@ -1,7 +1,16 @@
 package com.liverec.desktop.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.StartupUpdateDialog
 import com.liverec.desktop.core.RemoteUpdateInfo
@@ -41,10 +50,34 @@ class DesktopTextTypographyTest {
                 assertEquals("App font for '$text'", DesktopFontFamily, scene.layout(text).layoutInput.style.fontFamily)
             }
             val versionStyle = scene.layout("最新版本：1.0.1").layoutInput.style
-            assertEquals(if (dark) AppleColors.AccentDark else AppleColors.SystemGreen, versionStyle.color)
+            assertEquals(if (dark) AppleColors.AccentDark else AppleColors.AccentLight, versionStyle.color)
             val before = dismissals
             scene.click("稍后提醒")
             assertEquals(before + 1, dismissals)
+        }
+    }
+
+    @Test
+    fun plainTextsInheritDesktopFontFamilyAcrossWeightsAndCaptureChineseSample() {
+        val sample = "移动端与跨设备数据互通（备份与同步）"
+        forEachTypographyAppearance(480, 180, content = { dark ->
+            LiveRecDesktopTheme(dark) {
+                Column(
+                    modifier = Modifier.fillMaxSize().background(AppleColors.CardBackground).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(sample)
+                    Text("双端主播与监控配置互通 · Medium", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("清除凭据 · 从文件导入 · SemiBold", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("备份与同步 · Bold", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }) { scene, dark, scale ->
+            assertEquals(DesktopFontFamily, scene.layout(sample).layoutInput.style.fontFamily)
+            assertEquals(DesktopFontFamily, scene.layout("清除凭据 · 从文件导入 · SemiBold").layoutInput.style.fontFamily)
+            if (!dark && scale == 1f) {
+                scene.capture("typography-chinese-check.png")
+            }
         }
     }
 }

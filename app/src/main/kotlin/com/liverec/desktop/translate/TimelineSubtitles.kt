@@ -3,7 +3,18 @@ package com.liverec.desktop.translate
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.recorder.RecordingStorage
 import java.io.File
+import java.util.Locale
+
+private val WHOLE_SESSION_OUTPUT_NAMES = setOf(
+    RecordingStorage.MP4_NAME,
+    RecordingStorage.DANMAKU_MP4_NAME,
+    RecordingStorage.MKV_NAME,
+)
+
+internal fun isWholeSessionVideo(file: File): Boolean =
+    file.name.lowercase(Locale.ROOT) in WHOLE_SESSION_OUTPUT_NAMES
 
 fun mapSliceSubtitles(slices: List<ExportSlice>, localCues: (File)->List<SubtitleCue> = ::loadFileCues): List<SubtitleCue> {
     val cache=mutableMapOf<File,List<SubtitleCue>>()
@@ -18,12 +29,18 @@ fun loadFileCues(file: File): List<SubtitleCue> = loadFileCues(file) {
 }
 
 fun loadFileCues(file: File, durationOf: (File) -> Long): List<SubtitleCue> {
-    // A cut is file-local even when it still lives beside the original session.
+    if (isWholeSessionVideo(file)) {
+        // 整场成片优先读取无损双语 subtitles.jsonl，再回退同名 .srt / session.srt
+        val rawCues = loadCuesFor(file, file.parentFile)
+        val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.read(file)
+        return if (timeline != null) timeline.mapSourceToMedia(rawCues) else rawCues
+    }
+    // 切片 clip_NNN.mp4 等文件优先认同名 .srt，绝不回退误挂整场字幕
     val own = loadCuesFor(file)
     if (own.isNotEmpty()) return own
+    if (file.extension.lowercase(Locale.ROOT) != "flv") return emptyList()
     val meta = SessionMetaStore.read(file.parentFile) ?: return emptyList()
     val cues = loadCuesFor(null, file.parentFile)
-    if (file.extension.lowercase() != "flv") return cues
     val span = meta.segments.firstOrNull { it.name == file.name }
     if (span != null) return sliceCues(cues, span.startMillis, span.endMillis)
     // Older recordings lack a span table. Resolve the preceding files, never reuse whole-session

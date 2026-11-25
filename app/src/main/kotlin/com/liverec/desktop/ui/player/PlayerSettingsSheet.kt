@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
+import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
 import com.liverec.desktop.player.PlaybackNudgeStep
@@ -83,6 +84,10 @@ fun PlayerSettingsSheet(
     onSleepTimer: (PlaybackSleepTimer) -> Unit,
     onClearAbRepeat: () -> Unit,
     onDismiss: () -> Unit,
+    boostSpeed: PlaybackBoostSpeed = PlaybackBoostSpeed.BOOST_2X,
+    onBoostSpeed: (PlaybackBoostSpeed) -> Unit = {},
+    onOpenSubtitleStyle: (() -> Unit)? = null,
+    onOpenMediaInfo: (() -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -128,7 +133,7 @@ fun PlayerSettingsSheet(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "快捷键：空格 播放/暂停 · ←→ 步进 · ↑↓ 音量 · B 书签 · A 标记 A-B · F 全屏 · M 静音",
+                text = "快捷键：空格 播放/暂停 · ←→ 步进 · ↑↓ 音量 · [ ] 书签 · B 打点 · A A-B · I 属性 · F 全屏 · M 静音 · 长按画面极速",
                 color = Color.White.copy(alpha = 0.42f),
                 fontSize = 10.sp,
             )
@@ -220,6 +225,12 @@ fun PlayerSettingsSheet(
                 onPick = { onNudgeStep(PlaybackNudgeStep.entries[it]) },
             )
             OptionRow(
+                title = "按住倍速（长按画面）",
+                items = PlaybackBoostSpeed.entries.map { it.label },
+                selectedIndex = boostSpeed.ordinal,
+                onPick = { onBoostSpeed(PlaybackBoostSpeed.entries[it]) },
+            )
+            OptionRow(
                 title = "时间显示",
                 items = PlaybackTimeDisplayMode.entries.map { it.label },
                 selectedIndex = timeDisplay.ordinal,
@@ -231,6 +242,47 @@ fun PlayerSettingsSheet(
                 selectedIndex = sleepTimer.ordinal,
                 onPick = { onSleepTimer(PlaybackSleepTimer.entries[it]) },
             )
+
+            if (onOpenSubtitleStyle != null || onOpenMediaInfo != null) {
+                SectionTitle("工具")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    onOpenSubtitleStyle?.let { openStyle ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    onDismiss()
+                                    openStyle()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("字幕视觉样式", color = EditorColors.TextPrimary, fontSize = 11.sp)
+                        }
+                    }
+                    onOpenMediaInfo?.let { openInfo ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable {
+                                    onDismiss()
+                                    openInfo()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("视频属性信息", color = EditorColors.TextPrimary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
 
             if (abRepeatActive) {
                 Spacer(modifier = Modifier.height(12.dp))

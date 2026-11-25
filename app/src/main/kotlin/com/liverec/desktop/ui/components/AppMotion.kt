@@ -30,10 +30,10 @@ import androidx.compose.ui.unit.IntSize
  * - 全部基于事件状态触发有限插值，空闲期零无限渲染循环
  */
 object AppMotion {
-    const val QuickDurationMs = 140
-    const val PageEnterMs = 200
-    const val PageExitMs = 130
-    const val DrillMs = 230
+    const val QuickDurationMs = 120
+    const val PageEnterMs = 170
+    const val PageExitMs = 95
+    const val DrillMs = 210
 
     val PressSpring: FiniteAnimationSpec<Float> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -62,8 +62,14 @@ object AppMotion {
 
     fun pageTransitionSpec(): ContentTransform =
         (fadeIn(tween(PageEnterMs, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(PageEnterMs, easing = FastOutSlowInEasing)) { (it * 0.018f).toInt() }) togetherWith
+            slideInVertically(tween(PageEnterMs, easing = FastOutSlowInEasing)) {
+                (it * 0.012f).toInt().coerceAtMost(14)
+            }) togetherWith
             fadeOut(tween(PageExitMs, easing = LinearOutSlowInEasing))
+
+    fun tabFadeSpec(): ContentTransform =
+        fadeIn(tween(140, easing = FastOutSlowInEasing)) togetherWith
+            fadeOut(tween(80, easing = LinearOutSlowInEasing))
 
     fun drillTransitionSpec(isForward: Boolean): ContentTransform = if (isForward) {
         (slideInHorizontally(tween(DrillMs, easing = FastOutSlowInEasing)) { it / 6 } +

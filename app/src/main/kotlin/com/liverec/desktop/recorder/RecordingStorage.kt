@@ -58,21 +58,45 @@ object RecordingStorage {
         streamerName: String? = null,
         rootDir: File = root(),
     ): File {
-        val cleanStreamer = streamerName?.trim()?.takeIf { it.isNotBlank() }?.let { sanitize(it) }
-        val folderName = cleanStreamer ?: "${platform.key}_${sanitize(roomId)}"
-        val target = File(rootDir, folderName)
+        val rawName = streamerName?.trim()?.takeIf { it.isNotBlank() }
+        // ChannelsPlatform 若无自定义备注默认叫 "视频号主播"，不能让所有直链撞进同一个目录
+        val isGenericChannelsName = platform == PlatformId.CHANNELS && rawName == "视频号主播"
+        val cleanStreamer = if (isGenericChannelsName) null else rawName?.let { sanitize(it) }
+        val fallbackName = "${platform.key}_${sanitize(roomId)}"
+        val fallback = File(rootDir, fallbackName)
+
+        if (cleanStreamer == null) return fallback
+
+        val target = File(rootDir, cleanStreamer)
+        // 若目标主播名目录已存在且里面已有其他平台/其他房间号的录像，追加平台与房间标识避免互踩
+        if (target.exists() && hasConflictingOwner(target, platform, roomId)) {
+            val disambiguated = "${cleanStreamer.take(36)}_${platform.key}_${sanitize(roomId).take(16)}"
+            return File(rootDir, disambiguated)
+        }
 
         // 兜底兼容与平滑迁移：若存在旧格式目录 "${platform.key}_${roomId}" 且目标主播名目录尚不存在，平滑重命名
-        val fallback = File(rootDir, "${platform.key}_${sanitize(roomId)}")
-        if (folderName != fallback.name && fallback.exists() && !target.exists()) {
-            runCatching {
-                if (fallback.renameTo(target)) {
-                    AppLog.i(TAG, "已自动将旧房间目录 ${fallback.name} 重命名为主播名：${target.name}")
-                    return target
-                }
+        if (cleanStreamer != fallbackName && fallback.exists() && !target.exists()) {
+            val renamed = runCatching { fallback.renameTo(target) }.getOrDefault(false)
+            if (renamed) {
+                AppLog.i(TAG, "已自动将旧房间目录 ${fallback.name} 重命名为主播名：${target.name}")
+                rewriteClipProjectRefs(rootDir, mapOf(fallback.name to target.name), emptyMap())
+                return target
             }
         }
         return target
+    }
+
+    private fun hasConflictingOwner(dir: File, platform: PlatformId, roomId: String): Boolean {
+        val children = dir.listFiles { f -> f.isDirectory } ?: return false
+        var sawReadableMeta = false
+        for (session in children) {
+            val meta = SessionMetaStore.read(session) ?: continue
+            sawReadableMeta = true
+            if (meta.platform == platform && meta.roomId == roomId) {
+                return false
+            }
+        }
+        return sawReadableMeta
     }
 
     fun newSessionDir(
@@ -81,9 +105,15 @@ object RecordingStorage {
         streamerName: String? = null,
         rootDir: File = root(),
     ): File {
-        val dir = File(roomDir(platform, roomId, streamerName, rootDir), sessionStamp())
-        dir.mkdirs()
-        return dir
+        val room = roomDir(platform, roomId, streamerName, rootDir)
+        room.mkdirs()
+        val base = sessionStamp()
+        for (suffix in 1..99) {
+            val name = if (suffix == 1) base else "${base}_$suffix"
+            val candidate = File(room, name)
+            if (candidate.mkdir()) return candidate
+        }
+        return File(room, "${base}_${System.nanoTime()}").apply { mkdirs() }
     }
 
     /**
@@ -119,6 +149,8 @@ object RecordingStorage {
     fun migrateLegacyRoomDirs(rootDir: File = root()): Int {
         if (!rootDir.exists()) return 0
         var migrated = 0
+        val folderRenames = LinkedHashMap<String, String>()
+        val sessionRenames = LinkedHashMap<String, String>()
         rootDir.listFiles { f -> f.isDirectory }?.forEach { dir ->
             val name = dir.name
             val (platformKey, roomId) = splitRoomDirName(name)
@@ -135,6 +167,7 @@ object RecordingStorage {
                         if (!targetDir.exists()) {
                             if (dir.renameTo(targetDir)) {
                                 migrated++
+                                folderRenames[name] = targetName
                                 AppLog.i(TAG, "已自动将历史遗留目录 $name 迁移为主播名：$targetName")
                             } else {
                                 // Windows 下只要目录里有一个文件句柄开着（比如启动时
@@ -144,8 +177,11 @@ object RecordingStorage {
                             }
                         } else {
                             // 目标目录已存在（新版录制已先建了主播名目录）。
-                            // 改名必然失败，但不能就此放弃 —— 要把旧场次并进去。
-                            if (mergeInto(dir, targetDir)) {
+                            // 先核对是否为同一平台与房间，防止把跨平台同名主播的旧录播误合并到一起。
+                            val legacyPlatform = PlatformId.fromKey(platformKey)
+                            if (legacyPlatform != null && hasConflictingOwner(targetDir, legacyPlatform, roomId)) {
+                                AppLog.w(TAG, "跳过跨平台同名历史目录合并：$name 与现有 $targetName 属不同平台或房间")
+                            } else if (mergeInto(dir, targetDir, sessionRenames)) {
                                 migrated++
                                 AppLog.i(TAG, "已将历史目录 $name 合并进主播名目录：$targetName")
                             } else {
@@ -155,6 +191,9 @@ object RecordingStorage {
                     }
                 }
             }
+        }
+        if (folderRenames.isNotEmpty() || sessionRenames.isNotEmpty()) {
+            rewriteClipProjectRefs(rootDir, folderRenames, sessionRenames)
         }
         return migrated
     }
@@ -168,7 +207,11 @@ object RecordingStorage {
      *
      * 返回 true 表示至少有一场被并过去且 source 已清空。
      */
-    private fun mergeInto(source: File, target: File): Boolean {
+    private fun mergeInto(
+        source: File,
+        target: File,
+        sessionRenames: MutableMap<String, String> = mutableMapOf(),
+    ): Boolean {
         val sessions = source.listFiles { f -> f.isDirectory } ?: return false
         if (sessions.isEmpty()) return false
 
@@ -181,6 +224,7 @@ object RecordingStorage {
                 n++
             }
             if (runCatching { session.renameTo(dest) }.getOrDefault(false)) {
+                sessionRenames["${source.name}/${session.name}"] = "${target.name}/${dest.name}"
                 moved++
             } else {
                 AppLog.w(TAG, "场次合并失败：${session.name}")
@@ -192,6 +236,60 @@ object RecordingStorage {
         val leftover = source.listFiles()?.any { it.isDirectory } == true
         if (!leftover) runCatching { source.delete() }
         return true
+    }
+
+    /**
+     * 旧目录迁移或合并后，同步修正已有剪辑草稿里的 `SESSION` 相对引用，避免草稿变成黑屏断链。
+     */
+    private fun rewriteClipProjectRefs(
+        rootDir: File,
+        folderRenames: Map<String, String>,
+        sessionRenames: Map<String, String>,
+    ) {
+        if (folderRenames.isEmpty() && sessionRenames.isEmpty()) return
+        runCatching {
+            val store = com.liverec.desktop.editing.EditingStorage.projects(rootDir)
+            for (entry in store.list()) {
+                var changed = false
+                val updatedSegments = entry.project.segments.map { segment ->
+                    if (segment is com.liverec.desktop.editing.ClipSegment.Video &&
+                        segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.SESSION
+                    ) {
+                        val ref = segment.source.ref
+                        val newRef = remapSessionRef(ref, folderRenames, sessionRenames)
+                        if (newRef != ref) {
+                            changed = true
+                            segment.copy(source = com.liverec.desktop.editing.ClipSource.session(newRef))
+                        } else {
+                            segment
+                        }
+                    } else {
+                        segment
+                    }
+                }
+                if (changed) {
+                    store.write(entry.id, entry.project.copy(segments = updatedSegments))
+                    AppLog.i(TAG, "已随目录迁移同步更新剪辑草稿引用：${entry.project.name} (${entry.id})")
+                }
+            }
+        }.onFailure { e ->
+            AppLog.w(TAG, "同步更新剪辑草稿路径失败：${e.message}", e)
+        }
+    }
+
+    private fun remapSessionRef(
+        ref: String,
+        folderRenames: Map<String, String>,
+        sessionRenames: Map<String, String>,
+    ): String {
+        sessionRenames[ref]?.let { return it }
+        for ((oldFolder, newFolder) in folderRenames) {
+            val prefix = "$oldFolder/"
+            if (ref.startsWith(prefix)) {
+                return "$newFolder/${ref.removePrefix(prefix)}"
+            }
+        }
+        return ref
     }
 
     private fun sweep(
@@ -360,7 +458,7 @@ object RecordingStorage {
         val meta = SessionMetaStore.read(sessionDir)
         return SessionSummary(
             dir = sessionDir,
-            platformKey = platformKey,
+            platformKey = meta?.platform?.key?.takeIf { it.isNotBlank() } ?: platformKey,
             roomId = meta?.roomId?.takeIf { it.isNotBlank() } ?: roomId,
             startedAtMillis = meta?.startedAtMillis?.takeIf { it > 0 }
                 ?: files.firstOrNull()?.lastModified()

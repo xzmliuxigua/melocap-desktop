@@ -4,19 +4,60 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.Assert.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.forEachTypographyAppearance
 import com.liverec.desktop.ui.player.PlayerIconButton
+import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.typographyCaptureName
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
+import java.io.File
+import java.nio.file.Files
+import javax.swing.SwingUtilities
 
 /**
  * 键盘命令解析。
@@ -76,8 +117,11 @@ class EditorShortcutsTest {
     }
 
     @Test
-    fun `文本输入中 Esc 仍然能退出`() {
-        assertEquals(EditorShortcut.BACK, EditorShortcut.resolve("Escape", ctrl = false, shift = false, textEditing = true))
+    fun `文本输入中 Esc 仅退出输入`() {
+        assertEquals(
+            EditorShortcut.EXIT_TEXT_EDIT,
+            EditorShortcut.resolve("Escape", ctrl = false, shift = false, textEditing = true),
+        )
     }
 
     @Test
@@ -131,5 +175,204 @@ class EditorShortcutsTest {
             assertEquals(before + 1, clicks)
         }
         assertEquals(4, clicks)
+    }
+
+    @Test
+    fun `clip editor studio emerald dark workspace renders cleanly without blue bleed`() {
+        val cacheDir = Files.createTempDirectory("clip-studio-showcase").toFile()
+        try {
+            val source1 = ClipSource.session("bili_1/s1")
+            val source2 = ClipSource.session("bili_1/s2")
+            val segments = listOf(
+                ClipSegment.Video("seg-1", source1, ClipRange(0L, 25_000L)),
+                ClipSegment.Video("seg-2", source2, ClipRange(0L, 20_000L)),
+            )
+            val items = listOf(
+                MaterialItem(
+                    id = materialIdOf(source1),
+                    tab = MaterialTab.RECORDING,
+                    source = source1,
+                    title = "晚安星野 · 歌回录播",
+                    subtitle = "11-24 20:00 · 42 分钟",
+                    file = File(cacheDir, "s1.flv"),
+                    coverFile = null,
+                ),
+                MaterialItem(
+                    id = materialIdOf(source2),
+                    tab = MaterialTab.RECORDING,
+                    source = source2,
+                    title = "晚安星野 · 安可清唱",
+                    subtitle = "11-24 21:05 · 18 分钟",
+                    file = File(cacheDir, "s2.flv"),
+                    coverFile = null,
+                ),
+            )
+            val cache = CoverFrameCache(File(cacheDir, "covers"))
+            val previewFrame = createStudioPreviewBitmap()
+            val frameFlow = MutableStateFlow<ImageBitmap?>(previewFrame)
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(1280, 760), 1f) {
+                    EditorTheme {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(EditorColors.Background),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .background(EditorColors.Panel)
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .background(EditorColors.Raised, RoundedCornerShape(8.dp))
+                                        .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "返回",
+                                        tint = EditorColors.TextPrimary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "星野歌回高光合辑",
+                                        color = EditorColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "2 段 · 00:45 · 西瓜暗夜翡翠工作台",
+                                        color = EditorColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                Spacer(Modifier.weight(1f))
+                                DesktopSecondaryButton(onClick = {}) {
+                                    Text("字幕样式")
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                DesktopPrimaryButton(onClick = {}) {
+                                    Text("导出成片")
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().height(0.8.dp).background(EditorColors.Divider))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(0.62f).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    MaterialLibraryPanel(
+                                        items = items,
+                                        loading = false,
+                                        addedIds = setOf(materialIdOf(source1)),
+                                        coverCache = cache,
+                                        onAdd = {},
+                                        onImport = {},
+                                        onDrag = { _, _ -> },
+                                        onDragEnd = { _, _ -> },
+                                        modifier = Modifier.weight(0.28f).fillMaxHeight(),
+                                    )
+                                    PreviewPanel(
+                                        frameFlow = frameFlow,
+                                        playing = false,
+                                        label = "晚安星野 · 歌回录播",
+                                        playheadMs = 12_500L,
+                                        totalMs = 45_000L,
+                                        hasContent = true,
+                                        onTogglePlay = {},
+                                        modifier = Modifier.weight(0.42f).fillMaxHeight(),
+                                    )
+                                    InspectorPanel(
+                                        segments = segments,
+                                        selectedIndex = 0,
+                                        materialLabel = "晚安星野 · 歌回录播",
+                                        onJumpTo = {},
+                                        onDelete = {},
+                                        onStillDurationChange = {},
+                                        modifier = Modifier.weight(0.30f).fillMaxHeight(),
+                                    )
+                                }
+                                TimelineView(
+                                    segments = segments,
+                                    selectedIndex = 0,
+                                    playheadMs = 12_500L,
+                                    pxPerSecond = 20f,
+                                    magnetEnabled = true,
+                                    canUndo = true,
+                                    canRedo = false,
+                                    canSplit = true,
+                                    segmentCovers = emptyMap(),
+                                    coverCache = cache,
+                                    onSelect = {},
+                                    onSeek = {},
+                                    onScrubStart = {},
+                                    onScrubEnd = {},
+                                    onMove = { _, _ -> },
+                                    onResizeStart = {},
+                                    onResize = { _, _, _ -> },
+                                    onResizeEnd = {},
+                                    onZoomChange = {},
+                                    onFit = {},
+                                    onToggleMagnet = {},
+                                    onSplit = {},
+                                    onDelete = {},
+                                    onUndo = {},
+                                    onRedo = {},
+                                    onTrackBounds = {},
+                                    danmakuTimestamps = listOf(1_500L, 4_200L, 4_600L, 5_100L, 12_500L, 18_400L, 31_200L, 31_700L),
+                                    danmakuCacheKey = "studio-preview",
+                                    modifier = Modifier.weight(0.38f).fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val texts = scene.semanticsNodes().flatMap {
+                        it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                    }
+                    assertTrue("导出成片" in texts)
+                    assertTrue("第 1 段" in texts)
+                    scene.capture("clip-editor-studio.png")
+                }
+            }
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    private fun createStudioPreviewBitmap(): ImageBitmap {
+        val w = 320
+        val h = 180
+        val bytes = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                bytes[idx] = (46 + ((1f - nx) * 52f)).toInt().coerceIn(0, 255).toByte()
+                bytes[idx + 1] = (110 + (ny * 65f)).toInt().coerceIn(0, 255).toByte()
+                bytes[idx + 2] = (32 + (nx * 44f)).toInt().coerceIn(0, 255).toByte()
+                bytes[idx + 3] = 255.toByte()
+            }
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
     }
 }

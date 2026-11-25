@@ -24,6 +24,25 @@ data class ClipProjectEntry(val id: String, val project: ClipProject, val update
 
 class ClipProjectStore(private val root: File) {
 
+    /** Reserved-write outcome so callers distinguish IO failure from superseded/deleted skips. */
+    enum class WriteResult {
+        WRITTEN,
+        SKIPPED_STALE,
+        FAILED,
+        ;
+
+        val ok: Boolean get() = this != FAILED
+    }
+
+    private class WriteGate {
+        val lock = Any()
+        val version = java.util.concurrent.atomic.AtomicLong(0L)
+    }
+
+    private val writeGates = java.util.concurrent.ConcurrentHashMap<String, WriteGate>()
+
+    private fun gateFor(id: String): WriteGate = writeGates.computeIfAbsent(id) { WriteGate() }
+
     /** 读不到 / 读不懂一律 `null`。绝不猜。 */
     fun read(id: String): ClipProject? {
         if (!isValidId(id)) return null
@@ -31,6 +50,41 @@ class ClipProjectStore(private val root: File) {
         if (!file.isFile) return null
         val text = runCatching { file.readText() }.getOrNull() ?: return null
         return decodeClipProject(text)
+    }
+
+    /**
+     * Reserve the next monotonic write version for [id].
+     * Any older in-flight write or subsequent `delete` invalidates earlier versions.
+     */
+    fun reserveWrite(id: String): Long? {
+        if (!isValidId(id)) return null
+        return gateFor(id).version.incrementAndGet()
+    }
+
+    /**
+     * Atomically write [project] only if [version] is still the latest reservation for [id]
+     * and the project has not been deleted or overwritten in the meantime.
+     */
+    fun writeReserved(id: String, project: ClipProject, version: Long): WriteResult {
+        if (!isValidId(id)) {
+            AppLog.w(TAG, "项目 id 不合法，拒绝写入：$id")
+            return WriteResult.FAILED
+        }
+        val gate = gateFor(id)
+        return synchronized(gate.lock) {
+            if (gate.version.get() != version) {
+                return@synchronized WriteResult.SKIPPED_STALE
+            }
+            val file = fileOf(id)
+            runCatching {
+                val text = encodeClipProject(project)
+                AtomicFiles.writeTextAtomic(file, text)
+                WriteResult.WRITTEN
+            }.getOrElse {
+                AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
+                WriteResult.FAILED
+            }
+        }
     }
 
     /**
@@ -44,14 +98,18 @@ class ClipProjectStore(private val root: File) {
             AppLog.w(TAG, "项目 id 不合法，拒绝写入：$id")
             return false
         }
-        val file = fileOf(id)
-        return runCatching {
-            val text = encodeClipProject(project)
-            AtomicFiles.writeTextAtomic(file, text)
-            true
-        }.getOrElse {
-            AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
-            false
+        val gate = gateFor(id)
+        return synchronized(gate.lock) {
+            gate.version.incrementAndGet()
+            val file = fileOf(id)
+            runCatching {
+                val text = encodeClipProject(project)
+                AtomicFiles.writeTextAtomic(file, text)
+                true
+            }.getOrElse {
+                AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
+                false
+            }
         }
     }
 
@@ -102,10 +160,14 @@ class ClipProjectStore(private val root: File) {
     /** 删掉一个项目（连同它的整个目录）。不存在返回 `false`。 */
     fun delete(id: String): Boolean {
         if (!isValidId(id)) return false
-        val dir = dirOf(id)
-        if (!dir.exists()) return false
-        dir.deleteRecursively()
-        return !dir.exists()
+        val gate = gateFor(id)
+        return synchronized(gate.lock) {
+            gate.version.incrementAndGet()
+            val dir = dirOf(id)
+            if (!dir.exists()) return@synchronized false
+            dir.deleteRecursively()
+            !dir.exists()
+        }
     }
 
     fun dirOf(id: String): File = File(root, id)

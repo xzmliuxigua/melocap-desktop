@@ -254,11 +254,13 @@ class FlvRecorder(
 
         try {
             val source = process.inputStream.source().buffer()
+            var streamError: IOException? = null
             val result = try {
                 consumeFlvSource(source)
             } catch (e: IOException) {
                 if (stopped) return PullResult(0L, closedByServer = false)
-                throw e
+                streamError = e
+                PullResult(0L, closedByServer = false)
             } finally {
                 runCatching { source.close() }
             }
@@ -266,8 +268,9 @@ class FlvRecorder(
             if (exited && !stopped && process.exitValue() != 0 && result.bytes == 0L) {
                 stderrThread.join(500)
                 val detail = synchronized(stderrTail) { stderrTail.joinToString(" | ") }
-                throw IOException("FFmpeg TS 拉流退出 code=${process.exitValue()}: $detail")
+                throw IOException("FFmpeg TS 拉流退出 code=${process.exitValue()}: $detail", streamError)
             }
+            if (streamError != null) throw streamError
             return result
         } finally {
             activeProcess = null
@@ -364,23 +367,24 @@ class FlvRecorder(
 
     private fun handleTag(tag: FlvTag): Long {
         tagsSeen++
-        if (tag.isVideo) seenVideo = true
-        if (tag.isScript) scriptTag = tag
-        if (tag.isVideoConfig) videoConfig = tag
-        if (tag.isAudioConfig) audioConfig = tag
+        val normalizedTag = if (tag.isScript) Flv.sanitizeScriptTag(tag) else tag
+        if (normalizedTag.isVideo) seenVideo = true
+        if (normalizedTag.isScript) scriptTag = normalizedTag
+        if (normalizedTag.isVideoConfig) videoConfig = normalizedTag
+        if (normalizedTag.isAudioConfig) audioConfig = normalizedTag
 
         if (segment == null) {
-            if (!canOpenSegment(tag)) return 0L
+            if (!canOpenSegment(normalizedTag)) return 0L
             segment = openSegment()
-        } else if (pendingRotate && tag.canStartSegment(seenVideo)) {
-            val nextOutTs = (tag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
+        } else if (pendingRotate && normalizedTag.canStartSegment(seenVideo)) {
+            val nextOutTs = (normalizedTag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
             closeSegment(endOutTs = nextOutTs)
             segment = openSegment()
             pendingRotate = false
         }
 
         val active = segment ?: return 0L
-        val written = writeTagTo(active, tag)
+        val written = writeTagTo(active, normalizedTag)
         if (!pendingRotate &&
             (active.durationMillis() >= segmentMillis || active.bytes >= maxSegmentBytes)
         ) {
@@ -418,10 +422,14 @@ class FlvRecorder(
     private fun openSegment(): SegmentWriter {
         val name = "seg_%03d.flv".format(segmentSeq++)
         val writer = SegmentWriter(File(sessionDir, "$name.part"), File(sessionDir, name))
-
-        scriptTag?.let { writer.writeTag(it, 0L) }
-        videoConfig?.let { writer.writeTag(it, 0L) }
-        audioConfig?.let { writer.writeTag(it, 0L) }
+        try {
+            scriptTag?.let { writer.writeTag(it, 0L) }
+            videoConfig?.let { writer.writeTag(it, 0L) }
+            audioConfig?.let { writer.writeTag(it, 0L) }
+        } catch (t: Throwable) {
+            writer.abandon()
+            throw t
+        }
 
         segmentHasFrames = false
         _stats.update { it.copy(segmentsOpened = it.segmentsOpened + 1) }

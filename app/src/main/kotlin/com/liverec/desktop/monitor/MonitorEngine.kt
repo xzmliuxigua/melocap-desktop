@@ -74,7 +74,7 @@ class MonitorEngine(
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
     private val dispatched: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val registered: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val dispatchedKeys = ConcurrentHashMap<String, String>()
     private val knownKeys = ConcurrentHashMap<String, String>()
     private val directoryFetchActive = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -131,6 +131,7 @@ class MonitorEngine(
             recordings.cancel()
             recordScope = null
             dispatched.clear()
+            dispatchedKeys.clear()
             _running.value = false
             AppLog.i(TAG, "自动监控停止")
         }
@@ -171,7 +172,16 @@ class MonitorEngine(
         }
 
         when (state) {
-            is LiveState.Living -> onLive(streamer, state.liveStartAtMillis)
+            is LiveState.Living -> {
+                val latest = store.find(streamer.id)
+                if (latest == null || !latest.enabled) {
+                    update(streamer.id) {
+                        it.copy(phase = MonitorPhase.WAITING, note = null, consecutiveFailures = 0, lastError = null)
+                    }
+                    return
+                }
+                onLive(latest, state.liveStartAtMillis)
+            }
             LiveState.Offline -> onOffline(streamer)
             is LiveState.Unavailable -> onUnavailable(streamer, state.reason)
             is LiveState.RateLimited -> onRateLimited(streamer, state.retryAfterMillis)
@@ -186,7 +196,12 @@ class MonitorEngine(
 
         if (!streamer.autoRecord) {
             update(streamer.id) {
-                it.copy(phase = MonitorPhase.WATCH_ONLY, note = "已开播（设了只监控，不会自动录）")
+                it.copy(
+                    phase = MonitorPhase.WATCH_ONLY,
+                    note = "已开播（设了只监控，不会自动录）",
+                    consecutiveFailures = 0,
+                    lastError = null,
+                )
             }
             scheduleInterval(streamer.id)
             return
@@ -195,7 +210,12 @@ class MonitorEngine(
         val max = store.config.value.maxConcurrentRecordings
         if (max != 0 && inFlight() >= max) {
             update(streamer.id) {
-                it.copy(phase = MonitorPhase.QUEUED, note = "已开播，但并发额度已满（${inFlight()}/$max）")
+                it.copy(
+                    phase = MonitorPhase.QUEUED,
+                    note = "已开播，但并发额度已满（${inFlight()}/$max）",
+                    consecutiveFailures = 0,
+                    lastError = null,
+                )
             }
             scheduleInterval(streamer.id)
             return
@@ -203,7 +223,12 @@ class MonitorEngine(
 
         if (!driver.canRecord) {
             update(streamer.id) {
-                it.copy(phase = MonitorPhase.QUEUED, note = "已开播，但当前条件不允许录制")
+                it.copy(
+                    phase = MonitorPhase.QUEUED,
+                    note = "已开播，但当前条件不允许录制",
+                    consecutiveFailures = 0,
+                    lastError = null,
+                )
             }
             scheduleInterval(streamer.id)
             return
@@ -215,12 +240,12 @@ class MonitorEngine(
     private fun dispatchRecording(streamer: Streamer) {
         val scope = recordScope ?: return
         dispatched += streamer.id
+        dispatchedKeys[streamer.id] = streamer.sessionKey
         update(streamer.id) { it.copy(phase = MonitorPhase.RECORDING, note = null, lastError = null) }
         AppLog.i(TAG, "${streamer.label} 开播，开始录制")
 
         scope.launch {
             val startedAt = clock()
-            registered += streamer.id
             try {
                 driver.record(streamer)
             } catch (e: CancellationException) {
@@ -228,7 +253,7 @@ class MonitorEngine(
             } catch (e: Exception) {
                 AppLog.w(TAG, "${streamer.label} 录制异常：${e.message}", e)
             } finally {
-                registered -= streamer.id
+                dispatchedKeys.remove(streamer.id)
                 dispatched -= streamer.id
             }
 
@@ -286,8 +311,8 @@ class MonitorEngine(
     // ------------------------------------------------------------------ 状态维护
 
     private fun inFlight(): Int {
-        val pending = (dispatched.size - registered.size).coerceAtLeast(0)
-        return driver.activeCount + pending
+        val uncountedDispatched = dispatchedKeys.count { (_, sessionKey) -> !driver.isRecording(sessionKey) }
+        return driver.activeCount + uncountedDispatched
     }
 
     private fun bumpFailure(streamerId: String, reason: String): Int {

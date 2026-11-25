@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -24,7 +25,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.Segment
@@ -199,17 +202,16 @@ private fun DanmakuLayer(
     val density = LocalDensity.current
     val fontSp = with(density) { fontPx.toSp() }
     val laneHeight = fontPx * DanmakuLayout.LANE_SPACING
-    val areaHeight = (heightPx * areaRatio - topInsetPx).coerceAtLeast(laneHeight)
+    val maxBottomY = danmakuVisibleBottomY(heightPx, areaRatio, topInsetPx, laneHeight)
+    val areaHeight = (maxBottomY - topInsetPx).coerceAtLeast(laneHeight)
     val laneCount = DanmakuLayout.laneCountFor(areaHeight, laneHeight)
     val gapPx = fontPx * DanmakuLayout.GAP_EM
+    val scrollingDanmaku = remember(danmaku) {
+        danmaku.filter { it.kind != DanmakuKind.SUPER_CHAT }
+    }
 
     // 文字排版只算一次。
-    //
-    // 这是整个播放器最容易被忽略的性能坑：每帧对每条可见弹幕调一次
-    // `textMeasurer.measure()`，几十条就是几十次文字排版，单帧能干到 40ms 以上，
-    // 直接超过 33ms 的帧间隔 —— 表现就是画面永远追不上时钟、进度条卡住不动。
-    // 弹幕列表和字号不变时，排版结果可以一直复用。
-    val prepared = remember(danmaku, widthPx, heightPx, fontPx, areaRatio, topInsetPx, emoteBitmaps) {
+    val prepared = remember(scrollingDanmaku, widthPx, heightPx, fontPx, areaRatio, topInsetPx, emoteBitmaps) {
         val style = TextStyle(
             color = Color.White,
             fontFamily = DesktopFontFamily,
@@ -226,7 +228,7 @@ private fun DanmakuLayer(
         // 分段与轨道分配交给 DanmakuTrack：它把每条弹幕切成
         // 「文字段 + 表情段」，并按真实总宽度避让轨道。
         val track = DanmakuTrack.build(
-            source = danmaku,
+            source = scrollingDanmaku,
             laneCount = laneCount,
             viewWidthPx = widthPx,
             textSizePx = fontPx,
@@ -257,7 +259,6 @@ private fun DanmakuLayer(
         val outline = fontPx * DanmakuLayout.OUTLINE_SPACING
         val stroke = Stroke(width = outline * 2f)
         val outlineColor = Color.Black.copy(alpha = alpha * 0.85f)
-        val textColor = Color.White.copy(alpha = alpha)
 
         track.forEachVisible(windowStart, positionMillis) { i ->
             val at = track.timeAt(i)
@@ -268,7 +269,8 @@ private fun DanmakuLayer(
             val x = widthPx - progress * (widthPx + width)
             val y = topInsetPx + lane * laneHeight
 
-            if (y + laneHeight <= areaHeight + 1f) {
+            if (isDanmakuLaneVisible(lane, topInsetPx, laneHeight, maxBottomY)) {
+                val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24)).copy(alpha = alpha)
                 // 逐段画：文字段用已排版的 layout，表情段直接拿图。
                 // 一条弹幕可能是「文字+[大笑]+文字」，两种段要混着画。
                 for (s in 0 until track.segmentCountAt(i)) {
@@ -287,7 +289,7 @@ private fun DanmakuLayer(
                                 drawText(
                                     textLayoutResult = layout,
                                     topLeft = Offset(segX, y),
-                                    color = textColor,
+                                    color = itemColor,
                                 )
                             }
                         }
@@ -339,4 +341,52 @@ private fun estimateTextWidth(text: String, fontPx: Float): Float {
         units += if (ch.code in 0x2E80..0x9FFF || ch.code in 0xFF00..0xFFEF) 1.0f else 0.55f
     }
     return units * fontPx
+}
+
+internal fun danmakuVisibleBottomY(
+    heightPx: Float,
+    areaRatio: Float,
+    topInsetPx: Float,
+    laneHeight: Float,
+): Float = (topInsetPx + (heightPx * areaRatio - topInsetPx).coerceAtLeast(laneHeight))
+    .coerceAtMost(heightPx)
+
+internal fun isDanmakuLaneVisible(
+    lane: Int,
+    topInsetPx: Float,
+    laneHeight: Float,
+    maxBottomY: Float,
+): Boolean = topInsetPx + (lane + 1) * laneHeight <= maxBottomY + 1f
+
+/** 按画面比例、旋转与缩放算出视频实际渲染矩形（裁剪到容器可视区），供 SC 与字幕叠加定位复用。 */
+internal fun fitVideoRect(
+    boxWidth: Float,
+    boxHeight: Float,
+    videoWidth: Int,
+    videoHeight: Int,
+    resizeMode: PlaybackResizeMode = PlaybackResizeMode.FIT,
+    rotation: PlaybackRotation = PlaybackRotation.ROTATION_0,
+    zoom: PlaybackZoomLevel = PlaybackZoomLevel.ZOOM_100,
+): Rect {
+    if (boxWidth <= 0f || boxHeight <= 0f) return Rect.Zero
+    if (videoWidth <= 0 || videoHeight <= 0) return Rect(0f, 0f, boxWidth, boxHeight)
+    val rotated = rotation == PlaybackRotation.ROTATION_90 || rotation == PlaybackRotation.ROTATION_270
+    val vw = (if (rotated) videoHeight else videoWidth).toFloat()
+    val vh = (if (rotated) videoWidth else videoHeight).toFloat()
+    val (rw, rh) = when (resizeMode) {
+        PlaybackResizeMode.FIT -> {
+            val s = min(boxWidth / vw, boxHeight / vh) * zoom.scale
+            vw * s to vh * s
+        }
+        PlaybackResizeMode.ZOOM -> {
+            val s = max(boxWidth / vw, boxHeight / vh) * zoom.scale
+            vw * s to vh * s
+        }
+        PlaybackResizeMode.FILL -> (boxWidth * zoom.scale) to (boxHeight * zoom.scale)
+    }
+    val left = ((boxWidth - rw) / 2f).coerceIn(0f, boxWidth)
+    val top = ((boxHeight - rh) / 2f).coerceIn(0f, boxHeight)
+    val right = ((boxWidth + rw) / 2f).coerceIn(left, boxWidth)
+    val bottom = ((boxHeight + rh) / 2f).coerceIn(top, boxHeight)
+    return Rect(left, top, right, bottom)
 }

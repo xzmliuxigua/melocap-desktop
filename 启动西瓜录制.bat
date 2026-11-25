@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title LiveRec Desktop
+title 西瓜录制 MeloCap
 
 cd /d "%~dp0"
 
@@ -9,10 +9,10 @@ set "JAVA_EXE=%JAVA_HOME%\bin\javaw.exe"
 if not exist "%JAVA_EXE%" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
 if not exist "%JAVA_EXE%" set "JAVA_EXE=javaw"
 
-set "JAR_PATH=%~dp0app\build\compose\jars\LiveRecDesktop-windows-x64-1.0.0.jar"
+set "JAR_PATH=%~dp0app\build\compose\jars\MeloCap-windows-x64-1.0.0.jar"
 
 if not exist "%JAR_PATH%" (
-    echo [INFO] Building LiveRec Desktop...
+    echo [INFO] Building MeloCap Desktop...
     call "%~dp0gradlew.bat" packageUberJarForCurrentOS
     if errorlevel 1 (
         echo [ERROR] Build failed!
@@ -21,7 +21,34 @@ if not exist "%JAR_PATH%" (
     )
 )
 
-echo [INFO] Starting LiveRec Desktop...
-start "" "%JAVA_EXE%" -jar "%JAR_PATH%"
+set "RUN_DIR=%~dp0build\runtime"
+if not exist "%RUN_DIR%" mkdir "%RUN_DIR%"
+for %%I in ("%JAR_PATH%") do (
+    set "JAR_SIZE=%%~zI"
+    set "JAR_TIME=%%~tI"
+)
+set "JAR_STAMP=%JAR_SIZE%-%JAR_TIME%"
+set "JAR_STAMP=%JAR_STAMP:/=%"
+set "JAR_STAMP=%JAR_STAMP:-=%"
+set "JAR_STAMP=%JAR_STAMP::=%"
+set "JAR_STAMP=%JAR_STAMP: =%"
+set "JAR_STAMP=%JAR_STAMP:.=%"
+set "RUN_JAR=%RUN_DIR%\MeloCap-%JAR_STAMP%.jar"
+
+if not exist "%RUN_JAR%" (
+    copy /y "%JAR_PATH%" "%RUN_JAR%.tmp" >nul
+    if errorlevel 1 (
+        set "RUN_JAR=%JAR_PATH%"
+    ) else (
+        move /y "%RUN_JAR%.tmp" "%RUN_JAR%" >nul
+    )
+)
+
+for %%F in ("%RUN_DIR%\MeloCap-*.jar" "%RUN_DIR%\LiveRecDesktop-*.jar") do (
+    if /i not "%%~fF"=="%RUN_JAR%" del /f /q "%%~fF" >nul 2>&1
+)
+
+echo [INFO] Starting MeloCap Desktop...
+start "" "%JAVA_EXE%" -jar "%RUN_JAR%"
 endlocal
 exit /b 0

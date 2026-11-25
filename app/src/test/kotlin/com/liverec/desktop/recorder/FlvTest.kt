@@ -28,9 +28,9 @@ class FlvTest {
             data = spsPpsBody,
         )
         assertTrue(videoConfigTag.isVideo)
-        assertTrue(videoConfigTag.isKeyframe)
+        assertFalse(videoConfigTag.isKeyframe)
         assertTrue(videoConfigTag.isVideoConfig)
-        assertTrue(videoConfigTag.canStartSegment(streamHasVideo = true))
+        assertFalse(videoConfigTag.canStartSegment(streamHasVideo = true))
 
         Flv.writeTag(out, videoConfigTag, timestamp = 0L)
 

@@ -70,13 +70,19 @@ fun insertAtTime(segments: List<ClipSegment>, timeMs: Long, segment: ClipSegment
  * 视频不越过素材零点、不短于 [MIN_VIDEO_MILLIS]；图片夹进 1 秒..10 分钟。
  * `id` 与 `source` 原样保留，否则选中态与「已添加」判定都会丢。
  */
-fun resizeSegment(segment: ClipSegment, edge: TrimEdge, deltaMillis: Long): ClipSegment =
+fun resizeSegment(
+    segment: ClipSegment,
+    edge: TrimEdge,
+    deltaMillis: Long,
+    maxOutMillis: Long = Long.MAX_VALUE,
+): ClipSegment =
     when (segment) {
         is ClipSegment.Video -> {
+            val maxBound = maxOutMillis.coerceAtLeast(segment.inMillis + MIN_VIDEO_MILLIS)
             when (edge) {
                 TrimEdge.RIGHT -> {
                     val end = (segment.outMillis + deltaMillis)
-                        .coerceAtLeast(segment.inMillis + MIN_VIDEO_MILLIS)
+                        .coerceIn(segment.inMillis + MIN_VIDEO_MILLIS, maxBound)
                     ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(segment.inMillis, end))
                 }
                 TrimEdge.LEFT -> {

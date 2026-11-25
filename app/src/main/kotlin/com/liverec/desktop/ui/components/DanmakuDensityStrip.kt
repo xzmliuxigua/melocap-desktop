@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -28,6 +30,7 @@ import com.liverec.desktop.danmaku.DensityBucket
 import com.liverec.desktop.danmaku.densityBucketsFor
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
+import com.liverec.desktop.ui.theme.EditorColors
 import java.util.Locale
 
 /**
@@ -50,6 +53,7 @@ fun DanmakuDensityStrip(
     height: Dp = 44.dp,
     playheadMillis: Long? = null,
     onSeek: ((Long) -> Unit)? = null,
+    onDarkSurface: Boolean = false,
 ) {
     if (timestamps.isEmpty() || totalMillis <= 0L) return
 
@@ -65,14 +69,15 @@ fun DanmakuDensityStrip(
         var hoverBucket by remember { mutableStateOf<DensityBucket?>(null) }
         var hoverX by remember { mutableStateOf(0f) }
 
-        val barColor = AppleColors.SystemBlue
+        val barColor = if (onDarkSurface) EditorColors.Accent else AppleColors.SystemBlue
         val peakColor = AppleColors.SystemRed
-        val playheadColor = AppleColors.LabelPrimary
-        val tooltipBg = AppleColors.CardBackground.copy(alpha = 0.96f)
+        val playheadColor = if (onDarkSurface) Color.White else AppleColors.LabelPrimary
+        val tooltipBg = if (onDarkSurface) Color(0xE6181B22) else AppleColors.CardBackground.copy(alpha = 0.96f)
+        val tooltipTextColor = if (onDarkSurface) Color.White else AppleColors.LabelPrimary
         val tooltipStyle = TextStyle(
             fontFamily = DesktopFontFamily,
             fontSize = 10.sp,
-            color = AppleColors.LabelPrimary,
+            color = tooltipTextColor,
         )
 
         Canvas(
@@ -90,7 +95,7 @@ fun DanmakuDensityStrip(
                         while (true) {
                             val event = awaitPointerEvent()
                             val pos = event.changes.firstOrNull()?.position
-                            if (pos == null) {
+                            if (event.type == PointerEventType.Exit || pos == null) {
                                 hoverBucket = null
                             } else {
                                 val fraction = (pos.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -121,7 +126,7 @@ fun DanmakuDensityStrip(
             playheadMillis?.let { ms ->
                 val x = (ms.toFloat() / totalMillis * size.width).coerceIn(0f, size.width)
                 drawLine(
-                    color = playheadColor.copy(alpha = 0.85f),
+                    color = playheadColor.copy(alpha = 0.9f),
                     start = Offset(x, 0f),
                     end = Offset(x, size.height),
                     strokeWidth = 1.5f,
@@ -135,7 +140,7 @@ fun DanmakuDensityStrip(
                 val boxW = layout.size.width + padding * 2
                 val boxH = layout.size.height + padding
                 val left = (hoverX - boxW / 2).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
-                val top = (size.height - boxH - 2f).coerceAtLeast(0f)
+                val top = 1f
                 drawRect(
                     color = tooltipBg,
                     topLeft = Offset(left, top),

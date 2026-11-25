@@ -194,4 +194,59 @@ object ExportLibrary {
             .trim('_', ' ')
             .take(60)
             .ifBlank { "未知主播" }
+
+    data class DeleteOutcome(
+        val deleted: Boolean,
+        val freedBytes: Long,
+        val reason: String = "",
+    )
+
+    fun subtitleFileFor(videoFile: File): File =
+        File(videoFile.parentFile, "${videoFile.nameWithoutExtension}.srt")
+
+    fun hasSubtitle(item: Item): Boolean =
+        subtitleFileFor(item.file).let { it.isFile && it.length() > 0L }
+
+    /**
+     * 安全删除一份导出作品及其配套同名字幕/时间线/缩略图缓存。
+     * 若正在生成字幕则返回失败原因，防止底层读取冲突。
+     */
+    fun deleteItem(
+        item: Item,
+        isSubtitleBusy: (File) -> Boolean = {
+            com.liverec.desktop.translate.SubtitleService.isBusyKey(it.canonicalPath)
+        },
+    ): DeleteOutcome {
+        val video = item.file
+        if (isSubtitleBusy(video)) {
+            return DeleteOutcome(deleted = false, freedBytes = 0L, reason = "该作品正在生成字幕，请先取消字幕任务")
+        }
+        val parent = video.parentFile
+        val base = video.nameWithoutExtension
+        val cacheDir = File(System.getProperty("java.io.tmpdir") ?: ".", "liverec-export-thumbs")
+        var freed = 0L
+        if (video.exists()) {
+            val len = video.length()
+            if (!video.delete() || video.exists()) {
+                return DeleteOutcome(deleted = false, freedBytes = 0L, reason = "删除失败，文件可能正被播放器或其他程序占用")
+            }
+            freed += len
+        }
+        val sidecars = listOfNotNull(
+            parent?.let { File(it, "$base.srt") },
+            parent?.let { File(it, "$base.ass") },
+            parent?.let { File(it, "${video.name}.timeline.json") },
+            File(cacheDir, "$base.jpg"),
+        )
+        sidecars.forEach { side ->
+            if (side.isFile) {
+                val len = side.length()
+                if (side.delete() || !side.exists()) {
+                    freed += len
+                }
+            }
+        }
+        AppLog.i(TAG, "已删除导出作品：${video.name}（释放 ${RecordingStorage.formatSize(freed)}）")
+        return DeleteOutcome(deleted = true, freedBytes = freed)
+    }
 }

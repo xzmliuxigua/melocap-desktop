@@ -1,7 +1,7 @@
-# AGENTS.md — 西瓜录制 (LiveRec Desktop) 架构与双端协同铁律
+# AGENTS.md — 西瓜录制 (MeloCap Desktop) 架构与双端协同铁律
 
 > **致接手本项目的 AI / 开发者：**
-> 本项目是位于 `E:\AI！` 的 **LiveRec (西瓜录制) PC 桌面端**，与 `E:\AI\record`（Android 移动端）保持 **100% 协议契约对齐与功能对齐**。
+> 本项目是位于 `E:\AI！` 的 **西瓜录制 (MeloCap) PC 桌面端**，与 `E:\AI\record`（Android 移动端）保持 **100% 协议契约对齐与功能对齐**（包名/数据目录仍沿用 `com.liverec` / `.liverec` 以保证历史兼容）。
 > 本文件记录桌面端核心架构、避坑铁律，以及与移动端 AI（`E:\AI\record\AGENTS.md`）达成的跨平台工程共识。
 
 ---
@@ -22,27 +22,22 @@
 3. **FFmpeg 零重编码无损瞬时切片**：基于关键帧索引与时间范围，0 秒导出 `.mp4` 精彩切片；
 4. **跨端配置无缝互通 (`ConfigTransfer.kt`)**：双端采用严格统一的 JSON 格式（`kind="liverec-config"`, `version=1`），实现主播配置、清晰度偏好与分段策略在手机与 PC 之间一键同步。
 
-### C. 与「西瓜翻译」（`E:\翻译`）的联动
+### C. 应用内自建可卸载字幕框架（2026-11-23 决议：取消外部「西瓜翻译」联动）
 
-桌面端实际启动电脑版 `LiveTranslator.exe` 的无界面字幕命令。模型、VAD、解码和翻译由西瓜翻译提供，LiveRec 负责队列、进度和字幕落盘。
+桌面端不再联动启动或引导下载外部 `LiveTranslator.exe`（「西瓜翻译」）。语音识别、可选翻译、排队与进度全部内置在 LiveRec 应用内完成，且**不在安装包预装模型权重**：
 
 ```
-LiveRec → LiveTranslator.exe --liverec-cli recognize
-        → FFmpeg → 本地 ONNX VAD / ASR → 可选翻译 → JSONL 事件 → SRT
+LiveRec → BuiltInSubtitleEngine
+        → FFmpeg 提取 16kHz 音频 → 本地导入引擎 (whisper-cli / sherpa-onnx) 或 Whisper 兼容 API
+        → 可选 Chat Completions 分批双语翻译 → subtitles.jsonl + .srt
 ```
 
-- `translate/TranslatorInstallation.kt` 发现 EXE，先验证同目录 `liverec-cli.json` 的协议和 EXE SHA-256，再运行 `capabilities`。旧 EXE 不自动执行未知参数；缺少标记提示升级。
-- `translate/SubtitleBridge.kt` 使用独立临时事件文件，不依赖 windowed EXE 的 stdout。`SubtitleCliProtocol.kt` 校验 request ID、序号、版本、构建标识、最终 cue 和唯一终态。
-- `subtitleExecutablePath` 仅保存到本机配置，不参与跨设备导入导出。旧源码目录仅作为发现线索，旧 Python 字段可读取但不执行；JAR 不再包含 Python 桥接脚本。
-- `capabilities` 的 `job_overrides_version=1` 和 `model_settings_json` 字符串提供安全设置/模型目录，保持事件协议 v1 标量格式。LiveRec 通过临时 `--job-config` 传递覆盖，任务结束删除。
-- 每场录制异步探测一次并冻结模型设置，探测失败仅使字幕失败，不能阻塞录制；手动任务使用相同快照计算。跟随模式下新任务刷新翻译端当前设置，覆盖模式保持本地选择。
-- 默认仅本地识别。CLI 使用配置快照而不写回翻译软件配置；启用联网翻译必须同时有 `subtitleTranslate` 和 `subtitleAllowNetwork`。LiveRec 不读取翻译软件密钥。
-- 模型缺失、初始化或解码失败明确报错，不下载模型、不回退云 ASR。翻译逐句失败保留原文并告警。
-- 取消先写任务取消文件，有限等待后结束本任务进程树；失败、取消和有效静音都保留已有字幕。
-- 设置页参考手机版的识别与翻译、字幕生成、字幕导出三部分。版本来自匹配的 EXE 握手；下载入口使用电脑版 Releases；模型按钮打开 LiveRec 独立设置对话框，读取翻译端当前配置后可复制并保存录制端覆盖；“打开西瓜翻译”保留独立入口。
+- `translate/BuiltInSubtitleRuntime.kt` 将用户导入的引擎与模型统一存放在录制根目录同级的 `LiveRecSubtitle/{runtime,models,cache}`（不混入录制目录，避免 `RecordingCleaner` 误删或阻塞 C 盘）。
+- **应用内一键卸载与释放内存**：设置页「语音字幕」提供清理缓存与「卸载字幕组件并释放内存」按钮；执行时调用 `SubtitleService.shutdown()` 与 `BuiltInSubtitleEngine.releaseMemory()` 终止全部识别子进程、彻底删除 `runtime/`、`models/` 与 `cache/`（完整保留录制/导出目录已生成的 `.srt` 与 `subtitles.jsonl`），并将 `subtitleModuleEnabled` 与 `autoSubtitle` 置为 `false`，关闭状态下 0 常驻内存。
+- **隐私与联网边界**：`subtitleAsrApiKey` 与 `subtitleTranslateApiKey` 仅随本地配置保存，`ConfigTransfer` 跨端导出时自动剥离密钥字段。`subtitleAllowNetwork = false` 时严格禁用所有在线识别与在线翻译请求；批量翻译失败时保留识别原文并记录告警。
 - `burn_subtitles` 继续使用 `cwd=work_dir` 和相对路径，避免 Windows 盘符冒号破坏 FFmpeg 滤镜语法。
 
-跨端对齐的是字幕产物（同名 `.srt`，双语原文在上、译文在下），进程协议各自独立。
+跨端对齐的是字幕产物（同名 `.srt`，双语原文在上、译文在下、`subtitles.jsonl` 与 `MonitorConfig.subtitleStyle` 契约），详见移动端 `E:\AI\record\AGENTS.md §7.6`。
 
 ### D. 录制期自动字幕与 AI 爆点分析
 
@@ -78,7 +73,7 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
   ```bash
   export JAVA_HOME="E:/AI/toolchain/jdk" && ./gradlew <tasks>
   ```
-- 桌面打包产物：`app/build/compose/jars/LiveRecDesktop-windows-x64-1.0.0.jar`
+- 桌面打包产物：`app/build/compose/jars/MeloCap-windows-x64-1.0.0.jar`
 - 常用维护批处理（根目录）：`启动西瓜录制.bat`、`打包编译.bat`、`运行调试.bat`。
 
 ---
@@ -87,7 +82,7 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
 
 | 功能模块 | 移动端 (E:\AI\record) | 桌面端 (E:\AI！) | 对齐状态 |
 | :--- | :--- | :--- | :--- |
-| **支持平台** | B站、抖音、虎牙、斗鱼、快手 | B站、抖音、虎牙、斗鱼、快手、小红书、视频号/自定义流 | ✅ 桌面端全面覆盖主流七大平台 |
+| **支持平台** | B站、抖音、虎牙、斗鱼、快手、猫耳FM | B站、抖音、虎牙、斗鱼、快手、小红书、视频号/自定义流、猫耳FM | ✅ 桌面端全面覆盖主流八大平台 |
 | **画质档位** | 原画、蓝光、超清、高清、自动 | 原画、蓝光、超清、高清、自动 | ✅ (`QUALITY_*`) |
 | **分段控制** | 按时长分段 (0~180min) | 按时长分段 (0~180min) | ✅ (`SEGMENT_*`) |
 | **弹幕格式** | ASS 字幕、B站 XML、JSONL 流式 | ASS 字幕、B站 XML、JSONL 流式 | ✅ (`DanmakuStore`) |
@@ -96,7 +91,7 @@ LiveRec → LiveTranslator.exe --liverec-cli recognize
 | **配置互通** | JSON 导入导出（含增量合并） | JSON 导入导出 (`ConfigTransfer.kt`) | ✅ 格式无缝兼容 |
 | **剪辑专区** | 多项目剪辑器（Media3 Transformer） | 多项目剪辑器（FFmpeg filter_complex） | ⚠️ 功能对齐，引擎不同（见 §5） |
 | **弹幕密度图** | 播放器进度条上方 + 剪辑时间线刻度尺下方，点波峰直达 | 播放器与剪辑时间线可下拉展开，点波峰直达 | ✅ 语义一致（分桶公式逐字对齐） |
-| **录制期字幕** | 分段封口即用 sherpa-onnx 本地离线识别，收尾合并 `session.srt` | 分段封口即调西瓜翻译 EXE，每段更新 `session.srt` | ✅ 产物互通（桌面通过 EXE 调用本地识别） |
+| **录制期字幕** | 取消外部联动，应用内自建可卸载识别与双语翻译框架 | 分段封口即调内置 `BuiltInSubtitleEngine`，支持一键卸载释空间与内存 | ✅ 产物互通（`subtitles.jsonl` / `.srt` 双向兼容） |
 | **AI 爆点分析** | `analysis/` 分钟摘要 + OpenAI 兼容 API，`highlights.json` | 发布分支显示“敬请期待”；完整实现保留在 `fix/library-empty-selection` | ⚠️ 发布版暂不开放，开发分支保留原契约 |
 | **播放字幕开关** | 播放器控制栏「字幕开 N / 字幕关」，无字幕时不出现 | 顶栏 CC 按钮，无字幕时不出现 | ✅ 行为一致 |
 

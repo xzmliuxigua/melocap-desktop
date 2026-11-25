@@ -32,6 +32,9 @@ enum class EditorShortcut {
     /** 播放头右移一帧 */
     NUDGE_RIGHT,
 
+    /** 退出当前文本输入 */
+    EXIT_TEXT_EDIT,
+
     /** 返回剪辑列表 */
     BACK,
     ;
@@ -51,7 +54,7 @@ enum class EditorShortcut {
             // 所以两种写法都得认。
             val normalized = key.removePrefix("Key.")
             if (textEditing) {
-                return if (normalized == "Escape") BACK else null
+                return if (normalized == "Escape") EXIT_TEXT_EDIT else null
             }
             return when {
                 ctrl && normalized == "Z" -> if (shift) REDO else UNDO

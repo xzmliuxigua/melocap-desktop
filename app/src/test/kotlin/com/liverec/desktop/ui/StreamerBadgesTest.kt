@@ -141,7 +141,12 @@ class StreamerBadgesTest {
             )
         }) { scene, dark, scale ->
             val rows = listOf("z", "a", "m").map { scene.tagged("monitor-row:$it") }
-            assertTrue(rows.zipWithNext().all { (first, next) -> first.positionInRoot.y < next.positionInRoot.y })
+            assertTrue(
+                rows.zipWithNext().all { (first, next) ->
+                    first.positionInRoot.y < next.positionInRoot.y ||
+                        (first.positionInRoot.y == next.positionInRoot.y && first.positionInRoot.x < next.positionInRoot.x)
+                },
+            )
             assertTrue(rows[0].texts().containsAll(listOf("测试主播", "B站", "准备录制")))
             assertTrue(rows[1].texts().containsAll(listOf("测试主播", "抖音", "录制中", "00:01:35", "1800 kbps", "16 MB")))
             assertTrue("A lagging offline note must read as historical", rows[1].texts().contains("上次检测：未开播"))
@@ -152,10 +157,9 @@ class StreamerBadgesTest {
             for (id in listOf("z", "a", "m")) {
                 scene.tagged("monitor-row:$id").assertInsidePage(scale)
                 scene.tagged("monitor-details:$id").assertInsidePage(scale)
-                scene.tagged("monitor-more:$id").assertInsidePage(scale)
             }
-            assertTrue(rows[1].texts().containsAll(listOf("详情", "更多", "停止录制")))
-            assertTrue(rows[2].texts().contains("重新检测"))
+            assertTrue(rows[1].texts().containsAll(listOf("在浏览器中打开", "停止录制")))
+            assertTrue(rows[2].texts().containsAll(listOf("在浏览器中打开", "重新检测")))
             assertTrue(scene.semanticsNodes().any { it.textsSelf().contains("1 路") })
             scene.capture(typographyCaptureName("monitor-compact", dark, scale))
         }
@@ -163,17 +167,28 @@ class StreamerBadgesTest {
 
     @Test
     fun `paused monitoring actions fit the actual minimum native client area`() {
-        val streamer = sampleStreamer(autoRecord = false).copy(displayName = "合成验收超长中文名称仅末尾可区分".repeat(4))
+        val autoRecord = mutableStateOf(false)
+        val actions = mutableListOf<MonitorRoomAction>()
         forEachTypographyAppearance(958, 584, { dark ->
-            fixture(dark, listOf(streamer), emptyMap(), isMonitoring = false)
+            val streamer = sampleStreamer(autoRecord = autoRecord.value)
+                .copy(displayName = "合成验收超长中文名称仅末尾可区分".repeat(4))
+            fixture(dark, listOf(streamer), emptyMap(), isMonitoring = false, onRoomAction = { _, act ->
+                actions += act
+                if (act == MonitorRoomAction.Resume) autoRecord.value = true
+                if (act == MonitorRoomAction.Pause) autoRecord.value = false
+            })
         }) { scene, dark, scale ->
-            for (label in listOf("详情", "设为自动录", "更多")) {
+            autoRecord.value = false
+            scene.render()
+            for (label in listOf("在浏览器中打开", "自动录制")) {
                 val layout = scene.layout(label)
-                // Fractional glyph advances can exceed rounded text bounds by <1px;
-                // reject real clipping (the native counterexample loses an entire character).
                 assertTrue("$label must fit: size=${layout.size}, lineRight=${layout.getLineRight(0)}, lineBottom=${layout.getLineBottom(0)}",
                     layout.getLineRight(0) <= layout.size.width + 1f && layout.getLineBottom(0) <= layout.size.height + 1f && !layout.isLineEllipsized(0))
             }
+            scene.click("自动录制")
+            assertEquals(MonitorRoomAction.Resume, actions.last())
+            val watchLayout = scene.layout("仅检测")
+            assertTrue("仅检测 must fit after toggling", watchLayout.getLineRight(0) <= watchLayout.size.width + 1f && !watchLayout.isLineEllipsized(0))
             scene.capture(typographyCaptureName("monitor-native-client", dark, scale))
         }
     }
@@ -251,8 +266,7 @@ class StreamerBadgesTest {
                 ), onRoomAction = { streamer, action -> calls += streamer.id to action })
             }.use { scene ->
                 scene.render()
-                val search = scene.semanticsNodes().single { it.config.getOrNull(SemanticsActions.SetText) != null }
-                assertTrue(search.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("无匹配条目")) == true)
+                assertTrue(scene.tagged("monitor-kpi-recording").config[SemanticsActions.OnClick].action?.invoke() == true)
                 scene.render()
                 assertFalse(scene.hasTag("monitor-row:failed"))
                 assertTrue(scene.semanticsNodes().any { "没有符合条件的主播" in it.textsSelf() })
@@ -281,7 +295,11 @@ class StreamerBadgesTest {
                 assertTrue(scene.hasTag("monitor-context"))
                 scene.tabTo("monitor-details:${s.id}")
                 scene.press(Key.Enter)
-                assertTrue(scene.tagged("monitor-detail").texts().contains("测试主播"))
+                val detailTexts = scene.tagged("monitor-detail").texts()
+                assertTrue(detailTexts.containsAll(listOf(
+                    "测试主播", "快捷操作", "编辑主播配置",
+                    "在浏览器中打开直播间", "复制直播间链接", "删除此主播",
+                )))
                 assertTrue(scene.tagged("monitor-detail").positionInRoot.x > scene.tagged("monitor-row:${s.id}").positionInRoot.x)
                 scene.capture("monitor-wide-detail-light-100.png")
             }
@@ -304,8 +322,7 @@ class StreamerBadgesTest {
                     fixture(dark, listOf(streamer), mapOf(streamer.id to RoomStatus(streamer.id, phase, note = "未开播")), sessions = listOf(session))
                 }) { scene, _, _ ->
                     assertTrue(scene.hasTag("monitor-row:${streamer.id}"))
-                    scene.click("状态：全部")
-                    scene.click("状态：直播中（全部）")
+                    scene.click("在线 1 · 排队 0")
                     assertTrue("Actual recording must stay in the all-live filter", scene.hasTag("monitor-row:${streamer.id}"))
                 }
             }

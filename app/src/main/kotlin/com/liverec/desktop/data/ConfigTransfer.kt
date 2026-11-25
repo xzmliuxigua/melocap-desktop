@@ -17,13 +17,51 @@ internal object ConfigTransfer {
     fun suggestedFileName(nowMillis: Long): String =
         "liverec-config-${stamp(nowMillis)}.json"
 
+    private val SUBTITLE_OVERRIDE_FIELDS = listOf(
+        "subtitleAsrModelOverride",
+        "subtitleTranslationBackendOverride",
+        "subtitleTranslationModelOverride",
+        "subtitleTranslationBaseUrlOverride",
+        "subtitleSourceLanguageOverride",
+        "subtitleTargetLanguageOverride",
+        "subtitleDomainStyleOverride",
+    )
+
     fun export(config: MonitorConfig, streamers: List<Streamer>, nowMillis: Long): String =
         JSONObject().apply {
+            val exportedConfig = ConfigCodec.encodeConfig(config).apply {
+                remove("subtitleExecutablePath")
+                remove("subtitleProjectPath")
+                remove("subtitlePythonPath")
+                remove("recordingRootPath")
+                remove("ffmpegPath")
+                remove("customPlayerPath")
+                remove("subtitleAsrApiKey")
+                remove("subtitleTranslateApiKey")
+                optJSONArray("aiProfiles")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.put("customHeaders", "")
+                    }
+                }
+                // 附带手机端兼容别名键，保证跨端双向导出互通
+                put("recordSuperChat", config.recordDanmakuSuperChat)
+                put("collapseSimilarDanmaku", config.filterDuplicateDanmaku)
+                put("aiActiveProfileId", config.activeAiProfileId)
+                put("aiVisionProfileId", config.visionAiProfileId)
+            }
+            val exportedStreamers = ConfigCodec.encodeStreamers(streamers).apply {
+                for (i in 0 until length()) {
+                    optJSONObject(i)?.let { item ->
+                        item.put("autoConvert", item.optInt("autoConvertToMp4", INHERIT_SWITCH))
+                        item.put("recordSuperChat", item.optInt("recordDanmakuSuperChat", INHERIT_SWITCH))
+                    }
+                }
+            }
             put("kind", KIND)
             put("version", FORMAT_VERSION)
             put("exportedAtMillis", nowMillis)
-            put("config", ConfigCodec.encodeConfig(config).apply { remove("subtitleExecutablePath") })
-            put("streamers", ConfigCodec.encodeStreamers(streamers))
+            put("config", exportedConfig)
+            put("streamers", exportedStreamers)
         }.toString(2)
 
     fun parse(text: String): ImportedConfig? {
@@ -47,6 +85,9 @@ internal object ConfigTransfer {
         val raw = imported.rawConfig ?: return local
         val decoded = imported.config ?: return local
         val cRaw = raw.optJSONObject("cleanup")
+        val hasSuperChatKey = raw.has("recordDanmakuSuperChat") || raw.has("recordSuperChat") || raw.has("recordSc")
+        val hasDuplicateKey = raw.has("filterDuplicateDanmaku") || raw.has("collapseSimilarDanmaku")
+        val hasOverrideFields = SUBTITLE_OVERRIDE_FIELDS.any { raw.optString(it).isNotBlank() }
         return local.copy(
             pollIntervalSeconds = if (raw.has("pollIntervalSeconds")) decoded.pollIntervalSeconds else local.pollIntervalSeconds,
             maxConcurrentRecordings = if (raw.has("maxConcurrentRecordings")) decoded.maxConcurrentRecordings else local.maxConcurrentRecordings,
@@ -54,15 +95,23 @@ internal object ConfigTransfer {
             segmentMinutes = if (raw.has("segmentMinutes")) decoded.segmentMinutes else local.segmentMinutes,
             recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
             autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
-            deleteSourceAfterConvert = if (raw.has("deleteSourceAfterConvert")) decoded.deleteSourceAfterConvert else local.deleteSourceAfterConvert,
+            // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关
+            deleteSourceAfterConvert = local.deleteSourceAfterConvert,
             recordDanmakuGift = if (raw.has("recordDanmakuGift")) decoded.recordDanmakuGift else local.recordDanmakuGift,
             minGiftPriceRmb = if (raw.has("minGiftPriceRmb")) decoded.minGiftPriceRmb else local.minGiftPriceRmb,
-            recordDanmakuSuperChat = if (raw.has("recordDanmakuSuperChat")) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
-            filterDuplicateDanmaku = if (raw.has("filterDuplicateDanmaku")) decoded.filterDuplicateDanmaku else local.filterDuplicateDanmaku,
+            recordDanmakuSuperChat = if (hasSuperChatKey) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
+            filterDuplicateDanmaku = if (hasDuplicateKey) decoded.filterDuplicateDanmaku else local.filterDuplicateDanmaku,
             autoSubtitle = if (raw.has("autoSubtitle")) decoded.autoSubtitle else local.autoSubtitle,
-            subtitleProjectPath = if (raw.has("subtitleProjectPath")) decoded.subtitleProjectPath else local.subtitleProjectPath,
-            subtitlePythonPath = if (raw.has("subtitlePythonPath")) decoded.subtitlePythonPath else local.subtitlePythonPath,
-            subtitleModelMode = if (raw.has("subtitleModelMode")) decoded.subtitleModelMode else local.subtitleModelMode,
+            subtitleModuleEnabled = if (raw.has("subtitleModuleEnabled")) decoded.subtitleModuleEnabled else local.subtitleModuleEnabled,
+            subtitleEngineMode = if (raw.has("subtitleEngineMode")) decoded.subtitleEngineMode else local.subtitleEngineMode,
+            subtitleAsrApiUrl = if (raw.has("subtitleAsrApiUrl")) decoded.subtitleAsrApiUrl else local.subtitleAsrApiUrl,
+            subtitleAsrApiKey = local.subtitleAsrApiKey,
+            subtitleAsrModel = if (raw.has("subtitleAsrModel")) decoded.subtitleAsrModel else local.subtitleAsrModel,
+            subtitleTranslateApiUrl = if (raw.has("subtitleTranslateApiUrl")) decoded.subtitleTranslateApiUrl else local.subtitleTranslateApiUrl,
+            subtitleTranslateApiKey = local.subtitleTranslateApiKey,
+            subtitleTranslateModel = if (raw.has("subtitleTranslateModel")) decoded.subtitleTranslateModel else local.subtitleTranslateModel,
+            subtitleTargetLanguage = if (raw.has("subtitleTargetLanguage")) decoded.subtitleTargetLanguage else local.subtitleTargetLanguage,
+            subtitleModelMode = if (raw.has("subtitleModelMode") || hasOverrideFields) decoded.subtitleModelMode else local.subtitleModelMode,
             subtitleAsrModelOverride = if (raw.has("subtitleAsrModelOverride")) decoded.subtitleAsrModelOverride else local.subtitleAsrModelOverride,
             subtitleTranslationBackendOverride = if (raw.has("subtitleTranslationBackendOverride")) decoded.subtitleTranslationBackendOverride else local.subtitleTranslationBackendOverride,
             subtitleTranslationModelOverride = if (raw.has("subtitleTranslationModelOverride")) decoded.subtitleTranslationModelOverride else local.subtitleTranslationModelOverride,
@@ -75,9 +124,12 @@ internal object ConfigTransfer {
             subtitleAllowNetwork = if (raw.has("subtitleAllowNetwork")) decoded.subtitleAllowNetwork else local.subtitleAllowNetwork,
             subtitleExportMode = if (raw.has("subtitleExportMode")) decoded.subtitleExportMode else local.subtitleExportMode,
             subtitleEnabled = if (raw.has("subtitleEnabled")) decoded.subtitleEnabled else local.subtitleEnabled,
+            subtitleRecognizeOnly = if (raw.has("subtitleRecognizeOnly")) decoded.subtitleRecognizeOnly else local.subtitleRecognizeOnly,
+            subtitleModel = if (raw.has("subtitleModel")) decoded.subtitleModel else local.subtitleModel,
+            subtitleStyle = if (raw.has("subtitleStyle")) decoded.subtitleStyle else local.subtitleStyle,
             cleanup = if (cRaw != null) {
                 local.cleanup.copy(
-                    enabled = if (cRaw.has("enabled")) decoded.cleanup.enabled else local.cleanup.enabled,
+                    enabled = local.cleanup.enabled,
                     maxTotalBytes = if (cRaw.has("maxTotalBytes")) decoded.cleanup.maxTotalBytes else local.cleanup.maxTotalBytes,
                     maxAgeDays = if (cRaw.has("maxAgeDays")) decoded.cleanup.maxAgeDays else local.cleanup.maxAgeDays,
                 )
@@ -109,7 +161,7 @@ internal data class ImportedConfig(
     val exportedAtMillis: Long,
     val rawConfig: JSONObject? = null,
 ) {
-    val unreadableCount: Int get() = rawCount - streamers.size
+    val unreadableCount: Int get() = (rawCount - streamers.size).coerceAtLeast(0)
 }
 
 internal data class MergeOutcome(

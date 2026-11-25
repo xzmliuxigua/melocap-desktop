@@ -48,23 +48,31 @@ import com.liverec.desktop.export.exportDaysOf
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.translate.SubtitleService
+import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.avatarChipOf
 import com.liverec.desktop.ui.components.AppSearchField
 import com.liverec.desktop.ui.components.DesktopPageHeader
+import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.StudioSummary
 import com.liverec.desktop.ui.components.MediaViewSelector
 import com.liverec.desktop.ui.components.MediaLoadPanel
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
 import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppToastHost
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopEmptyState
+import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.player.PlaybackRequest
+import com.liverec.desktop.ui.player.VideoPropertiesDialog
 import com.liverec.desktop.ui.sessionTimeText
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -92,13 +100,22 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val ffmpegPath = remember(config.ffmpegPath) {
         FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
     }
+    val coroutineScope = rememberCoroutineScope()
+    val subtitleJobs by SubtitleService.jobs.collectAsState()
     var refreshTrigger by remember { mutableIntStateOf(0) }
-    var items by remember { mutableStateOf<List<ExportLibrary.Item>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
+    var subtitleRevision by remember { mutableIntStateOf(0) }
+    val initialRootKey = remember { ExportLibrary.root().absolutePath }
+    val cachedItems = remember(initialRootKey) { MediaScreenCache.exportItemsByRoot[initialRootKey] }
+    var items by remember { mutableStateOf(cachedItems.orEmpty()) }
+    var loaded by remember { mutableStateOf(cachedItems != null) }
     var scanning by remember { mutableStateOf(false) }
     var scanError by remember { mutableStateOf<Throwable?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var viewMode by remember { mutableStateOf(MediaViewMode.Grid) }
+    var subtitleTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
+    var propertiesTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
+    var deleteTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
+    var snackbarMessage by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     val zone = remember { TimeZone.getDefault() }
     // 预览图和时长按文件缓存。挂上 refreshTrigger 后点击刷新可重新探测更新后的文件。
@@ -109,8 +126,11 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         scanError = null
         try {
             items = withContext(Dispatchers.IO) {
-                requireReadableMediaDirectory(ExportLibrary.root())
-                ExportLibrary.items()
+                val root = ExportLibrary.root()
+                requireReadableMediaDirectory(root)
+                val fresh = ExportLibrary.items()
+                MediaScreenCache.exportItemsByRoot[root.absolutePath] = fresh
+                fresh
             }
             loaded = true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -134,92 +154,186 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val now = remember(refreshTrigger) { System.currentTimeMillis() }
     val totalBytes = remember(items) { items.sumOf { it.sizeBytes } }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        DesktopPageHeader("导出作品", null, null, actions = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DesktopSecondaryButton(
-                    onClick = { DesktopUtils.openDirectory(ExportLibrary.root()) },
-                ) {
-                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
-                    Spacer(Modifier.width(5.dp))
-                    Text("导出目录")
-                }
-                AppTooltip(text = "刷新") {
-                    IconButton(
-                        onClick = { refreshTrigger++ },
-                        modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            DesktopTopBar(
+                title = "导出作品",
+                subtitle = "${items.size} 个 · ${Format.formatBytes(totalBytes)}" +
+                    if (searchQuery.isNotBlank()) " · 匹配 ${visibleItems.size} 个" else "",
+                actions = {
+                    DesktopGhostButton(
+                        onClick = { DesktopUtils.openDirectory(ExportLibrary.root()) },
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = AppleColors.LabelSecondary)
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
+                        Spacer(Modifier.width(5.dp))
+                        Text("导出目录")
                     }
-                }
-            }
-        })
-        StudioSummary(listOf("作品" to "${items.size} 个", "占用" to Format.formatBytes(totalBytes)) +
-            if (searchQuery.isNotBlank()) listOf("匹配" to "${visibleItems.size} 个") else emptyList())
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            AppSearchField(searchQuery, { searchQuery = it }, placeholder = "搜索作品、文件名…", modifier = Modifier.weight(1f))
-            MediaViewSelector(viewMode) { viewMode = it }
-        }
-
-        if (contentState != MediaLoadState.Ready) {
-            MediaLoadPanel(contentState, "作品", scanError, Modifier.fillMaxWidth().weight(1f),
-                onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
-        } else {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                LazyVerticalGrid(
-                    state = gridState,
-                    modifier = Modifier.fillMaxSize(),
-                    columns = if (viewMode == MediaViewMode.List) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 310.dp),
-                    contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    days.forEach { day ->
-                        item(
-                            key = "day-${day.dayStartMillis}",
-                            span = { GridItemSpan(maxLineSpan) },
+                    AppTooltip(text = "刷新") {
+                        IconButton(
+                            onClick = { refreshTrigger++ },
+                            modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Text(
-                                text = exportDayLabel(day.dayStartMillis, now, zone),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AppleColors.LabelPrimary,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
+                            Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = AppleColors.LabelSecondary)
                         }
-                        items(day.items, key = { it.file.absolutePath }) { item ->
-                            Box(
-                                modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(AppMotion.PageEnterMs),
-                                    placementSpec = AppMotion.PlacementSpring,
-                                    fadeOutSpec = tween(AppMotion.QuickDurationMs),
-                                ),
+                    }
+                },
+            )
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                AppSearchField(searchQuery, { searchQuery = it }, placeholder = "搜索作品、文件名…", modifier = Modifier.weight(1f))
+                MediaViewSelector(viewMode) { viewMode = it }
+            }
+
+            if (contentState != MediaLoadState.Ready) {
+                MediaLoadPanel(contentState, "作品", scanError, Modifier.fillMaxWidth().weight(1f),
+                    onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
+            } else {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
+                        columns = if (viewMode == MediaViewMode.List) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 350.dp),
+                        contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        days.forEach { day ->
+                            item(
+                                key = "day-${day.dayStartMillis}",
+                                span = { GridItemSpan(maxLineSpan) },
                             ) {
-                                ExportGridCard(
-                                    item = item,
-                                    zone = zone,
-                                    ffmpegPath = ffmpegPath,
-                                    refreshTrigger = refreshTrigger,
-                                    mediaCache = mediaCache,
-                                    compact = viewMode == MediaViewMode.List,
-                                    onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
+                                Text(
+                                    text = exportDayLabel(day.dayStartMillis, now, zone),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppleColors.LabelPrimary,
+                                    modifier = Modifier.padding(top = 6.dp),
                                 )
+                            }
+                            items(day.items, key = { it.file.absolutePath }) { item ->
+                                val itemKey = remember(item.file.absolutePath) {
+                                    runCatching { item.file.canonicalPath }.getOrElse { item.file.absolutePath }
+                                }
+                                val subJob = subtitleJobs[itemKey]
+                                val hasSub by produceState(
+                                    initialValue = false,
+                                    key1 = itemKey,
+                                    key2 = subtitleRevision,
+                                    key3 = subJob?.busy,
+                                ) {
+                                    value = withContext(Dispatchers.IO) { ExportLibrary.hasSubtitle(item) }
+                                }
+                                Box(
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = tween(AppMotion.PageEnterMs),
+                                        placementSpec = AppMotion.PlacementSpring,
+                                        fadeOutSpec = tween(AppMotion.QuickDurationMs),
+                                    ),
+                                ) {
+                                    ExportGridCard(
+                                        item = item,
+                                        zone = zone,
+                                        ffmpegPath = ffmpegPath,
+                                        refreshTrigger = refreshTrigger,
+                                        mediaCache = mediaCache,
+                                        compact = viewMode == MediaViewMode.List,
+                                        hasSubtitle = hasSub,
+                                        subtitleJob = subJob,
+                                        onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
+                                        onSubtitles = { subtitleTarget = item },
+                                        onProperties = { propertiesTarget = item },
+                                        onOpenExternal = {
+                                            coroutineScope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    val ass = File(item.file.parentFile, "${item.file.nameWithoutExtension}.ass")
+                                                        .takeIf { it.isFile }
+                                                    DesktopUtils.playVideoWithDanmaku(
+                                                        videoFile = item.file,
+                                                        assFile = ass,
+                                                        customPlayerPath = config.customPlayerPath,
+                                                        autoLoadDanmaku = config.autoLoadDanmaku,
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onDelete = { deleteTarget = item },
+                                    )
+                                }
                             }
                         }
                     }
+                    AppVerticalScrollbar(
+                        gridState = gridState,
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
+                    )
                 }
-                AppVerticalScrollbar(
-                    gridState = gridState,
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
-                )
+            }
             }
         }
+
+        subtitleTarget?.let { target ->
+            SubtitleDialog(
+                files = listOf(target.file),
+                sessionDir = null,
+                onDismiss = { subtitleTarget = null },
+                onChanged = { subtitleRevision++ },
+            )
+        }
+
+        propertiesTarget?.let { target ->
+            VideoPropertiesDialog(
+                title = target.label.ifBlank { target.originName ?: target.file.nameWithoutExtension },
+                files = listOf(target.file),
+                sessionDir = null,
+                ffmpegPath = ffmpegPath,
+                onDismiss = { propertiesTarget = null },
+            )
+        }
+
+        deleteTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("确认删除导出作品", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "确定要删除以下导出文件及关联同名字幕吗？\n\n文件：${target.file.name}\n大小：${Format.formatBytes(target.sizeBytes)}\n\n此操作不可撤销。",
+                        color = AppleColors.LabelSecondary,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                val outcome = withContext(Dispatchers.IO) { ExportLibrary.deleteItem(target) }
+                                deleteTarget = null
+                                if (outcome.deleted) {
+                                    mediaCache.remove(target.file.absolutePath)
+                                    refreshTrigger++
+                                    snackbarMessage = "已删除 ${target.file.name}（释放 ${Format.formatBytes(outcome.freedBytes)}）"
+                                } else {
+                                    snackbarMessage = outcome.reason
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
+                        shape = AppDimens.RadiusControl,
+                    ) { Text("删除", color = Color.White) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) { Text("取消", color = AppleColors.LabelSecondary) }
+                },
+                containerColor = AppleColors.CardBackground,
+            )
+        }
+
+        AppToastHost(
+            message = snackbarMessage,
+            onDismiss = { snackbarMessage = null },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
 
@@ -266,7 +380,13 @@ private fun ExportGridCard(
     refreshTrigger: Int,
     mediaCache: MutableMap<String, ExportMedia>,
     compact: Boolean,
+    hasSubtitle: Boolean,
+    subtitleJob: SubtitleTaskState?,
     onPlay: () -> Unit,
+    onSubtitles: () -> Unit,
+    onProperties: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val path = item.file.absolutePath
     var retry by remember(path) { mutableIntStateOf(0) }
@@ -306,14 +426,19 @@ private fun ExportGridCard(
         items = {
             listOfNotNull(
                 if (item.isPlayable) ContextMenuItem("播放") { onPlay() } else null,
+                if (item.isPlayable) ContextMenuItem("用外部播放器打开") { onOpenExternal() } else null,
+                if (item.isPlayable) ContextMenuItem(if (hasSubtitle) "查看/更新语音字幕" else "生成语音字幕") { onSubtitles() } else null,
+                ContextMenuItem("视频属性") { onProperties() },
                 ContextMenuItem("在文件夹中显示") { DesktopUtils.openDirectory(item.file.parentFile) },
+                ContextMenuItem("删除作品") { onDelete() },
             )
         },
     ) {
         if (compact) {
             val openFolder: () -> Unit = { DesktopUtils.openDirectory(item.file.parentFile) }
             MediaListItem(item.label.ifBlank { item.file.nameWithoutExtension }, item.file.name,
-                "${sessionTimeText(item.atMillis, zone)} · ${durationBadgeOf(media?.durationMillis ?: 0L)} · ${Format.formatBytes(item.sizeBytes)}",
+                "${sessionTimeText(item.atMillis, zone)} · ${durationBadgeOf(media?.durationMillis ?: 0L)} · ${Format.formatBytes(item.sizeBytes)}" +
+                    if (hasSubtitle) " · CC" else "",
                 coverBitmap, media == null || coverLoading, onPlay, openFolder, onRetryThumbnail,
                 playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolder() })
         } else Card(
@@ -380,18 +505,44 @@ private fun ExportGridCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
 
-                    if (!item.isPlayable) {
-                        Text(
-                            text = "⚠ 空文件",
-                            fontSize = 11.sp,
-                            color = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(AppleColors.SystemRed.copy(alpha = 0.85f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                    Row(
+                        Modifier.align(Alignment.TopStart).padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!item.isPlayable) {
+                            Text(
+                                text = "⚠ 空文件",
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AppleColors.SystemRed.copy(alpha = 0.85f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (subtitleJob?.busy == true) {
+                            Text(
+                                text = "字幕 ${(subtitleJob.progress * 100).toInt()}%",
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                style = TabularNumberStyle,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AppleColors.Accent.copy(alpha = 0.9f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        } else if (hasSubtitle) {
+                            Text(
+                                text = "CC",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AppleColors.Accent.copy(alpha = 0.9f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
@@ -442,13 +593,64 @@ private fun ExportGridCard(
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
-                    Text(
-                        text = item.originName ?: Format.formatBytes(item.sizeBytes),
-                        fontSize = 11.5.sp,
-                        color = AppleColors.LabelSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = item.originName ?: Format.formatBytes(item.sizeBytes),
+                            fontSize = 11.5.sp,
+                            color = AppleColors.LabelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (item.isPlayable) {
+                                AppTooltip(if (hasSubtitle) "查看/更新语音字幕" else "语音字幕识别") {
+                                    IconButton(onClick = onSubtitles, modifier = Modifier.size(26.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.Subtitles,
+                                            contentDescription = "语音字幕",
+                                            tint = if (hasSubtitle) AppleColors.Accent else AppleColors.LabelSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                                AppTooltip("用外部播放器打开") {
+                                    IconButton(onClick = onOpenExternal, modifier = Modifier.size(26.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayCircle,
+                                            contentDescription = "外部播放器",
+                                            tint = AppleColors.LabelSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            AppTooltip("视频属性") {
+                                IconButton(onClick = onProperties, modifier = Modifier.size(26.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.Info,
+                                        contentDescription = "视频属性",
+                                        tint = AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                            AppTooltip("删除作品") {
+                                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "删除作品",
+                                        tint = AppleColors.SystemRed,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

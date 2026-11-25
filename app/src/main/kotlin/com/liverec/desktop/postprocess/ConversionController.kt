@@ -86,7 +86,7 @@ object ConversionController {
     private fun activeConversionPaths(): Set<String> =
         _tasks.value
             .filter { it.phase == ConvertPhase.QUEUED || it.phase == ConvertPhase.RUNNING }
-            .mapTo(mutableSetOf()) { it.sessionDir.absolutePath }
+            .mapTo(mutableSetOf()) { normalizeDirPath(it.sessionDir) }
 
     private fun normalizeDirPath(dir: File): String =
         runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
@@ -139,10 +139,12 @@ object ConversionController {
         val sessionKey = normalizeDirPath(task.sessionDir)
         val mutex = sessionMutexes.computeIfAbsent(sessionKey) { Mutex() }
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            mutex.withLock {
-                com.liverec.desktop.translate.SubtitleService.queue.awaitIdle(task.sessionDir)
-                com.liverec.desktop.translate.SubtitleMediaLocks.forDir(task.sessionDir).withLock {
-                    gate.withSlot { runTask(task, sessionKey) }
+            gate.withSlot {
+                mutex.withLock {
+                    com.liverec.desktop.translate.SubtitleService.queue.awaitIdle(task.sessionDir)
+                    com.liverec.desktop.translate.SubtitleMediaLocks.forDir(task.sessionDir).withLock {
+                        runTask(task, sessionKey)
+                    }
                 }
             }
         }

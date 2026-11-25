@@ -22,6 +22,12 @@ data class MediaInfo(
     val hasAudio: Boolean,
     val videoCodec: String,
     val audioCodec: String,
+    val videoBitrate: Int = 0,
+    val audioSampleRate: Int = 0,
+    val audioChannels: Int = 0,
+    val audioBitrate: Int = 0,
+    val frameCount: Long = 0L,
+    val fileSizeBytes: Long = 0L,
 ) {
     val aspectRatio: Float
         get() = if (height > 0) width.toFloat() / height else 16f / 9f
@@ -104,6 +110,16 @@ object MediaProbe {
                 seconds = durationByPacketCount(file, ffprobe, fps)
             }
 
+            val formatObj = root.optJSONObject("format")
+            val videoBitrate = video?.optString("bit_rate")?.toIntOrNull()?.takeIf { it > 0 }
+                ?: formatObj?.optString("bit_rate")?.toIntOrNull()?.takeIf { it > 0 }
+                ?: 0
+            val audioSampleRate = audio?.optString("sample_rate")?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+            val audioChannels = audio?.optInt("channels", 0)?.takeIf { it > 0 } ?: 0
+            val audioBitrate = audio?.optString("bit_rate")?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+            val nbFrames = video?.optString("nb_frames")?.toLongOrNull()?.takeIf { it > 0L }
+                ?: if (seconds > 0.0 && fps > 0.0) (seconds * fps).toLong() else 0L
+
             MediaInfo(
                 width = width,
                 height = height,
@@ -113,6 +129,12 @@ object MediaProbe {
                 hasAudio = audio != null,
                 videoCodec = video?.optString("codec_name").orEmpty(),
                 audioCodec = audio?.optString("codec_name").orEmpty(),
+                videoBitrate = videoBitrate,
+                audioSampleRate = audioSampleRate,
+                audioChannels = audioChannels,
+                audioBitrate = audioBitrate,
+                frameCount = nbFrames,
+                fileSizeBytes = file.length().coerceAtLeast(0L),
             )
         }.getOrElse { e ->
             AppLog.w(TAG, "解析 ffprobe 输出失败：${e.message}")

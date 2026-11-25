@@ -52,7 +52,12 @@ data class ClipMaterial(
  * [endMillis] 允许是 `Long.MAX_VALUE`（长度未知的外部素材）：那种素材不设上界。
  * **不能**改成 `startMillis + durationMillis` 再加，那样一减一加就溢出了。
  */
-data class MaterialPart(val file: File, val startMillis: Long, val endMillis: Long)
+data class MaterialPart(
+    val file: File,
+    val startMillis: Long,
+    val endMillis: Long,
+    val mediaOffsetMillis: Long = 0L,
+)
 
 /**
  * 成片时间轴上的一小截：从 [file] 的 [inMillis] 到 [outMillis]（**文件自己的**坐标），
@@ -219,8 +224,8 @@ private fun cutMaterial(
         bytes += part.estimatedBytesFor(end - start)
         slices += ExportSlice(
             file = part.file,
-            inMillis = start - part.startMillis,
-            outMillis = end - part.startMillis,
+            inMillis = part.mediaOffsetMillis + (start - part.startMillis),
+            outMillis = part.mediaOffsetMillis + (end - part.startMillis),
             atMillis = at,
         )
         at += end - start

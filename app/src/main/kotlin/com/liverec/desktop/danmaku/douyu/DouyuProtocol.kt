@@ -59,6 +59,7 @@ internal object DouyuProtocol {
                 kind = DanmakuKind.GIFT,
                 medalName = map.medalOrNull(),
                 medalLevel = map["bl"]?.toIntOrNull() ?: 0,
+                price = DanmakuItem.PRICE_UNKNOWN,
             )
         }
 

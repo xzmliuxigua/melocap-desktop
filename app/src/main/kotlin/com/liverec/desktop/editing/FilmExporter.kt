@@ -2,6 +2,7 @@ package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
@@ -226,6 +227,7 @@ object FilmExporter {
         onProgress: (Float) -> Unit = {},
         subtitleMode: String = "soft",
         burnDanmakuFile: File? = null,
+        subtitleStyle: SubtitleStyleConfig? = null,
     ): FilmOutcome {
         if (plan.slices.isEmpty()) return FilmOutcome.Failed("这份剪辑没有可导出的画面")
 
@@ -233,6 +235,7 @@ object FilmExporter {
         val tmp = File(output.parentFile, output.name + TEMP_SUFFIX)
         val filterFile = File(output.parentFile, output.name + FILTER_SCRIPT_SUFFIX)
         val subtitleFile = File.createTempFile("liverec-film-subtitles-", ".srt")
+        var styledAssFile: File? = null
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
@@ -257,7 +260,18 @@ object FilmExporter {
                     ";[vbase]${FFmpegEngine.assFilterFor(burnDanmakuFile)}[vout]"
             }
             if (activeSubtitle != null && subtitleMode == "burn") {
-                filterGraph += ";[vout]subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile)}[vsub]"
+                val burnFilter = if (subtitleStyle != null) {
+                    val assFile = File.createTempFile("liverec-film-subtitles-styled-", ".ass")
+                    assFile.writeText(
+                        com.liverec.desktop.translate.formatStyledSubtitleAss(cues, canvas.width, canvas.height, subtitleStyle),
+                        Charsets.UTF_8,
+                    )
+                    styledAssFile = assFile
+                    FFmpegEngine.assFilterFor(assFile)
+                } else {
+                    "subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile)}"
+                }
+                filterGraph += ";[vout]$burnFilter[vsub]"
             }
             filterFile.writeText(filterGraph, Charsets.UTF_8)
 
@@ -319,6 +333,7 @@ object FilmExporter {
             if (tmp.exists()) tmp.delete()
             if (filterFile.exists()) filterFile.delete()
             subtitleFile.delete()
+            styledAssFile?.delete()
         }
     }
 

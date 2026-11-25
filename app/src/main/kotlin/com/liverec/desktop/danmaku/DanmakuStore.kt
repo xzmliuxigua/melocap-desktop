@@ -58,6 +58,7 @@ class DanmakuStore private constructor(private val file: File) {
                 if (item.medalName != null) put("m", item.medalName)
                 if (item.medalLevel > 0) put("l", item.medalLevel)
                 if (item.price > 0) put("p", item.price)
+                if (item.holdMillis > 0L) put("h", item.holdMillis)
                 if (item.emotes.isNotEmpty()) put("e", encodeEmotes(item.emotes))
             }
             try {
@@ -124,6 +125,19 @@ class DanmakuStore private constructor(private val file: File) {
         fun hasDanmaku(sessionDir: File): Boolean =
             fileOf(sessionDir).let { it.isFile && it.length() > 0 }
 
+        /** 是否包含醒目留言（Super Chat）。快速流式扫描，不解析全量 JSON。 */
+        fun hasSuperChat(sessionDir: File): Boolean {
+            val file = fileOf(sessionDir)
+            if (!file.isFile || file.length() <= 0L) return false
+            return try {
+                file.useLines { lines ->
+                    lines.any { it.contains("\"k\":\"super_chat\"") || it.contains("\"k\":\"sc\"") }
+                }
+            } catch (_: IOException) {
+                false
+            }
+        }
+
         fun read(sessionDir: File): List<DanmakuItem> {
             val file = fileOf(sessionDir)
             if (!file.isFile) return emptyList()
@@ -151,6 +165,7 @@ class DanmakuStore private constructor(private val file: File) {
                     medalLevel = o.optInt("l", 0),
                     price = o.optInt("p", 0),
                     emotes = decodeEmotes(o),
+                    holdMillis = o.optLong("h", 0L),
                 )
             } catch (e: Exception) {
                 null

@@ -41,6 +41,17 @@ class XiaohongshuPlatform(
             return@withContext shortUrl
         }
 
+        // 带 xsec_token 的完整落地页 URL：保留完整 URL 供 fetchLivePage 带 token 请求 SSR 页面
+        if ((trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) &&
+            !trimmed.contains(' ') &&
+            !trimmed.contains('\n') &&
+            trimmed.contains("xiaohongshu.com", ignoreCase = true) &&
+            trimmed.contains("xsec_token=", ignoreCase = true) &&
+            extractXhsRoomId(trimmed) != null
+        ) {
+            return@withContext trimmed
+        }
+
         extractXhsRoomId(trimmed)
     }
 

@@ -124,6 +124,7 @@ internal object DanmakuParser {
             uid = d.optLong("uid", 0L),
             kind = DanmakuKind.SUPER_CHAT,
             price = d.optInt("price", 0),
+            holdMillis = d.optLong("time", 0L) * 1000L,
         )
     }
 

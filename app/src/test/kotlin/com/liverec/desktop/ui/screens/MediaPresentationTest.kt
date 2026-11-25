@@ -1,13 +1,31 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.liverec.desktop.data.SessionMeta
+import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.recorder.SessionSummary
+import com.liverec.desktop.ui.RoomGroup
+import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.typographyCaptureName
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadPanel
@@ -15,12 +33,18 @@ import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
 import com.liverec.desktop.ui.forEachTypographyAppearance
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import javax.swing.SwingUtilities
 
 class MediaPresentationTest {
     @get:Rule val temp = TemporaryFolder()
@@ -142,5 +166,333 @@ class MediaPresentationTest {
             assertTrue(node.config[SemanticsActions.OnClick].action?.invoke() == true)
         }
         assertEquals(4, opened)
+    }
+
+    @Test fun `room group cards render equal-height 2-column fused avatar showcase`() {
+        val now = 1_795_510_000_000L
+        val summary1 = SessionSummary(
+            dir = File("synthetic/bilibili_23197314/session1"),
+            platformKey = "bilibili",
+            roomId = "23197314",
+            startedAtMillis = now - 3_600_000L,
+            lastModifiedMillis = now,
+            segmentCount = 2,
+            totalBytes = 4_200_000_000L,
+            occupiedBytes = 4_300_000_000L,
+            mp4Bytes = 4_200_000_000L,
+            meta = SessionMeta(
+                platform = PlatformId.BILIBILI,
+                roomId = "23197314",
+                startedAtMillis = now - 3_600_000L,
+                roomTitle = "【2K 90帧】已经完全融入这座城市！",
+                displayName = "飞天狙想要努力变胖",
+                videoDurationMillis = 5_910_000L,
+            ),
+        )
+        val summary2 = SessionSummary(
+            dir = File("synthetic/bilibili_21919321/session1"),
+            platformKey = "bilibili",
+            roomId = "21919321",
+            startedAtMillis = now - 86_400_000L,
+            lastModifiedMillis = now - 84_000_000L,
+            segmentCount = 1,
+            totalBytes = 1_850_000_000L,
+            occupiedBytes = 1_850_000_000L,
+            meta = SessionMeta(
+                platform = PlatformId.BILIBILI,
+                roomId = "21919321",
+                startedAtMillis = now - 86_400_000L,
+                roomTitle = "来了 · 深夜歌回点歌台",
+                displayName = "HiiroVTuber",
+                videoDurationMillis = 3_240_000L,
+            ),
+        )
+        val summary3 = SessionSummary(
+            dir = File("synthetic/xiaohongshu_57052120219/session1"),
+            platformKey = "xiaohongshu",
+            roomId = "57052120219",
+            startedAtMillis = now - 172_800_000L,
+            lastModifiedMillis = now - 171_000_000L,
+            segmentCount = 1,
+            totalBytes = 52_500_000L,
+            occupiedBytes = 52_500_000L,
+            meta = SessionMeta(
+                platform = PlatformId.XIAOHONGSHU,
+                roomId = "57052120219",
+                startedAtMillis = now - 172_800_000L,
+                roomTitle = "江浙沪西高地高端直播间",
+                displayName = "土狗也深情点师傅宠物西高地",
+                videoDurationMillis = 95_000L,
+            ),
+        )
+        val summary4 = SessionSummary(
+            dir = File("synthetic/bilibili_23929781/session1"),
+            platformKey = "bilibili",
+            roomId = "23929781",
+            startedAtMillis = now - 259_200_000L,
+            lastModifiedMillis = now - 255_000_000L,
+            segmentCount = 3,
+            totalBytes = 2_450_000_000L,
+            occupiedBytes = 2_480_000_000L,
+            meta = SessionMeta(
+                platform = PlatformId.BILIBILI,
+                roomId = "23929781",
+                startedAtMillis = now - 259_200_000L,
+                roomTitle = "我 吃 好 了",
+                displayName = "罗太又破防了",
+                videoDurationMillis = 1_655_000L,
+            ),
+        )
+
+        val g1 = RoomGroup("bilibili:23197314", "bilibili", "23197314", listOf(summary1))
+        val g2 = RoomGroup("bilibili:21919321", "bilibili", "21919321", listOf(summary2))
+        val g3 = RoomGroup("xiaohongshu:57052120219", "xiaohongshu", "57052120219", listOf(summary3))
+        val g4 = RoomGroup("bilibili:23929781", "bilibili", "23929781", listOf(summary4))
+        val directory = mapOf(
+            g1.key to RoomDirectory.Entry(summary1.meta?.roomTitle, "飞天狙想要努力变胖", fetchedAtMillis = now),
+            g2.key to RoomDirectory.Entry(summary2.meta?.roomTitle, "HiiroVTuber", fetchedAtMillis = now),
+            g3.key to RoomDirectory.Entry(summary3.meta?.roomTitle, "土狗也深情点师傅宠物西高地", fetchedAtMillis = now),
+            g4.key to RoomDirectory.Entry(summary4.meta?.roomTitle, "罗太又破防了", fetchedAtMillis = now),
+        )
+        val avatar1 = loadPreviewAvatarOrFallback("feitianju.jpg", 0xFF3E6BA8.toInt())
+        val avatar2 = loadPreviewAvatarOrFallback("hiiro.jpg", 0xFFE58A9D.toInt())
+        val avatar4 = loadPreviewAvatarOrFallback("luotai.jpg", 0xFF5A6B5D.toInt())
+
+        for (dark in listOf(false, true)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(960, 380), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RoomGroupRow(
+                                    group = g1,
+                                    directory = directory,
+                                    isLive = true,
+                                    isKeepForever = true,
+                                    onClick = {},
+                                    onInspectLatestDanmaku = {},
+                                    allowMotion = false,
+                                    allowDiskAvatarLookup = false,
+                                    previewBitmap = avatar1,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                RoomGroupRow(
+                                    group = g2,
+                                    directory = directory,
+                                    isLive = false,
+                                    isKeepForever = false,
+                                    onClick = {},
+                                    onInspectLatestDanmaku = {},
+                                    allowMotion = false,
+                                    allowDiskAvatarLookup = false,
+                                    previewBitmap = avatar2,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RoomGroupRow(
+                                    group = g3,
+                                    directory = directory,
+                                    isLive = false,
+                                    isKeepForever = false,
+                                    onClick = {},
+                                    onInspectLatestDanmaku = {},
+                                    allowMotion = false,
+                                    allowDiskAvatarLookup = false,
+                                    previewBitmap = null,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                RoomGroupRow(
+                                    group = g4,
+                                    directory = directory,
+                                    isLive = false,
+                                    isKeepForever = false,
+                                    onClick = {},
+                                    onInspectLatestDanmaku = {},
+                                    allowMotion = false,
+                                    allowDiskAvatarLookup = false,
+                                    previewBitmap = avatar4,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val heights = listOf(g1.key, g2.key, g3.key, g4.key).map { key ->
+                        scene.semanticsNodes()
+                            .single { it.config.getOrNull(SemanticsProperties.TestTag) == "library-room-card:$key" }
+                            .size.height
+                    }.distinct()
+                    assertEquals("All 2-column library room cards must have uniform fixed height", 1, heights.size)
+                    scene.capture(if (dark) "library-rooms-dark.png" else "library-rooms-light.png")
+                }
+            }
+        }
+    }
+
+    @Test fun `session detail sheet renders frosted floating card over blurred backdrop`() {
+        val now = 1_795_510_000_000L
+        val summary = SessionSummary(
+            dir = File("synthetic/bilibili_23197314/session_detail"),
+            platformKey = "bilibili",
+            roomId = "23197314",
+            startedAtMillis = now - 3_600_000L,
+            lastModifiedMillis = now,
+            segmentCount = 1,
+            totalBytes = 234_000_000L,
+            occupiedBytes = 246_000_000L,
+            mp4Bytes = 234_000_000L,
+            meta = SessionMeta(
+                platform = PlatformId.BILIBILI,
+                roomId = "23197314",
+                startedAtMillis = now - 3_600_000L,
+                roomTitle = "18点国际训练赛，试训Estar首发！",
+                displayName = "飞天狙想要努力变胖",
+                videoDurationMillis = 1_520_000L,
+            ),
+        )
+        val group = RoomGroup("bilibili:23197314", "bilibili", "23197314", listOf(summary))
+        val directory = mapOf(
+            group.key to RoomDirectory.Entry(summary.meta?.roomTitle, "飞天狙想要努力变胖", fetchedAtMillis = now),
+            summary.dir.absolutePath to RoomDirectory.Entry(summary.meta?.roomTitle, "飞天狙想要努力变胖", fetchedAtMillis = now),
+        )
+        val avatar = loadPreviewAvatarOrFallback("feitianju.jpg", 0xFF3E6BA8.toInt())
+        val cover = createSyntheticCoverBitmap()
+
+        for (dark in listOf(false, true)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(960, 620), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                            // 模拟媒体库底层网格触发微虚化
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .blur(10.dp, BlurredEdgeTreatment.Unbounded)
+                                    .padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    RoomGroupRow(
+                                        group = group,
+                                        directory = directory,
+                                        isLive = true,
+                                        isKeepForever = true,
+                                        onClick = {},
+                                        onInspectLatestDanmaku = {},
+                                        allowMotion = false,
+                                        allowDiskAvatarLookup = false,
+                                        previewBitmap = avatar,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    RoomGroupRow(
+                                        group = group.copy(key = "bilibili:21919321", roomId = "21919321"),
+                                        directory = directory,
+                                        isLive = false,
+                                        onClick = {},
+                                        onInspectLatestDanmaku = {},
+                                        allowMotion = false,
+                                        allowDiskAvatarLookup = false,
+                                        previewBitmap = null,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            SessionDetailSheet(
+                                summary = summary,
+                                directory = directory,
+                                onDismiss = {},
+                                onPlay = {},
+                                onOpenFolder = {},
+                                onInspectDanmaku = {},
+                                onOpenClipDialog = {},
+                                onRemuxMp4 = {},
+                                onRemuxMkv = {},
+                                onBurnDanmaku = {},
+                                onOpenProperties = {},
+                                onOpenExternal = {},
+                                onDelete = {},
+                                isKeepForever = true,
+                                previewBitmap = cover,
+                                hasDanmakuOverride = true,
+                                existingClipsOverride = 2,
+                                allowMotion = false,
+                            )
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    scene.capture(if (dark) "library-detail-blur-dark.png" else "library-detail-blur-light.png")
+                    listOf("播放", "外部播放器", "打开目录", "删除本场", "检视弹幕", "高光切片", "无损转 MP4", "语音字幕", "开始时间", "分段", "录制大小", "目录占用", "1 段").forEach { label ->
+                        val layout = scene.layout(label)
+                        val diag = "label='$label' size=${layout.size} intrinsic=${layout.multiParagraph.maxIntrinsicWidth} ellipsized=${layout.isLineEllipsized(0)}"
+                        assertTrue(diag, layout.size.width > 0)
+                        assertFalse(diag, layout.isLineEllipsized(0))
+                        assertTrue(diag, layout.size.width + 1 >= layout.multiParagraph.maxIntrinsicWidth)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadPreviewAvatarOrFallback(fileName: String, argbBg: Int): ImageBitmap {
+        val cached = File(
+            "C:/Users/xzm/.gemini/antigravity/brain/4d745f7f-834e-46af-8b32-bc47f378eddf/preview-avatars",
+            fileName,
+        )
+        if (cached.isFile && cached.length() > 0L) {
+            runCatching {
+                SkiaImage.makeFromEncoded(cached.readBytes()).toComposeImageBitmap()
+            }.getOrNull()?.let { return it }
+        }
+        return createSyntheticPortraitBitmap(argbBg)
+    }
+
+    private fun createSyntheticPortraitBitmap(argbAccent: Int): ImageBitmap {
+        val w = 64
+        val h = 64
+        val b = argbAccent and 0xFF
+        val g = (argbAccent ushr 8) and 0xFF
+        val r = (argbAccent ushr 16) and 0xFF
+        val bytes = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val inSubject = x in 12..52 && y in 10..54
+                bytes[idx] = (if (inSubject) b else 245).toByte()
+                bytes[idx + 1] = (if (inSubject) g else 247).toByte()
+                bytes[idx + 2] = (if (inSubject) r else 250).toByte()
+                bytes[idx + 3] = 255.toByte()
+            }
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
+    }
+
+    private fun createSyntheticCoverBitmap(): ImageBitmap {
+        val w = 160
+        val h = 90
+        val bytes = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val stripe = ((x + y) / 14) % 2 == 0
+                bytes[idx] = (if (stripe) 64 else 38).toByte()      // B
+                bytes[idx + 1] = (if (stripe) 142 else 88).toByte() // G
+                bytes[idx + 2] = (if (stripe) 48 else 28).toByte()  // R
+                bytes[idx + 3] = 255.toByte()
+            }
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
     }
 }

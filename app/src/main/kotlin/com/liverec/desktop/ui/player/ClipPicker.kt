@@ -400,8 +400,15 @@ fun ClipConfirmDialog(
     onRemove: (Int) -> Unit,
     onDismiss: () -> Unit,
     onStart: () -> Unit,
+    burnSuperChat: Boolean = false,
+    hasSuperChat: Boolean = false,
+    onBurnSuperChatChange: (Boolean) -> Unit = {},
+    burnSubtitles: Boolean = false,
+    hasSubtitles: Boolean = false,
+    onBurnSubtitlesChange: (Boolean) -> Unit = {},
 ) {
     val totalDuration = ranges.sumOf { (it.endMillis - it.startMillis).coerceAtLeast(0L) }
+    val needReencode = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat) || (burnSubtitles && hasSubtitles)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -445,23 +452,65 @@ fun ClipConfirmDialog(
                     }
                 }
 
-                if (hasDanmaku) {
-                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { onBurnChange(!burnDanmaku) },
-                    ) {
-                        Checkbox(
-                            checked = burnDanmaku,
-                            onCheckedChange = onBurnChange,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("将同期弹幕硬压制烧录进画面", fontSize = 12.sp, color = AppleColors.LabelPrimary)
-                    }
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (hasDanmaku) Modifier.clickable { onBurnChange(!burnDanmaku) } else Modifier,
+                ) {
+                    Checkbox(
+                        checked = burnDanmaku && hasDanmaku,
+                        onCheckedChange = onBurnChange,
+                        enabled = hasDanmaku,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (hasDanmaku) "将普通滚动弹幕烧录进画面（需重编码）" else "这一场没有抓到普通弹幕，烧不了",
+                        fontSize = 12.sp,
+                        color = if (hasDanmaku) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (hasSuperChat) Modifier.clickable { onBurnSuperChatChange(!burnSuperChat) } else Modifier,
+                ) {
+                    Checkbox(
+                        checked = burnSuperChat && hasSuperChat,
+                        onCheckedChange = onBurnSuperChatChange,
+                        enabled = hasSuperChat,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (hasSuperChat) "将醒目留言（SC）烧录进画面（左下角渐变卡片）" else "这一场没有抓到醒目留言（SC）",
+                        fontSize = 12.sp,
+                        color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (hasSubtitles) Modifier.clickable { onBurnSubtitlesChange(!burnSubtitles) } else Modifier,
+                ) {
+                    Checkbox(
+                        checked = burnSubtitles && hasSubtitles,
+                        onCheckedChange = onBurnSubtitlesChange,
+                        enabled = hasSubtitles,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (hasSubtitles) "将字幕烧录进画面（按当前自定义位置与样式硬编码）" else "这一场尚未生成字幕，烧不了",
+                        fontSize = 12.sp,
+                        color = if (hasSubtitles) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                    )
                 }
 
                 Text(
-                    text = "无损切片将按关键帧秒级瞬时导出至录像目录（clip_001.mp4、clip_002.mp4…）。",
+                    text = if (needReencode) {
+                        "已启用画面烧录：将按当前显卡硬件/CPU 自动重编码并归档至「导出作品」。"
+                    } else {
+                        "无损切片将按关键帧瞬时导出至录像目录（clip_001.mp4…）并归档至「导出作品」。"
+                    },
                     fontSize = 11.sp,
                     color = AppleColors.LabelSecondary,
                 )
@@ -469,6 +518,7 @@ fun ClipConfirmDialog(
         },
         confirmButton = {
             Button(
+                enabled = ranges.isNotEmpty(),
                 onClick = onStart,
                 colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
             ) {

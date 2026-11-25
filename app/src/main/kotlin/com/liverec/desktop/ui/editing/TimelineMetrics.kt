@@ -60,6 +60,14 @@ object TimelineMetrics {
         if (pxPerSecond <= 0f) 0L
         else (xPx.coerceAtLeast(0f) / pxPerSecond * 1000f).roundToLong()
 
+    /** 把窗口坐标下的指针 X 转换成考虑轨道左侧偏移和横向滚动后的时间轴毫秒数。 */
+    fun dropTimeForPointer(
+        pointerX: Float,
+        trackLeftPx: Float,
+        scrollPx: Float,
+        pxPerSecond: Float,
+    ): Long = timeForX((pointerX - trackLeftPx + scrollPx).coerceAtLeast(0f), pxPerSecond)
+
     /**
      * 磁吸：[timeMs] 与 [candidates] 中某个边界在像素上足够近时贴上去。
      *

@@ -45,18 +45,29 @@ fun StudioBreadcrumb(section: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioSummary(values: List<Pair<String, String>>) {
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-        FlowRow(Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            values.forEach { (label, value) ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(label, fontSize = 11.sp, color = AppleColors.LabelSecondary, modifier = Modifier.alignByBaseline())
-                    Text(value, fontSize = 12.sp, fontWeight = FontWeight.Normal,
-                        color = AppleColors.LabelPrimary, style = TabularNumberStyle, modifier = Modifier.alignByBaseline())
-                }
+    if (values.isEmpty()) return
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        values.forEach { (label, value) ->
+            Row(
+                modifier = Modifier
+                    .background(AppleColors.CardBackground, com.liverec.desktop.ui.theme.AppDimens.RadiusPill)
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text(label, fontSize = 11.5.sp, color = AppleColors.LabelSecondary)
+                Text(
+                    value,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    style = TabularNumberStyle,
+                )
             }
         }
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
     }
 }

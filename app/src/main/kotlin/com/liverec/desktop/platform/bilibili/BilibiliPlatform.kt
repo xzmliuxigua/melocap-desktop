@@ -155,29 +155,25 @@ class BilibiliPlatform(
                 ?.optJSONArray("stream")
                 ?: throw StreamNotAvailableException("响应缺少 stream 列表（房间未开播）")
 
-            pickStream(streams, "http_stream", "flv", queryQn, requestedExplicitQn)?.let { picked ->
-                AppLog.i(TAG, "取到 FLV 流（${picked.label}），长度 ${picked.url.length}")
-                return@withContext StreamInfo(
-                    url = picked.url,
-                    format = StreamFormat.FLV,
-                    headers = streamHeaders(),
-                    expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
-                    qualityLabel = picked.label,
-                    roomTitle = title,
-                )
+            for (tier in BILIBILI_STREAM_TIERS) {
+                pickStream(
+                    streams = streams,
+                    tier = tier,
+                    expectedQn = queryQn,
+                    requestedQnCap = requestedExplicitQn,
+                )?.let { picked ->
+                    AppLog.i(TAG, "取到 ${tier.logLabel} 流（${picked.codecName} ${picked.label}），长度 ${picked.url.length}")
+                    return@withContext StreamInfo(
+                        url = picked.url,
+                        format = tier.outputFormat,
+                        headers = streamHeaders(),
+                        expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
+                        qualityLabel = picked.label,
+                        roomTitle = title,
+                    )
+                }
             }
-            pickStream(streams, "http_hls", "ts", queryQn, requestedExplicitQn)?.let { picked ->
-                AppLog.i(TAG, "FLV 不可用，退到 HLS/TS（${picked.label}）")
-                return@withContext StreamInfo(
-                    url = picked.url,
-                    format = StreamFormat.TS,
-                    headers = streamHeaders(),
-                    expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
-                    qualityLabel = picked.label,
-                    roomTitle = title,
-                )
-            }
-            throw StreamNotAvailableException("没有可用的 FLV 或 TS 流（可能只有 fmp4，或需要登录）")
+            throw StreamNotAvailableException("没有可用的 FLV / TS / fMP4(AVC/HEVC) 流（可能只有 AV1 或需要登录）")
         }
 
     override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
@@ -195,14 +191,11 @@ class BilibiliPlatform(
 
     private fun pickStream(
         streams: JSONArray,
-        protocolName: String,
-        formatName: String,
+        tier: BilibiliStreamTier,
         expectedQn: Int,
         requestedQnCap: Int?,
     ): StreamCandidate? {
-        val candidates = streamCandidatesIn(streams, protocolName, formatName)
-        if (candidates.isEmpty()) return null
-
+        val candidates = tierCandidatesIn(streams, tier)
         val best = pickBestCandidate(candidates, canDecode, requestedQnCap) ?: return null
 
         if (best.achievedQn > 0 && best.achievedQn < expectedQn) {
@@ -353,6 +346,39 @@ data class StreamCandidate(
     val codecName: String,
 )
 
+internal fun isFlvMuxCompatibleCodec(codecName: String): Boolean =
+    codecName.equals("avc", ignoreCase = true) || codecName.equals("hevc", ignoreCase = true)
+
+private data class BilibiliStreamTier(
+    val protocolName: String,
+    val formatName: String,
+    val outputFormat: StreamFormat,
+    val logLabel: String,
+    val codecFilter: (String) -> Boolean = { true },
+)
+
+private val BILIBILI_STREAM_TIERS = listOf(
+    BilibiliStreamTier("http_stream", "flv", StreamFormat.FLV, "FLV"),
+    BilibiliStreamTier("http_hls", "ts", StreamFormat.TS, "HLS/TS"),
+    BilibiliStreamTier("http_hls", "fmp4", StreamFormat.TS, "HLS/fMP4", ::isFlvMuxCompatibleCodec),
+)
+
+private fun tierCandidatesIn(streams: JSONArray, tier: BilibiliStreamTier): List<StreamCandidate> =
+    streamCandidatesIn(streams, tier.protocolName, tier.formatName)
+        .filter { tier.codecFilter(it.codecName) }
+
+internal fun selectBilibiliStream(
+    streams: JSONArray,
+    canDecode: (String) -> Boolean,
+    requestedQnCap: Int? = null,
+): Pair<StreamFormat, StreamCandidate>? {
+    for (tier in BILIBILI_STREAM_TIERS) {
+        val picked = pickBestCandidate(tierCandidatesIn(streams, tier), canDecode, requestedQnCap)
+        if (picked != null) return tier.outputFormat to picked
+    }
+    return null
+}
+
 fun streamCandidatesIn(
     streams: JSONArray,
     protocolName: String,
@@ -383,15 +409,19 @@ fun streamCandidatesIn(
                     break
                 }
                 val host = pickedHost ?: continue
-                val extra = pickedExtra
+                val cleanExtra = pickedExtra.trimStart('?', '&')
 
                 val url = normalizeStreamUrl(
                     buildString {
                         append(host)
                         append(baseUrl)
-                        if (extra.isNotEmpty()) {
-                            append('?')
-                            append(extra)
+                        if (cleanExtra.isNotEmpty()) {
+                            when {
+                                baseUrl.endsWith('?') || baseUrl.endsWith('&') -> Unit
+                                baseUrl.contains('?') -> append('&')
+                                else -> append('?')
+                            }
+                            append(cleanExtra)
                         }
                     }
                 )

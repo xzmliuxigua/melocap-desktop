@@ -1,15 +1,33 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipProjectEntry
+import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -61,5 +79,99 @@ class EditingScreenTest {
             SwingUtilities.invokeAndWait { scene?.close() }
             RecordingStorage.setRootDirectory(previousRoot)
         }
+    }
+
+    @Test
+    fun `editing 2-column project preview cards render cleanly in light and dark captures`() {
+        val preview = createSynthetic16x9Bitmap()
+        val project1 = ClipProjectEntry(
+            id = "proj-1",
+            project = ClipProject(
+                name = "星野歌回高光合辑",
+                segments = listOf(
+                    ClipSegment.Video("s1", ClipSource.session("bili_1/s1"), ClipRange(0L, 125_000L)),
+                    ClipSegment.Video("s2", ClipSource.session("bili_1/s2"), ClipRange(0L, 95_000L)),
+                ),
+                updatedAtMillis = 1_795_176_000_000L,
+            ),
+            updatedAtMillis = 1_795_176_000_000L,
+        )
+        val project2 = ClipProjectEntry(
+            id = "proj-2",
+            project = ClipProject(
+                name = "待剪辑空草稿",
+                segments = emptyList(),
+                updatedAtMillis = 1_795_176_000_000L,
+            ),
+            updatedAtMillis = 1_795_176_000_000L,
+        )
+        for (dark in listOf(false, true)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(920, 420), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AppleColors.WindowBackground)
+                                .padding(20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            EditingProjectCard(
+                                entry = project1,
+                                exporting = true,
+                                onOpen = {},
+                                onRename = {},
+                                onDelete = {},
+                                modifier = Modifier.weight(1f),
+                                previewBitmap = preview,
+                                allowDiskPreview = false,
+                            )
+                            EditingProjectCard(
+                                entry = project2,
+                                exporting = false,
+                                onOpen = {},
+                                onRename = {},
+                                onDelete = {},
+                                modifier = Modifier.weight(1f),
+                                previewBitmap = null,
+                                allowDiskPreview = false,
+                            )
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val texts = scene.semanticsNodes().flatMap {
+                        it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                    }
+                    assertTrue("星野歌回高光合辑" in texts)
+                    assertTrue("待剪辑空草稿" in texts)
+                    assertTrue("导出中" in texts)
+                    assertTrue("2 段" in texts)
+                    scene.capture(if (dark) "editing-projects-dark.png" else "editing-projects-light.png")
+                }
+            }
+        }
+    }
+
+    private fun createSynthetic16x9Bitmap(): ImageBitmap {
+        val w = 160
+        val h = 90
+        val bytes = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                val accent = ((nx * 90f) + (1f - ny) * 70f).toInt().coerceIn(0, 255)
+                bytes[idx] = (55 + (nx * 60f).toInt()).coerceIn(0, 255).toByte()
+                bytes[idx + 1] = (95 + accent / 2).coerceIn(0, 255).toByte()
+                bytes[idx + 2] = (38 + (ny * 85f).toInt()).coerceIn(0, 255).toByte()
+                bytes[idx + 3] = 255.toByte()
+            }
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
     }
 }

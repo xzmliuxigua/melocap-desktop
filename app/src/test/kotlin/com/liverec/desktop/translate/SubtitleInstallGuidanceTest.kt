@@ -4,14 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SubtitleInstallGuidanceTest {
-    @Test fun unavailableDependencyShowsOfficialDownloadAndExecutableGuidance() {
+    @Test fun unavailableDependencyShowsBuiltInSettingsGuidanceWithoutTranslatorExe() {
         val guidance = subtitleInstallGuidance(false)!!
-        assertEquals("https://github.com/xzm9053-alt/live-translator/releases", guidance.downloadUrl)
-        assertTrue(guidance.message.contains("LiveTranslator.exe"))
-        assertTrue(guidance.message.contains("升级"))
+        assertEquals("", guidance.downloadUrl)
+        assertFalse(guidance.message.contains("LiveTranslator.exe"))
+        assertFalse(guidance.message.contains("西瓜翻译"))
+        assertTrue(guidance.message.contains("设置 → 语音字幕"))
     }
 
-    @Test fun availableDependencyDoesNotTellUserToDownloadAgain() {
+    @Test fun availableDependencyReturnsNull() {
         assertNull(subtitleInstallGuidance(true))
     }
 }

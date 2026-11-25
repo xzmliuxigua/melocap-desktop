@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.theme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.*
@@ -32,47 +33,47 @@ class AppColors(
     val labelQuaternary: Color,
 )
 
-// 方案 B：macOS 原生磨砂白 (Light Mode)
+// 西瓜清润浅色主题 (Light Mode — 对齐移动端清润薄荷卡片阶梯)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFF5F6F9),   // 清爽中性浅底
-    sidebarBackground = Color(0xFFEEF0F5),  // 侧边栏柔和浅雾灰
-    cardBackground = Color(0xFFFFFFFF),     // 纯净白卡片
-    surfaceElevated = Color(0xFFE6E9F0),    // 控件/输入框内嵌底色
-    surfaceHover = Color(0xFFDCE0E8),       // 悬浮高亮反馈态
-    hairlineBorder = Color(0xFFDFE3EB),     // 柔和 1px 细线
-    hairlineBorderLight = Color(0xFFCAD1DE),
-    hairlineActive = Color(0x660E744E),
-    labelPrimary = Color(0xFF151922),       // 一级主标题/正文
-    labelSecondary = Color(0xFF555F71),     // 二级辅助描述
-    labelTertiary = Color(0xFF707B8E),      // 三级次要说明
-    labelQuaternary = Color(0xFF96A0B2),    // 四级弱文本
+    windowBackground = Color(0xFFF5F6FA),   // 清润灰白画布
+    sidebarBackground = Color(0xFFECEFF4),  // 侧边栏柔和薄荷雾灰
+    cardBackground = Color(0xFFFFFFFF),     // 纯净白浮层卡片
+    surfaceElevated = Color(0xFFE3E7EE),    // 控件/分段槽底色
+    surfaceHover = Color(0xFFD8DDE6),       // 悬浮反馈态
+    hairlineBorder = Color(0xFFE3E6EE),     // 极细柔边
+    hairlineBorderLight = Color(0xFFD1D6E0),
+    hairlineActive = Color(0x59156E25),
+    labelPrimary = Color(0xFF0D0D12),       // 一级墨黑文本
+    labelSecondary = Color(0xFF5E606B),     // 二级描述
+    labelTertiary = Color(0xFF7D808D),      // 三级次要说明
+    labelQuaternary = Color(0xFFA8ABB6),    // 四级占位弱文本
 )
 
-// 方案 A：剪映/OBS/Linear 专业深色流媒体工作室 (Dark Mode - 强烈推荐)
+// 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑)
 val DarkAppColors = AppColors(
     isDark = true,
-    windowBackground = Color(0xFF111317),   // 纯净深炭底板 (Neutral Obsidian)
-    sidebarBackground = Color(0xFF161920),  // 侧边栏深邃静谧灰
-    cardBackground = Color(0xFF1C2028),     // 抬升卡片 (与底板清晰分层)
-    surfaceElevated = Color(0xFF242933),    // 控件/输入框底色
-    surfaceHover = Color(0xFF2C323F),       // 悬浮高亮反馈态
-    hairlineBorder = Color(0xFF2B313D),     // 发丝细边框
-    hairlineBorderLight = Color(0xFF3E4656),
-    hairlineActive = Color(0x7842D697),
-    labelPrimary = Color(0xFFECEFF4),       // 高纯度主文字
-    labelSecondary = Color(0xFFA0A9B8),     // 次级描述灰 (清晰不刺眼)
-    labelTertiary = Color(0xFF7D8798),      // 弱化标注
-    labelQuaternary = Color(0xFF565F6F),    // 占位弱文本
+    windowBackground = Color(0xFF0E0F14),   // 极夜墨黑画布
+    sidebarBackground = Color(0xFF14151C),  // 侧边栏深炭蓝灰
+    cardBackground = Color(0xFF1A1B22),     // 卡片抬升层
+    surfaceElevated = Color(0xFF22242E),    // 控件/分段槽底色
+    surfaceHover = Color(0xFF2B2D3A),       // 悬浮反馈态
+    hairlineBorder = Color(0xFF262834),     // 发丝细边框
+    hairlineBorderLight = Color(0xFF363949),
+    hairlineActive = Color(0x7834C759),
+    labelPrimary = Color(0xFFF2F2F5),       // 高纯度主文字
+    labelSecondary = Color(0xFFA0A0AE),     // 次级描述灰
+    labelTertiary = Color(0xFF7B7D8E),      // 弱化标注
+    labelQuaternary = Color(0xFF595B6A),    // 占位弱文本
 )
 
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
 
 /**
- * 苹果 macOS / 剪映专业暗黑风 统一色彩访问点。
+ * Apple macOS Sequoia 极简风统一色彩访问点。
  *
  * 核心语义属性通过 `@Composable get()` 动态读取当前活跃主题，
- * 全项目已有的 490+ 处 `AppleColors.*` 调用全部免改动自动支持暗黑/浅色即时无缝切换！
+ * 全项目已有的 `AppleColors.*` 调用全部自动支持深浅即时无缝切换。
  */
 object AppleColors {
     val isDark: Boolean @Composable get() = LocalAppColors.current.isDark
@@ -91,11 +92,15 @@ object AppleColors {
     val LabelTertiary: Color @Composable get() = LocalAppColors.current.labelTertiary
     val LabelQuaternary: Color @Composable get() = LocalAppColors.current.labelQuaternary
 
-    // 系统语义高亮色（双模共用，录制红与西瓜翠绿）
-    val SystemGreen = Color(0xFF0E744E)
-    val AccentDark = Color(0xFF42D697)
-    val Accent: Color @Composable get() = if (isDark) AccentDark else SystemGreen
-    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF183529) else Color(0xFFE1F3EB)
+    // 西瓜皮绿主点缀色 + 在线/录制语义色
+    val AccentLight = Color(0xFF156E25)
+    val AccentDark = Color(0xFF34C759)
+    val SystemGreen = Color(0xFF20B438)
+    val Accent: Color @Composable get() = if (isDark) AccentDark else AccentLight
+    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF122B1A) else Color(0xFFE3F4E7)
+    val WarningText: Color @Composable get() = if (isDark) Color(0xFFFFB340) else Color(0xFFA25A00)
+    val SuccessText: Color @Composable get() = if (isDark) Color(0xFF4ADE80) else Color(0xFF156E25)
+    val DangerText: Color @Composable get() = if (isDark) Color(0xFFFF6961) else Color(0xFFCB3026)
     val SystemRed = Color(0xFFFF453A)
     val SystemBlue = Color(0xFF0A84FF)
     val SystemOrange = Color(0xFFFF9F0A)
@@ -138,12 +143,12 @@ object StatusColors {
 }
 
 /**
- * 现代化圆角与尺寸规格 (Continuous Squircles)
+ * Apple macOS 连续圆角与尺寸规格
  */
 object AppDimens {
-    val RadiusCard = RoundedCornerShape(10.dp)
-    val RadiusControl = RoundedCornerShape(7.dp)
-    val RadiusPill = RoundedCornerShape(7.dp)
+    val RadiusCard = RoundedCornerShape(16.dp)
+    val RadiusControl = RoundedCornerShape(10.dp)
+    val RadiusPill = RoundedCornerShape(10.dp)
     val RadiusCircle = CircleShape
 
     val HeightControlLarge = 40.dp
@@ -151,10 +156,28 @@ object AppDimens {
     val HeightControlSmall = 28.dp
 }
 
-// Compose Desktop 必须显式指定 Windows UI 中文字体；SansSerif 在不同运行环境
-// 可能回退到另一套拉丁字体，造成中文、英文和数字的字面风格不一致。
+// Windows 上 Microsoft YaHei UI Bold (msyhbd.ttc) 的 gasp 仅含 7（缺对称平滑），
+// 在 Skia/DirectWrite 12–16sp UI 字号下会导致「备份」「从」「清除凭据」等加粗汉字挤压变形。
+// 优先选用 Windows 10/11 原生等线（DengXian，gasp=15 全对称平滑且 0-9 数字原生等宽），
+// 缺失时自动回退 Microsoft YaHei UI / Microsoft YaHei。
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-val DesktopFontFamily = FontFamily("Microsoft YaHei UI")
+val DesktopFontFamily: FontFamily by lazy { resolveDesktopFontFamily() }
+
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+internal fun resolveDesktopFontFamily(): FontFamily {
+    val preferred = runCatching {
+        val fm = org.jetbrains.skia.FontMgr.default
+        listOf("DengXian", "Microsoft YaHei UI", "Microsoft YaHei").firstOrNull { candidate ->
+            val tf = fm.matchFamilyStyle(candidate, org.jetbrains.skia.FontStyle.BOLD)
+            try {
+                tf != null && tf.familyName.equals(candidate, ignoreCase = true)
+            } finally {
+                tf?.close()
+            }
+        }
+    }.getOrNull()
+    return FontFamily(preferred ?: "Microsoft YaHei UI")
+}
 
 val DesktopTypography: androidx.compose.material3.Typography by lazy {
     fun text(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
@@ -190,21 +213,26 @@ fun LiveRecDesktopTheme(
         darkColorScheme(
             primary = AppleColors.AccentDark,
             secondary = AppleColors.AccentDark,
-            onPrimary = Color(0xFF0A1F16),
+            onPrimary = Color(0xFF051C0B),
             background = colors.windowBackground,
             onBackground = colors.labelPrimary,
             surface = colors.cardBackground,
             onSurface = colors.labelPrimary,
             surfaceVariant = colors.surfaceElevated,
             onSurfaceVariant = colors.labelSecondary,
+            surfaceContainerLowest = colors.windowBackground,
+            surfaceContainerLow = colors.sidebarBackground,
+            surfaceContainer = colors.cardBackground,
+            surfaceContainerHigh = colors.cardBackground,
+            surfaceContainerHighest = colors.surfaceElevated,
             outline = colors.hairlineBorder,
             error = AppleColors.SystemRed,
             onError = Color.White,
         )
     } else {
         lightColorScheme(
-            primary = AppleColors.SystemGreen,
-            secondary = AppleColors.SystemGreen,
+            primary = AppleColors.AccentLight,
+            secondary = AppleColors.AccentLight,
             onPrimary = Color.White,
             background = colors.windowBackground,
             onBackground = colors.labelPrimary,
@@ -212,22 +240,34 @@ fun LiveRecDesktopTheme(
             onSurface = colors.labelPrimary,
             surfaceVariant = colors.surfaceElevated,
             onSurfaceVariant = colors.labelSecondary,
+            surfaceContainerLowest = colors.windowBackground,
+            surfaceContainerLow = colors.sidebarBackground,
+            surfaceContainer = colors.cardBackground,
+            surfaceContainerHigh = colors.cardBackground,
+            surfaceContainerHighest = colors.surfaceElevated,
             outline = colors.hairlineBorder,
             error = AppleColors.SystemRed,
             onError = Color.White,
         )
     }
 
-    CompositionLocalProvider(LocalAppColors provides colors) {
+    CompositionLocalProvider(
+        LocalAppColors provides colors,
+        androidx.compose.material3.LocalContentColor provides colors.labelPrimary,
+    ) {
         MaterialTheme(
             colorScheme = materialScheme,
             typography = DesktopTypography,
             shapes = androidx.compose.material3.Shapes(
                 small = AppDimens.RadiusControl,
                 medium = AppDimens.RadiusCard,
-                large = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                large = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
             ),
-            content = content,
+            content = {
+                CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides colors.labelPrimary) {
+                    ProvideTextStyle(value = DesktopTypography.bodyMedium, content = content)
+                }
+            },
         )
     }
 }

@@ -1,5 +1,7 @@
 package com.liverec.desktop.translate
 
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.SubtitleModelConfig
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.File
@@ -8,7 +10,7 @@ import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** Jobs use an immutable snapshot, including legacy installation hints. */
+/** Jobs use an immutable snapshot of built-in subtitle settings (plus legacy fields for compatibility). */
 data class SubtitleOptions(
     val projectPath: String = "",
     val language: String = "auto",
@@ -18,12 +20,27 @@ data class SubtitleOptions(
     val modelSettings: EffectiveSubtitleSettings? = null,
     val modelOverridesRequested: Boolean = false,
     val requestedAsrModel: String = "",
+    val moduleEnabled: Boolean = true,
+    val engineMode: String = "local",
+    val ffmpegPath: String = "",
+    val runtimeRoot: String = "",
+    val asrApiUrl: String = "",
+    val asrApiKey: String = "",
+    val asrModel: String = "",
+    val translateApiUrl: String = "",
+    val translateApiKey: String = "",
+    val translateModel: String = "",
+    val targetLanguage: String = "zh-Hans",
+    val recognizeOnly: Boolean = false,
+    val subtitleModel: SubtitleModelConfig = SubtitleModelConfig(),
 )
 data class SubtitleResult(val cues: List<SubtitleCue>, val warnings: List<String> = emptyList())
 data class SubtitleInstallGuidance(val downloadUrl: String, val message: String)
 const val SUBTITLE_TRANSLATOR_RELEASES = "https://github.com/xzm9053-alt/live-translator/releases"
-fun subtitleInstallGuidance(available: Boolean): SubtitleInstallGuidance? = if(available) null else SubtitleInstallGuidance(
-    SUBTITLE_TRANSLATOR_RELEASES,"请下载安装支持字幕联动的电脑版西瓜翻译，解压后选择 LiveTranslator.exe。旧版需要升级。")
+fun subtitleInstallGuidance(available: Boolean): SubtitleInstallGuidance? = if (available) null else SubtitleInstallGuidance(
+    "",
+    "语音字幕已完全内置。请在「设置 → 语音字幕」导入本地离线识别引擎与模型，或配置在线 Whisper 兼容 API。",
+)
 
 object SubtitleBridge {
     fun isAvailable(options: SubtitleOptions)=TranslatorInstallation.locate(options).status==TranslatorStatus.VERIFIED
@@ -77,7 +94,9 @@ object SubtitleBridge {
                 repeat(20) {
                     if(!removed) {delay(50);removed=dir.deleteRecursively()}
                 }
-                check(removed || !dir.exists()) {"字幕任务临时文件清理失败，请重试"}
+                if (!removed && dir.exists()) {
+                    AppLog.w("SubtitleBridge", "字幕任务临时目录未能立即清理，已跳过：${dir.absolutePath}")
+                }
             }
         }
     }

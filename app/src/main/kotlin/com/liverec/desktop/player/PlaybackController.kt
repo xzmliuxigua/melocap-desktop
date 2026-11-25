@@ -112,9 +112,17 @@ class PlaybackController(
     @Volatile
     private var segmentOffsetMillis: Long = 0L
 
-    /** 全局起始位置（跨段），用于把段内时间换算成全局时间。 */
+    /** 当前解码流第 0 帧在全局时间轴上的起点。只在 [prepareSegmentLocked]/[seekTo] 设定，不随暂停/变速修改。 */
     @Volatile
-    private var globalBaseMillis: Long = 0L
+    internal var streamStartGlobalMillis: Long = 0L
+        private set
+
+    /** 系统兜底时钟基准（对应 [clockStartNanos]），仅在 [resetClockAt] 时随 [wallStartMediaMillis] 更新。 */
+    @Volatile
+    internal var clockBaseMediaMillis: Long = 0L
+        private set
+
+    private val audioProbeLock = Any()
 
     @Volatile
     private var speed: Float = 1f
@@ -338,7 +346,7 @@ class PlaybackController(
 
         val seq = ++commandSeq
         generation++
-        globalBaseMillis = target
+        streamStartGlobalMillis = target
         segmentOffsetMillis = local
         resetClockAt(target, keepPaused = paused)
         _state.update {
@@ -364,21 +372,31 @@ class PlaybackController(
         val pos = currentPositionMillis()
         speed = safe
         resetClockAt(pos, keepPaused = paused)
-        audioClockUsable = true
-        audioProbePos = -1L
-        audioProbeNanos = 0L
-        audioProbeStrikes = 0
+        synchronized(audioProbeLock) {
+            audioClockUsable = true
+            audioProbePos = -1L
+            audioProbeNanos = 0L
+            audioProbeStrikes = 0
+        }
         _state.update { it.copy(speed = safe) }
 
         val speedSeq = ++audioSpeedSeq
+        val expectedGen = generation
         scope.launch {
             commandMutex.withLock {
-                if (closed || speedSeq != audioSpeedSeq) return@withLock
+                if (closed || speedSeq != audioSpeedSeq || expectedGen != generation) return@withLock
                 val a = audio ?: return@withLock
-                val localPos = (pos - segmentStarts.getOrElse(segmentIndex) { 0L }).coerceAtLeast(0L)
+                val latestPos = currentPositionMillis()
+                val localPos = (latestPos - segmentStarts.getOrElse(segmentIndex) { 0L }).coerceAtLeast(0L)
                 a.setVolume(if (_state.value.muted) 0f else _state.value.volume)
-                // atempo 是解码参数，改倍速只能重启音频；视频侧节奏是播放器自己控的，不用动
+                // atempo 是解码参数，改倍速只能重启音频；视频侧节奏靠 resetClockAt 与 waitUntilMediaTime 重新对齐，不能改 streamStartGlobalMillis
                 a.start(localPos, safe, startPaused = paused)
+                synchronized(audioProbeLock) {
+                    audioClockUsable = a.available
+                    audioProbePos = -1L
+                    audioProbeNanos = 0L
+                    audioProbeStrikes = 0
+                }
             }
         }
     }
@@ -521,7 +539,7 @@ class PlaybackController(
 
         segmentIndex = index
         segmentOffsetMillis = localMillis
-        globalBaseMillis = segmentStarts.getOrElse(index) { 0L } + localMillis
+        streamStartGlobalMillis = segmentStarts.getOrElse(index) { 0L } + localMillis
         decodedFrames = 0L
 
         source?.stop()
@@ -583,7 +601,8 @@ class PlaybackController(
             val fps = if (info.fps > 1.0) info.fps else 30.0
             var frameIndex = 0L
             val frameDurationMs = 1000.0 / fps
-            AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$globalBaseMillis")
+            val loopStreamStart = streamStartGlobalMillis
+            AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$loopStreamStart")
 
             while (!closed && myGeneration == generation) {
                 val bytes = videoSource.readFrame()
@@ -599,7 +618,7 @@ class PlaybackController(
                     }
                     if (closed || myGeneration != generation) return@launch
 
-                    val targetGlobal = globalBaseMillis + (frameIndex * frameDurationMs).toLong()
+                    val targetGlobal = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
                     val clock = currentPositionMillis()
                     val behind = targetGlobal - clock
 
@@ -626,7 +645,7 @@ class PlaybackController(
 
                 _state.update {
                     it.copy(
-                        positionMillis = globalBaseMillis + (frameIndex * frameDurationMs).toLong(),
+                        positionMillis = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs),
                         phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
                     )
                 }
@@ -671,11 +690,13 @@ class PlaybackController(
 
     /** 到 EOF：先修正 ffprobe 报错的时长，再决定是切段、循环还是收尾。 */
     private suspend fun onSegmentEnded(info: MediaInfo, frames: Long, fps: Double) {
-        val actualLocal = if (info.hasVideo && frames > 0L) {
-            (frames * 1000.0 / fps).toLong()
-        } else {
-            info.durationMillis
-        }
+        val actualLocal = computeActualSegmentDurationMillis(
+            segmentOffsetMillis = segmentOffsetMillis,
+            decodedFrames = frames,
+            fps = fps,
+            declaredMillis = info.durationMillis,
+            hasVideo = info.hasVideo,
+        )
         val declaredLocal = info.durationMillis
         if (info.hasVideo && actualLocal > declaredLocal + 500L) {
             // 直播 FLV 的容器时长常年偏短，以实际解出来的帧数为准
@@ -744,18 +765,20 @@ class PlaybackController(
     // ---------------------------------------------------------------- 时钟
 
     private fun resetClock(keepPaused: Boolean = false) {
-        resetClockAt(globalBaseMillis, keepPaused)
-        audioProbePos = -1L
-        audioProbeNanos = 0L
-        // 每一段 / 每一次 seek 都是新的声卡生命周期，失败计数必须归零。
-        // 不然上一段攒下的 2 次失败会让这一段第一次探测就判死。
-        audioProbeStrikes = 0
+        resetClockAt(streamStartGlobalMillis, keepPaused)
+        synchronized(audioProbeLock) {
+            audioProbePos = -1L
+            audioProbeNanos = 0L
+            // 每一段 / 每一次 seek 都是新的声卡生命周期，失败计数必须归零。
+            // 不然上一段攒下的 2 次失败会让这一段第一次探测就判死。
+            audioProbeStrikes = 0
+        }
     }
 
-    /** 把系统时钟的基准挪到 [globalMillis]，用于音频降级与暂停/倍速同步。 */
+    /** 把系统时钟的基准挪到 [globalMillis]，用于音频降级与暂停/倍速同步；不修改 [streamStartGlobalMillis]。 */
     private fun resetClockAt(globalMillis: Long, keepPaused: Boolean = false) {
         val now = System.nanoTime()
-        globalBaseMillis = globalMillis
+        clockBaseMediaMillis = globalMillis
         clockStartNanos = now
         clockPausedNanos = 0L
         pausedAtNanos = if (keepPaused) now else 0L
@@ -766,21 +789,21 @@ class PlaybackController(
     /**
      * 等到媒体时间 [mediaMillis] 该上屏的那一刻。
      *
-     * ## 为什么不用 `delay()`
-     *
-     * Kotlin 的 `delay()` 底层走 Windows 的等待原语，实测精度只有 **15ms 量级**。
-     * 每帧多睡十几毫秒，30fps 下每帧就落后十几毫秒，一分钟就能落后三秒——
-     * 表现是画面越来越慢、进度条卡住、最后被迫大量丢帧。
-     *
-     * 这里改成「剩得多就 `Thread.sleep(1)` 粗睡，剩得少就自旋」：
-     * 自旋只发生在最后 2ms 内，30fps 下 CPU 占用约 6%，换来 1~2ms 的调度精度。
+     * 每次循环重新读取 [wallStartMediaMillis] / [wallStartNanos] / [speed]，
+     * 保证等待期间中途切倍速或恢复播放立刻生效而不过睡。
      */
     private fun waitUntilMediaTime(mediaMillis: Long, myGeneration: Int) {
-        val deltaMedia = mediaMillis - wallStartMediaMillis
-        val targetWall = wallStartNanos + (deltaMedia * 1_000_000.0 / speed).toLong()
         while (!closed && myGeneration == generation && !paused) {
+            val curSpeed = speed.coerceAtLeast(0.25f)
+            val deltaMedia = mediaMillis - wallStartMediaMillis
+            val targetWall = wallStartNanos + (deltaMedia * 1_000_000.0 / curSpeed).toLong()
             val remain = targetWall - System.nanoTime()
             if (remain <= 0L) return
+            val audioLocal = if (audioClockUsable) audioClockMillis() else null
+            if (audioLocal != null) {
+                val audioGlobal = segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal
+                if (audioGlobal >= mediaMillis) return
+            }
             if (remain > 2_000_000L) {
                 // 粗睡。被中断也无所谓，下一轮会重新算剩余时间
                 runCatching { Thread.sleep(1) }
@@ -820,7 +843,7 @@ class PlaybackController(
         val now = if (pausedAtNanos > 0L) pausedAtNanos else System.nanoTime()
         val elapsed = now - clockStartNanos - clockPausedNanos
         val mediaElapsed = (elapsed / 1_000_000.0 * speed).toLong()
-        return globalBaseMillis + mediaElapsed
+        return clockBaseMediaMillis + mediaElapsed
     }
 
     /** 取声卡时钟；不可信时返回 null 并永久降级。 */
@@ -831,38 +854,36 @@ class PlaybackController(
         val local = a.positionMillis
         if (paused) return local
         val now = System.nanoTime()
-        if (audioProbePos < 0L) {
-            audioProbePos = local
-            audioProbeNanos = now
-            return local
-        }
-
-        val wallElapsed = (now - audioProbeNanos) / 1_000_000L
-        if (wallElapsed >= AUDIO_PROBE_WINDOW_MILLIS) {
-            val advanced = local - audioProbePos
-            // 声卡缓冲区是 400ms 的音频（见 AudioOutput.ensureLine）。刚开始播时
-            // 缓冲区还没填满，`longFramePosition` 会先停在 0 一段时间 ——
-            // 那不是“声卡没在真播”，只是还没开始消费。
-            // 所以要**连续多次**都不正常才能判死；一次就降级会把
-            // 正常启动误判成故障，而且降级是永久的。
-            if (advanced < wallElapsed / 3) {
-                audioProbeStrikes++
-                if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
-                    audioClockUsable = false
-                    AppLog.w(
-                        TAG,
-                        "音频时钟连续 ${audioProbeStrikes} 次只前进 ${advanced}ms / ${wallElapsed}ms，" +
-                            "声卡确实没在真播，改用系统时钟",
-                    )
-                    // 用系统时钟续上，避免位置倒退回 0
-                    resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local, keepPaused = paused)
-                    return null
-                }
-            } else {
-                audioProbeStrikes = 0
+        synchronized(audioProbeLock) {
+            if (!audioClockUsable) return null
+            if (audioProbePos < 0L) {
+                audioProbePos = local
+                audioProbeNanos = now
+                return local
             }
-            audioProbePos = local
-            audioProbeNanos = now
+
+            val wallElapsed = (now - audioProbeNanos) / 1_000_000L
+            if (wallElapsed >= AUDIO_PROBE_WINDOW_MILLIS) {
+                val advanced = local - audioProbePos
+                if (!isAudioClockProgressHealthy(advanced, wallElapsed, speed)) {
+                    audioProbeStrikes++
+                    if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
+                        audioClockUsable = false
+                        AppLog.w(
+                            TAG,
+                            "音频时钟连续 ${audioProbeStrikes} 次只前进 ${advanced}ms / ${wallElapsed}ms (speed=$speed)，" +
+                                "声卡确实没在真播，改用系统时钟",
+                        )
+                        // 用系统时钟续上，避免位置倒退回 0（仅更新 clockBaseMediaMillis）
+                        resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local, keepPaused = paused)
+                        return null
+                    }
+                } else {
+                    audioProbeStrikes = 0
+                }
+                audioProbePos = local
+                audioProbeNanos = now
+            }
         }
         return local
     }
@@ -916,4 +937,31 @@ class PlaybackController(
         /** 连续多少次探测失败才判死。一次就判会把正常启动误判成故障。 */
         const val AUDIO_PROBE_STRIKES_TO_FAIL = 3
     }
+}
+
+internal fun computeFrameGlobalMillis(
+    streamStartGlobalMillis: Long,
+    frameIndex: Long,
+    frameDurationMs: Double,
+): Long = streamStartGlobalMillis + (frameIndex * frameDurationMs).toLong()
+
+internal fun isAudioClockProgressHealthy(
+    advancedMs: Long,
+    wallElapsedMs: Long,
+    speed: Float,
+): Boolean {
+    val minExpected = (wallElapsedMs * speed.coerceAtLeast(0.25f) / 3.0).toLong().coerceAtLeast(50L)
+    return advancedMs >= minExpected
+}
+
+internal fun computeActualSegmentDurationMillis(
+    segmentOffsetMillis: Long,
+    decodedFrames: Long,
+    fps: Double,
+    declaredMillis: Long,
+    hasVideo: Boolean,
+): Long = if (hasVideo && decodedFrames > 0L && fps > 0.0) {
+    segmentOffsetMillis + (decodedFrames * 1000.0 / fps).toLong()
+} else {
+    declaredMillis
 }

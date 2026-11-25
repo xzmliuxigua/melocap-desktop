@@ -29,6 +29,8 @@ object AvatarCache {
         dir
     }
 
+    fun cachedSync(sessionKey: String): ImageBitmap? = memCache[sessionKey]
+
     suspend fun getOrFetch(sessionKey: String, url: String?): ImageBitmap? = withContext(Dispatchers.IO) {
         memCache[sessionKey]?.let { return@withContext it }
 
@@ -47,8 +49,17 @@ object AvatarCache {
             }
         }
 
-        // 2. 从网络下载
-        if (url.isNullOrBlank()) return@withContext null
+        // 2. 离线状态：即使缓存已超 TTL，也直接复用本地已落盘头像，避免网络依赖
+        if (url.isNullOrBlank()) {
+            if (file.exists() && file.length() > 0L) {
+                val stale = decodeBitmap(file)
+                if (stale != null) {
+                    memCache[sessionKey] = stale
+                    return@withContext stale
+                }
+            }
+            return@withContext null
+        }
 
         try {
             val req = Request.Builder()

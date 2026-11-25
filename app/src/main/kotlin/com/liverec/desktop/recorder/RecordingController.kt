@@ -17,6 +17,7 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveSegmentMinutes
 import com.liverec.desktop.data.effectiveSwitch
+import com.liverec.desktop.data.resolveMaxSegmentBytes
 import com.liverec.desktop.data.resolveSegmentMillis
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.LivePlatform
@@ -107,6 +108,9 @@ object RecordingController {
     private val jobs = mutableMapOf<String, Job>()
     private val recorders = mutableMapOf<String, FlvRecorder>()
 
+    @Volatile
+    private var shuttingDown = false
+
     private var segmentMinutesProvider: () -> Int = { MonitorConfig.DEFAULT_SEGMENT_MINUTES }
     private var recordDanmakuProvider: () -> Boolean = { true }
     private var recordDanmakuGiftProvider: () -> Boolean = { false }
@@ -177,6 +181,10 @@ object RecordingController {
         overrides: RoomOverrides = RoomOverrides(),
     ): Boolean {
         val job = synchronized(lock) {
+            if (shuttingDown) {
+                AppLog.i(TAG, "应用正在退出，拒绝启动新录制：$key")
+                return false
+            }
             if (jobs.containsKey(key)) {
                 AppLog.w(TAG, "$key 已在录制中，忽略本次请求")
                 return false
@@ -210,11 +218,20 @@ object RecordingController {
                 if (jobs[key] === job) jobs.remove(key)
             }
             _sessions.update { current -> current.filterNot { it.key == key } }
-            if (finishedDir != null) {
+            if (finishedDir != null && !shuttingDown) {
                 runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
             }
         }
         return true
+    }
+
+    /** 标记应用进入退出阶段，阻止停录收尾时触发新的自动转码与新录制。 */
+    fun beginShutdown() {
+        shuttingDown = true
+    }
+
+    internal fun resetShutdownForTest() {
+        shuttingDown = false
     }
 
     suspend fun recordUntilDone(
@@ -353,19 +370,19 @@ object RecordingController {
 
             SessionMetaStore.write(dir, meta)
 
+            val effectiveSegMin = effectiveSegmentMinutes(perRoomSegmentMinutes, segmentMinutesProvider())
             val recorder = FlvRecorder(
                 sessionDir = dir,
                 resolve = {
                     live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
                         .also(lastInfo::set)
                 },
-                segmentMillis = resolveSegmentMillis(
-                    effectiveSegmentMinutes(perRoomSegmentMinutes, segmentMinutesProvider()),
-                ),
+                segmentMillis = resolveSegmentMillis(effectiveSegMin),
+                maxSegmentBytes = resolveMaxSegmentBytes(effectiveSegMin),
                 ffmpegBinProvider = ffmpegPathProvider,
             )
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
-            if (subtitleConfig?.autoSubtitle == true) {
+            if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
                 val options = com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
                 recorder.onSegmentClosed = { file, offset ->
                     com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
@@ -548,7 +565,11 @@ internal suspend fun collectRecordedDanmaku(
     val store = DanmakuStore.open(sessionDir)
     try {
         client.run(roomId) { item ->
-            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT && (!allowGift || item.price < minPrice)) return@run
+            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT &&
+                (!allowGift || (item.price >= 0 && item.price < minPrice))
+            ) {
+                return@run
+            }
             if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT && !allowSc) return@run
             store.append(item)
             store.syncIfDue()

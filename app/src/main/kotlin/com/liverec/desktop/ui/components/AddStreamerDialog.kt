@@ -30,18 +30,22 @@ fun AddStreamerDialog(
     onDismissRequest: () -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val initialGlobal = remember { MonitorHost.config.value }
     var selectedPlatform by remember { mutableStateOf(PlatformId.BILIBILI) }
     var roomInput by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
     var autoRecord by remember { mutableStateOf(true) }
-    var segmentMinutes by remember { mutableStateOf(SEGMENT_INHERIT) }
-    var recordDanmaku by remember { mutableStateOf(DANMAKU_INHERIT) }
+    var segmentMinutes by remember { mutableStateOf(sanitizeSegmentMinutes(initialGlobal.segmentMinutes)) }
+    var segmentTouched by remember { mutableStateOf(false) }
+    var recordDanmaku by remember { mutableStateOf(initialGlobal.recordDanmaku) }
+    var danmakuTouched by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isAdding by remember { mutableStateOf(false) }
 
     val scrollState = rememberScrollState()
-    val segmentChoices = remember { listOf(SEGMENT_INHERIT) + MonitorConfig.SEGMENT_MINUTE_CHOICES }
-    val danmakuChoices = remember { listOf(DANMAKU_INHERIT, DANMAKU_ON, DANMAKU_OFF) }
+    val segmentChoices = remember(segmentMinutes) {
+        (MonitorConfig.SEGMENT_MINUTE_CHOICES + segmentMinutes).distinct()
+    }
     val triggerModes = remember { listOf(true, false) }
 
     AlertDialog(
@@ -85,6 +89,7 @@ fun AddStreamerDialog(
                     PlatformId.DOUYU -> "例如 123456 或 douyu.com/xxx"
                     PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
                     PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
+                    PlatformId.MISSEVAN -> "例如 363869647 或 fm.missevan.com/live/363869647"
                 }
 
                 // 房间号/链接
@@ -142,33 +147,35 @@ fun AddStreamerDialog(
                     DesktopDropdown(
                         options = segmentChoices,
                         selected = segmentMinutes,
-                        labelFor = { mins -> if (mins == SEGMENT_INHERIT) "跟随全局默认" else "${mins} 分钟" },
-                        onSelect = { segmentMinutes = it },
+                        labelFor = { mins -> formatSegmentMinutesLabel(mins) },
+                        onSelect = {
+                            segmentMinutes = it
+                            segmentTouched = true
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
                 // 弹幕录制
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "弹幕抓取设置",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelSecondary,
-                    )
-                    DesktopDropdown(
-                        options = danmakuChoices,
-                        selected = recordDanmaku,
-                        labelFor = { mode ->
-                            when (mode) {
-                                DANMAKU_INHERIT -> "跟随全局默认"
-                                DANMAKU_ON -> "录制弹幕"
-                                DANMAKU_OFF -> "不录弹幕"
-                                else -> "跟随全局默认"
-                            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("录制直播弹幕", style = MaterialTheme.typography.bodyMedium, color = AppleColors.LabelPrimary)
+                        Text(
+                            text = "实时保存弹幕流，分段结束自动生成 ASS / XML",
+                            fontSize = 11.sp,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                    DesktopSwitch(
+                        checked = recordDanmaku,
+                        onCheckedChange = {
+                            recordDanmaku = it
+                            danmakuTouched = true
                         },
-                        onSelect = { recordDanmaku = it },
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
@@ -205,8 +212,12 @@ fun AddStreamerDialog(
                                 roomId = normalizedId,
                                 displayName = displayName.trim(),
                                 autoRecord = autoRecord,
-                                segmentMinutes = segmentMinutes,
-                                recordDanmaku = recordDanmaku,
+                                segmentMinutes = if (segmentTouched) segmentMinutes else SEGMENT_INHERIT,
+                                recordDanmaku = if (danmakuTouched) {
+                                    if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
+                                } else {
+                                    DANMAKU_INHERIT
+                                },
                             )
                             withContext(Dispatchers.IO) {
                                 MonitorHost.addStreamer(streamer)

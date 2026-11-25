@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -43,6 +44,7 @@ fun StreamerAvatar(
     platformKey: String? = null,
     roomId: String? = null,
     avatarUrl: String? = null,
+    shape: Shape = CircleShape,
 ) {
     val sessionKey = remember(platformKey, roomId) {
         if (!platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) "$platformKey:$roomId" else null
@@ -52,7 +54,9 @@ fun StreamerAvatar(
     val effectiveUrl = avatarUrl?.takeIf { it.isNotBlank() }
         ?: sessionKey?.let { directory[it]?.avatarUrl?.takeIf { u -> u.isNotBlank() } }
 
-    var avatarBitmap by remember(sessionKey, effectiveUrl) { mutableStateOf<ImageBitmap?>(null) }
+    var avatarBitmap by remember(sessionKey, effectiveUrl) {
+        mutableStateOf(sessionKey?.let(AvatarCache::cachedSync))
+    }
 
     LaunchedEffect(sessionKey, effectiveUrl) {
         if (sessionKey != null && !platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) {
@@ -64,7 +68,7 @@ fun StreamerAvatar(
                 }
             }
             avatarBitmap = withContext(Dispatchers.IO) {
-                AvatarCache.getOrFetch(sessionKey, url)
+                AvatarCache.cachedSync(sessionKey) ?: AvatarCache.getOrFetch(sessionKey, url)
             }
         }
     }
@@ -78,15 +82,15 @@ fun StreamerAvatar(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(CircleShape)
-                    .border(1.dp, AppleColors.HairlineBorder, CircleShape),
+                    .clip(shape)
+                    .border(1.dp, AppleColors.HairlineBorder, shape),
             )
         } else {
             val chip = avatarChipOf(name)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(CircleShape)
+                    .clip(shape)
                     .background(AvatarTones[chip.toneIndex]),
                 contentAlignment = Alignment.Center,
             ) {

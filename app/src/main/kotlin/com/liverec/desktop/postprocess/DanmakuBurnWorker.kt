@@ -105,6 +105,11 @@ object DanmakuBurnWorker {
 
                 if (success && tmpFile.exists() && tmpFile.length() > 0L) {
                     if (AtomicFiles.promoteTemp(tmpFile, targetFile, replaceExisting = true)) {
+                        val dir = targetFile.parentFile
+                        val mp4Candidate = File(dir, RecordingStorage.MP4_NAME).takeIf { it.isFile && it != targetFile }
+                        SessionMediaTimeline.syncMergedVideo(dir, targetFile, sourceVideo = mp4Candidate) { seg ->
+                            com.liverec.desktop.player.MediaProbe.probe(seg, ffmpegBin).durationMillis
+                        }
                         AppLog.i(
                             TAG,
                             "弹幕硬压制完成：${targetFile.name} (${RecordingStorage.formatSize(targetFile.length())})",

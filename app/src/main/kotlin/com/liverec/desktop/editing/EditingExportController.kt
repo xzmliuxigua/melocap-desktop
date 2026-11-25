@@ -48,6 +48,9 @@ enum class ExportPhase {
  * 连点两次导出会得到两个名字不同的文件，那不是错，但对用户来说就是
  * 「怎么多了一个」。这里直接把重复点击当成一次。
  */
+internal fun formatExportDoneMessage(outcome: FilmOutcome.Done): String =
+    if (outcome.notes.isEmpty()) "已完成" else "已完成（${outcome.notes.joinToString("；")}）"
+
 object EditingExportController {
 
     private const val TAG = "EditingExport"
@@ -123,11 +126,17 @@ object EditingExportController {
                         ?: FFmpegEngine.resolveFfmpegPath(),
                     hardwareAcceleration = config?.hardwareAcceleration ?: "auto",
                     subtitleMode = config?.subtitleExportMode ?: "soft",
+                    subtitleStyle = config?.subtitleStyle,
                     onProgress = { p -> mutate(id) { it.copy(progress = p) } },
                 )
                 when (outcome) {
                     is FilmOutcome.Done -> mutate(id) {
-                        it.copy(phase = ExportPhase.COMPLETED, progress = 1f, message = "已完成", output = outcome.output)
+                        it.copy(
+                            phase = ExportPhase.COMPLETED,
+                            progress = 1f,
+                            message = formatExportDoneMessage(outcome),
+                            output = outcome.output,
+                        )
                     }
                     is FilmOutcome.Failed -> mutate(id) {
                         it.copy(phase = ExportPhase.FAILED, message = outcome.reason)
@@ -153,6 +162,11 @@ object EditingExportController {
 
     fun cancel(id: String) {
         synchronized(running) { running[id]?.cancel() }
+    }
+
+    fun cancelAll() {
+        val jobs = synchronized(running) { running.values.toList() }
+        jobs.forEach { it.cancel() }
     }
 
     fun dismiss(id: String) {

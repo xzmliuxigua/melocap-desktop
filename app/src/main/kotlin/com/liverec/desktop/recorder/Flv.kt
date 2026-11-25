@@ -16,7 +16,7 @@ class FlvTag(
     val isVideo: Boolean get() = type == Flv.TAG_VIDEO
     val isScript: Boolean get() = type == Flv.TAG_SCRIPT
 
-    /** 视频关键帧：支持标准 FLV FrameType == 1 与 Enhanced FLV（IsExHeader == 1）。分段必须从关键帧开始。 */
+    /** 视频关键帧：支持标准 FLV (排除 AVC/HEVC SequenceStart 与 EndOfSequence) 与 Enhanced FLV（IsExHeader == 1）。分段必须从关键帧开始。 */
     val isKeyframe: Boolean
         get() {
             if (!isVideo || data.isEmpty()) return false
@@ -26,7 +26,14 @@ class FlvTag(
                 val packetType = b0 and 0x0F
                 frameType == 1 && (packetType == 1 || packetType == 3)
             } else {
-                ((b0 ushr 4) and 0x0F) == 1
+                val frameType = (b0 ushr 4) and 0x0F
+                if (frameType != 1) return false
+                val codecId = b0 and 0x0F
+                if (codecId == 7 || codecId == 12) {
+                    data.size >= 2 && data[1].toInt() == 1
+                } else {
+                    true
+                }
             }
         }
 
@@ -38,7 +45,8 @@ class FlvTag(
             return if ((b0 and 0x80) != 0) {
                 (b0 and 0x0F) == 0 && data.size >= 5
             } else {
-                data.size >= 2 && data[1].toInt() == 0
+                val codecId = b0 and 0x0F
+                (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 0
             }
         }
 
@@ -101,6 +109,125 @@ object Flv {
         out.write((value ushr 16) and 0xFF)
         out.write((value ushr 8) and 0xFF)
         out.write(value and 0xFF)
+    }
+
+    /**
+     * 清除上游 `onMetaData` 脚本头里的 `duration` 与 `filesize`。
+     *
+     * 上游 CDN 有时会下发带历史或整场估计 `duration` 的脚本头，若原样写入每段 FLV，
+     * 后续 `ffmpeg -f concat` 合并时会被误导并拉长分段间时间间隔。
+     */
+    fun sanitizeScriptTag(tag: FlvTag): FlvTag {
+        if (!tag.isScript || tag.data.size < 16) return tag
+        val raw = tag.data
+        // AMF0 String marker 0x02 + uint16 length 10 + "onMetaData"
+        if (raw[0].toInt() != 0x02) return tag
+        val headerLen = readUInt16(raw, 1)
+        if (headerLen != 10 || 3 + headerLen >= raw.size) return tag
+        val scriptName = String(raw, 3, headerLen, Charsets.UTF_8)
+        if (scriptName != "onMetaData") return tag
+
+        var pos = 3 + headerLen
+        val containerMarker = raw[pos].toInt() and 0xFF
+        pos = when (containerMarker) {
+            0x08 -> pos + 5 // ECMA Array: marker(1) + approximateCount(4)
+            0x03 -> pos + 1 // Object: marker(1)
+            else -> return tag
+        }
+        if (pos > raw.size) return tag
+
+        var copy: ByteArray? = null
+        while (pos + 2 <= raw.size) {
+            val nameLen = readUInt16(raw, pos)
+            if (nameLen == 0) {
+                // AMF0 Object End Marker: 0x00 0x00 0x09
+                break
+            }
+            pos += 2
+            if (pos + nameLen >= raw.size) break
+            val name = String(raw, pos, nameLen, Charsets.UTF_8)
+            pos += nameLen
+            val valueType = raw[pos++].toInt() and 0xFF
+            if (valueType == 0x00) {
+                if (pos + 8 > raw.size) break
+                if (name == "duration" || name == "filesize") {
+                    val target = copy ?: raw.copyOf().also { copy = it }
+                    for (i in 0 until 8) target[pos + i] = 0
+                }
+                pos += 8
+            } else {
+                val next = skipAmf0Value(raw, valueType, pos, depth = 0)
+                if (next < 0 || next > raw.size) break
+                pos = next
+            }
+        }
+        return copy?.let { FlvTag(tag.type, tag.timestamp, it) } ?: tag
+    }
+
+    private fun readUInt16(bytes: ByteArray, offset: Int): Int =
+        ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+
+    private fun readUInt32(bytes: ByteArray, offset: Int): Long =
+        ((bytes[offset].toLong() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+            (bytes[offset + 3].toLong() and 0xFF)
+
+    private fun skipAmf0Value(bytes: ByteArray, type: Int, start: Int, depth: Int): Int {
+        if (depth > 8 || start > bytes.size) return -1
+        return when (type) {
+            0x00 -> if (start + 8 <= bytes.size) start + 8 else -1 // Number
+            0x01 -> if (start + 1 <= bytes.size) start + 1 else -1 // Boolean
+            0x02 -> { // String
+                if (start + 2 > bytes.size) return -1
+                val len = readUInt16(bytes, start)
+                val end = start + 2 + len
+                if (end <= bytes.size) end else -1
+            }
+            0x03 -> skipAmf0Pairs(bytes, start, depth + 1) // Object
+            0x05, 0x06, 0x0D -> start // Null, Undefined, Unsupported
+            0x07 -> if (start + 2 <= bytes.size) start + 2 else -1 // Reference
+            0x08 -> { // ECMA Array
+                if (start + 4 > bytes.size) return -1
+                skipAmf0Pairs(bytes, start + 4, depth + 1)
+            }
+            0x0A -> { // Strict Array
+                if (start + 4 > bytes.size) return -1
+                val count = readUInt32(bytes, start)
+                if (count > 100_000L) return -1
+                var pos = start + 4
+                repeat(count.toInt()) {
+                    if (pos >= bytes.size) return -1
+                    val elemType = bytes[pos++].toInt() and 0xFF
+                    pos = skipAmf0Value(bytes, elemType, pos, depth + 1)
+                    if (pos < 0) return -1
+                }
+                pos
+            }
+            0x0B -> if (start + 10 <= bytes.size) start + 10 else -1 // Date
+            0x0C -> { // LongString
+                if (start + 4 > bytes.size) return -1
+                val len = readUInt32(bytes, start)
+                if (len > bytes.size - (start + 4)) -1 else start + 4 + len.toInt()
+            }
+            else -> -1
+        }
+    }
+
+    private fun skipAmf0Pairs(bytes: ByteArray, start: Int, depth: Int): Int {
+        var pos = start
+        while (pos + 2 <= bytes.size) {
+            val nameLen = readUInt16(bytes, pos)
+            if (nameLen == 0) {
+                return if (pos + 3 <= bytes.size && bytes[pos + 2].toInt() == 0x09) pos + 3 else -1
+            }
+            pos += 2 + nameLen
+            if (pos >= bytes.size) return -1
+            val vType = bytes[pos++].toInt() and 0xFF
+            pos = skipAmf0Value(bytes, vType, pos, depth)
+            if (pos < 0) return -1
+        }
+        return -1
     }
 }
 

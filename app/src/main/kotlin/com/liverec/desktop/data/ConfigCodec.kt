@@ -24,6 +24,15 @@ internal object ConfigCodec {
         put("visionAiProfileId", config.visionAiProfileId)
         put("aiFrameCount", config.aiFrameCount)
         put("autoSubtitle", config.autoSubtitle)
+        put("subtitleModuleEnabled", config.subtitleModuleEnabled)
+        put("subtitleEngineMode", config.subtitleEngineMode)
+        put("subtitleAsrApiUrl", config.subtitleAsrApiUrl)
+        put("subtitleAsrApiKey", config.subtitleAsrApiKey)
+        put("subtitleAsrModel", config.subtitleAsrModel)
+        put("subtitleTranslateApiUrl", config.subtitleTranslateApiUrl)
+        put("subtitleTranslateApiKey", config.subtitleTranslateApiKey)
+        put("subtitleTranslateModel", config.subtitleTranslateModel)
+        put("subtitleTargetLanguage", config.subtitleTargetLanguage)
         put("subtitleProjectPath", config.subtitleProjectPath)
         put("subtitlePythonPath", config.subtitlePythonPath)
         put("subtitleExecutablePath", config.subtitleExecutablePath)
@@ -40,6 +49,9 @@ internal object ConfigCodec {
         put("subtitleDomainStyleOverride", config.subtitleDomainStyleOverride)
         put("subtitleExportMode", config.subtitleExportMode)
         put("subtitleEnabled", config.subtitleEnabled)
+        put("subtitleRecognizeOnly", config.subtitleRecognizeOnly)
+        encodeSubtitleModel(this, config.subtitleModel)
+        encodeSubtitleStyle(this, config.subtitleStyle)
         put("monitoringEnabled", config.monitoringEnabled)
         put("pollIntervalSeconds", config.pollIntervalSeconds)
         put("maxConcurrentRecordings", config.maxConcurrentRecordings)
@@ -83,15 +95,31 @@ internal object ConfigCodec {
                 customHeaders = p.optString("customHeaders"), localNoKey = p.optBoolean("localNoKey", false),
             ).sanitized() }
         } }.orEmpty(),
-        activeAiProfileId = json.optString("activeAiProfileId"),
-        visionAiProfileId = json.optString("visionAiProfileId"),
+        activeAiProfileId = json.optString("activeAiProfileId").ifBlank { json.optString("aiActiveProfileId") },
+        visionAiProfileId = json.optString("visionAiProfileId").ifBlank { json.optString("aiVisionProfileId") },
         aiFrameCount = json.optInt("aiFrameCount", 12),
         autoSubtitle = json.optBoolean("autoSubtitle", false),
+        subtitleModuleEnabled = json.optBoolean("subtitleModuleEnabled", true),
+        subtitleEngineMode = json.optString("subtitleEngineMode", "local"),
+        subtitleAsrApiUrl = json.optString("subtitleAsrApiUrl", ""),
+        subtitleAsrApiKey = json.optString("subtitleAsrApiKey", ""),
+        subtitleAsrModel = json.optString("subtitleAsrModel", ""),
+        subtitleTranslateApiUrl = json.optString("subtitleTranslateApiUrl", ""),
+        subtitleTranslateApiKey = json.optString("subtitleTranslateApiKey", ""),
+        subtitleTranslateModel = json.optString("subtitleTranslateModel", ""),
+        subtitleTargetLanguage = json.optString("subtitleTargetLanguage", "zh-Hans"),
         subtitleProjectPath = json.optString("subtitleProjectPath", ""),
         subtitlePythonPath = json.optString("subtitlePythonPath", ""),
         subtitleExecutablePath = json.optString("subtitleExecutablePath", ""),
-        subtitleLanguage = json.optString("subtitleLanguage", "auto"),
-        subtitleTranslate = json.optBoolean("subtitleTranslate", false),
+        subtitleLanguage = sanitizeSubtitleLanguage(json.optString("subtitleLanguage", "auto")),
+        subtitleTranslate = when {
+            json.has("subtitleTranslate") -> json.optBoolean("subtitleTranslate", false)
+            json.has("subtitleModel") -> {
+                val m = decodeSubtitleModel(json.optJSONObject("subtitleModel"))
+                m.enableTranslation && !json.optBoolean("subtitleRecognizeOnly", false)
+            }
+            else -> false
+        },
         subtitleAllowNetwork = json.optBoolean("subtitleAllowNetwork", false),
         subtitleModelMode = modelMode(json),
         subtitleAsrModelOverride = json.optString("subtitleAsrModelOverride", ""),
@@ -103,6 +131,9 @@ internal object ConfigCodec {
         subtitleDomainStyleOverride = json.optString("subtitleDomainStyleOverride", ""),
         subtitleExportMode = json.optString("subtitleExportMode", "soft"),
         subtitleEnabled = json.optBoolean("subtitleEnabled", true),
+        subtitleRecognizeOnly = json.optBoolean("subtitleRecognizeOnly", false),
+        subtitleModel = decodeSubtitleModel(json.optJSONObject("subtitleModel")),
+        subtitleStyle = decodeSubtitleStyle(json.optJSONObject("subtitleStyle")),
         monitoringEnabled = json.optBoolean("monitoringEnabled", true),
         pollIntervalSeconds = json.optInt("pollIntervalSeconds", MonitorConfig.DEFAULT_POLL_SECONDS),
         maxConcurrentRecordings = json.optInt(
@@ -138,15 +169,169 @@ internal object ConfigCodec {
         themeMode = json.optString("themeMode", "dark"),
         recordDanmakuGift = json.optBoolean("recordDanmakuGift", false),
         minGiftPriceRmb = json.optInt("minGiftPriceRmb", 1),
-        recordDanmakuSuperChat = json.optBoolean("recordDanmakuSuperChat", true),
-        filterDuplicateDanmaku = json.optBoolean("filterDuplicateDanmaku", true),
+        recordDanmakuSuperChat = when {
+            json.has("recordDanmakuSuperChat") -> json.optBoolean("recordDanmakuSuperChat", true)
+            json.has("recordSuperChat") -> json.optBoolean("recordSuperChat", true)
+            else -> json.optBoolean("recordSc", true)
+        },
+        filterDuplicateDanmaku = when {
+            json.has("filterDuplicateDanmaku") -> json.optBoolean("filterDuplicateDanmaku", true)
+            else -> json.optBoolean("collapseSimilarDanmaku", true)
+        },
     ).sanitized()
 
     private fun modelMode(json: JSONObject): String {
-        if(json.has("subtitleModelMode")) return if(json.optString("subtitleModelMode")=="override") "override" else "follow"
-        val fields=listOf("subtitleAsrModelOverride","subtitleTranslationBackendOverride","subtitleTranslationModelOverride",
-            "subtitleTranslationBaseUrlOverride","subtitleSourceLanguageOverride","subtitleTargetLanguageOverride","subtitleDomainStyleOverride")
-        return if(json.optString("subtitleLanguage","auto")!="auto" || fields.any {json.optString(it).isNotBlank()}) "override" else "follow"
+        if (json.has("subtitleModelMode")) return if (json.optString("subtitleModelMode") == "override") "override" else "follow"
+        val fields = listOf(
+            "subtitleAsrModelOverride", "subtitleTranslationBackendOverride", "subtitleTranslationModelOverride",
+            "subtitleTranslationBaseUrlOverride", "subtitleSourceLanguageOverride", "subtitleTargetLanguageOverride",
+            "subtitleDomainStyleOverride",
+        )
+        val normalizedLang = json.optString("subtitleLanguage", "auto").ifBlank { "auto" }
+        return if (normalizedLang != "auto" || fields.any { json.optString(it).isNotBlank() }) "override" else "follow"
+    }
+
+    private fun encodeSubtitleModel(root: JSONObject, model: SubtitleModelConfig) {
+        val clean = model.sanitized()
+        root.put(
+            "subtitleModel",
+            JSONObject().apply {
+                put("asrEngine", clean.asrEngine.id)
+                put("asrEndpoint", clean.asrEndpoint)
+                put("asrModel", clean.asrModel)
+                put("enableVad", clean.enableVad)
+                put("enableTranslation", clean.enableTranslation)
+                put("translationProvider", clean.translationProvider)
+                put("translationBaseUrl", clean.translationBaseUrl)
+                put("translationModel", clean.translationModel)
+                put("targetLang", clean.targetLang)
+                put("glossaryPrompt", clean.glossaryPrompt)
+                put("asrLocalModelId", clean.asrLocalModelId)
+                put("vadMinSilenceSec", kotlin.math.round(clean.vadMinSilenceSec * 100.0) / 100.0)
+                put("vadMaxSpeechSec", clean.vadMaxSpeechSec)
+                put("aiDeepThinking", clean.aiDeepThinking)
+                put("asrWorkspaceId", clean.asrWorkspaceId)
+                put("asrAppId", clean.asrAppId)
+                if (clean.engineConfigs.isNotEmpty()) {
+                    put(
+                        "engineConfigs",
+                        JSONObject().apply {
+                            clean.engineConfigs.forEach { (id, slot) ->
+                                put(
+                                    id,
+                                    JSONObject().apply {
+                                        put("model", slot.model)
+                                        put("baseUrl", slot.baseUrl)
+                                        put("thinking", slot.thinking)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+                if (clean.asrConfigs.isNotEmpty()) {
+                    put(
+                        "asrConfigs",
+                        JSONObject().apply {
+                            clean.asrConfigs.forEach { (id, slot) ->
+                                put(
+                                    id,
+                                    JSONObject().apply {
+                                        put("model", slot.model)
+                                        put("endpoint", slot.endpoint)
+                                        put("workspaceId", slot.workspaceId)
+                                        put("appId", slot.appId)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private fun decodeSubtitleModel(json: JSONObject?): SubtitleModelConfig {
+        if (json == null) return SubtitleModelConfig()
+        val engineSlots = mutableMapOf<String, EngineSlotConfig>()
+        json.optJSONObject("engineConfigs")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val item = obj.optJSONObject(id) ?: continue
+                engineSlots[id] = EngineSlotConfig(
+                    model = item.optString("model", ""),
+                    baseUrl = item.optString("baseUrl", ""),
+                    thinking = item.optBoolean("thinking", false),
+                )
+            }
+        }
+        val asrSlots = mutableMapOf<String, AsrSlotConfig>()
+        json.optJSONObject("asrConfigs")?.let { obj ->
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val id = keys.next()
+                val item = obj.optJSONObject(id) ?: continue
+                asrSlots[id] = AsrSlotConfig(
+                    model = item.optString("model", ""),
+                    endpoint = item.optString("endpoint", ""),
+                    workspaceId = item.optString("workspaceId", ""),
+                    appId = item.optString("appId", ""),
+                )
+            }
+        }
+        return SubtitleModelConfig(
+            asrEngine = AsrEngine.fromId(json.optString("asrEngine", AsrEngine.SENSEVOICE_LOCAL.id)),
+            asrEndpoint = json.optString("asrEndpoint", ""),
+            asrModel = json.optString("asrModel", "SenseVoiceSmall"),
+            enableVad = json.optBoolean("enableVad", true),
+            enableTranslation = json.optBoolean("enableTranslation", false),
+            translationProvider = json.optString("translationProvider", "ZHIPU"),
+            translationBaseUrl = json.optString("translationBaseUrl", ""),
+            translationModel = json.optString("translationModel", "glm-4-flash"),
+            targetLang = json.optString("targetLang", "zh-Hans"),
+            glossaryPrompt = json.optString("glossaryPrompt", ""),
+            asrLocalModelId = json.optString("asrLocalModelId", "sensevoice-small")
+                .ifBlank { "sensevoice-small" },
+            vadMinSilenceSec = json.optDouble("vadMinSilenceSec", 0.35).toFloat(),
+            vadMaxSpeechSec = json.optInt("vadMaxSpeechSec", 5),
+            aiDeepThinking = json.optBoolean("aiDeepThinking", false),
+            asrWorkspaceId = json.optString("asrWorkspaceId", ""),
+            asrAppId = json.optString("asrAppId", ""),
+            engineConfigs = engineSlots,
+            asrConfigs = asrSlots,
+        ).sanitized()
+    }
+
+    internal fun encodeSubtitleStyle(root: JSONObject, style: SubtitleStyleConfig) {
+        val clean = style.sanitized()
+        root.put(
+            "subtitleStyle",
+            JSONObject().apply {
+                put("posYPercent", clean.posYPercent)
+                clean.posXPercent?.let { put("posXPercent", it.toDouble()) }
+                put("alignMode", clean.alignMode.id)
+                put("fontSizeSp", clean.fontSizeSp)
+                put("textColorArgb", clean.textColorArgb)
+                put("bgOpacityPercent", clean.bgOpacityPercent)
+                put("hasShadow", clean.hasShadow)
+            },
+        )
+    }
+
+    internal fun decodeSubtitleStyle(json: JSONObject?): SubtitleStyleConfig {
+        if (json == null) return SubtitleStyleConfig()
+        return SubtitleStyleConfig(
+            posYPercent = json.optInt("posYPercent", 80),
+            posXPercent = if (json.has("posXPercent") && !json.isNull("posXPercent")) {
+                json.optDouble("posXPercent", Double.NaN).toFloat()
+            } else null,
+            alignMode = SubtitleAlign.fromId(json.optString("alignMode", SubtitleAlign.CENTER.id)),
+            fontSizeSp = json.optInt("fontSizeSp", 16),
+            textColorArgb = json.optLong("textColorArgb", 0xFFFFFFFFL),
+            bgOpacityPercent = json.optInt("bgOpacityPercent", 65),
+            hasShadow = json.optBoolean("hasShadow", true),
+        ).sanitized()
     }
 
     // ------------------------------------------------------------------ 主播
@@ -195,10 +380,18 @@ internal object ConfigCodec {
             segmentMinutes = json.optInt("segmentMinutes", SEGMENT_INHERIT),
             autoRecord = json.optBoolean("autoRecord", true),
             recordDanmaku = json.optInt("recordDanmaku", DANMAKU_INHERIT),
-            autoConvertToMp4 = json.optInt("autoConvertToMp4", INHERIT_SWITCH),
+            autoConvertToMp4 = if (json.has("autoConvertToMp4")) {
+                json.optInt("autoConvertToMp4", INHERIT_SWITCH)
+            } else {
+                json.optInt("autoConvert", INHERIT_SWITCH)
+            },
             deleteSourceAfterConvert = json.optInt("deleteSourceAfterConvert", INHERIT_SWITCH),
             recordDanmakuGift = json.optInt("recordDanmakuGift", INHERIT_SWITCH),
-            recordDanmakuSuperChat = json.optInt("recordDanmakuSuperChat", INHERIT_SWITCH),
+            recordDanmakuSuperChat = when {
+                json.has("recordDanmakuSuperChat") -> json.optInt("recordDanmakuSuperChat", INHERIT_SWITCH)
+                json.has("recordSuperChat") -> json.optInt("recordSuperChat", INHERIT_SWITCH)
+                else -> json.optInt("recordSc", INHERIT_SWITCH)
+            },
             keepForever = json.optBoolean("keepForever", false),
         ).sanitized()
     }

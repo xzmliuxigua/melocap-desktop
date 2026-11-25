@@ -34,17 +34,50 @@ private const val IPC_PORT = 29876
 private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
 private var ipcServerSocket: java.net.ServerSocket? = null
+@Volatile
 private var onWakeRequested: (() -> Unit)? = null
 private val shutdownExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
+
+private fun bringFrameToFront(frame: java.awt.Frame) {
+    runCatching {
+        if (!frame.isVisible) {
+            frame.isVisible = true
+        }
+        val state = frame.extendedState
+        if ((state and java.awt.Frame.ICONIFIED) != 0) {
+            frame.extendedState = state and java.awt.Frame.ICONIFIED.inv()
+        }
+        val prevOnTop = frame.isAlwaysOnTop
+        frame.isAlwaysOnTop = true
+        frame.toFront()
+        frame.requestFocus()
+        frame.isAlwaysOnTop = prevOnTop
+    }
+}
 
 private fun finishBackendShutdown() {
     if (!shutdownExecuted.compareAndSet(false, true)) return
     AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
     runCatching {
         kotlinx.coroutines.runBlocking {
+            // 1. 先停监控，阻断退场阶段继续派发新录制
+            MonitorHost.shutdown()
+            // 2. 抑制停录回调触发新的自动转封装
+            RecordingController.beginShutdown()
+            // 3. 等待活跃录制原子段尾与弹幕落盘
             RecordingController.stopAllAndJoin(4_500L)
+            // 4. 取消进行中的转码、剪辑导出与快速挑段任务
+            ConversionController.cancelAll()
+            com.liverec.desktop.editing.EditingExportController.cancelAll()
+            com.liverec.desktop.ui.player.cancelQuickClipExports()
+            // 5. 关闭字幕队列并持久化状态
             com.liverec.desktop.translate.SubtitleService.shutdown()
             MonitorHost.shutdownAndFlush(2_000L)
+        }
+    }
+    runCatching {
+        SwingUtilities.invokeLater {
+            com.liverec.desktop.ui.alert.LiveAlertPopupManager.dismissAll()
         }
     }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }
@@ -114,7 +147,7 @@ fun main(args: Array<String>) {
 
     // 1. 单实例互斥锁检测
     if (!acquireSingleInstanceLock()) {
-        System.err.println("西瓜录制 LiveRec Desktop 已在运行中，请勿重复启动。")
+        System.err.println("西瓜录制 MeloCap 已在运行中，请勿重复启动。")
         return
     }
 
@@ -122,9 +155,13 @@ fun main(args: Array<String>) {
     val startupPlayback = buildPlaybackRequest(args)
 
     // 2. 核心后端与凭据存储初始化
-    AppLog.i(TAG, "西瓜录制 LiveRec Desktop ${AppVersion.display} 正在启动…")
+    AppLog.i(TAG, "西瓜录制 MeloCap ${AppVersion.display} 正在启动…")
     Credentials.init()
+    com.liverec.desktop.translate.SubtitleKeys.init()
+    com.liverec.desktop.translate.SubtitleGlossary.init()
     MonitorHost.init()
+    com.liverec.desktop.translate.SubtitleKeys.migrateFromLegacyConfig(MonitorHost.config.value)
+    com.liverec.desktop.translate.SubtitleGlossary.migrateLegacyPromptIfEmpty(MonitorHost.config.value.subtitleModel.glossaryPrompt)
 
     // 3. 扫描并自动救回崩溃残留分段 + 清理剪辑临时残骸
     val recovered = RecordingStorage.recoverOrphans()
@@ -176,13 +213,22 @@ fun main(args: Array<String>) {
     // 5. 启动 Compose Desktop 应用程序
     application {
         var isOpen by remember { mutableStateOf(true) }
+        var bringToFrontNonce by remember { mutableStateOf(0) }
+        var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
         // AGENTS.md 要求最小 980x640 dp；本机 150% 缩放下即 1470x960 px，屏幕 1707x1067 能放下。
         val windowState = rememberWindowState(
-            width = androidx.compose.ui.unit.Dp(1040f),
-            height = androidx.compose.ui.unit.Dp(760f),
+            width = androidx.compose.ui.unit.Dp(1160f),
+            height = androidx.compose.ui.unit.Dp(720f),
             position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
         )
+        val activateMainWindow: () -> Unit = {
+            isOpen = true
+            windowState.isMinimized = false
+            bringToFrontNonce++
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            mainWindowRef?.let(::bringFrameToFront)
+        }
 
         val config by MonitorHost.config.collectAsState()
         val isMonitoring by MonitorHost.running.collectAsState()
@@ -191,21 +237,15 @@ fun main(args: Array<String>) {
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
         val awtTray = remember { com.liverec.desktop.ui.AwtTray(
-            com.liverec.desktop.ui.AwtTray.watermelonIcon(64),
-            "西瓜录制 LiveRec Desktop",
-            onActivate = {
-                isOpen = true
-                windowState.isMinimized = false
-            },
+            com.liverec.desktop.ui.AwtTray.watermelonMultiResolutionIcon(),
+            "西瓜录制 MeloCap",
+            onActivate = activateMainWindow,
         ) }
         var pendingUpdateInfo by remember { mutableStateOf<com.liverec.desktop.core.RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
         LaunchedEffect(Unit) {
-            onWakeRequested = {
-                isOpen = true
-                windowState.isMinimized = false
-            }
+            onWakeRequested = activateMainWindow
         }
 
         // 启动静默检查更新。延迟 5 秒：启动那一瞬间正在建窗口、恢复录制段、
@@ -218,8 +258,10 @@ fun main(args: Array<String>) {
             }.getOrNull()
             if (result is com.liverec.desktop.core.UpdateCheckResult.HasUpdate) {
                 val seen = MonitorHost.store.lastNotifiedUpdateCode.value
-                if (result.info.versionCode > seen) {
-                    MonitorHost.store.markUpdateNotified(result.info.versionCode)
+                if (result.info.forceUpdate || result.info.versionCode > seen) {
+                    if (!result.info.forceUpdate) {
+                        MonitorHost.store.markUpdateNotified(result.info.versionCode)
+                    }
                     pendingUpdateInfo = result.info
                 }
             }
@@ -255,30 +297,41 @@ fun main(args: Array<String>) {
             }
         }
 
-        LaunchedEffect(sessions.size, isMonitoring) {
+        LaunchedEffect(sessions.size, isMonitoring, config.themeMode) {
+            val trayStatusText = when {
+                sessions.isNotEmpty() -> "正在录制 · ${sessions.size} 路"
+                isMonitoring -> "自动调度中 · 待机"
+                else -> "调度已暂停"
+            }
+            val trayStatusColor = when {
+                sessions.isNotEmpty() -> java.awt.Color(0xFF, 0x45, 0x3A)
+                isMonitoring -> java.awt.Color(0x24, 0x8A, 0x3D)
+                else -> java.awt.Color(0x8E, 0x8E, 0x93)
+            }
             awtTray.update(
-                tooltip = "西瓜录制 LiveRec Desktop" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
+                tooltip = "西瓜录制 MeloCap" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
+                statusText = trayStatusText,
+                statusColor = trayStatusColor,
+                isDark = config.themeMode != "light",
                 items = listOf(
-                    "显示主窗口" to {
-                        isOpen = true
-                        windowState.isMinimized = false
-                    },
-                    (if (isMonitoring) "暂停监控" else "启动监控") to {
-                        if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
-                    },
-                    "活跃录制 (${sessions.size} 路)" to {
-                        isOpen = true
-                        windowState.isMinimized = false
-                    },
-                    null,
-                    "退出程序" to {
-                        isOpen = false
-                        awtTray.remove()
-                        kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
-                            finishBackendShutdown()
-                            exitApplication()
-                        }
-                    },
+                    com.liverec.desktop.ui.TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow),
+                    com.liverec.desktop.ui.TrayMenuEntry.Action(
+                        if (isMonitoring) "暂停监控" else "启动监控",
+                        onClick = { if (isMonitoring) MonitorHost.stop() else MonitorHost.start() },
+                    ),
+                    com.liverec.desktop.ui.TrayMenuEntry.Separator,
+                    com.liverec.desktop.ui.TrayMenuEntry.Action(
+                        "退出程序",
+                        danger = true,
+                        onClick = {
+                            isOpen = false
+                            awtTray.remove()
+                            kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                                finishBackendShutdown()
+                                exitApplication()
+                            }
+                        },
+                    ),
                 ),
             )
         }
@@ -287,60 +340,62 @@ fun main(args: Array<String>) {
             onDispose { awtTray.remove() }
         }
 
-        if (isOpen) {
-            Window(
-                onCloseRequest = {
-                    AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
-                    if (config.minimizeToTrayOnClose) {
-                        isOpen = false
+        Window(
+            visible = isOpen,
+            onCloseRequest = {
+                AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
+                if (config.minimizeToTrayOnClose) {
+                    isOpen = false
+                } else {
+                    isOpen = false
+                    awtTray.remove()
+                    kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                        finishBackendShutdown()
+                        exitApplication()
+                    }
+                }
+            },
+            state = windowState,
+            title = "西瓜录制 - MeloCap",
+            icon = appIconPainter,
+        ) {
+            DisposableEffect(window) {
+                mainWindowRef = window
+                onDispose { if (mainWindowRef === window) mainWindowRef = null }
+            }
+            // ⚠️ AWT 的尺寸**就是用户空间单位**（在这台 150% 的机器上等价于 dp），
+            // 不是物理像素。`setSize(1040, 760)` 之后 `getSize()` 读回来仍是
+            // `1040x760`，而 `graphicsConfiguration.bounds` 才是物理的 `1707x1067`。
+            //
+            // 之前这里乘了 dpiScale，于是「最小尺寸」变成 1470x960 dp ——
+            // 换算成物理像素是 2205x1440，**比整块屏幕还大**。表现是用户每次想把
+            // 窗口拖小一点，AWT 就把它顶回这个尺寸（"拉伸完又回去了"），
+            // 而且窗口一启动就超出屏幕。
+            //
+            // 只设一次，不放在组合体里：这个赋值会触发 AWT 重新校验布局，
+            // 每次重组都跑一遍就是拉伸时的闪烁来源。
+            LaunchedEffect(Unit) {
+                window.minimumSize = java.awt.Dimension(980, 640)
+            }
+            val isDarkTheme = config.themeMode != "light"
+            LaunchedEffect(isOpen, isDarkTheme) {
+                if (isOpen) {
+                    val caption = if (isDarkTheme) {
+                        com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
                     } else {
-                        isOpen = false
-                        awtTray.remove()
-                        kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
-                            finishBackendShutdown()
-                            exitApplication()
-                        }
+                        com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
                     }
-                },
-                state = windowState,
-                title = "西瓜录制 - LiveRec Desktop",
-                icon = appIconPainter,
-            ) {
-                // ⚠️ AWT 的尺寸**就是用户空间单位**（在这台 150% 的机器上等价于 dp），
-                // 不是物理像素。`setSize(1040, 760)` 之后 `getSize()` 读回来仍是
-                // `1040x760`，而 `graphicsConfiguration.bounds` 才是物理的 `1707x1067`。
-                //
-                // 之前这里乘了 dpiScale，于是「最小尺寸」变成 1470x960 dp ——
-                // 换算成物理像素是 2205x1440，**比整块屏幕还大**。表现是用户每次想把
-                // 窗口拖小一点，AWT 就把它顶回这个尺寸（"拉伸完又回去了"），
-                // 而且窗口一启动就超出屏幕。
-                //
-                // 只设一次，不放在组合体里：这个赋值会触发 AWT 重新校验布局，
-                // 每次重组都跑一遍就是拉伸时的闪烁来源。
-                LaunchedEffect(Unit) {
-                    window.minimumSize = java.awt.Dimension(980, 640)
+                    com.liverec.desktop.ui.WindowsWindowTheme.apply(window, isDarkTheme, caption)
                 }
-                val isDarkTheme = config.themeMode != "light"
-                LaunchedEffect(isOpen, isDarkTheme) {
-                    if (isOpen) {
-                        val caption = if (isDarkTheme) {
-                            com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
-                        } else {
-                            com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
-                        }
-                        com.liverec.desktop.ui.WindowsWindowTheme.apply(window, isDarkTheme, caption)
-                    }
+            }
+            LaunchedEffect(isOpen, bringToFrontNonce) {
+                if (isOpen) {
+                    bringFrameToFront(window)
                 }
-                LaunchedEffect(isOpen) {
-                    if (isOpen) {
-                        runCatching {
-                            window.toFront()
-                            window.requestFocus()
-                        }
-                    }
-                }
-                MainWindow(windowState, startupPlayback)
+            }
+            MainWindow(windowState, startupPlayback)
 
+            if (isOpen) {
                 StartupUpdateDialog(
                     updateInfo = pendingUpdateInfo,
                     themeMode = config.themeMode,
@@ -378,6 +433,7 @@ private fun startIpcServer() {
                         when {
                             line == null -> Unit
                             line.startsWith("WAKE") -> {
+                                AppLog.i(TAG, "收到单实例唤醒请求，恢复主窗口")
                                 SwingUtilities.invokeLater { onWakeRequested?.invoke() }
                                 s.getOutputStream().write("OK WAKE\n".toByteArray())
                             }
@@ -478,7 +534,7 @@ private fun acquireSingleInstanceLock(): Boolean {
             if (woke) {
                 System.out.println("检测到西瓜录制已在运行中，已成功唤醒主窗口至前台。")
             } else {
-                System.err.println("西瓜录制 LiveRec Desktop 进程已在运行，请检查系统托盘或任务管理器。")
+                System.err.println("西瓜录制 MeloCap 进程已在运行，请检查系统托盘或任务管理器。")
             }
             false
         }

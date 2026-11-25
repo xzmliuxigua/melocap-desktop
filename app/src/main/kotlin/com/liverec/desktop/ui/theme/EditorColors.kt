@@ -1,8 +1,10 @@
 package com.liverec.desktop.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -16,42 +18,50 @@ import androidx.compose.ui.unit.dp
  * （AGENTS.md §5.1 禁止在 Screen 里写字面十六进制）。
  */
 object EditorColors {
-    val Background = Color(0xFF111317)
-    val Panel = Color(0xFF181B22)
-    val Raised = Color(0xFF242933)
-    val Track = Color(0xFF14171D)
-    val ClipBase = Color(0xFF183529)
-    val ClipStroke = Color(0xFF42D697)
-    val Accent = Color(0xFF42D697)
-    val TextPrimary = Color(0xFFECEFF4)
-    val TextSecondary = Color(0xFFA0A9B8)
-    val Playhead = Color(0xFFFF3B30)
-    val Divider = Color(0xFF2B313D)
-    val Danger = Color(0xFFFF453A)
+    val Background = Color(0xFF0E1015)
+    val Panel = Color(0xFF151820)
+    val Raised = Color(0xFF202430)
+    val Track = Color(0xFF12141B)
+    val ClipBase = Color(0xFF132A1C)
+    val ClipStroke = Color(0xFF34C759)
+    val Accent = Color(0xFF34C759)
+    val AccentSoft = Color(0xFF132D1D)
+    val OnAccent = Color(0xFF051C0B)
+    val TextPrimary = Color(0xFFF3F4F8)
+    val TextSecondary = Color(0xFF989CAB)
+    val Playhead = Color(0xFFFF453A)
+    val Divider = Color(0xFF252936)
+    val Danger = Color(0xFFFF5247)
 }
 
 /** 深色工作区外壳。只包住剪辑页，别在 MainWindow 顶层用。 */
 @Composable
 fun EditorTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        typography = DesktopTypography,
-        colorScheme = darkColorScheme(
-            primary = EditorColors.Accent,
-            onPrimary = Color(0xFF08170C),
-            background = EditorColors.Background,
-            onBackground = EditorColors.TextPrimary,
-            surface = EditorColors.Panel,
-            onSurface = EditorColors.TextPrimary,
-            surfaceVariant = EditorColors.Raised,
-            onSurfaceVariant = EditorColors.TextSecondary,
-            outline = EditorColors.Divider,
-            error = EditorColors.Danger,
-        ),
-        shapes = androidx.compose.material3.Shapes(
-            small = AppDimens.RadiusControl,
-            medium = AppDimens.RadiusCard,
-            large = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-        ),
-        content = content,
-    )
+    CompositionLocalProvider(LocalAppColors provides DarkAppColors) {
+        MaterialTheme(
+            typography = DesktopTypography,
+            colorScheme = darkColorScheme(
+                primary = EditorColors.Accent,
+                onPrimary = EditorColors.OnAccent,
+                background = EditorColors.Background,
+                onBackground = EditorColors.TextPrimary,
+                surface = EditorColors.Panel,
+                onSurface = EditorColors.TextPrimary,
+                surfaceVariant = EditorColors.Raised,
+                onSurfaceVariant = EditorColors.TextSecondary,
+                outline = EditorColors.Divider,
+                error = EditorColors.Danger,
+            ),
+            shapes = androidx.compose.material3.Shapes(
+                small = AppDimens.RadiusControl,
+                medium = AppDimens.RadiusCard,
+                large = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+            ),
+            content = {
+                CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides EditorColors.TextPrimary) {
+                    ProvideTextStyle(value = DesktopTypography.bodyMedium, content = content)
+                }
+            },
+        )
+    }
 }

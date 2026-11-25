@@ -46,10 +46,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -82,8 +85,8 @@ fun DesktopFilterPill(
 
     val bg by animateColorAsState(
         targetValue = when {
-            selected -> AppleColors.Accent.copy(alpha = 0.14f)
-            hovered && enabled -> AppleColors.SurfaceHover
+            selected -> AppleColors.AccentSoft
+            hovered && enabled -> if (AppleColors.isDark) Color(0xFF22242E) else Color(0xFFF7F8FB)
             else -> AppleColors.CardBackground
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
@@ -91,8 +94,8 @@ fun DesktopFilterPill(
     )
     val border by animateColorAsState(
         targetValue = when {
-            selected -> AppleColors.Accent.copy(alpha = 0.55f)
-            hovered && enabled -> AppleColors.HairlineActive
+            selected -> AppleColors.Accent.copy(alpha = 0.35f)
+            hovered && enabled -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorder
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
@@ -113,9 +116,9 @@ fun DesktopFilterPill(
         modifier = modifier
             .height(30.dp)
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
-            .clip(AppDimens.RadiusPill)
+            .clip(CircleShape)
             .background(bg)
-            .border(0.8.dp, border, AppDimens.RadiusPill)
+            .border(0.6.dp, border, CircleShape)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .clickable(
                 interactionSource = interaction,
@@ -124,7 +127,7 @@ fun DesktopFilterPill(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -189,7 +192,7 @@ fun <T> DesktopSegmentedControl(
 
         val innerShape = RoundedCornerShape(6.dp)
         Box(modifier = Modifier.fillMaxSize()) {
-            // 滑动高亮底片
+            // 滑动高亮底片（Apple 分段滑块风格）
             Box(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
@@ -197,7 +200,7 @@ fun <T> DesktopSegmentedControl(
                     .fillMaxHeight()
                     .clip(innerShape)
                     .background(AppleColors.CardBackground)
-                    .border(0.8.dp, AppleColors.HairlineActive, innerShape),
+                    .border(0.6.dp, AppleColors.HairlineBorder, innerShape),
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
@@ -278,14 +281,18 @@ fun <T> DesktopDropdown(
     val borderColor by animateColorAsState(
         targetValue = when {
             expanded -> AppleColors.Accent
-            hovered && dropdownEnabled -> AppleColors.HairlineActive
+            hovered && dropdownEnabled -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorder
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "dropdown_border",
     )
     val bgColor by animateColorAsState(
-        targetValue = if (hovered && dropdownEnabled && !expanded) AppleColors.SurfaceHover else AppleColors.SurfaceElevated,
+        targetValue = if (hovered && dropdownEnabled && !expanded) {
+            if (AppleColors.isDark) Color(0xFF21232C) else Color(0xFFFAFBFD)
+        } else {
+            AppleColors.CardBackground
+        },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "dropdown_bg",
     )
@@ -337,6 +344,7 @@ fun <T> DesktopDropdown(
         DropdownMenu(
             expanded = expanded && dropdownEnabled,
             onDismissRequest = { expanded = false },
+            containerColor = AppleColors.CardBackground,
             modifier = Modifier
                 .background(AppleColors.CardBackground)
                 .heightIn(max = menuMaxHeight),
@@ -390,9 +398,10 @@ fun DesktopSwitch(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
 
+    val dark = AppleColors.isDark
     val trackColor by animateColorAsState(
         targetValue = when {
-            checked -> AppleColors.Accent
+            checked -> if (dark) Color(0xFF34C759) else Color(0xFF2E9440)
             hovered && enabled -> AppleColors.HairlineActive
             else -> AppleColors.LabelTertiary.copy(alpha = 0.36f)
         },
@@ -436,6 +445,92 @@ fun DesktopSwitch(
 }
 
 /**
+ * 统一桌面主操作按钮（32.dp 高度、平滑悬停态与 0.97x 即时按压微缩，无 Material 水波纹）。
+ */
+@Composable
+fun DesktopPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val dark = AppleColors.isDark
+    val restingBg = AppleColors.Accent
+    val hoveredBg = if (dark) Color(0xFF4AD96E) else Color(0xFF0E5A1C)
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> restingBg.copy(alpha = 0.45f)
+            hovered -> hoveredBg
+            else -> restingBg
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "primary_btn_bg",
+    )
+    val fg = (if (dark) Color(0xFF051C0B) else Color.White).let {
+        if (enabled) it else it.copy(alpha = 0.72f)
+    }
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .clip(AppDimens.RadiusControl)
+            .background(bg)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides fg) {
+            ProvideTextStyle(
+                value = TextStyle(
+                    fontFamily = com.liverec.desktop.ui.theme.DesktopFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                ),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Apple 卡片材质容器：浅色模式补极轻顶部受光投影，深色模式保持纯粹色阶对比与发丝边。
+ */
+fun Modifier.appleCardSurface(
+    shape: Shape = AppDimens.RadiusCard,
+    elevated: Boolean = false,
+): Modifier = composed {
+    val dark = AppleColors.isDark
+    val base = if (!dark) {
+        this.shadow(
+            elevation = if (elevated) 4.dp else 1.5.dp,
+            shape = shape,
+            ambientColor = Color.Black.copy(alpha = 0.05f),
+            spotColor = Color.Black.copy(alpha = 0.08f),
+        )
+    } else {
+        this
+    }
+    base
+        .clip(shape)
+        .background(AppleColors.CardBackground)
+        .border(0.8.dp, AppleColors.HairlineBorder, shape)
+}
+
+/**
  * 统一桌面端描边次级按钮（32.dp 高度、悬停高亮与轻量按压微缩，无圆形水波纹）。
  */
 @Composable
@@ -447,43 +542,183 @@ fun DesktopSecondaryButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
     content: @Composable RowScope.() -> Unit,
 ) {
+    DesktopActionButtonFrame(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        danger = danger,
+        tonal = false,
+        ghost = false,
+        contentPadding = contentPadding,
+        content = content,
+    )
+}
+
+/**
+ * 柔和填充按钮（无生硬外框，适用于行内情境主操作与次级重点动作）。
+ */
+@Composable
+fun DesktopTonalButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 11.dp, vertical = 0.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    DesktopActionButtonFrame(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        danger = danger,
+        tonal = true,
+        ghost = false,
+        contentPadding = contentPadding,
+        content = content,
+    )
+}
+
+/**
+ * 轻量幽灵按钮（常态全透明无边框，悬停显现柔和底片，大幅降低工具栏与行内视觉噪音）。
+ */
+@Composable
+fun DesktopGhostButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    DesktopActionButtonFrame(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        danger = danger,
+        tonal = false,
+        ghost = true,
+        contentPadding = contentPadding,
+        content = content,
+    )
+}
+
+/**
+ * 无闪烁纯透明通道悬停柔光：始终保持相同 RGB 仅对 alpha 做线性插值，
+ * 彻底消除 Color.Transparent (#00000000) 向浅灰过渡时中间帧发黑闪一下的问题。
+ */
+@Composable
+fun animateHoverWash(
+    hovered: Boolean,
+    tint: Color? = null,
+    lightAlpha: Float = 0.042f,
+    darkAlpha: Float = 0.065f,
+    tintAlpha: Float = 0.09f,
+): Color {
+    val isDark = AppleColors.isDark
+    val base = tint ?: if (isDark) Color.White else Color.Black
+    val targetAlpha = when {
+        !hovered -> 0f
+        tint != null -> tintAlpha
+        isDark -> darkAlpha
+        else -> lightAlpha
+    }
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "hover_wash_alpha",
+    )
+    return base.copy(alpha = alpha)
+}
+
+@Composable
+private fun DesktopActionButtonFrame(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    danger: Boolean,
+    tonal: Boolean,
+    ghost: Boolean,
+    contentPadding: PaddingValues,
+    content: @Composable RowScope.() -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val isDark = AppleColors.isDark
 
-    val bg by animateColorAsState(
+    val tonalBase = when {
+        danger -> AppleColors.SystemRed
+        isDark -> Color.White
+        else -> Color.Black
+    }
+    val tonalTargetAlpha = when {
+        !enabled -> if (danger) 0.06f else if (isDark) 0.045f else 0.03f
+        hovered && danger -> 0.18f
+        danger -> 0.11f
+        hovered && isDark -> 0.14f
+        isDark -> 0.085f
+        hovered -> 0.095f
+        else -> 0.055f
+    }
+    val tonalAlpha by animateFloatAsState(
+        targetValue = tonalTargetAlpha,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "tonal_btn_alpha",
+    )
+
+    val restingSecondaryBg = AppleColors.CardBackground
+    val hoveredSecondaryBg = if (isDark) {
+        if (danger) Color(0xFF2B1C1E) else Color(0xFF232530)
+    } else {
+        if (danger) Color(0xFFFFF4F3) else Color(0xFFF6F7FA)
+    }
+    val secondaryBg by animateColorAsState(
         targetValue = when {
-            !enabled -> AppleColors.CardBackground.copy(alpha = 0.55f)
-            hovered && danger -> AppleColors.SystemRed.copy(alpha = 0.12f)
-            hovered -> AppleColors.SurfaceHover
-            else -> AppleColors.CardBackground
+            !enabled -> restingSecondaryBg.copy(alpha = 0.5f)
+            hovered -> hoveredSecondaryBg
+            else -> restingSecondaryBg
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "sec_btn_bg",
+        label = "secondary_btn_bg",
     )
-    val border by animateColorAsState(
+
+    val bg = when {
+        ghost -> Color.Transparent
+        tonal -> tonalBase.copy(alpha = tonalAlpha)
+        else -> secondaryBg
+    }
+    val borderColor by animateColorAsState(
         targetValue = when {
-            !enabled -> AppleColors.HairlineBorder.copy(alpha = 0.55f)
-            hovered && danger -> AppleColors.SystemRed.copy(alpha = 0.65f)
-            danger -> AppleColors.SystemRed.copy(alpha = 0.42f)
-            hovered -> AppleColors.HairlineActive
+            !enabled -> AppleColors.HairlineBorder.copy(alpha = 0.5f)
+            hovered && danger -> AppleColors.SystemRed.copy(alpha = 0.58f)
+            danger -> AppleColors.SystemRed.copy(alpha = 0.36f)
+            hovered -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorder
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "sec_btn_border",
+        label = "action_btn_border",
     )
-    val contentColor = when {
+    val targetContentColor = when {
         !enabled -> AppleColors.LabelTertiary
-        danger -> AppleColors.SystemRed
+        danger && ghost && hovered -> AppleColors.DangerText
+        danger && ghost -> AppleColors.LabelSecondary
+        danger -> AppleColors.DangerText
+        ghost && !hovered -> AppleColors.LabelSecondary
         else -> AppleColors.LabelPrimary
     }
+    val contentColor by animateColorAsState(
+        targetValue = targetContentColor,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "action_btn_fg",
+    )
 
+    val shape = AppDimens.RadiusControl
     Row(
         modifier = modifier
             .height(32.dp)
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
-            .clip(AppDimens.RadiusControl)
+            .clip(shape)
             .background(bg)
-            .border(0.8.dp, border, AppDimens.RadiusControl)
+            .then(if (ghost || tonal) Modifier else Modifier.border(0.8.dp, borderColor, shape))
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .clickable(
                 interactionSource = interaction,
@@ -502,7 +737,7 @@ fun DesktopSecondaryButton(
                     fontFamily = com.liverec.desktop.ui.theme.DesktopFontFamily,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = if (tonal) FontWeight.Medium else FontWeight.Normal,
                     color = contentColor,
                 ),
             ) {

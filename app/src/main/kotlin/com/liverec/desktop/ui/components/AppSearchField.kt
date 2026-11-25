@@ -59,7 +59,7 @@ fun AppSearchField(
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            isFocused -> AppleColors.SystemGreen
+            isFocused -> AppleColors.Accent
             isHovered -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorder
         },
@@ -69,12 +69,12 @@ fun AppSearchField(
 
     Row(
         modifier = modifier
-            .height(36.dp)
+            .height(AppDimens.HeightControlMedium)
             .clip(shape)
-            .background(AppleColors.SurfaceElevated)
-            .border(if (isFocused) 1.dp else 0.8.dp, borderColor, shape)
+            .background(AppleColors.CardBackground)
+            .border(if (isFocused) 1.2.dp else 0.8.dp, borderColor, shape)
             .hoverable(hoverInteraction)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -82,7 +82,7 @@ fun AppSearchField(
             imageVector = Icons.Default.Search,
             contentDescription = null,
             modifier = Modifier.size(15.dp),
-            tint = if (isFocused) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+            tint = if (isFocused) AppleColors.Accent else AppleColors.LabelTertiary,
         )
 
         BasicTextField(
@@ -92,10 +92,10 @@ fun AppSearchField(
             interactionSource = focusInteraction,
             textStyle = TextStyle(
                 fontFamily = DesktopFontFamily,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 color = AppleColors.LabelPrimary,
             ),
-            cursorBrush = SolidColor(AppleColors.SystemGreen),
+            cursorBrush = SolidColor(AppleColors.Accent),
             modifier = Modifier
                 .weight(1f)
                 .onPreviewKeyEvent { event ->

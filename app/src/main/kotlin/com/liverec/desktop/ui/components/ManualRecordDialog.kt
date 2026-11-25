@@ -87,6 +87,7 @@ fun ManualRecordDialog(
                     PlatformId.DOUYU -> "例如 123456 或 https://www.douyu.com/xxx"
                     PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
                     PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
+                    PlatformId.MISSEVAN -> "例如 363869647 或 https://fm.missevan.com/live/363869647"
                 }
 
                 OutlinedTextField(

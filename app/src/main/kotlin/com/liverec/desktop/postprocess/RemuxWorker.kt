@@ -104,6 +104,9 @@ object RemuxWorker {
 
             if (success && tmpMp4.exists() && tmpMp4.length() > 0L) {
                 if (AtomicFiles.promoteTemp(tmpMp4, targetMp4, replaceExisting = true)) {
+                    SessionMediaTimeline.syncMergedVideo(targetMp4.parentFile, targetMp4) { seg ->
+                        com.liverec.desktop.player.MediaProbe.probe(seg, ffmpegBin).durationMillis
+                    }
                     AppLog.i(TAG, "无损转封装 MP4 成功：${targetMp4.name} (${RecordingStorage.formatSize(targetMp4.length())})")
                     return@withContext targetMp4
                 } else {
@@ -152,6 +155,13 @@ object RemuxWorker {
 
             if (success && tmpMkv.exists() && tmpMkv.length() > 0L) {
                 if (AtomicFiles.promoteTemp(tmpMkv, targetMkv, replaceExisting = true)) {
+                    SessionMediaTimeline.syncMergedVideo(
+                        targetMkv.parentFile,
+                        targetMkv,
+                        sourceVideo = inputSource.takeIf { it.isFile },
+                    ) { seg ->
+                        com.liverec.desktop.player.MediaProbe.probe(seg, ffmpegBin).durationMillis
+                    }
                     AppLog.i(TAG, "封装软字幕 MKV 成功：${targetMkv.name}")
                     return@withContext targetMkv
                 } else {

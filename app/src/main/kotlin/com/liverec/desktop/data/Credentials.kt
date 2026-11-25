@@ -193,12 +193,16 @@ internal class CredentialStore(private val file: File) {
                     put(platform, value)
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: java.io.IOException) {
+            AppLog.w(TAG, "读取登录凭据失败（保留原文件不删除）：${e.message}")
+        } catch (e: org.json.JSONException) {
             AppLog.e(TAG, "登录凭据文件损坏，已丢弃（重新粘贴即可）：${e.message}")
             cookies = emptyMap()
             aiKeyValue = ""
             aiKeysByProfile = emptyMap()
             runCatching { file.delete() }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "加载登录凭据遇到异常（保留原文件）：${e.message}")
         }
     }
 

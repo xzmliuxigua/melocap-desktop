@@ -1,7 +1,9 @@
 package com.liverec.desktop.platform.douyin
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.platform.HttpStatusException
+import com.liverec.desktop.platform.PlatformId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -32,9 +34,13 @@ internal fun douyinEndpointOf(roomId: String): DouyinRoomEndpoint? = when {
 }
 
 internal fun douyinGetText(client: OkHttpClient, url: String): String {
+    val userCookie = Credentials.cookieFor(PlatformId.DOUYIN)?.trim()?.takeIf { it.isNotEmpty() }
     val request = Request.Builder()
         .url(url)
         .header("User-Agent", DOUYIN_UA)
+        .apply {
+            if (userCookie != null) header("Cookie", userCookie)
+        }
         .build()
 
     client.newCall(request).execute().use { response ->

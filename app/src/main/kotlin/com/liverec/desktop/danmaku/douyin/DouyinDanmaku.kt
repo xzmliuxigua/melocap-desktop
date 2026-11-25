@@ -91,7 +91,15 @@ class DouyinDanmaku(
     }
 
     private suspend fun connectOnce(roomId19: String, onItem: (DanmakuItem) -> Unit): Int {
-        val ttwid = ttwidOrThrow()
+        val userCookie = com.liverec.desktop.data.Credentials
+            .cookieFor(com.liverec.desktop.platform.PlatformId.DOUYIN)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val cookieHeader = when {
+            userCookie == null -> "ttwid=${ttwidOrThrow()}"
+            userCookie.contains("ttwid=", ignoreCase = true) -> userCookie
+            else -> "$userCookie; ttwid=${ttwidOrThrow()}"
+        }
         val uid = DouyinSession.userUniqueId()
         val signature = signDanmaku(roomId19, uid)
         val url = DouyinProtocol.danmakuWsUrl(roomId19, uid, signature)
@@ -103,7 +111,7 @@ class DouyinDanmaku(
             .header("User-Agent", Http.DESKTOP_UA)
             .header("Origin", DOUYIN_ORIGIN)
             .header("Referer", "$DOUYIN_ORIGIN/")
-            .header("Cookie", "ttwid=$ttwid")
+            .header("Cookie", cookieHeader)
             .build()
 
         return withContext(Dispatchers.IO) {
@@ -167,7 +175,7 @@ class DouyinDanmaku(
 
             if (frame.needAck) {
                 frame.internalExt?.let { ext ->
-                    runCatching { webSocket.send(DouyinProtocol.ackFrame(ext).toByteString()) }
+                    runCatching { webSocket.send(DouyinProtocol.ackFrame(ext, frame.logId).toByteString()) }
                 }
             }
 

@@ -90,8 +90,12 @@ object RecordingCleaner {
         keepForeverResolver = resolver
     }
 
+    private fun canonicalOrAbsolute(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
     private fun activeSessionPaths(): Set<String> =
-        activePathsProvider() + convertingPathsProvider() + com.liverec.desktop.translate.SubtitleService.activePaths()
+        (activePathsProvider() + convertingPathsProvider() + com.liverec.desktop.translate.SubtitleService.activePaths())
+            .mapTo(mutableSetOf()) { canonicalOrAbsolute(File(it)) }
 
     internal fun candidatesFrom(
         sessions: List<SessionSummary>,
@@ -99,17 +103,21 @@ object RecordingCleaner {
         nowMillis: Long = System.currentTimeMillis(),
         lastActivityMillis: (File) -> Long = ::lastActivityMillis,
         isKeepForever: (SessionSummary) -> Boolean = keepForeverResolver,
-    ): List<CleanupCandidate> = sessions.map { summary ->
-        val path = summary.dir.absolutePath
-        CleanupCandidate(
-            path = path,
-            startedAtMillis = summary.startedAtMillis,
-            sizeBytes = summary.occupiedBytes,
-            active = path in activePaths ||
-                nowMillis - lastActivityMillis(summary.dir) < ACTIVE_GRACE_MILLIS,
-            hasClips = summary.clips.isNotEmpty(),
-            keepForever = isKeepForever(summary),
-        )
+    ): List<CleanupCandidate> {
+        val normalizedActivePaths = activePaths.mapTo(mutableSetOf()) { canonicalOrAbsolute(File(it)) }
+        return sessions.map { summary ->
+            val path = summary.dir.absolutePath
+            val normalizedPath = canonicalOrAbsolute(summary.dir)
+            CleanupCandidate(
+                path = path,
+                startedAtMillis = summary.startedAtMillis,
+                sizeBytes = summary.occupiedBytes,
+                active = normalizedPath in normalizedActivePaths ||
+                    nowMillis - lastActivityMillis(summary.dir) < ACTIVE_GRACE_MILLIS,
+                hasClips = summary.clips.isNotEmpty(),
+                keepForever = isKeepForever(summary),
+            )
+        }
     }
 
     internal fun lastActivityMillis(dir: File): Long =

@@ -103,10 +103,10 @@ fun StatusBadgePill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .clip(AppDimens.RadiusPill)
+            .clip(CircleShape)
             .background(color.copy(alpha = 0.12f))
-            .border(0.8.dp, color.copy(alpha = 0.28f), AppDimens.RadiusPill)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .border(0.6.dp, color.copy(alpha = 0.22f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
         PulsingDot(
             color = color,

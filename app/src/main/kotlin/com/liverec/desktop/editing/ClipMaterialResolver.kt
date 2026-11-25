@@ -73,7 +73,10 @@ class ClipMaterialResolver(
     private fun signatureOf(source: ClipSource): String? = when (source.kind) {
         ClipSourceKind.SESSION -> {
             val dir = RecordingStorage.resolveRelative(recordingsRoot, source.ref) ?: return null
-            RecordingStorage.bestVideoIn(dir)?.let { return stampOf(it) }
+            RecordingStorage.bestVideoIn(dir)?.let {
+                val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.sidecar(it)
+                return if (timeline.exists()) "${stampOf(it)}|${stampOf(timeline)}" else stampOf(it)
+            }
             val files = RecordingStorage.segments(dir)
             if (files.isEmpty()) null else files.joinToString("|") { stampOf(it) } + "|" + stampOf(File(dir,"session.json"))
         }
@@ -97,8 +100,15 @@ class ClipMaterialResolver(
         // 的残骸，拿它去导出，FFmpeg 报的是「解不了这段流」
         RecordingStorage.bestVideoIn(dir)?.let { mp4 ->
             val info = MediaProbe.probe(mp4, ffmpegPathProvider())
-            val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
             val hasVideo = info.hasVideo || !info.hasAudio
+            val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.read(mp4)
+            if (timeline != null && timeline.hasGaps) {
+                val parts = timeline.coalescedMaterialParts(mp4)
+                if (parts.isNotEmpty()) {
+                    return ClipMaterial(parts, hasVideo = hasVideo)
+                }
+            }
+            val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
             return ClipMaterial(listOf(MaterialPart(mp4, 0L, endMillis)), hasVideo = hasVideo)
         }
 

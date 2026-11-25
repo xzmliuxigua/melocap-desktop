@@ -19,6 +19,7 @@ internal class DouyinFrame(
     val needAck: Boolean,
     val internalExt: String?,
     val messages: List<DouyinMessage>,
+    val logId: Long = 0L,
 )
 
 /**
@@ -41,6 +42,7 @@ internal object DouyinProtocol {
     fun parseFrame(bytes: ByteArray): DouyinFrame? {
         val frame = parseMessage(bytes)
         val rawPayload = frame.bytes(8) ?: return null
+        val logId = frame.num(2) ?: 0L
 
         val headers = frame.all(5)
             .mapNotNull { (it as? PbField.Bytes)?.value }
@@ -59,11 +61,14 @@ internal object DouyinProtocol {
             needAck = response.num(9) == 1L,
             internalExt = response.str(5),
             messages = messages,
+            logId = logId,
         )
     }
 
-    fun ackFrame(internalExt: String): ByteArray =
-        pbBytes(5, pbStr(1, "ack") + pbStr(2, internalExt))
+    fun ackFrame(internalExt: String, logId: Long = 0L): ByteArray {
+        val header = if (logId > 0L) pbVarint(2, logId) else ByteArray(0)
+        return header + pbStr(7, "ack") + pbStr(8, internalExt)
+    }
 
     fun toItems(frame: DouyinFrame, atMillis: Long): List<DanmakuItem> = frame.messages
         .filter { it.method == CMD_CHAT }

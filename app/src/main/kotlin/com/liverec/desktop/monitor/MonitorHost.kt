@@ -60,6 +60,8 @@ object MonitorHost {
     private val _wanted = MutableStateFlow(false)
     val wanted: StateFlow<Boolean> = _wanted.asStateFlow()
 
+    private val shutdownRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var wantedCollectorJob: Job? = null
     private var runnerJob: Job? = null
     private var mirrorJob: Job? = null
     private var currentEngine: MonitorEngine? = null
@@ -149,11 +151,14 @@ object MonitorHost {
         }
 
         // 响应式维持 wanted 状态
-        scope.launch {
+        shutdownRequested.set(false)
+        wantedCollectorJob?.cancel()
+        wantedCollectorJob = scope.launch {
             combine(storeInstance.config, storeInstance.streamers) { cfg, list ->
                 cfg.monitoringEnabled && list.any { it.enabled }
             }.collect { isWanted ->
                 _wanted.value = isWanted
+                if (shutdownRequested.get()) return@collect
                 if (isWanted && !_running.value) {
                     startInternal()
                 } else if (!isWanted && _running.value) {
@@ -200,6 +205,7 @@ object MonitorHost {
 
     /** 用户主动点击开启监控：同步更新持久化配置，并拉起调度引擎 */
     fun start() {
+        shutdownRequested.set(false)
         store.updateConfig { it.copy(monitoringEnabled = true) }
         startInternal()
     }
@@ -212,12 +218,19 @@ object MonitorHost {
 
     /** 仅因应用退出而停止调度引擎，不改写用户持久化的 `monitoringEnabled` 偏好。 */
     fun shutdown() {
+        shutdownRequested.set(true)
+        wantedCollectorJob?.cancel()
+        wantedCollectorJob = null
         stopInternal()
+    }
+
+    internal fun clearShutdownForTest() {
+        shutdownRequested.set(false)
     }
 
     private fun startInternal() {
         synchronized(lifecycleLock) {
-            if (runnerJob != null) return
+            if (shutdownRequested.get() || runnerJob != null) return
             val engine = MonitorEngine(
                 store = store,
                 driver = Driver,

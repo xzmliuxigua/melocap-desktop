@@ -1,0 +1,722 @@
+package com.liverec.desktop.translate
+
+import com.liverec.desktop.data.AsrEngine
+import com.liverec.desktop.data.AsrSlotConfig
+import com.liverec.desktop.data.EngineSlotConfig
+import com.liverec.desktop.data.SubtitleModelConfig
+
+enum class EngineCategory(val label: String) {
+    API_PAID("商业 API"),
+    OPEN_SOURCE("开源 / 免密"),
+}
+
+enum class ThinkingOffStyle {
+    THINKING_OBJECT,
+    REASONING_EFFORT,
+    NONE,
+}
+
+enum class OpenSourceMode {
+    OLLAMA_LAN,
+    KEYLESS_FREE,
+    PASSTHROUGH_NONE,
+}
+
+data class TranslationProviderSpec(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val badgeText: String,
+    val brandColorLong: Long,
+    val categoryBadge: String,
+    val developer: String,
+    val highlight: String,
+    val costDesc: String,
+    val suitableScenarios: String,
+    val detailText: String,
+    val defaultBaseUrl: String,
+    val defaultModel: String,
+    val recommendedModels: List<String>,
+    val keyUrl: String,
+    val keyGuideSteps: List<String>,
+    val supportsThinkingToggle: Boolean = false,
+    val thinkingOffStyle: ThinkingOffStyle = ThinkingOffStyle.NONE,
+    val hasRecommendedDropdown: Boolean = false,
+)
+
+data class OpenSourceTranslationSpec(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val badgeText: String,
+    val brandColorLong: Long,
+    val categoryBadge: String,
+    val developer: String,
+    val highlight: String,
+    val costDesc: String,
+    val suitableScenarios: String,
+    val detailText: String,
+    val mode: OpenSourceMode,
+    val defaultBaseUrl: String = "",
+    val defaultModel: String = "",
+    val ollamaCommand: String = "",
+    val modelScopeUrl: String = "",
+    val hfMirrorUrl: String = "",
+    val guideSteps: List<String> = emptyList(),
+)
+
+data class CloudAsrSpec(
+    val engine: AsrEngine,
+    val name: String,
+    val shortName: String,
+    val badgeText: String,
+    val brandColorLong: Long,
+    val categoryBadge: String,
+    val developer: String,
+    val highlight: String,
+    val costDesc: String,
+    val suitableScenarios: String,
+    val detailText: String,
+    val defaultEndpoint: String,
+    val defaultModel: String,
+    val presetModels: List<String>,
+    val keyUrl: String,
+    val guideSteps: List<String>,
+    val needsAppId: Boolean = false,
+    val supportsWorkspaceId: Boolean = false,
+)
+
+enum class ModelAvailability(val label: String) {
+    AVAILABLE("可用"),
+    RETIRED("已下线"),
+    BAD_KEY("密钥无效"),
+    NO_BALANCE("余额不足"),
+    RATE_LIMITED("限流"),
+    UNKNOWN("未知"),
+    UNREACHABLE("不可达"),
+    ;
+
+    companion object {
+        private val MODEL_MISSING_MARKERS = listOf(
+            "model_not_found",
+            "no longer available",
+            "not exist",
+            "does not exist",
+            "unknown model",
+            "invalid model",
+            "model not found",
+            "不存在的模型",
+            "模型不存在",
+        )
+
+        fun fromHttp(code: Int, body: String): ModelAvailability = when {
+            code in 200..299 -> AVAILABLE
+            code == 401 || code == 403 -> BAD_KEY
+            code == 402 -> NO_BALANCE
+            code == 404 -> RETIRED
+            code == 429 -> RATE_LIMITED
+            code == 400 && MODEL_MISSING_MARKERS.any { body.lowercase().contains(it) } -> RETIRED
+            else -> UNKNOWN
+        }
+    }
+}
+
+data class ModelProbe(
+    val availability: ModelAvailability,
+    val detail: String = "",
+)
+
+data class ModelCheck(
+    val probes: Map<String, ModelProbe> = emptyMap(),
+    val discovered: List<String> = emptyList(),
+)
+
+object ModelListFilter {
+    private val NON_CHAT_MARKERS = listOf(
+        "image", "imagen", "tts", "audio", "live", "embedding", "aqa", "veo",
+        "video", "rerank", "moderation", "cogview", "cogvideo", "charglm",
+        "vision", "whisper", "speech", "realtime",
+    )
+
+    fun isChatModel(id: String): Boolean {
+        val lower = id.trim().lowercase()
+        if (lower.isEmpty()) return false
+        if (lower.contains("translate") || lower.contains("-mt") || lower.contains("_mt")) {
+            return true
+        }
+        return NON_CHAT_MARKERS.none { lower.contains(it) }
+    }
+}
+
+object ModelPresets {
+    val RECOMMENDED_COMPAT_MODELS = listOf(
+        "qwen2.5:7b",
+        "qwen2.5:3b",
+        "qwen2.5:1.5b",
+        "deepseek-r1:7b",
+        "deepseek-r1:1.5b",
+        "Qwen/Qwen2.5-7B-Instruct",
+        "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B",
+        "qwen-plus",
+        "qwen-turbo",
+        "qwen-mt-turbo",
+        "gpt-4o-mini",
+    )
+
+    private val BY_ENGINE: Map<String, List<String>> = mapOf(
+        "DEEPSEEK" to listOf("deepseek-v4-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"),
+        "ZHIPU" to listOf("glm-4-flash", "glm-4-air", "glm-4-plus", "glm-5"),
+        "GEMINI" to listOf("gemini-3.8-flash", "gemini-3.7-flash", "gemini-2.5-flash"),
+        "SILICONFLOW" to listOf(
+            "Qwen/Qwen2.5-7B-Instruct",
+            "deepseek-ai/DeepSeek-V3",
+            "deepseek-ai/DeepSeek-R1",
+            "THUDM/glm-4-9b-chat",
+            "Pro/deepseek-ai/DeepSeek-V3",
+            "internlm/internlm2_5-7b-chat",
+        ),
+        "ALIDASHSCOPE" to listOf(
+            "qwen-plus",
+            "qwen-turbo",
+            "qwen-max",
+            "qwen-mt-turbo",
+            "qwen-mt-plus",
+        ),
+        "OPENAI_CUSTOM" to RECOMMENDED_COMPAT_MODELS,
+        "SAKURA" to listOf("sakura:14b", "sakura-14b-qwen2.5-v1.0", "sakura-7b-qwen2.5-v1.0"),
+        "SEED_X" to listOf("seed-x:7b", "seed-x-ppo-7b"),
+        "QWEN_LOCAL" to listOf("qwen2.5:7b", "qwen2.5:14b", "qwen2.5:3b"),
+        "NLLB_200" to listOf("nllb-200", "nllb-200-distilled-600M"),
+        "HUNYUAN" to listOf("hunyuan-turbo", "hunyuan-lite"),
+    )
+
+    fun forEngine(id: String): List<String> = BY_ENGINE[canonicalTranslationId(id)].orEmpty()
+
+    fun visible(id: String, discovered: List<String>): List<String> {
+        val presets = forEngine(id)
+        val extra = discovered
+            .filter { it.isNotBlank() && it !in presets && ModelListFilter.isChatModel(it) }
+            .distinct()
+            .sorted()
+        return presets + extra
+    }
+
+    fun canonicalTranslationId(raw: String): String = when (raw.trim().uppercase()) {
+        "QWEN" -> "ALIDASHSCOPE"
+        "OPENAI_COMPAT" -> "OPENAI_CUSTOM"
+        "" -> "ZHIPU"
+        else -> raw.trim().uppercase()
+    }
+}
+
+/** 统一管理翻译引擎与云端 ASR 引擎的完整信息目录（对齐移动端核心引擎配置）。 */
+object EngineCatalog {
+
+    val API_TRANSLATION_ENGINES: List<TranslationProviderSpec> = listOf(
+        TranslationProviderSpec(
+            id = "DEEPSEEK",
+            name = "DeepSeek",
+            shortName = "DeepSeek",
+            badgeText = "DS",
+            brandColorLong = 0xFF3B82F6,
+            categoryBadge = "商业 API · 按量计费",
+            developer = "深度求索 (DeepSeek)",
+            highlight = "长句理解与重组较好 · 按量计费成本低",
+            costDesc = "按使用量计费（千字几厘钱，需充值）",
+            suitableScenarios = "主播长句口播、技术讲座、日常弹幕与口语字幕",
+            detailText = "DeepSeek 官方 API。在中英日长难句拆解重组上表现极佳，支持开启或关闭 AI 深度思考模式。",
+            defaultBaseUrl = "https://api.deepseek.com/v1",
+            defaultModel = "deepseek-v4-flash",
+            recommendedModels = ModelPresets.forEngine("DEEPSEEK"),
+            keyUrl = "https://platform.deepseek.com/api_keys",
+            keyGuideSteps = listOf(
+                "访问 platform.deepseek.com 登录并进入 API Keys 页面",
+                "点击「创建 API Key」，复制 sk- 开头的密钥填入上方",
+                "日常直播建议关闭「AI 深度思考」，首字延迟可降至 500ms 内",
+            ),
+            supportsThinkingToggle = true,
+            thinkingOffStyle = ThinkingOffStyle.THINKING_OBJECT,
+        ),
+        TranslationProviderSpec(
+            id = "ZHIPU",
+            name = "智谱 GLM",
+            shortName = "智谱 GLM",
+            badgeText = "GLM",
+            brandColorLong = 0xFF8B5CF6,
+            categoryBadge = "商业 API · 免费额度",
+            developer = "智谱 AI (GLM)",
+            highlight = "glm-4-flash 提供免费调用额度 · 国内直连",
+            costDesc = "glm-4-flash 模型提供免费调用额度",
+            suitableScenarios = "零成本日常字幕、口语对话翻译、国内直连免折腾",
+            detailText = "智谱大模型接口。glm-4-flash 模型开放免费调用额度，国内直连无需代理，适合录播长时间批量字幕翻译。",
+            defaultBaseUrl = "https://open.bigmodel.cn/api/paas/v4",
+            defaultModel = "glm-4-flash",
+            recommendedModels = ModelPresets.forEngine("ZHIPU"),
+            keyUrl = "https://bigmodel.cn/usercenter/apikeys",
+            keyGuideSteps = listOf(
+                "访问 bigmodel.cn 注册登录后进入「API 密钥」",
+                "创建并复制密钥填入上方（格式通常为 xxx.yyy）",
+                "模型保持默认的 glm-4-flash 即可享受免费额度",
+            ),
+            supportsThinkingToggle = true,
+            thinkingOffStyle = ThinkingOffStyle.THINKING_OBJECT,
+        ),
+        TranslationProviderSpec(
+            id = "GEMINI",
+            name = "Gemini",
+            shortName = "Gemini",
+            badgeText = "GM",
+            brandColorLong = 0xFF06B6D4,
+            categoryBadge = "商业 API · 谷歌模型",
+            developer = "Google",
+            highlight = "谷歌多模态大模型 · 多语种覆盖较全",
+            costDesc = "Google AI Studio 提供免费调用配额（需可用网络或中转）",
+            suitableScenarios = "欧美直播、小语种互译、地道口语润色",
+            detailText = "Google Gemini 大模型系列。通过官方 OpenAI 兼容层接入，语感自然；国内网络可配置可用反代地址。",
+            defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+            defaultModel = "gemini-3.8-flash",
+            recommendedModels = ModelPresets.forEngine("GEMINI"),
+            keyUrl = "https://aistudio.google.com/app/apikey",
+            keyGuideSteps = listOf(
+                "打开 Google AI Studio (aistudio.google.com) 点击 Create API Key",
+                "将生成的 AIza... 密钥填入上方 API Key 栏",
+                "如本地直连不通，可将 Base URL 改为你的中转 / 反代 /v1 地址",
+            ),
+            supportsThinkingToggle = true,
+            thinkingOffStyle = ThinkingOffStyle.REASONING_EFFORT,
+        ),
+        TranslationProviderSpec(
+            id = "SILICONFLOW",
+            name = "硅基流动",
+            shortName = "硅基流动",
+            badgeText = "SF",
+            brandColorLong = 0xFF6366F1,
+            categoryBadge = "商业 API · 托管平台",
+            developer = "硅基流动 (SiliconFlow)",
+            highlight = "新用户送额度 · 免费调用 Qwen/GLM 开源版",
+            costDesc = "部分 7B/9B 模型免费，DeepSeek/Qwen 满血版按量计费",
+            suitableScenarios = "国内高速一站调用多家开源模型、单 Key 兼顾语音识别",
+            detailText = "国内大模型 API 托管平台，内置 Qwen2.5-7B-Instruct、GLM-4-9B 等免费开源模型；与「硅基流动语音识别」可共用同一把 Key。",
+            defaultBaseUrl = "https://api.siliconflow.cn/v1",
+            defaultModel = "Qwen/Qwen2.5-7B-Instruct",
+            recommendedModels = ModelPresets.forEngine("SILICONFLOW"),
+            keyUrl = "https://cloud.siliconflow.cn/account/ak",
+            keyGuideSteps = listOf(
+                "注册登录 cloud.siliconflow.cn -> API 密钥 -> 新建 API 密钥",
+                "同一把 Key 可同时用于「硅基流动」翻译与语音识别 (ASR)",
+                "点下方模型名称可切换 Qwen/Qwen2.5-7B-Instruct 等免费高速模型",
+            ),
+        ),
+        TranslationProviderSpec(
+            id = "ALIDASHSCOPE",
+            name = "阿里云百炼",
+            shortName = "阿里云百炼",
+            badgeText = "Ali",
+            brandColorLong = 0xFFFF6A00,
+            categoryBadge = "商业 API · 阿里接口",
+            developer = "阿里巴巴 (DashScope)",
+            highlight = "通义千问全系列 + 翻译专用模型 · 国内稳定",
+            costDesc = "新账号赠百万级免费体验 Token，后续按量计费",
+            suitableScenarios = "国内网络直连、专精机器翻译模型 qwen-mt-turbo",
+            detailText = "阿里云百炼官方接口。提供通义千问（qwen-plus / qwen-turbo）与翻译专精模型（qwen-mt-turbo），国内直连稳定。",
+            defaultBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            defaultModel = "qwen-plus",
+            recommendedModels = ModelPresets.forEngine("ALIDASHSCOPE"),
+            keyUrl = "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+            keyGuideSteps = listOf(
+                "登录阿里云百炼控制台 -> 右上角「API-KEY」创建密钥",
+                "与「阿里云百炼 FunASR」语音识别可共用同一把 DashScope Key",
+            ),
+            hasRecommendedDropdown = true,
+        ),
+        TranslationProviderSpec(
+            id = "OPENAI_CUSTOM",
+            name = "自定义 OpenAI",
+            shortName = "自定义 OpenAI",
+            badgeText = "OAI",
+            brandColorLong = 0xFFEC4899,
+            categoryBadge = "自定义 API · 兼容协议",
+            developer = "标准 OpenAI 兼容协议",
+            highlight = "支持任意聚合中转、OpenRouter、腾讯混元或本机服务",
+            costDesc = "视所配置的服务商计费规则而定",
+            suitableScenarios = "OneAPI/NewAPI 聚合站、OpenRouter、本机或私有 GPU 服务",
+            detailText = "通用 OpenAI Chat Completions 兼容插槽。自由填写服务地址、Key 与模型名，支持实时拉取 /models 列表。",
+            defaultBaseUrl = "https://api.openai.com/v1",
+            defaultModel = "gpt-4o-mini",
+            recommendedModels = ModelPresets.forEngine("OPENAI_CUSTOM"),
+            keyUrl = "https://platform.openai.com/api-keys",
+            keyGuideSteps = listOf(
+                "填写服务商提供的 Base URL（一般以 /v1 结尾）",
+                "如本机或局域网无需认证可留空 Key；公网 HTTPS 接口需填入 Bearer Key",
+                "点击模型框进入模型选择器，可一键「检查可用性」拉取远端模型",
+            ),
+        ),
+    )
+
+    val OPEN_SOURCE_TRANSLATION_ENGINES: List<OpenSourceTranslationSpec> = listOf(
+        OpenSourceTranslationSpec(
+            id = "SAKURA",
+            name = "SakuraLLM (日漫汉化)",
+            shortName = "SakuraLLM",
+            badgeText = "SK",
+            brandColorLong = 0xFFEC4899,
+            categoryBadge = "本机 / 局域网 · ACG微调",
+            developer = "Sakura 社区 (Qwen2.5 微调)",
+            highlight = "专为日语生肉 / VTuber / 轻小说字幕微调",
+            costDesc = "开源免费 · Ollama 本机或局域网直连运行",
+            suitableScenarios = "日语直播录播、VTuber 生肉、二次元词汇与称谓保持",
+            detailText = "日译中轻小说与二次元字幕微调模型。支持本机 127.0.0.1 或局域网 Ollama / llama.cpp 部署。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "sakura:14b",
+            ollamaCommand = "ollama run hf.co/SakuraLLM/Sakura-14B-Qwen2.5-v1.0-GGUF:Q4_K_M",
+            modelScopeUrl = "https://www.modelscope.cn/models/sakura-editor/Sakura-14B-Qwen2beta-v0.9.2-GGUF",
+            hfMirrorUrl = "https://hf-mirror.com/sakura-editor/Sakura-14B-Qwen2beta-v0.9.2-GGUF",
+            guideSteps = listOf(
+                "本机启动 Ollama 默认监听 http://127.0.0.1:11434/v1；若连另一台电脑可设置 OLLAMA_HOST=0.0.0.0 并填其内网 IP",
+                "运行下方推荐命令拉取并启动模型",
+                "Key 保持留空即可，点击「保存并测试连接」验证连通性",
+            ),
+        ),
+        OpenSourceTranslationSpec(
+            id = "SEED_X",
+            name = "Seed-X-7B (字节开源)",
+            shortName = "Seed-X-7B",
+            badgeText = "SX",
+            brandColorLong = 0xFFF59E0B,
+            categoryBadge = "本机 / 局域网 · 翻译微调",
+            developer = "字节跳动 (ByteDance Seed)",
+            highlight = "专为多语种指令翻译微调 · 7B 轻显存高精",
+            costDesc = "开源免费 · Ollama 本机或局域网运行",
+            suitableScenarios = "视频字幕打轴、中英口语俚语与成语表达",
+            detailText = "字节跳动开源的专业 7B 翻译模型，成语与网络流行语对齐自然，支持本机或局域网 OpenAI 兼容服务调用。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "seed-x:7b",
+            ollamaCommand = "ollama run seed-x-ppo-7b",
+            modelScopeUrl = "https://www.modelscope.cn/models/ByteDance/Seed-X-7B",
+            hfMirrorUrl = "https://hf-mirror.com/ByteDance/Seed-X-7B",
+        ),
+        OpenSourceTranslationSpec(
+            id = "QWEN_LOCAL",
+            name = "Qwen2.5-7B (通义开源)",
+            shortName = "Qwen2.5-7B",
+            badgeText = "QW",
+            brandColorLong = 0xFF3B82F6,
+            categoryBadge = "本机 / 局域网 · 通用基座",
+            developer = "阿里通义千问开源",
+            highlight = "通用开源旗舰 · 6G 显存可跑 · 中英表现均衡",
+            costDesc = "开源免费 · Ollama 一行命令启动",
+            suitableScenarios = "家用电脑 3060/4060 显卡本机或局域网免费批量翻录播",
+            detailText = "通义千问 2.5 开源 7B 指令模型，可通过本机或局域网 Ollama / LM Studio 免费提供兼容 API。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "qwen2.5:7b",
+            ollamaCommand = "ollama run qwen2.5:7b",
+            modelScopeUrl = "https://www.modelscope.cn/models/qwen/Qwen2.5-7B-Instruct/summary",
+            hfMirrorUrl = "https://hf-mirror.com/Qwen/Qwen2.5-7B-Instruct-GGUF",
+        ),
+        OpenSourceTranslationSpec(
+            id = "NLLB_200",
+            name = "Meta NLLB-200 (多语直译)",
+            shortName = "Meta NLLB",
+            badgeText = "NL",
+            brandColorLong = 0xFF10B981,
+            categoryBadge = "本机 / 局域网 · 200语种NMT",
+            developer = "Meta AI",
+            highlight = "覆盖 200 种小语种 · 非生成式直译稳定",
+            costDesc = "开源免费 · CPU 亦可桥接运行",
+            suitableScenarios = "冷门小语种直播互译、词句直译优先场景",
+            detailText = "Meta 开源多语言机器翻译模型，需通过本机或局域网 Docker 容器暴露 /v1/chat/completions 接口。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:8000/v1",
+            defaultModel = "nllb-200",
+            ollamaCommand = "docker run -p 8000:8000 nllb-openai-bridge",
+            modelScopeUrl = "https://www.modelscope.cn/models/AI-ModelScope/nllb-200-distilled-600M",
+            hfMirrorUrl = "https://hf-mirror.com/facebook/nllb-200-distilled-600M",
+        ),
+        OpenSourceTranslationSpec(
+            id = "MICROSOFT",
+            name = "微软翻译 (免密通道)",
+            shortName = "微软翻译",
+            badgeText = "MS",
+            brandColorLong = 0xFF06B6D4,
+            categoryBadge = "免密直连 · 网页接口",
+            developer = "Microsoft Edge API",
+            highlight = "无需任何 Key · 国内直连稳定 · 批量极快",
+            costDesc = "免费使用 · 零配置",
+            suitableScenarios = "开箱即用、不想注册 API Key 的快速双语字幕",
+            detailText = "内置微软 Edge 同款免密翻译通道，国内网络直连可用且支持按批快速翻译字幕，无需账号和密钥。",
+            mode = OpenSourceMode.KEYLESS_FREE,
+        ),
+        OpenSourceTranslationSpec(
+            id = "GOOGLE_FREE",
+            name = "谷歌翻译 (免密通道)",
+            shortName = "谷歌翻译",
+            badgeText = "GG",
+            brandColorLong = 0xFFF59E0B,
+            categoryBadge = "免密通道 · 百种语言",
+            developer = "Google 网页通道",
+            highlight = "无需 Key · 语种覆盖全",
+            costDesc = "免费使用 · 需当前网络可访问 Google",
+            suitableScenarios = "海外直播或备用翻译通道",
+            detailText = "Google GTX 网页翻译免密接口，语种丰富；受网络环境和频次限流影响，直连不通时可切「微软翻译」。",
+            mode = OpenSourceMode.KEYLESS_FREE,
+        ),
+        OpenSourceTranslationSpec(
+            id = "NONE",
+            name = "仅识别 (不翻译 · 纯离线)",
+            shortName = "已跳过",
+            badgeText = "OFF",
+            brandColorLong = 0xFF64748B,
+            categoryBadge = "纯端侧 · 原声字幕",
+            developer = "本地 ASR 直通",
+            highlight = "跳过翻译大模型 · 直接输出原文 SRT 时间轴",
+            costDesc = "完全离线 · 零费用 · 最快完成",
+            suitableScenarios = "中文主播录中文单语字幕、会议原声留档",
+            detailText = "开启后语音识别结果不送入翻译模型，直接产出原语言字幕文件，适合只需单语原声时间轴的场景。",
+            mode = OpenSourceMode.PASSTHROUGH_NONE,
+        ),
+    )
+
+    val CLOUD_ASR_ENGINES: List<CloudAsrSpec> = listOf(
+        CloudAsrSpec(
+            engine = AsrEngine.FUNASR_CLOUD,
+            name = "阿里云百炼 FunASR",
+            shortName = "阿里 FunASR",
+            badgeText = "ASR",
+            brandColorLong = 0xFF3B82F6,
+            categoryBadge = "云端流式 · 阿里接口",
+            developer = "阿里巴巴 (DashScope)",
+            highlight = "WebSocket 实时识别 · 普通话与方言极准",
+            costDesc = "阿里云百炼按量计费（新用户赠送免费额度）",
+            suitableScenarios = "高精度中文直播、方言与专业术语转写",
+            detailText = "阿里云百炼官方实时语音识别，支持 fun-asr-realtime、paraformer-realtime-v2 等模型；与阿里云百炼翻译共用同一把 Key。",
+            defaultEndpoint = "wss://dashscope.aliyuncs.com/api-ws/v1/inference/",
+            defaultModel = "fun-asr-realtime",
+            presetModels = listOf("fun-asr-realtime", "paraformer-realtime-v2", "qwen-audio-asr-realtime"),
+            keyUrl = "https://bailian.console.aliyun.com/?apiKey=1#/api-key",
+            guideSteps = listOf(
+                "使用阿里云百炼 DashScope API Key（可与翻译页共用）",
+                "使用 Qwen-Audio 系列模型时才需填写业务空间 Workspace ID，默认 FunASR/Paraformer 留空即可",
+            ),
+            supportsWorkspaceId = true,
+        ),
+        CloudAsrSpec(
+            engine = AsrEngine.SILICONFLOW_ASR,
+            name = "硅基流动 SenseVoice",
+            shortName = "硅基流动 ASR",
+            badgeText = "SF",
+            brandColorLong = 0xFF6366F1,
+            categoryBadge = "云端转写 · 免费模型",
+            developer = "硅基流动 (SiliconFlow)",
+            highlight = "SenseVoiceSmall 免费托管 · 不占本机本地推理资源",
+            costDesc = "FunAudioLLM/SenseVoiceSmall 免费调用",
+            suitableScenarios = "后台批量无声转写、低负载长录播识别",
+            detailText = "按切句上传 WAV 至硅基流动 /v1/audio/transcriptions，零本地推理开销；同一把硅基流动 Key 可同时用于 ASR 和翻译。",
+            defaultEndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions",
+            defaultModel = "FunAudioLLM/SenseVoiceSmall",
+            presetModels = listOf("FunAudioLLM/SenseVoiceSmall", "TeleAI/TeleSpeechASR"),
+            keyUrl = "https://cloud.siliconflow.cn/account/ak",
+            guideSteps = listOf(
+                "填入硅基流动 API Key（与硅基流动翻译共用）",
+                "默认模型 FunAudioLLM/SenseVoiceSmall 免费且响应较快",
+            ),
+        ),
+        CloudAsrSpec(
+            engine = AsrEngine.WHISPER_API,
+            name = "自定义 OpenAI Whisper",
+            shortName = "OpenAI Whisper",
+            badgeText = "WSP",
+            brandColorLong = 0xFF8B5CF6,
+            categoryBadge = "自定义 API · 音频转录",
+            developer = "OpenAI Whisper 协议",
+            highlight = "兼容 OpenAI / Groq 高速 Whisper / 自建 Faster-Whisper",
+            costDesc = "视配置服务商而定（Groq 提供免费配额）",
+            suitableScenarios = "99 种外语与欧美直播、本机或局域网 Faster-Whisper 服务",
+            detailText = "标准 POST /v1/audio/transcriptions 音频转录接口，切分音频为 16kHz WAV 上传，可配 Groq 或自建 HTTP 服务。",
+            defaultEndpoint = "https://api.openai.com/v1/audio/transcriptions",
+            defaultModel = "whisper-1",
+            presetModels = listOf("whisper-1", "whisper-large-v3-turbo", "whisper-large-v3"),
+            keyUrl = "https://console.groq.com/keys",
+            guideSteps = listOf(
+                "使用 Groq 免费加速：地址填 https://api.groq.com/openai/v1/audio/transcriptions，模型选 whisper-large-v3-turbo",
+                "使用本机/局域网 Faster-Whisper 时可直接填 http://127.0.0.1:8000/v1/audio/transcriptions 且 Key 留空",
+            ),
+        ),
+        CloudAsrSpec(
+            engine = AsrEngine.VOLCENGINE_ASR,
+            name = "火山引擎豆包 ASR",
+            shortName = "火山豆包 ASR",
+            badgeText = "VOLC",
+            brandColorLong = 0xFF0EA5E9,
+            categoryBadge = "原有兼容 · 字节大模型",
+            developer = "字节跳动火山引擎",
+            highlight = "保留火山引擎大模型 ASR 凭据配置槽位",
+            costDesc = "按火山引擎语音控制台配额计费",
+            suitableScenarios = "已购买火山语音服务资源包的用户",
+            detailText = "完整保留火山引擎大模型 ASR 槽位与 AppID / Access Token 连通测试支持。",
+            defaultEndpoint = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit",
+            defaultModel = "bigmodel",
+            presetModels = listOf("bigmodel"),
+            keyUrl = "https://console.volcengine.com/speech/app",
+            guideSteps = listOf(
+                "在火山引擎语音技术控制台获取 AppID 与 Access Token",
+                "上方分别填入 Access Token（即 ASR Key）与 AppID",
+            ),
+            needsAppId = true,
+        ),
+    )
+
+    fun findApiTranslation(rawId: String): TranslationProviderSpec? {
+        val canonical = ModelPresets.canonicalTranslationId(rawId)
+        return API_TRANSLATION_ENGINES.firstOrNull { it.id == canonical }
+    }
+
+    fun findOpenSourceTranslation(rawId: String): OpenSourceTranslationSpec? {
+        val id = rawId.trim().uppercase()
+        return OPEN_SOURCE_TRANSLATION_ENGINES.firstOrNull { it.id == id }
+    }
+
+    fun isOpenSourceTranslation(rawId: String): Boolean = findOpenSourceTranslation(rawId) != null
+
+    fun isKeylessTranslation(rawId: String): Boolean = when (rawId.trim().uppercase()) {
+        "MICROSOFT", "GOOGLE_FREE", "NONE" -> true
+        else -> false
+    }
+
+    fun isKeyOptionalTranslation(rawId: String): Boolean = findOpenSourceTranslation(rawId) != null
+
+    fun translationDisplayName(rawId: String): String {
+        val id = ModelPresets.canonicalTranslationId(rawId)
+        findApiTranslation(id)?.let { return it.shortName }
+        findOpenSourceTranslation(id)?.let { return it.shortName }
+        return if (id == "HUNYUAN") "腾讯混元 (兼容)" else id
+    }
+
+    fun translationBrandColor(rawId: String): Long {
+        val id = ModelPresets.canonicalTranslationId(rawId)
+        findApiTranslation(id)?.let { return it.brandColorLong }
+        findOpenSourceTranslation(id)?.let { return it.brandColorLong }
+        return 0xFF3B82F6
+    }
+
+    fun defaultBaseUrlForTranslation(rawId: String): String {
+        val id = ModelPresets.canonicalTranslationId(rawId)
+        findApiTranslation(id)?.let { return it.defaultBaseUrl }
+        findOpenSourceTranslation(id)?.let { return it.defaultBaseUrl }
+        return if (id == "HUNYUAN") "https://api.hunyuan.cloud.tencent.com/v1" else ""
+    }
+
+    fun defaultModelForTranslation(rawId: String): String {
+        val id = ModelPresets.canonicalTranslationId(rawId)
+        findApiTranslation(id)?.let { return it.defaultModel }
+        findOpenSourceTranslation(id)?.let { return it.defaultModel }
+        return if (id == "HUNYUAN") "hunyuan-turbo" else "gpt-4o-mini"
+    }
+
+    fun supportsThinkingToggle(rawId: String): Boolean =
+        findApiTranslation(rawId)?.supportsThinkingToggle == true
+
+    fun thinkingOffStyleFor(rawId: String): ThinkingOffStyle =
+        findApiTranslation(rawId)?.thinkingOffStyle ?: ThinkingOffStyle.NONE
+
+    fun findCloudAsr(engine: AsrEngine): CloudAsrSpec? =
+        CLOUD_ASR_ENGINES.firstOrNull { it.engine == engine }
+
+    fun resolveTranslationSlot(cfg: SubtitleModelConfig, providerId: String): EngineSlotConfig {
+        val canonical = ModelPresets.canonicalTranslationId(providerId)
+        cfg.engineConfigs[canonical]?.let { return it }
+        cfg.engineConfigs[providerId.trim().uppercase()]?.let { return it }
+        if (ModelPresets.canonicalTranslationId(cfg.translationProvider) == canonical) {
+            return EngineSlotConfig(
+                model = cfg.translationModel.ifBlank { defaultModelForTranslation(canonical) },
+                baseUrl = cfg.translationBaseUrl.ifBlank { defaultBaseUrlForTranslation(canonical) },
+                thinking = cfg.aiDeepThinking,
+            )
+        }
+        return EngineSlotConfig(
+            model = defaultModelForTranslation(canonical),
+            baseUrl = defaultBaseUrlForTranslation(canonical),
+            thinking = false,
+        )
+    }
+
+    fun applyTranslationSelection(
+        cfg: SubtitleModelConfig,
+        providerId: String,
+        model: String,
+        baseUrl: String,
+        thinking: Boolean,
+        activate: Boolean = true,
+    ): SubtitleModelConfig {
+        val canonical = ModelPresets.canonicalTranslationId(providerId)
+        val cleanModel = model.trim().ifBlank { defaultModelForTranslation(canonical) }
+        val cleanUrl = baseUrl.trim().ifBlank { defaultBaseUrlForTranslation(canonical) }
+        val updatedMap = cfg.engineConfigs.toMutableMap().apply {
+            this[canonical] = EngineSlotConfig(model = cleanModel, baseUrl = cleanUrl, thinking = thinking)
+        }
+        return if (activate) {
+            cfg.copy(
+                enableTranslation = canonical != "NONE",
+                translationProvider = canonical,
+                translationModel = cleanModel,
+                translationBaseUrl = cleanUrl,
+                aiDeepThinking = thinking,
+                engineConfigs = updatedMap,
+            )
+        } else {
+            cfg.copy(engineConfigs = updatedMap)
+        }
+    }
+
+    fun resolveAsrSlot(cfg: SubtitleModelConfig, engine: AsrEngine): AsrSlotConfig {
+        cfg.asrConfigs[engine.id]?.let { return it }
+        val spec = findCloudAsr(engine)
+        if (cfg.asrEngine == engine && engine != AsrEngine.SENSEVOICE_LOCAL) {
+            return AsrSlotConfig(
+                model = cfg.asrModel.ifBlank { spec?.defaultModel.orEmpty() },
+                endpoint = cfg.asrEndpoint.ifBlank { spec?.defaultEndpoint.orEmpty() },
+                workspaceId = cfg.asrWorkspaceId,
+                appId = cfg.asrAppId,
+            )
+        }
+        return AsrSlotConfig(
+            model = spec?.defaultModel.orEmpty(),
+            endpoint = spec?.defaultEndpoint.orEmpty(),
+            workspaceId = "",
+            appId = "",
+        )
+    }
+
+    fun applyCloudAsrSelection(
+        cfg: SubtitleModelConfig,
+        engine: AsrEngine,
+        model: String,
+        endpoint: String,
+        workspaceId: String,
+        appId: String,
+    ): SubtitleModelConfig {
+        val spec = findCloudAsr(engine)
+        val cleanModel = model.trim().ifBlank { spec?.defaultModel.orEmpty() }
+        val cleanEndpoint = endpoint.trim().ifBlank { spec?.defaultEndpoint.orEmpty() }
+        val cleanWorkspace = workspaceId.trim()
+        val cleanAppId = appId.trim()
+        val updatedMap = cfg.asrConfigs.toMutableMap().apply {
+            this[engine.id] = AsrSlotConfig(
+                model = cleanModel,
+                endpoint = cleanEndpoint,
+                workspaceId = cleanWorkspace,
+                appId = cleanAppId,
+            )
+        }
+        return cfg.copy(
+            asrEngine = engine,
+            asrModel = cleanModel,
+            asrEndpoint = cleanEndpoint,
+            asrWorkspaceId = cleanWorkspace,
+            asrAppId = cleanAppId,
+            asrConfigs = updatedMap,
+        )
+    }
+}

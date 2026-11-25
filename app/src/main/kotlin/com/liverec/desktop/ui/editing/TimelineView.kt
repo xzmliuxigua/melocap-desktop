@@ -1,7 +1,11 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.ceil
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.focus.onFocusChanged
@@ -11,6 +15,9 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,7 +65,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
@@ -131,22 +141,32 @@ fun TimelineView(
     modifier: Modifier = Modifier,
     danmakuTimestamps: List<Long> = emptyList(),
     danmakuCacheKey: String = "",
+    onTrackScrollPx: (Float) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val scroll = rememberScrollState()
+    val currentOnTrackScrollPx by rememberUpdatedState(onTrackScrollPx)
+    LaunchedEffect(scroll.value) {
+        currentOnTrackScrollPx(scroll.value.toFloat())
+    }
     val segmentsState = rememberUpdatedState(segments)
     val pxState = rememberUpdatedState(pxPerSecond)
     var viewportPx by remember { mutableFloatStateOf(0f) }
 
     val totalMs = totalDurationMs(segments)
     val tailPaddingPx = with(density) { 240.dp.toPx() }
-    val contentWidthPx = max(TimelineMetrics.xForTime(totalMs, pxPerSecond) + tailPaddingPx, viewportPx)
+    val mediaWidthPx = TimelineMetrics.xForTime(totalMs, pxPerSecond)
+    val mediaWidth = with(density) { mediaWidthPx.toDp() }
+    val contentWidthPx = max(mediaWidthPx + tailPaddingPx, viewportPx)
     val contentWidth = with(density) { contentWidthPx.toDp() }
 
     Surface(
         color = EditorColors.Track,
         shape = AppDimens.RadiusCard,
-        modifier = modifier.fillMaxSize().pointerInput(Unit) {
+        modifier = modifier
+            .fillMaxSize()
+            .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard)
+            .pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent()
@@ -162,7 +182,7 @@ fun TimelineView(
             }
         },
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
             TimelineToolbar(
                 magnetEnabled = magnetEnabled,
                 pxPerSecond = pxPerSecond,
@@ -212,46 +232,49 @@ fun TimelineView(
                                 },
                             )
 
-                            // 弹幕密度条。放在刻度与轨道之间、同一个滚动内容里，
-                            // 所以它会跟着缩放与横向滚动自然对齐。
-                            if (danmakuTimestamps.isNotEmpty()) {
-                                DanmakuDensityStrip(
-                                    timestamps = danmakuTimestamps,
-                                    totalMillis = totalMs,
-                                    height = 26.dp,
-                                    playheadMillis = playheadMs,
-                                    onSeek = { onSeek(it) },
-                                    modifier = Modifier.width(contentWidth).padding(horizontal = 1.dp),
-                                )
-                            }
-                            Box(modifier = Modifier.width(contentWidth).height(76.dp)) {
-                                TrackContent(
-                                    segments = segments,
-                                    segmentsState = segmentsState,
-                                    selectedIndex = selectedIndex,
-                                    pxPerSecond = pxPerSecond,
-                                    segmentCovers = segmentCovers,
-                                    coverCache = coverCache,
-                                    contentWidth = contentWidth,
-                                    onSelect = onSelect,
-                                    onSeek = { timeMs ->
-                                        onSeek(if (magnetEnabled) {
-                                            TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
-                                        } else {
-                                            timeMs
-                                        })
-                                    },
-                                    onScrubStart = onScrubStart,
-                                    onScrubEnd = onScrubEnd,
-                                    onMove = onMove,
-                                    onResizeStart = onResizeStart,
-                                    onResize = onResize,
-                                    onResizeEnd = onResizeEnd,
-                                    onTrackBounds = onTrackBounds,
-                                    magnetEnabled = magnetEnabled,
-                                    playheadMs = playheadMs,
-                                )
-
+                            // 弹幕密度条与主轨共用同一外层盒，确保播放头红线从标尺底边一路贯通下来，避免白色辅助线叠线错色。
+                            Box(modifier = Modifier.width(contentWidth)) {
+                                Column(modifier = Modifier.width(contentWidth)) {
+                                    if (danmakuTimestamps.isNotEmpty()) {
+                                        DanmakuDensityStrip(
+                                            timestamps = danmakuTimestamps,
+                                            totalMillis = totalMs,
+                                            height = 26.dp,
+                                            playheadMillis = null,
+                                            onSeek = { onSeek(it) },
+                                            onDarkSurface = true,
+                                            modifier = Modifier.width(mediaWidth.coerceAtLeast(1.dp)),
+                                        )
+                                    }
+                                    Box(modifier = Modifier.width(contentWidth).height(76.dp)) {
+                                        TrackContent(
+                                            segments = segments,
+                                            segmentsState = segmentsState,
+                                            selectedIndex = selectedIndex,
+                                            pxPerSecond = pxPerSecond,
+                                            segmentCovers = segmentCovers,
+                                            coverCache = coverCache,
+                                            contentWidth = contentWidth,
+                                            onSelect = onSelect,
+                                            onSeek = { timeMs ->
+                                                onSeek(if (magnetEnabled) {
+                                                    TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
+                                                } else {
+                                                    timeMs
+                                                })
+                                            },
+                                            onScrubStart = onScrubStart,
+                                            onScrubEnd = onScrubEnd,
+                                            onMove = onMove,
+                                            onResizeStart = onResizeStart,
+                                            onResize = onResize,
+                                            onResizeEnd = onResizeEnd,
+                                            onTrackBounds = onTrackBounds,
+                                            magnetEnabled = magnetEnabled,
+                                            playheadMs = playheadMs,
+                                        )
+                                    }
+                                }
                                 // 跟着内容一起滚动，不再手动减 scrollPx。
                                 PlayheadOverlay(
                                     playheadMs = playheadMs,
@@ -259,6 +282,7 @@ fun TimelineView(
                                     onScrubStart = onScrubStart,
                                     onScrubEnd = onScrubEnd,
                                     onSeek = onSeek,
+                                    modifier = Modifier.matchParentSize(),
                                 )
                             }
                         }
@@ -289,14 +313,14 @@ private fun TimelineToolbar(
     Row(
         modifier = Modifier.fillMaxWidth().height(34.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销", canUndo, onUndo)
-        ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做", canRedo, onRedo)
-        ToolIcon(Icons.Default.ContentCut, "在播放头处分割", canSplit, onSplit)
-        ToolIcon(Icons.Default.Delete, "删除选中片段", hasSelection, onDelete)
-
-        Spacer(modifier = Modifier.width(8.dp))
+        ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销 (Ctrl+Z)", canUndo, onUndo)
+        ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做 (Ctrl+Y)", canRedo, onRedo)
+        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+        ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
+        ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
+        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
         TimelineToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
         TimelineToolChip("适配", checked = false, onClick = onFit, action = true)
@@ -313,6 +337,11 @@ private fun TimelineToolbar(
             value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond),
             onValueChange = onZoomChange,
             valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = EditorColors.Accent,
+                activeTrackColor = EditorColors.Accent,
+                inactiveTrackColor = EditorColors.Raised,
+            ),
             modifier = Modifier.width(140.dp).padding(start = 6.dp),
         )
     }
@@ -362,7 +391,7 @@ internal fun TimelineToolChip(
     }
     val textColor = when {
         action -> EditorColors.Accent
-        checked -> MaterialTheme.colorScheme.onPrimary
+        checked -> EditorColors.OnAccent
         else -> EditorColors.TextSecondary
     }
     var focused by remember { mutableStateOf(false) }
@@ -395,8 +424,9 @@ private fun TrackHead(segmentCount: Int) {
         modifier = Modifier
             .width(96.dp)
             .fillMaxHeight()
-            .padding(end = 6.dp)
-            .background(EditorColors.Raised, RoundedCornerShape(8.dp))
+            .padding(top = 2.dp, end = 8.dp)
+            .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -426,14 +456,17 @@ private fun TimeRuler(
     val lastPx = viewportStartPx + viewportWidthPx + 120f
     val firstStep = (firstPx / stepPx).toInt()
     val lastStep = (lastPx / stepPx).toInt()
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
     Box(
         modifier = Modifier
             .width(width)
-            .height(22.dp)
+            .height(24.dp)
             .pointerInput(pxPerSecond) {
                 detectTapGestures { position ->
-                    onSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
+                    currentOnSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
                 }
             }
             .pointerInput(pxPerSecond) {
@@ -441,16 +474,16 @@ private fun TimeRuler(
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         x = offset.x
-                        onScrubStart()
-                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                        currentOnScrubStart()
+                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         x += dragAmount
-                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
                     },
-                    onDragEnd = { onScrubEnd() },
-                    onDragCancel = { onScrubEnd() },
+                    onDragEnd = { currentOnScrubEnd() },
+                    onDragCancel = { currentOnScrubEnd() },
                 )
             },
     ) {
@@ -458,16 +491,44 @@ private fun TimeRuler(
             if (index < 0) continue
             val timeMs = index.toLong() * stepSeconds * 1000L
             val xPx = TimelineMetrics.xForTime(timeMs, pxPerSecond)
+            val xDp = with(LocalDensity.current) { xPx.toDp() }
             Text(
                 text = TimelineMetrics.formatRulerLabel(timeMs),
                 color = EditorColors.TextSecondary,
                 fontSize = 10.sp,
                 style = TabularNumberStyle,
                 modifier = Modifier
-                    .offset(x = with(LocalDensity.current) { xPx.toDp() })
-                    .padding(start = 3.dp),
+                    .offset(x = xDp)
+                    .padding(start = 4.dp, top = 1.dp),
             )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .offset(x = xDp)
+                    .width(1.dp)
+                    .height(6.dp)
+                    .background(EditorColors.TextSecondary.copy(alpha = 0.45f)),
+            )
+            if (index < lastStep) {
+                val midXPx = TimelineMetrics.xForTime(timeMs + stepSeconds * 500L, pxPerSecond)
+                val midXDp = with(LocalDensity.current) { midXPx.toDp() }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .offset(x = midXDp)
+                        .width(1.dp)
+                        .height(3.dp)
+                        .background(EditorColors.Divider),
+                )
+            }
         }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(0.8.dp)
+                .background(EditorColors.Divider),
+        )
     }
 }
 
@@ -504,6 +565,12 @@ private fun TrackContent(
     val insetPx = with(density) { 2.dp.toPx() }
     val minHitPx = with(density) { TimelineMetrics.MIN_HIT_WIDTH_DP.dp.toPx() }
     val handlePx = with(density) { 8.dp.toPx() }
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnMove by rememberUpdatedState(onMove)
+    val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
 
     Box(
         modifier = Modifier
@@ -513,7 +580,7 @@ private fun TrackContent(
             .background(EditorColors.Background, RoundedCornerShape(8.dp))
             .pointerInput(pxPerSecond) {
                 detectTapGestures { position ->
-                    onSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
+                    currentOnSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
                 }
             }
             .pointerInput(pxPerSecond) {
@@ -521,16 +588,16 @@ private fun TrackContent(
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         x = offset.x
-                        onScrubStart()
-                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                        currentOnScrubStart()
+                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         x += dragAmount
-                        onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
+                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
                     },
-                    onDragEnd = { onScrubEnd() },
-                    onDragCancel = { onScrubEnd() },
+                    onDragEnd = { currentOnScrubEnd() },
+                    onDragCancel = { currentOnScrubEnd() },
                 )
             },
     ) {
@@ -556,11 +623,13 @@ private fun TrackContent(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 // 如果有被拖动的块，在它原本的位置画一个半透明占位轮廓，让用户看清原位在哪
-                if (draggingIndex in segments.indices) {
-                    val w = widthsPx[draggingIndex]
+                val activeDraggingIndex = draggingIndex
+                if (activeDraggingIndex in segments.indices) {
+                    val w = widthsPx[activeDraggingIndex]
+                    val placeholderX = homeX[activeDraggingIndex].roundToInt()
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(homeX[draggingIndex].roundToInt(), 0) }
+                            .offset { IntOffset(placeholderX, 0) }
                             .width(with(density) { w.toDp() }.coerceAtLeast(2.dp))
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(6.dp))
@@ -601,6 +670,9 @@ private fun TrackContent(
                                 .fillMaxHeight(),
                         )
 
+                        val currentHomeX by rememberUpdatedState(homeX)
+                        val currentWidthsPx by rememberUpdatedState(widthsPx)
+
                         // 命中框：点击选中 + 水平拖动换位
                         Box(
                             modifier = Modifier
@@ -616,21 +688,24 @@ private fun TrackContent(
                                             draggingIndex = index
                                             dragOffsetPx = 0f
                                             dropSlot = index
-                                            dropLineX = homeX.getOrElse(index) { 0f }
+                                            dropLineX = currentHomeX.getOrElse(index) { 0f }
                                         },
                                         onHorizontalDrag = { change, amount ->
                                             change.consume()
                                             total += amount
+                                            val latestHome = currentHomeX
+                                            val latestWidths = currentWidthsPx
+                                            if (index !in latestHome.indices || index !in latestWidths.indices) return@detectHorizontalDragGestures
                                             // 磁吸：算落点之前把被拖块左缘吸到最近接缝。
                                             // 注意：total 必须纯累加手势位移，绝对不能用 snapped 倒写回 total。
                                             // 否则单帧微小位移（1~2px）永远小于 12px 阈值，片段会陷入磁吸陷阱永远拖不出来。
-                                            val rawLeft = homeX[index] + total
-                                            val effectiveLeft = if (magnetEnabled) {
+                                            val rawLeft = latestHome[index] + total
+                                            val effectiveLeft = if (currentMagnetEnabled) {
                                                 MagnetSnap.snapDropX(
                                                     draggedLeftPx = rawLeft,
                                                     seams = MagnetSnap.dropSeams(
-                                                        homeX = homeX,
-                                                        widthsPx = widthsPx,
+                                                        homeX = latestHome,
+                                                        widthsPx = latestWidths,
                                                         draggingIndex = index,
                                                         gapPx = gapPx,
                                                         insetPx = insetPx,
@@ -639,11 +714,11 @@ private fun TrackContent(
                                             } else {
                                                 rawLeft
                                             }
-                                            val effectiveOffset = effectiveLeft - homeX[index]
+                                            val effectiveOffset = effectiveLeft - latestHome[index]
                                             dragOffsetPx = effectiveOffset
                                             val target = TimelineMetrics.calculateDropTarget(
-                                                homeX = homeX,
-                                                widthsPx = widthsPx,
+                                                homeX = latestHome,
+                                                widthsPx = latestWidths,
                                                 draggingIndex = index,
                                                 dragOffsetPx = effectiveOffset,
                                                 gapPx = gapPx,
@@ -660,7 +735,7 @@ private fun TrackContent(
                                             dragOffsetPx = 0f
                                             val list = segmentsState.value
                                             if (from in list.indices && target in list.indices && target != from) {
-                                                onMove(from, target)
+                                                currentOnMove(from, target)
                                             }
                                         },
                                         onDragCancel = {
@@ -672,7 +747,7 @@ private fun TrackContent(
                                 }
                                 .pointerInput(segment.id, index) {
                                     detectTapGestures {
-                                        onSelect(index)
+                                        currentOnSelect(index)
                                     }
                                 },
                         )
@@ -680,6 +755,8 @@ private fun TrackContent(
                         // 手柄：拖两端裁剪。拖动中隐藏，避免跟着命中框一起飘。
                         if (!isDragged) {
                             TrimHandle(
+                                segmentId = segment.id,
+                                index = index,
                                 edge = TrimEdge.LEFT,
                                 widthDp = with(density) { hit.handleWidthPx.toDp() },
                                 pxPerSecond = pxPerSecond,
@@ -697,6 +774,8 @@ private fun TrackContent(
                                 onResizeEnd = onResizeEnd,
                             )
                             TrimHandle(
+                                segmentId = segment.id,
+                                index = index,
                                 edge = TrimEdge.RIGHT,
                                 widthDp = with(density) { hit.handleWidthPx.toDp() },
                                 pxPerSecond = pxPerSecond,
@@ -718,10 +797,11 @@ private fun TrackContent(
                 }
 
                 // 插入线画在所有块之上（zIndex 15f），指示落点插槽
-                if (draggingIndex in segments.indices && dropSlot >= 0) {
+                if (activeDraggingIndex in segments.indices && dropSlot >= 0) {
+                    val indicatorX = (dropLineX - 1.5f).roundToInt()
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset((dropLineX - 1.5f).roundToInt(), 0) }
+                            .offset { IntOffset(indicatorX, 0) }
                             .width(3.dp)
                             .zIndex(15f)
                             .fillMaxHeight()
@@ -784,25 +864,46 @@ private fun ClipBlock(
 @Composable
 private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: CoverFrameCache) {
     val bitmap = rememberCoverBitmap(cache, video = null, still = cover)
-    Box(modifier = modifier.clipToBounds()) {
+    val tint = remember(seed) { EditorColors.ClipBase.copy(alpha = 0.85f) }
+    Canvas(modifier = modifier.clipToBounds()) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         if (bitmap != null) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                repeat(24) {
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxHeight().width(28.dp),
-                    )
-                }
+            val aspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
+            val tileW = (size.height * aspect).coerceIn(16f, size.height * 2f)
+            val dstW = ceil(tileW).toInt().coerceAtLeast(1)
+            val dstH = ceil(size.height).toInt().coerceAtLeast(1)
+            var x = 0f
+            while (x < size.width) {
+                drawImage(
+                    image = bitmap,
+                    dstOffset = IntOffset(x.roundToInt(), 0),
+                    dstSize = IntSize(dstW, dstH),
+                )
+                x += tileW
             }
         } else {
-            val tint = remember(seed) { EditorColors.ClipBase.copy(alpha = 0.85f) }
-            Row(modifier = Modifier.fillMaxSize()) {
-                repeat(24) {
-                    Box(modifier = Modifier.fillMaxHeight().width(28.dp).background(tint))
-                    Box(modifier = Modifier.fillMaxHeight().width(1.dp).background(EditorColors.Background))
+            val tileW = 28.dp.toPx().coerceAtLeast(8f)
+            val gapW = 1.dp.toPx().coerceAtLeast(1f)
+            val step = tileW + gapW
+            var x = 0f
+            while (x < size.width) {
+                val drawW = minOf(tileW, size.width - x)
+                if (drawW > 0f) {
+                    drawRect(
+                        color = tint,
+                        topLeft = Offset(x, 0f),
+                        size = androidx.compose.ui.geometry.Size(drawW, size.height),
+                    )
                 }
+                val sepX = x + tileW
+                if (sepX < size.width) {
+                    drawRect(
+                        color = EditorColors.Background,
+                        topLeft = Offset(sepX, 0f),
+                        size = androidx.compose.ui.geometry.Size(minOf(gapW, size.width - sepX), size.height),
+                    )
+                }
+                x += step
             }
         }
     }
@@ -810,6 +911,8 @@ private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: Cov
 
 @Composable
 private fun TrimHandle(
+    segmentId: String,
+    index: Int,
     edge: TrimEdge,
     modifier: Modifier,
     widthDp: Dp,
@@ -824,12 +927,28 @@ private fun TrimHandle(
     onResize: (Long) -> Unit,
     onResizeEnd: () -> Unit,
 ) {
+    val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
+    val currentMagnetSnapshot by rememberUpdatedState(magnetSnapshot)
+    val currentOnResizeStart by rememberUpdatedState(onResizeStart)
+    val currentOnResize by rememberUpdatedState(onResize)
+    val currentOnResizeEnd by rememberUpdatedState(onResizeEnd)
+
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered = hoverInteraction.collectIsHoveredAsState().value
+    val handleBg = androidx.compose.animation.animateColorAsState(
+        if (hovered) EditorColors.Accent.copy(alpha = 0.22f) else EditorColors.ClipStroke.copy(alpha = 0.08f)
+    ).value
+    val barColor = androidx.compose.animation.animateColorAsState(
+        if (hovered) EditorColors.Accent else EditorColors.ClipStroke.copy(alpha = 0.72f)
+    ).value
     Box(
         modifier = modifier
             .width(widthDp)
             .fillMaxHeight()
-            .background(EditorColors.ClipStroke.copy(alpha = 0.18f))
-            .pointerInput(edge, pxPerSecond, magnetEnabled) {
+            .hoverable(hoverInteraction)
+            .pointerHoverIcon(PointerIcon(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.E_RESIZE_CURSOR)))
+            .background(handleBg)
+            .pointerInput(segmentId, index, edge, pxPerSecond) {
                 var totalDragMs = 0f
                 var appliedMs = 0L
                 var edgeStartMillis = 0L
@@ -838,16 +957,16 @@ private fun TrimHandle(
                     onDragStart = {
                         totalDragMs = 0f
                         appliedMs = 0L
-                        val snapshot = magnetSnapshot()
+                        val snapshot = currentMagnetSnapshot()
                         edgeStartMillis = snapshot.first
                         snapCandidates = snapshot.second
-                        onResizeStart()
+                        currentOnResizeStart()
                     },
                     onHorizontalDrag = { change, amount ->
                         change.consume()
                         totalDragMs += amount / pxPerSecond * 1000f
                         val rawEdge = edgeStartMillis + totalDragMs.toLong()
-                        val targetEdge = if (magnetEnabled) {
+                        val targetEdge = if (currentMagnetEnabled) {
                             MagnetSnap.snapEdge(
                                 edgeMillis = rawEdge,
                                 candidates = snapCandidates,
@@ -858,12 +977,12 @@ private fun TrimHandle(
                         }
                         val deltaToApply = targetEdge - (edgeStartMillis + appliedMs)
                         if (deltaToApply != 0L) {
-                            onResize(deltaToApply)
+                            currentOnResize(deltaToApply)
                             appliedMs += deltaToApply
                         }
                     },
-                    onDragEnd = { onResizeEnd() },
-                    onDragCancel = { onResizeEnd() },
+                    onDragEnd = { currentOnResizeEnd() },
+                    onDragCancel = { currentOnResizeEnd() },
                 )
             },
     ) {
@@ -872,14 +991,14 @@ private fun TrimHandle(
                 .align(Alignment.Center)
                 .width(2.dp)
                 .height(20.dp)
-                .background(EditorColors.ClipStroke, RoundedCornerShape(1.dp)),
+                .background(barColor, RoundedCornerShape(1.dp)),
         )
     }
 }
 
 /** 播放头手柄宽度（dp）。2dp 的线看着够，但鼠标根本抓不住。 */
 private val PLAYHEAD_GRAB_WIDTH = 12.dp
-private val PLAYHEAD_LINE_WIDTH = 3.dp
+private val PLAYHEAD_LINE_WIDTH = 2.dp
 
 @Composable
 private fun PlayheadOverlay(
@@ -888,19 +1007,22 @@ private fun PlayheadOverlay(
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val xPx = TimelineMetrics.xForTime(playheadMs, pxPerSecond)
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
+    val capHalf = with(LocalDensity.current) { 5.dp.toPx() }
 
-    Box(modifier = Modifier.fillMaxSize().zIndex(20f)) {
+    Box(modifier = modifier.zIndex(20f)) {
         // 透明命中区：比线宽得多，鼠标落在附近就能抓住；拖它就能移动播放头。
         Box(
             modifier = Modifier
                 .offset { IntOffset((xPx - grabHalf).roundToInt(), 0) }
                 .width(PLAYHEAD_GRAB_WIDTH)
                 .fillMaxHeight()
+                .pointerHoverIcon(PointerIcon(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.E_RESIZE_CURSOR)))
                 .pointerInput(pxPerSecond) {
                     var x = 0f
                     detectDragGestures(
@@ -929,10 +1051,10 @@ private fun PlayheadOverlay(
         // 顶部手柄
         Box(
             modifier = Modifier
-                .offset { IntOffset((xPx - grabHalf).roundToInt(), 0) }
-                .width(PLAYHEAD_GRAB_WIDTH)
-                .height(10.dp)
-                .background(EditorColors.Playhead, RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp)),
+                .offset { IntOffset((xPx - capHalf).roundToInt(), 0) }
+                .width(10.dp)
+                .height(7.dp)
+                .background(EditorColors.Playhead, RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp)),
         )
     }
 }

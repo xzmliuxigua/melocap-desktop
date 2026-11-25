@@ -19,10 +19,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.editing.EditingExportController
+import com.liverec.desktop.editing.ExportJob
+import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.postprocess.ConvertPhase
 import com.liverec.desktop.postprocess.ConvertTask
 import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.translate.SubtitleService
+import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.theme.AppleColors
@@ -32,13 +37,22 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 @Composable
 fun ConversionScreen() {
     val tasks by ConversionController.tasks.collectAsState()
+    val exportJobs by EditingExportController.jobs.collectAsState()
+    val subtitleJobs by SubtitleService.jobs.collectAsState()
     val config by MonitorHost.config.collectAsState()
     ConversionWorkbench(
         tasks = tasks,
         maxConcurrent = config.maxConcurrentConversions,
         onConcurrencyChange = { n -> MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) } },
-        onCancelAll = ConversionController::cancelAll,
-        onClearHistory = ConversionController::clearFinished,
+        onCancelAll = {
+            ConversionController.cancelAll()
+            exportJobs.filter { it.phase == ExportPhase.RUNNING }.forEach { EditingExportController.cancel(it.id) }
+            subtitleJobs.filterValues { it.busy }.keys.forEach { SubtitleService.cancelKey(it) }
+        },
+        onClearHistory = {
+            ConversionController.clearFinished()
+            exportJobs.filter { it.phase != ExportPhase.RUNNING }.forEach { EditingExportController.dismiss(it.id) }
+        },
         onRemove = ConversionController::remove,
         onCancel = ConversionController::cancel,
         onRetry = { task ->
@@ -46,7 +60,32 @@ fun ConversionScreen() {
             ConversionController.enqueue(task.sessionDir, task.mode, task.overrides)
         },
         onOpenFolder = { task -> DesktopUtils.openDirectory(task.sessionDir) },
-        onPlayOutput = { task -> task.outputFile?.let { DesktopUtils.openFile(it) } },
+        onPlayOutput = { task ->
+            task.outputFile?.let { out ->
+                val ass = com.liverec.desktop.recorder.RecordingStorage.danmakuAssIn(task.sessionDir)
+                    .takeIf { f -> f.isFile }
+                DesktopUtils.playVideoWithDanmaku(
+                    videoFile = out,
+                    assFile = ass,
+                    customPlayerPath = config.customPlayerPath,
+                    autoLoadDanmaku = config.autoLoadDanmaku,
+                )
+            }
+        },
+        exportJobs = exportJobs,
+        subtitleJobs = subtitleJobs,
+        onCancelExport = EditingExportController::cancel,
+        onDismissExport = EditingExportController::dismiss,
+        onCancelSubtitle = SubtitleService::cancelKey,
+        onOpenPath = { folder -> DesktopUtils.openDirectory(folder) },
+        onPlayFile = { out ->
+            DesktopUtils.playVideoWithDanmaku(
+                videoFile = out,
+                assFile = null,
+                customPlayerPath = config.customPlayerPath,
+                autoLoadDanmaku = config.autoLoadDanmaku,
+            )
+        },
     )
 }
 
@@ -65,29 +104,59 @@ internal fun ConversionWorkbench(
     onOpenFolder: (ConvertTask) -> Unit,
     onPlayOutput: (ConvertTask) -> Unit,
     modifier: Modifier = Modifier,
+    exportJobs: List<ExportJob> = emptyList(),
+    subtitleJobs: Map<String, SubtitleTaskState> = emptyMap(),
+    onCancelExport: (String) -> Unit = {},
+    onDismissExport: (String) -> Unit = {},
+    onCancelSubtitle: (String) -> Unit = {},
+    onOpenPath: (java.io.File) -> Unit = {},
+    onPlayFile: (java.io.File) -> Unit = {},
 ) {
     val summary = conversionSummary(tasks)
+    val unifiedSummary = unifiedTaskSummary(tasks, exportJobs, subtitleJobs)
+    val extraItems = remember(exportJobs, subtitleJobs) { mapExtraUnifiedTasks(exportJobs, subtitleJobs) }
+    val hasExtras = extraItems.isNotEmpty()
     var filter by remember { mutableStateOf<ConversionUiState?>(null) }
-    val visible = tasks.filter { filter == null || conversionUiState(it) == filter }
+    var kindFilter by remember { mutableStateOf<UnifiedTaskKind?>(null) }
+    val visible = if (kindFilter == null || kindFilter == UnifiedTaskKind.CONVERT) {
+        tasks.filter { filter == null || conversionUiState(it) == filter }
+    } else emptyList()
+    val visibleExtras = extraItems.filter { item ->
+        (kindFilter == null || item.kind == kindFilter) && (filter == null || item.state == filter)
+    }
+    val hasClearableExtras = exportJobs.any { it.phase != ExportPhase.RUNNING }
     val listState = rememberLazyListState()
-    Column(modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        DesktopPageHeader(
+    Column(modifier.fillMaxSize()) {
+        DesktopTopBar(
             title = "转码队列",
-            description = "仅显示转码任务；移除历史记录不会删除媒体文件。",
-            breadcrumb = null,
+            subtitle = if (hasExtras) {
+                "共 ${unifiedSummary.total} 项 · 活跃 ${unifiedSummary.active}（转码 ${unifiedSummary.convertActive} · 导出 ${unifiedSummary.exportActive} · 字幕 ${unifiedSummary.subtitleActive}）"
+            } else {
+                "共 ${summary.total} 项 · 处理中 ${summary.running} · 排队中 ${summary.queued} · 已完成 ${summary.completed} · 失败 ${summary.failed} · 已取消 ${summary.cancelled}"
+            },
             actions = {
-                if (summary.running + summary.queued > 0) {
-                    DesktopSecondaryButton(onClick = onCancelAll, danger = true) { Text("全部取消", fontSize = 12.sp, lineHeight = 18.sp) }
+                if (unifiedSummary.active > 0) {
+                    DesktopGhostButton(onClick = onCancelAll, danger = true) { Text("全部取消", fontSize = 12.sp, lineHeight = 18.sp) }
                 }
-                if (canClearConversionHistory(tasks)) {
-                    DesktopSecondaryButton(onClick = onClearHistory) { Text("清空已结束", fontSize = 12.sp, lineHeight = 18.sp) }
+                if (canClearConversionHistory(tasks) || hasClearableExtras) {
+                    DesktopGhostButton(onClick = onClearHistory) { Text("清空已结束", fontSize = 12.sp, lineHeight = 18.sp) }
                 }
             },
         )
-        Text("共 ${summary.total} 项 · 处理中 ${summary.running} · 排队中 ${summary.queued} · 已完成 ${summary.completed} · 失败 ${summary.failed} · 已取消 ${summary.cancelled}",
-            style = TabularNumberStyle, fontSize = 12.sp, lineHeight = 19.sp, color = AppleColors.LabelSecondary)
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (hasExtras) {
+                DesktopSegmentedControl(
+                    options = listOf(null) + UnifiedTaskKind.entries,
+                    selected = kindFilter,
+                    labelFor = { k -> k?.label ?: "全部类型" },
+                    onSelect = { kindFilter = it },
+                    slotWidth = 76.dp,
+                )
+            }
             DesktopDropdown(
                 options = listOf(null) + ConversionUiState.entries.filter { it != ConversionUiState.Empty },
                 selected = filter,
@@ -104,23 +173,126 @@ internal fun ConversionWorkbench(
                 )
             }
         }
-        if (visible.isEmpty()) {
+        if (visible.isEmpty() && visibleExtras.isEmpty()) {
             DesktopStatePanel(
                 DesktopContentState.Empty(Icons.Default.Autorenew,
-                    if (tasks.isEmpty()) "当前没有转码任务" else "没有符合状态的任务",
-                    if (tasks.isEmpty()) "打开一场录播的详情，选择 MP4 转封装、MKV 软字幕或弹幕硬压制。" else "清除状态筛选以查看其它任务；已有任务不会被删除。"),
+                    if (tasks.isEmpty() && extraItems.isEmpty()) "当前没有后台任务" else "没有符合条件的任务",
+                    if (tasks.isEmpty() && extraItems.isEmpty()) {
+                        "打开一场录播的详情选择 MP4/MKV/弹幕压制，或在剪辑专区导出、触发语音字幕识别。"
+                    } else {
+                        "清除筛选条件以查看其它任务；已有任务不会被删除。"
+                    }),
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                action = if (tasks.isEmpty()) null else ({ TextButton(onClick = { filter = null }) { Text("清除筛选") } }),
+                action = if (tasks.isEmpty() && extraItems.isEmpty()) null else ({
+                    TextButton(onClick = { filter = null; kindFilter = null }) { Text("清除筛选") }
+                }),
             )
         } else {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .desktopSmoothWheelScroll(listState)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(visibleExtras, key = { "${it.kind.name}:${it.id}" }) { item ->
+                        UnifiedExtraTaskCard(
+                            item = item,
+                            onCancel = {
+                                when (item.kind) {
+                                    UnifiedTaskKind.EXPORT -> onCancelExport(item.id)
+                                    UnifiedTaskKind.SUBTITLE -> onCancelSubtitle(item.id)
+                                    UnifiedTaskKind.CONVERT -> Unit
+                                }
+                            },
+                            onDismiss = {
+                                if (item.kind == UnifiedTaskKind.EXPORT) onDismissExport(item.id)
+                            },
+                            onOpenFolder = { item.folder?.let(onOpenPath) },
+                            onPlayOutput = { item.outputFile?.let(onPlayFile) },
+                        )
+                    }
                     items(visible, key = { it.id }) { task ->
                         ConversionTaskCard(task, { onCancel(task.id) }, { onRemove(task.id) },
                             { onRetry(task) }, { onOpenFolder(task) }, { onPlayOutput(task) })
                     }
                 }
                 AppVerticalScrollbar(listState = listState, modifier = Modifier.align(Alignment.CenterEnd))
+            }
+        }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnifiedExtraTaskCard(
+    item: UnifiedTaskItem,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    onOpenFolder: () -> Unit,
+    onPlayOutput: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth().appleCardSurface(AppDimens.RadiusCard)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    item.kind.label,
+                    color = AppleColors.Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(AppDimens.RadiusPill)
+                        .background(AppleColors.AccentSoft)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                Text(
+                    item.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                DesktopStatusBadge(conversionStatusModel(item.state))
+                if (item.state == ConversionUiState.Completed && item.outputFile != null) {
+                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 11.5.sp) }
+                }
+                if (item.folder != null) {
+                    DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 11.5.sp) }
+                }
+                if (item.canCancel) {
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 11.5.sp) }
+                } else if (item.canDismiss) {
+                    DesktopGhostButton(onClick = onDismiss) { Text("移除记录", fontSize = 11.5.sp) }
+                }
+            }
+            if (item.state == ConversionUiState.Running || item.state == ConversionUiState.Queued) {
+                val animated by animateFloatAsState(item.progress, animationSpec = AppMotion.ProgressSpring, label = "unified_progress")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        listOfNotNull(item.subtitle.takeIf { it.isNotBlank() }, item.message?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        fontSize = 11.5.sp,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${(item.progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(AppDimens.RadiusCircle).background(AppleColors.SurfaceElevated),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(animated).fillMaxHeight().clip(AppDimens.RadiusCircle).background(AppleColors.Accent),
+                    )
+                }
+            } else {
+                val detail = listOfNotNull(item.subtitle.takeIf { it.isNotBlank() }, item.message?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                if (detail.isNotBlank()) {
+                    Text(detail, fontSize = 11.5.sp, color = AppleColors.LabelSecondary, maxLines = 2)
+                }
             }
         }
     }
@@ -137,63 +309,84 @@ private fun ConversionTaskCard(
     onPlayOutput: () -> Unit,
 ) {
     val state = conversionUiState(task)
-    Card(Modifier.fillMaxWidth().border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-        shape = AppDimens.RadiusCard, colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(task.mode.displayName, color = AppleColors.LabelSecondary, fontSize = 11.sp, lineHeight = 17.sp)
-                    Text(task.label, fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelPrimary)
-                }
+    Box(Modifier.fillMaxWidth().appleCardSurface(AppDimens.RadiusCard)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    task.mode.displayName,
+                    color = AppleColors.LabelSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(AppDimens.RadiusPill)
+                        .background(AppleColors.SurfaceElevated)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+                Text(
+                    task.label,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
                 DesktopStatusBadge(conversionStatusModel(state))
+                if (state == ConversionUiState.Completed && task.outputFile != null) {
+                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 11.5.sp) }
+                }
+                DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 11.5.sp) }
+                if (state == ConversionUiState.Failed) {
+                    DesktopTonalButton(onClick = onRetry) { Text("重试", fontSize = 11.5.sp) }
+                }
+                if (state == ConversionUiState.Running || state == ConversionUiState.Queued) {
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 11.5.sp) }
+                } else {
+                    AppTooltip("仅移除此任务的历史记录，不删除产物或录播") {
+                        DesktopGhostButton(onClick = onRemove) { Text("移除记录", fontSize = 11.5.sp) }
+                    }
+                }
             }
-            Text("所属目录：${task.sessionDir.absolutePath}", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelSecondary)
-            Text(Format.formatTimestamp(task.startedAtMillis), style = TabularNumberStyle,
-                fontSize = 11.sp, lineHeight = 17.sp, color = AppleColors.LabelSecondary)
             if (state == ConversionUiState.Running) {
                 val progress = task.progress.coerceIn(0f, 1f)
                 val animated by animateFloatAsState(progress, animationSpec = AppMotion.ProgressSpring, label = "convert_progress")
-                Text(task.message ?: "正在调用 FFmpeg 流水线处理中…", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelSecondary)
-                Text("${(progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "${task.message ?: "正在处理…"} · ${Format.formatTimestamp(task.startedAtMillis)}",
+                        style = TabularNumberStyle,
+                        fontSize = 11.5.sp,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${(progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)
-                        .clip(AppDimens.RadiusPill)
+                        .clip(AppDimens.RadiusCircle)
                         .background(AppleColors.SurfaceElevated),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(animated)
                             .fillMaxHeight()
-                            .clip(AppDimens.RadiusPill)
+                            .clip(AppDimens.RadiusCircle)
                             .background(AppleColors.Accent),
                     )
                 }
-            } else if (state == ConversionUiState.Completed && task.outputFile != null) {
-                Text("产物：${task.outputFile.absolutePath} (${Format.formatBytes(task.outputFile.length())})", style = TabularNumberStyle,
-                    fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
-            } else if (state == ConversionUiState.Failed) {
-                Text("失败原因：${task.message ?: "未知异常，请检查输入文件后重试。"}", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
-            } else if (!task.message.isNullOrBlank()) {
-                Text(task.message, fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelSecondary)
-            }
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (state == ConversionUiState.Completed && task.outputFile != null) {
-                    DesktopSecondaryButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 12.sp, lineHeight = 18.sp) }
+            } else {
+                val detailText = when {
+                    state == ConversionUiState.Completed && task.outputFile != null ->
+                        "产物：${task.outputFile.absolutePath} (${Format.formatBytes(task.outputFile.length())}) · ${Format.formatTimestamp(task.startedAtMillis)}"
+                    state == ConversionUiState.Failed ->
+                        "失败原因：${task.message ?: "未知异常，请检查输入文件后重试。"}"
+                    !task.message.isNullOrBlank() ->
+                        "${task.message} · ${Format.formatTimestamp(task.startedAtMillis)}"
+                    else ->
+                        "所属目录：${task.sessionDir.absolutePath} · ${Format.formatTimestamp(task.startedAtMillis)}"
                 }
-                DesktopSecondaryButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 12.sp, lineHeight = 18.sp) }
-                if (state == ConversionUiState.Failed) {
-                    DesktopSecondaryButton(onClick = onRetry) { Text("重试", fontSize = 12.sp, lineHeight = 18.sp) }
-                }
-                if (state == ConversionUiState.Running || state == ConversionUiState.Queued) {
-                    DesktopSecondaryButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 12.sp, lineHeight = 18.sp) }
-                } else {
-                    AppTooltip("仅移除此任务的历史记录，不删除产物或录播") {
-                        DesktopSecondaryButton(onClick = onRemove) { Text("移除记录", fontSize = 12.sp, lineHeight = 18.sp) }
-                    }
-                }
+                Text(detailText, style = TabularNumberStyle, fontSize = 11.5.sp, color = if (state == ConversionUiState.Failed) AppleColors.LabelPrimary else AppleColors.LabelSecondary, maxLines = 2)
             }
         }
     }

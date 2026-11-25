@@ -126,9 +126,9 @@ class UpdateChecker(
     companion object {
         private const val TAG = "UpdateChecker"
 
-        /** 默认更新配置 CDN 地址（多软件共用存储桶下独立使用 `liverec/version.json`）。 */
+        /** 默认更新配置 CDN 地址（与手机版 `liverec/version.json` 隔离，避免版本号互串）。 */
         const val DEFAULT_UPDATE_URL =
-            "https://aaatranslator-1505472964.cos.ap-beijing.myqcloud.com/liverec/version.json"
+            "https://aaatranslator-1505472964.cos.ap-beijing.myqcloud.com/liverec-desktop/version.json"
 
         private val defaultOkHttpClient = OkHttpClient.Builder()
             .connectTimeout(3, TimeUnit.SECONDS)

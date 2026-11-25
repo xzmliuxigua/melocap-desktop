@@ -1,11 +1,16 @@
 package com.liverec.desktop.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
@@ -22,13 +27,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.style.TextOverflow
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +69,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -177,9 +187,7 @@ fun ClipEditorScreen(
     }
     val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
     val previewPlayer = remember(projectId, ffmpegPath) { PreviewPlayer(ffmpegPath) }
-    val previewFrame by previewPlayer.frame.collectAsState()
     val previewPlaying by previewPlayer.playing.collectAsState()
-    val previewPosition by previewPlayer.positionMillis.collectAsState()
 
     var project by remember(projectId) { mutableStateOf<ClipProject?>(null) }
     var loading by remember(projectId) { mutableStateOf(true) }
@@ -189,6 +197,17 @@ fun ClipEditorScreen(
     var magnetEnabled by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
     var dirty by remember { mutableStateOf(false) }
+    var saveFailed by remember(projectId) { mutableStateOf(false) }
+    var trackScrollPx by remember(projectId) { mutableFloatStateOf(0f) }
+    var sourceMaxDurations by remember(projectId) { mutableStateOf<Map<ClipSource, Long>>(emptyMap()) }
+    var subtitleAdjusting by remember(projectId) { mutableStateOf(false) }
+    var draftSubtitleStyle by remember(projectId) {
+        mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
+    }
+    val activeSubtitleStyle = remember(draftSubtitleStyle, config.subtitleStyle) {
+        (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
+    }
+    val focusManager = LocalFocusManager.current
 
     var materials by remember { mutableStateOf<List<MaterialItem>>(emptyList()) }
     var materialsLoading by remember { mutableStateOf(true) }
@@ -254,15 +273,25 @@ fun ClipEditorScreen(
         materialsLoading = false
     }
 
-    // 改动后 500ms 落盘
+    // 改动后 500ms 落盘（使用 WriteGate 版本门控防止旧写覆盖新状态或复活已删除草稿）
     LaunchedEffect(dirty, project) {
         if (!dirty) return@LaunchedEffect
         val snapshot = project ?: return@LaunchedEffect
+        val version = store.reserveWrite(projectId) ?: return@LaunchedEffect
         delay(500)
-        withContext(Dispatchers.IO) {
-            store.write(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
+        val result = withContext(Dispatchers.IO) {
+            store.writeReserved(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
         }
-        dirty = false
+        when (result) {
+            com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
+                dirty = false
+                saveFailed = false
+            }
+            com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
+            com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> {
+                saveFailed = true
+            }
+        }
     }
 
     // 防抖只能覆盖「用户还在这个页面上」的情形。离开页面、开预览都会把整棵
@@ -270,14 +299,36 @@ fun ClipEditorScreen(
     val latestProject by rememberUpdatedState(project)
     val latestDirty by rememberUpdatedState(dirty)
 
+    fun retrySave() {
+        val snapshot = latestProject ?: return
+        val version = store.reserveWrite(projectId) ?: return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                store.writeReserved(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
+            }
+            when (result) {
+                com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
+                    dirty = false
+                    saveFailed = false
+                }
+                com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
+                com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> saveFailed = true
+            }
+        }
+    }
+
     /** 把尚未落盘的改动异步提交到持久化线程，避免在 onDispose / 返回时阻塞 EDT。 */
     fun flushIfDirty() {
         if (!latestDirty) return
         val snapshot = latestProject ?: return
+        val version = store.reserveWrite(projectId) ?: return
         dirty = false
         val targetId = projectId
         editorSaveScope.launch {
-            store.write(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()))
+            val result = store.writeReserved(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
+            if (result == com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED) {
+                saveFailed = true
+            }
         }
     }
 
@@ -332,10 +383,25 @@ fun ClipEditorScreen(
         }
     }
 
-    /** 造一段素材。视频要 probe 出时长；量不出来或没有画面就拒绝并说明。 */
+    /** 造一段素材。场次优先走整场多段解析，量不出来或没有画面就拒绝并说明。 */
     suspend fun segmentFor(item: MaterialItem): ClipSegment? {
         if (item.tab == MaterialTab.IMAGE) {
             return ClipSegment.Still(source = item.source, durationMillis = 3000L)
+        }
+        if (item.source.kind == ClipSourceKind.SESSION) {
+            val resolved = withContext(Dispatchers.IO) { resolver.resolve(item.source) }
+            val endMillis = resolved?.parts
+                ?.map { it.endMillis }
+                ?.filter { it > 0L && it < com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS }
+                ?.maxOrNull() ?: 0L
+            if (resolved != null && endMillis > 0L) {
+                if (!resolved.hasVideo) {
+                    message = "这是纯音频文件，剪辑需要带画面的素材"
+                    return null
+                }
+                sourceMaxDurations = sourceMaxDurations + (item.source to endMillis)
+                return ClipSegment.Video(source = item.source, range = ClipRange(0L, endMillis))
+            }
         }
         val info = withContext(Dispatchers.IO) {
             MediaProbe.probe(item.file, ffmpegPath)
@@ -348,6 +414,7 @@ fun ClipEditorScreen(
             message = "这是纯音频文件，剪辑需要带画面的素材"
             return null
         }
+        sourceMaxDurations = sourceMaxDurations + (item.source to info.durationMillis)
         return ClipSegment.Video(source = item.source, range = ClipRange(0L, info.durationMillis))
     }
 
@@ -362,7 +429,12 @@ fun ClipEditorScreen(
     fun dropAt(item: MaterialItem, position: Offset) {
         val rect = trackBounds ?: return
         if (!rect.contains(position)) return
-        val timeMs = TimelineMetrics.timeForX(position.x - rect.left, pxPerSecond)
+        val timeMs = TimelineMetrics.dropTimeForPointer(
+            pointerX = position.x,
+            trackLeftPx = rect.left,
+            scrollPx = trackScrollPx,
+            pxPerSecond = pxPerSecond,
+        )
         scope.launch {
             val segment = segmentFor(item) ?: return@launch
             val current = project ?: return@launch
@@ -448,6 +520,24 @@ fun ClipEditorScreen(
 
     val current = project
     val segments = current?.segments.orEmpty()
+    LaunchedEffect(segmentsKey, resolver) {
+        val videoSources = segments.filterIsInstance<ClipSegment.Video>().map { it.source }.distinct()
+        val missing = videoSources.filter { it !in sourceMaxDurations }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            missing.mapNotNull { src ->
+                val mat = resolver.resolve(src) ?: return@mapNotNull null
+                val maxEnd = mat.parts
+                    .map { it.endMillis }
+                    .filter { it > 0L && it < com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS }
+                    .maxOrNull() ?: 0L
+                if (maxEnd > 0L) src to maxEnd else null
+            }.toMap()
+        }
+        if (resolved.isNotEmpty()) {
+            sourceMaxDurations = sourceMaxDurations + resolved
+        }
+    }
     val selectedSegment = segments.getOrNull(selectedIndex)
     val selectedMaterialLabel = remember(selectedSegment, materials) {
         selectedSegment?.let { seg ->
@@ -475,8 +565,10 @@ fun ClipEditorScreen(
     }
 
     // 预览播放时把播放头跟着走，否则时间线与画面各走各的。
-    LaunchedEffect(previewPosition, previewPlaying) {
-        if (previewPlaying) playheadMs = previewPosition
+    LaunchedEffect(previewPlayer) {
+        previewPlayer.positionMillis.collect { pos ->
+            if (previewPlayer.playing.value) playheadMs = pos
+        }
     }
 
     var isScrubbing by remember(projectId) { mutableStateOf(false) }
@@ -499,7 +591,6 @@ fun ClipEditorScreen(
 
     fun endTimelineScrub() {
         isScrubbing = false
-        previewPlayer.seekTo(playheadMs)
         previewPlayer.endScrub()
     }
 
@@ -520,9 +611,10 @@ fun ClipEditorScreen(
     }
 
     fun splitAtPlayhead() {
-        val located = resolvePlayheadSegment(segments, playheadMs)
+        val currentSegments = project?.segments.orEmpty()
+        val located = resolvePlayheadSegment(currentSegments, playheadMs)
         val index = located?.first
-        val target = index?.let { segments.getOrNull(it) }
+        val target = index?.let { currentSegments.getOrNull(it) }
         val halves = located?.let { (_, offset) -> target?.let { splitSegment(it, offset) } }
         when {
             located == null -> message = "先把播放头点到要切开的位置"
@@ -545,8 +637,10 @@ fun ClipEditorScreen(
     }
 
     fun deleteSelected() {
-        if (selectedIndex !in segments.indices) return
-        mutate { it.copy(segments = deleteSegment(it.segments, selectedIndex)) }
+        val currentSegments = project?.segments.orEmpty()
+        val idx = selectedIndex
+        if (idx !in currentSegments.indices) return
+        mutate { it.copy(segments = deleteSegment(it.segments, idx)) }
     }
 
     fun undoOnce() {
@@ -580,9 +674,19 @@ fun ClipEditorScreen(
             EditorShortcut.REDO -> redoOnce()
             EditorShortcut.NUDGE_LEFT -> seekTo(playheadMs - FRAME_STEP_MILLIS)
             EditorShortcut.NUDGE_RIGHT -> seekTo(playheadMs + FRAME_STEP_MILLIS)
+            EditorShortcut.EXIT_TEXT_EDIT -> {
+                focusManager.clearFocus()
+                textEditing = false
+                runCatching { editorFocus.requestFocus() }
+            }
             EditorShortcut.BACK -> {
-                flushIfDirty()
-                onBack()
+                if (subtitleAdjusting) {
+                    draftSubtitleStyle = null
+                    subtitleAdjusting = false
+                } else {
+                    flushIfDirty()
+                    onBack()
+                }
             }
         }
     }
@@ -617,34 +721,50 @@ fun ClipEditorScreen(
         ) {
             // ── 顶栏 ──
             Row(
-                modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp),
+                modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 com.liverec.desktop.ui.components.AppTooltip(text = "返回剪辑列表") {
+                    val backInteraction = remember { MutableInteractionSource() }
+                    val backHovered by backInteraction.collectIsHoveredAsState()
                     Box(
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(EditorColors.Raised)
-                            .clickable { flushIfDirty(); onBack() },
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (backHovered) EditorColors.Raised else EditorColors.Panel)
+                            .border(
+                                width = 0.8.dp,
+                                color = if (backHovered) EditorColors.Accent.copy(alpha = 0.50f) else EditorColors.Divider,
+                                shape = RoundedCornerShape(9.dp),
+                            )
+                            .hoverable(backInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = backInteraction,
+                                indication = null,
+                                onClick = { flushIfDirty(); onBack() },
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "返回剪辑列表",
                             tint = EditorColors.TextPrimary,
-                            modifier = Modifier.size(17.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = current?.name ?: "剪辑",
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = EditorColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
                         text = current?.let {
@@ -653,6 +773,9 @@ fun ClipEditorScreen(
                         fontSize = 11.sp,
                         color = EditorColors.TextSecondary,
                         style = TabularNumberStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
@@ -667,13 +790,61 @@ fun ClipEditorScreen(
                         highlightSource = origin
                     }
                 }
-                Button(
+                DesktopSecondaryButton(
+                    onClick = {
+                        if (subtitleAdjusting) {
+                            draftSubtitleStyle = null
+                            subtitleAdjusting = false
+                        } else {
+                            draftSubtitleStyle = config.subtitleStyle
+                            subtitleAdjusting = true
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Text(if (subtitleAdjusting) "收起字幕样式" else "字幕样式", fontSize = 12.sp)
+                }
+                DesktopPrimaryButton(
                     onClick = { exportNow() },
                     enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(32.dp),
                 ) {
                     Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片")
+                    Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片", fontSize = 12.sp)
+                }
+            }
+            HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (saveFailed) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EditorColors.Danger.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = EditorColors.Danger,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "草稿保存失败，请检查磁盘空间或文件权限",
+                        fontSize = 11.sp,
+                        color = EditorColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { retrySave() }) {
+                        Text("重试保存", color = EditorColors.Accent, fontSize = 11.sp)
+                    }
                 }
             }
 
@@ -762,7 +933,14 @@ fun ClipEditorScreen(
 
                     PreviewPanel(
                         subtitleCues = previewSubtitleCues,
-                        frame = previewFrame,
+                        subtitleStyle = activeSubtitleStyle,
+                        subtitleAdjusting = subtitleAdjusting,
+                        onSubtitlePositionChange = { xPct, yPct ->
+                            draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
+                                .copy(posXPercent = xPct, posYPercent = yPct)
+                                .sanitized()
+                        },
+                        frameFlow = previewPlayer.frame,
                         playing = previewPlaying,
                         label = selectedSegment?.let { "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}" }
                             ?: "加一段素材就能在这里预览",
@@ -797,19 +975,22 @@ fun ClipEditorScreen(
                         selectedIndex = selectedIndex,
                         materialLabel = selectedMaterialLabel,
                         onJumpTo = {
-                            playheadMs = clipOffsetOf(segments, selectedIndex)
-                            previewPlayer.seekTo(playheadMs)
+                            val currentSegments = project?.segments.orEmpty()
+                            val idx = selectedIndex
+                            if (idx in currentSegments.indices) {
+                                seekTo(clipOffsetOf(currentSegments, idx))
+                            }
                         },
                         onDelete = { deleteSelected() },
                         onTextEditingChange = { textEditing = it },
                         onStillDurationChange = { millis ->
-                            val target = segments.getOrNull(selectedIndex)
-                            if (target is ClipSegment.Still) {
-                                mutate {
-                                    val list = it.segments.toMutableList()
-                                    list[selectedIndex] = resizeSegment(target, TrimEdge.RIGHT, millis - target.durationMillis)
-                                    it.copy(segments = list)
-                                }
+                            mutate { currentProject ->
+                                val idx = selectedIndex
+                                val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Still
+                                    ?: return@mutate currentProject
+                                val list = currentProject.segments.toMutableList()
+                                list[idx] = resizeSegment(target, TrimEdge.RIGHT, millis - target.durationMillis)
+                                currentProject.copy(segments = list)
                             }
                         },
                         modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
@@ -848,10 +1029,12 @@ fun ClipEditorScreen(
                     onScrubStart = { beginTimelineScrub() },
                     onScrubEnd = { endTimelineScrub() },
                     onMove = { from, to ->
-                        val reordered = reorderSegments(segments, from, to)
-                        mutate { it.copy(segments = reordered) }
-                        selectedIndex = to
-                        playheadMs = clipOffsetOf(reordered, to)
+                        mutate { it.copy(segments = reorderSegments(it.segments, from, to)) }
+                        val updatedSegments = project?.segments.orEmpty()
+                        if (to in updatedSegments.indices) {
+                            selectedIndex = to
+                            playheadMs = clipOffsetOf(updatedSegments, to)
+                        }
                     },
                     onResizeStart = { if (resizeSnapshot == null) resizeSnapshot = project },
                     onResize = { index, edge, delta ->
@@ -859,7 +1042,10 @@ fun ClipEditorScreen(
                         val target = currentProject?.segments?.getOrNull(index)
                         if (currentProject != null && target != null) {
                             val updated = currentProject.segments.toMutableList()
-                            updated[index] = resizeSegment(target, edge, delta)
+                            val maxOut = (target as? ClipSegment.Video)
+                                ?.let { sourceMaxDurations[it.source] }
+                                ?: Long.MAX_VALUE
+                            updated[index] = resizeSegment(target, edge, delta, maxOutMillis = maxOut)
                             project = currentProject.copy(
                                 segments = updated,
                                 updatedAtMillis = System.currentTimeMillis(),
@@ -890,6 +1076,7 @@ fun ClipEditorScreen(
                     onUndo = { undoOnce() },
                     onRedo = { redoOnce() },
                     onTrackBounds = { trackBounds = it },
+                    onTrackScrollPx = { trackScrollPx = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f - stageFraction)
@@ -921,6 +1108,24 @@ fun ClipEditorScreen(
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
+        }
+
+        if (subtitleAdjusting) {
+            com.liverec.desktop.ui.player.SubtitleStylePanel(
+                style = activeSubtitleStyle,
+                onChange = { draftSubtitleStyle = it },
+                onSave = {
+                    val savedStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
+                    MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
+                    draftSubtitleStyle = null
+                    subtitleAdjusting = false
+                },
+                onCancel = {
+                    draftSubtitleStyle = null
+                    subtitleAdjusting = false
+                },
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
         }
     }
 }

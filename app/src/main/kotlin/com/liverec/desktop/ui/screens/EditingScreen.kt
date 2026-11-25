@@ -2,8 +2,10 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,28 +14,34 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,30 +54,45 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipProjectEntry
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSourceKind
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.editing.cleanProjectName
+import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopEmptyState
-import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopGhostButton
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -77,6 +100,7 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 剪辑专区只管理草稿与工作台入口；已导出的作品统一在「导出作品」页查看。
@@ -113,45 +137,54 @@ fun EditingScreen(
         lastRunning = runningCount
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        com.liverec.desktop.ui.components.DesktopPageHeader(
-            title = "剪辑专区", description = null, breadcrumb = null,
+    Column(modifier = Modifier.fillMaxSize()) {
+        DesktopTopBar(
+            title = "剪辑专区",
+            subtitle = "${projects.size} 个草稿",
             actions = {
-                DesktopSecondaryButton(onClick = { refreshToken++ }, modifier = Modifier.height(34.dp)) {
+                DesktopGhostButton(onClick = { refreshToken++ }, modifier = Modifier.height(34.dp)) {
                     Icon(Icons.Default.Refresh, null, Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                     Spacer(Modifier.width(5.dp))
-                    Text("刷新", fontSize = 12.sp, lineHeight = 18.sp, color = AppleColors.LabelPrimary)
+                    Text("刷新", fontSize = 12.sp)
                 }
-                Button(onClick = { showNewDialog = true }, shape = AppDimens.RadiusControl,
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent),
-                    contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.height(34.dp)) {
+                DesktopPrimaryButton(
+                    onClick = { showNewDialog = true },
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    modifier = Modifier.height(34.dp),
+                ) {
                     Icon(Icons.Default.Add, null, Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("新建剪辑", fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("新建剪辑", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             },
         )
-        Text("${projects.size} 个草稿", fontSize = 12.sp, lineHeight = 18.sp,
-            color = AppleColors.LabelSecondary, style = TabularNumberStyle)
+
+        Column(
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
 
         if (loading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AppleColors.SystemGreen, strokeWidth = 2.dp)
+                CircularProgressIndicator(color = AppleColors.Accent, strokeWidth = 2.dp)
             }
             return@Column
         }
 
-        val listState = rememberLazyListState()
-        Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(end = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        val gridState = rememberLazyGridState()
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val columns = if (maxWidth >= 560.dp) 2 else 1
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = gridState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .desktopSmoothWheelScroll(gridState),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
             ) {
-                item {
+                item(key = "editing-header", span = { GridItemSpan(maxLineSpan) }) {
                     SectionHeader(
                         title = "进行中的剪辑",
                         subtitle = "点击进入工作台",
@@ -159,30 +192,38 @@ fun EditingScreen(
                 }
 
                 if (projects.isEmpty()) {
-                    item {
+                    item(key = "editing-empty", span = { GridItemSpan(maxLineSpan) }) {
                         DesktopEmptyState(
                             icon = Icons.Default.ContentCut,
                             title = "还没有剪辑草稿",
-                            subtitle = "新建剪辑，把录好的几场拼成一部成片。",
+                            subtitle = "点击右上角新建剪辑，把录好的精彩片段自由拼剪。",
                         )
                     }
                 } else {
                     items(projects, key = { it.id }) { entry ->
-                        ProjectCard(
-                            modifier = Modifier.animateItem(placementSpec = AppMotion.PlacementSpring),
-                            entry = entry,
-                            running = jobs.any { it.projectId == entry.id && it.phase == ExportPhase.RUNNING },
-                            onOpen = { onOpenEditor(entry.id) },
-                            onRename = { renaming = entry },
-                            onDelete = { deletingProject = entry },
-                        )
+                        Box(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(AppMotion.PageEnterMs),
+                                placementSpec = AppMotion.PlacementSpring,
+                                fadeOutSpec = tween(AppMotion.QuickDurationMs),
+                            ),
+                        ) {
+                            EditingProjectCard(
+                                entry = entry,
+                                exporting = jobs.any { it.projectId == entry.id && it.phase == ExportPhase.RUNNING },
+                                onOpen = { onOpenEditor(entry.id) },
+                                onRename = { renaming = entry },
+                                onDelete = { deletingProject = entry },
+                            )
+                        }
                     }
                 }
             }
             AppVerticalScrollbar(
-                listState = listState,
-                modifier = Modifier.align(Alignment.CenterEnd),
+                gridState = gridState,
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
             )
+        }
         }
     }
 
@@ -239,7 +280,7 @@ fun EditingScreen(
     deletingProject?.let { entry ->
         ConfirmDialog(
             title = "删除这个草稿？",
-            body = "「${entry.project.name}」和它导入的素材副本都会被删掉。已经导出的成片不受影响。",
+            body = "「${entry.project.name}」和它导入的素材副本都会被删掉。已经导出的作品不受影响。",
             confirmText = "删除草稿",
             onDismiss = { deletingProject = null },
             onConfirm = {
@@ -272,125 +313,279 @@ private fun SectionHeader(title: String, subtitle: String) {
     }
 }
 
+/**
+ * 双列带 16:9 画面预览的剪辑草稿卡。
+ */
 @Composable
-private fun ProjectCard(
+internal fun EditingProjectCard(
     entry: ClipProjectEntry,
-    running: Boolean,
+    exporting: Boolean,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    previewBitmap: ImageBitmap? = null,
+    allowDiskPreview: Boolean = true,
 ) {
+    val isDark = AppleColors.isDark
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
     val cardBorder by animateColorAsState(
-        targetValue = if (cardHovered) AppleColors.Accent.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
+        targetValue = if (cardHovered) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "project_card_border",
     )
 
-    ContextMenuArea(
-        items = {
-            listOf(
-                ContextMenuItem("打开工作台") { onOpen() },
-                ContextMenuItem("重命名") { onRename() },
-                ContextMenuItem("删除草稿") { onDelete() },
-            )
-        },
+    val loadedPreview by produceState<ImageBitmap?>(
+        initialValue = previewBitmap,
+        key1 = entry.id,
+        key2 = entry.updatedAtMillis,
+        key3 = previewBitmap,
     ) {
-        Card(
-            modifier = modifier
-                .fillMaxWidth()
-                .desktopPressScale(cardInteraction, targetScale = 0.99f)
-                .hoverable(cardInteraction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .border(0.8.dp, cardBorder, AppDimens.RadiusCard)
-                .clickable(
-                    interactionSource = cardInteraction,
-                    indication = null,
-                    onClick = onOpen,
-                ),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+        value = previewBitmap ?: if (allowDiskPreview && entry.project.segments.isNotEmpty()) {
+            resolveProjectPreview(EditingStorage.projects().dirOf(entry.id), entry.project)
+        } else null
+    }
+
+    Box(modifier = modifier) {
+        ContextMenuArea(
+            items = {
+                listOf(
+                    ContextMenuItem("打开工作台") { onOpen() },
+                    ContextMenuItem("重命名") { onRename() },
+                    ContextMenuItem("删除草稿") { onDelete() },
+                )
+            },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .desktopPressScale(cardInteraction, targetScale = 0.985f)
+                    .appleCardSurface(AppDimens.RadiusCard)
+                    .border(0.9.dp, cardBorder, AppDimens.RadiusCard)
+                    .hoverable(cardInteraction)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = cardInteraction,
+                        indication = null,
+                        onClick = onOpen,
+                    ),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(AppDimens.RadiusControl)
-                        .background(AppleColors.AccentSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (running) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = AppleColors.Accent,
+            // 16:9 画面预览区（优先展示首片段实图/封面帧，无素材时展示简约画布占位）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(if (isDark) Color(0xFF13151C) else Color(0xFFEDF1F5)),
+            ) {
+                val bm = loadedPreview
+                if (bm != null) {
+                    Image(
+                        bitmap = bm,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                ),
+                            ),
+                    )
+                } else {
+                    val glowTint = AppleColors.Accent.copy(alpha = if (isDark) 0.16f else 0.10f)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(glowTint, Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.46f),
+                                radius = size.width * 0.55f,
+                            ),
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.ContentCut,
-                            contentDescription = null,
-                            tint = AppleColors.Accent,
-                            modifier = Modifier.size(19.dp),
+                    }
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(AppleColors.AccentSoft)
+                                .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.30f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (entry.project.segments.isEmpty()) Icons.Default.ContentCut else Icons.Default.MovieCreation,
+                                contentDescription = null,
+                                tint = AppleColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = if (entry.project.segments.isEmpty()) "待添加素材" else "暂无画面预览",
+                            fontSize = 11.sp,
+                            color = AppleColors.LabelTertiary,
                         )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                // 左上角导出中标识
+                if (exporting) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(9.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(AppleColors.Accent)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        val onAccentInk = if (isDark) Color(0xFF051C0B) else Color.White
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.8.dp,
+                            color = onAccentInk,
+                        )
+                        Text(
+                            text = "导出中",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = onAccentInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // 底部片段数与总时长角标
+                val badgeBg = if (bm != null) Color.Black.copy(alpha = 0.58f) else AppleColors.CardBackground.copy(alpha = 0.92f)
+                val badgeInk = if (bm != null) Color.White else AppleColors.LabelPrimary
+                val badgeBorder = if (bm == null) Modifier.border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(6.dp)) else Modifier
+
+                Text(
+                    text = "${entry.project.segments.size} 段",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = badgeInk,
+                    style = TabularNumberStyle,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(9.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .then(badgeBorder)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+
+                Text(
+                    text = Format.formatDuration(entry.project.durationMillis),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = badgeInk,
+                    style = TabularNumberStyle,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(9.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badgeBg)
+                        .then(badgeBorder)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+
+            // 底部草稿名称、更新时间与轻量操作
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Text(
                         text = entry.project.name,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = buildString {
-                            append("${entry.project.segments.size} 段 · ")
-                            append(Format.formatDuration(entry.project.durationMillis))
-                            append(" · 改于 ")
-                            append(Format.formatShortDate(entry.updatedAtMillis))
-                        },
+                        text = "改于 ${Format.formatShortDate(entry.updatedAtMillis)}",
                         fontSize = 11.5.sp,
-                        color = AppleColors.LabelSecondary,
+                        color = AppleColors.LabelTertiary,
                         style = TabularNumberStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
-                if (running) {
-                    Text(
-                        text = "导出中",
-                        fontSize = 11.sp,
-                        color = AppleColors.Accent,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(AppDimens.RadiusPill)
-                            .background(AppleColors.AccentSoft)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    DesktopSecondaryButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DesktopGhostButton(
                         onClick = onRename,
                         modifier = Modifier.height(30.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 9.dp),
                     ) { Text("改名", fontSize = 11.5.sp) }
-                    DesktopSecondaryButton(
+                    DesktopGhostButton(
                         onClick = onDelete,
                         danger = true,
                         modifier = Modifier.height(30.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 9.dp),
                     ) { Text("删除", fontSize = 11.5.sp) }
                 }
             }
+        }
+        }
+    }
+}
+
+private suspend fun resolveProjectPreview(projectDir: File, project: ClipProject): ImageBitmap? = withContext(Dispatchers.IO) {
+    val first = project.segments.firstOrNull() ?: return@withContext null
+    when (first) {
+        is ClipSegment.Still -> {
+            val file = RecordingStorage.resolveRelative(projectDir, first.source.ref)?.takeIf { it.isFile }
+                ?: return@withContext null
+            ThumbnailCache.load(file)
+        }
+        is ClipSegment.Video -> {
+            val coverFile = when (first.source.kind) {
+                ClipSourceKind.SESSION -> {
+                    val sessionDir = RecordingStorage.resolveRelative(RecordingStorage.root(), first.source.ref)
+                        ?: return@withContext null
+                    val existingCover = RecordingStorage.coverJpgIn(sessionDir).takeIf { it.isFile && it.length() > 0L }
+                    existingCover ?: run {
+                        val video = RecordingStorage.bestVideoIn(sessionDir)
+                            ?: RecordingStorage.segments(sessionDir).firstOrNull()
+                            ?: return@withContext null
+                        CoverFrameCache(File(projectDir, ".cache/covers")).frameFor(
+                            video = video,
+                            offsetSeconds = (first.inMillis / 1000L).toInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+                ClipSourceKind.FILE -> {
+                    val video = RecordingStorage.resolveRelative(projectDir, first.source.ref)
+                        ?.takeIf { it.isFile && it.length() > 0L }
+                        ?: return@withContext null
+                    CoverFrameCache(File(projectDir, ".cache/covers")).frameFor(
+                        video = video,
+                        offsetSeconds = (first.inMillis / 1000L).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+            coverFile?.takeIf { it.isFile && it.length() > 0L }?.let(ThumbnailCache::load)
         }
     }
 }

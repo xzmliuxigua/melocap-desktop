@@ -16,9 +16,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.Http
 import com.liverec.desktop.export.ExportLibrary
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.sniffer.ResourceSnifferEngine
 import com.liverec.desktop.ui.Format
@@ -67,10 +69,10 @@ fun ResourceSnifferDialog(
                 proc.outputStream.flush()
             }
             val exited = runCatching {
-                proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)
+                proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
             }.getOrDefault(false)
             if (!exited && proc.isAlive) {
-                proc.destroy()
+                proc.destroyForcibly()
             }
         }
     }
@@ -172,22 +174,50 @@ fun ResourceSnifferDialog(
                             errorMessage = null
                             sniffResult = null
                             coroutineScope.launch {
-                                val info = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val req = Request.Builder().url(target).head().build()
+                                val (ok, info) = withContext(Dispatchers.IO) {
+                                    val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36"
+                                    val headAttempt = runCatching {
+                                        val req = Request.Builder().url(target).header("User-Agent", ua).head().build()
                                         Http.client.newCall(req).execute().use { resp ->
-                                            val cType = resp.header("Content-Type")
-                                            val cLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                                            val format = ResourceSnifferEngine.inferFormat(target, cType)
-                                            val sizeText = if (cLen > 0) Format.formatBytes(cLen) else "直播持续流"
-                                            "探测成功：$format · 容量/状态：$sizeText (HTTP ${resp.code})"
+                                            val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                                            Triple(resp.code, resp.header("Content-Type"), len)
                                         }
-                                    }.getOrElse { e ->
-                                        "探测响应较慢，流媒体协议可能不支持 HEAD 检测（可直接点击开始下载）"
+                                    }.getOrNull()
+
+                                    val finalAttempt = if (headAttempt == null || headAttempt.first in setOf(403, 405)) {
+                                        runCatching {
+                                            val getReq = Request.Builder()
+                                                .url(target)
+                                                .header("User-Agent", ua)
+                                                .header("Range", "bytes=0-0")
+                                                .get()
+                                                .build()
+                                            Http.client.newCall(getReq).execute().use { resp ->
+                                                val totalFromRange = resp.header("Content-Range")
+                                                    ?.substringAfterLast('/')
+                                                    ?.trim()
+                                                    ?.toLongOrNull()
+                                                val len = totalFromRange ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                                                Triple(resp.code, resp.header("Content-Type"), len)
+                                            }
+                                        }.getOrNull() ?: headAttempt
+                                    } else {
+                                        headAttempt
+                                    }
+
+                                    if (finalAttempt == null) {
+                                        false to "探测请求失败：无法连接目标服务器（可直接尝试点击开始下载）"
+                                    } else {
+                                        ResourceSnifferEngine.formatProbeSummary(
+                                            url = target,
+                                            statusCode = finalAttempt.first,
+                                            contentType = finalAttempt.second,
+                                            contentLength = finalAttempt.third,
+                                        )
                                     }
                                 }
                                 isSniffing = false
-                                sniffResult = info
+                                if (ok) sniffResult = info else errorMessage = info
                             }
                         },
                         enabled = !isSniffing && !isDownloadRunning && urlInput.isNotBlank(),
@@ -349,29 +379,30 @@ fun ResourceSnifferDialog(
 
                                 coroutineScope.launch {
                                     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date())
-                                    val outputFile = withContext(Dispatchers.IO) {
+                                    val (outputFile, tmpFile) = withContext(Dispatchers.IO) {
                                         val exportDir = ExportLibrary.root()
                                         exportDir.mkdirs()
-                                        File(exportDir, "嗅探下载_${stamp}.mp4")
+                                        File(exportDir, "嗅探下载_${stamp}.mp4") to File(exportDir, ".嗅探下载_${stamp}.mp4.tmp")
                                     }
 
-                                    // 轮询统计文件大小与已耗时
+                                    // 轮询统计临时文件大小与已耗时
                                     val tracker = launch {
                                         val start = System.currentTimeMillis()
                                         while (isDownloadRunning) {
                                             delay(1000L)
                                             elapsedSeconds = (System.currentTimeMillis() - start) / 1000L
                                             downloadedBytes = withContext(Dispatchers.IO) {
-                                                if (outputFile.exists()) outputFile.length() else downloadedBytes
+                                                if (tmpFile.exists()) tmpFile.length() else downloadedBytes
                                             }
                                         }
                                     }
 
+                                    var lastDiagnostic = ""
                                     val completed = withContext(Dispatchers.IO) {
-                                        val ffmpegBin = FFmpegEngine.resolveFfmpegPath()
-                                        val cmd = listOf(ffmpegBin) + ResourceSnifferEngine.buildFfmpegArgs(
+                                        val ffmpegBin = FFmpegEngine.resolveFfmpegPath(MonitorHost.store.config.value.ffmpegPath)
+                                        val cmd = listOf(ffmpegBin) + ResourceSnifferEngine.buildInteractiveFfmpegArgs(
                                             targetUrl = target,
-                                            outputPath = outputFile.absolutePath,
+                                            outputPath = tmpFile.absolutePath,
                                         )
                                         try {
                                             val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
@@ -379,7 +410,9 @@ fun ResourceSnifferDialog(
                                             val drainThread = Thread {
                                                 runCatching {
                                                     proc.inputStream.bufferedReader().useLines { lines ->
-                                                        lines.forEach { /* Drain continuous pipe output so buffer never fills */ }
+                                                        lines.forEach { line ->
+                                                            if (line.isNotBlank()) lastDiagnostic = line.trim()
+                                                        }
                                                     }
                                                 }
                                             }.apply {
@@ -388,10 +421,17 @@ fun ResourceSnifferDialog(
                                             }
                                             val code = proc.waitFor()
                                             drainThread.join(500)
-                                            val saved = (code == 0 || isCancelled.get()) &&
-                                                outputFile.exists() && outputFile.length() > 0L
-                                            if (saved) outputFile else null
+                                            val okToPromote = (code == 0 || isCancelled.get()) &&
+                                                tmpFile.exists() && tmpFile.length() > 0L
+                                            if (okToPromote && AtomicFiles.promoteTemp(tmpFile, outputFile, replaceExisting = true)) {
+                                                outputFile
+                                            } else {
+                                                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+                                                null
+                                            }
                                         } catch (e: Exception) {
+                                            if (lastDiagnostic.isBlank()) lastDiagnostic = e.message.orEmpty()
+                                            runCatching { if (tmpFile.exists()) tmpFile.delete() }
                                             null
                                         } finally {
                                             activeProcess.value = null
@@ -404,7 +444,11 @@ fun ResourceSnifferDialog(
                                     if (completed != null) {
                                         completedFile = completed
                                     } else {
-                                        errorMessage = "下载失败：流地址不可访问或网络中断"
+                                        errorMessage = if (lastDiagnostic.isNotBlank()) {
+                                            "下载失败：$lastDiagnostic"
+                                        } else {
+                                            "下载失败：流地址不可访问或网络中断"
+                                        }
                                     }
                                 }
                             },

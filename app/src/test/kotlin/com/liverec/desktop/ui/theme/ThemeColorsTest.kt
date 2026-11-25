@@ -120,11 +120,11 @@ class ThemeColorsTest {
     @Test
     fun `windows dwm caption colorref uses little endian bgr byte order`() {
         assertEquals(
-            0x00201916,
+            0x001C1514,
             com.liverec.desktop.ui.WindowsWindowTheme.toColorRef(DarkAppColors.sidebarBackground),
         )
         assertEquals(
-            0x00F5F0EE,
+            0x00F4EFEC,
             com.liverec.desktop.ui.WindowsWindowTheme.toColorRef(LightAppColors.sidebarBackground),
         )
     }
@@ -159,6 +159,34 @@ class ThemeColorsTest {
             }
         }
         assertEquals(listOf(true, false), selectedStates)
+    }
+
+    @Test
+    fun `semantic warning success and danger text tokens meet WCAG AA contrast on cards in both themes`() {
+        for (dark in listOf(false, true)) {
+            val ratios = mutableMapOf<String, Double>()
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(1, 1), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        val card = AppleColors.CardBackground
+                        val warning = AppleColors.WarningText
+                        val success = AppleColors.SuccessText
+                        val danger = AppleColors.DangerText
+                        SideEffect {
+                            ratios["warning"] = contrastRatio(warning, card)
+                            ratios["success"] = contrastRatio(success, card)
+                            ratios["danger"] = contrastRatio(danger, card)
+                        }
+                    }
+                }.use { it.render() }
+            }
+            for ((token, ratio) in ratios) {
+                assertTrue(
+                    "dark=$dark $token contrast must reach 4.5:1 (actual ${String.format(Locale.ROOT, "%.2f", ratio)}:1)",
+                    ratio >= 4.5,
+                )
+            }
+        }
     }
 
     private fun relativeLuminance(color: Color): Double {

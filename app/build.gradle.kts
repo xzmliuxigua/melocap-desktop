@@ -33,11 +33,11 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
-            packageName = "LiveRecDesktop"
+            packageName = "MeloCap"
             packageVersion = "1.0.0"
 
             windows {
-                menuGroup = "LiveRec"
+                menuGroup = "MeloCap"
             }
         }
     }

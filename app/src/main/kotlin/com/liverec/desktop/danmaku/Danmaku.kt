@@ -59,7 +59,13 @@ data class DanmakuItem(
     val medalLevel: Int = 0,
     val price: Int = 0,
     val emotes: Map<String, EmoteSpec> = emptyMap(),
-)
+    val holdMillis: Long = 0L,
+) {
+    companion object {
+        /** 平台报文未携带礼物价格（如斗鱼/快手）；与「明确为 0 元的免费银瓜子礼物」区分。 */
+        const val PRICE_UNKNOWN = -1
+    }
+}
 
 /**
  * 弹幕精简去重算法：在指定滑动窗口（默认 3 秒）内将连续相同的弹幕合并折叠为一条，
