@@ -7,6 +7,7 @@ import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -15,7 +16,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -25,7 +29,7 @@ import java.util.concurrent.TimeUnit
  * 完整贯通：
  * - 本地离线识别：6 种本地模型架构（`sherpa-onnx-offline.exe` / `whisper-cli.exe`）；
  * - 云端 ASR：阿里云百炼 FunASR (WebSocket)、硅基流动 SenseVoice、OpenAI/Groq/自建 Whisper；
- * - 字幕翻译：6 大商业 API + 4 大开源/局域网模型 + 微软/谷歌免密通道 + 仅识别跳过 + 专业术语库注入。
+ * - 字幕翻译：6 大商业 API + 5 大开源/局域网模型 + 微软/谷歌免密通道 + 仅识别跳过 + 专业术语库注入。
  */
 object BuiltInSubtitleEngine {
 
@@ -36,8 +40,13 @@ object BuiltInSubtitleEngine {
     private val TIMESTAMP_LINE_REGEX = Regex("""^\[(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})]\s*(.+)$""")
 
     private val activeProcesses = ConcurrentHashMap.newKeySet<Process>()
+    private val activeJobs = ConcurrentHashMap.newKeySet<Job>()
 
     fun releaseMemory() {
+        activeJobs.toList().forEach { job ->
+            runCatching { job.cancel(CancellationException("内置字幕模块已停止并释放内存")) }
+            activeJobs.remove(job)
+        }
         val snapshot = activeProcesses.toList()
         snapshot.forEach { proc ->
             runCatching { terminateProcessTree(proc) }
@@ -48,9 +57,11 @@ object BuiltInSubtitleEngine {
     suspend fun recognize(
         video: File,
         options: SubtitleOptions,
+        authorize: () -> Unit = {},
         onProgress: (String, Float) -> Unit = { _, _ -> },
     ): SubtitleResult = withContext(Dispatchers.IO) {
         check(options.moduleEnabled) { "内置字幕模块已卸载关闭，请在设置 -> 语音字幕中重新启用" }
+        authorize()
         require(video.isFile) { "视频文件不存在：${video.name}" }
 
         val runtimeRoot = options.runtimeRoot.takeIf { it.isNotBlank() }?.let(::File)
@@ -58,6 +69,8 @@ object BuiltInSubtitleEngine {
         val ffmpegBin = FFmpegEngine.resolveFfmpegPath(options.ffmpegPath)
         val cacheParent = BuiltInSubtitleRuntime.cacheDir(runtimeRoot).apply { mkdirs() }
         val workDir = Files.createTempDirectory(cacheParent.toPath(), "job-").toFile()
+        val jobHandle = currentCoroutineContext()[Job]
+        if (jobHandle != null) activeJobs += jobHandle
 
         try {
             val warnings = mutableListOf<String>()
@@ -65,7 +78,7 @@ object BuiltInSubtitleEngine {
             val useCloud = options.engineMode == "cloud" || modelCfg.asrEngine != AsrEngine.SENSEVOICE_LOCAL
 
             val baseCues = if (useCloud) {
-                recognizeCloud(video, options, ffmpegBin, workDir, warnings, onProgress)
+                recognizeCloud(video, options, ffmpegBin, workDir, warnings, authorize, onProgress)
             } else {
                 recognizeLocal(video, options, ffmpegBin, runtimeRoot, workDir, onProgress)
             }
@@ -78,17 +91,18 @@ object BuiltInSubtitleEngine {
                 return@withContext SubtitleResult(baseCues, warnings)
             }
 
-            val canonicalProvider = ModelPresets.canonicalTranslationId(modelCfg.translationProvider)
+            val effectiveCfg = resolveEffectiveTranslationConfig(options)
+            val canonicalProvider = ModelPresets.canonicalTranslationId(effectiveCfg.translationProvider)
             if (canonicalProvider == "NONE") {
                 return@withContext SubtitleResult(baseCues, warnings)
             }
 
-            if (!options.allowNetwork && !isLocalTranslationEndpoint(modelCfg, options)) {
+            if (!options.allowNetwork && !isLocalTranslationEndpoint(effectiveCfg)) {
                 warnings += "未开启「允许联网」，已跳过在线翻译并保留原文"
                 return@withContext SubtitleResult(baseCues, warnings)
             }
+            authorize()
 
-            val effectiveCfg = resolveEffectiveTranslationConfig(options)
             val resolvedKey = options.translateApiKey.trim().ifBlank {
                 SubtitleKeys.getTranslationKeyFor(canonicalProvider, canonicalProvider)
             }
@@ -102,22 +116,23 @@ object BuiltInSubtitleEngine {
             warnings += transWarnings
             SubtitleResult(translated, warnings)
         } finally {
+            if (jobHandle != null) activeJobs.remove(jobHandle)
             withContext(NonCancellable + Dispatchers.IO) {
                 workDir.deleteRecursively()
             }
         }
     }
 
-    private fun isLocalTranslationEndpoint(cfg: SubtitleModelConfig, options: SubtitleOptions): Boolean {
+    internal fun isLocalTranslationEndpoint(cfg: SubtitleModelConfig): Boolean {
         val canonical = ModelPresets.canonicalTranslationId(cfg.translationProvider)
         if (EngineCatalog.isKeylessTranslation(canonical)) return false
         val slot = EngineCatalog.resolveTranslationSlot(cfg, canonical)
-        val raw = options.translateApiUrl.ifBlank { cfg.translationBaseUrl.ifBlank { slot.baseUrl } }
+        val raw = cfg.translationBaseUrl.ifBlank { slot.baseUrl }
         val endpoint = SubtitleTranslator.resolveTranslationEndpoint(canonical, raw)
         return endpoint.isNotBlank() && EndpointUrlPolicy.isLocalOrPrivateUrl(endpoint)
     }
 
-    private fun resolveEffectiveTranslationConfig(options: SubtitleOptions): SubtitleModelConfig {
+    internal fun resolveEffectiveTranslationConfig(options: SubtitleOptions): SubtitleModelConfig {
         val m = options.subtitleModel
         val legacyUrl = options.translateApiUrl.trim()
         val legacyModel = options.translateModel.trim()
@@ -148,21 +163,22 @@ object BuiltInSubtitleEngine {
         onProgress: (String, Float) -> Unit,
     ): List<SubtitleCue> {
         val storage = BuiltInSubtitleRuntime.inspectStorage(runtimeRoot)
-        val runtimeExe = storage.runtimes.firstOrNull()
-            ?: error("未找到本地识别引擎，请在「设置 -> 语音字幕」导入 sherpa-onnx-offline.exe 或 whisper-cli.exe")
-
-        val preset = LocalAsrModelCatalog.getPresetById(rootDir = runtimeRoot, modelId = options.subtitleModel.asrLocalModelId)
-        val probed = LocalAsrModelCatalog.probe(runtimeRoot, preset.id)
-        val fallbackEntry = BuiltInSubtitleRuntime.matchModel(storage.models, options.asrModel)
-        val effectiveProbe = when {
-            probed.isReady -> probed
-            fallbackEntry != null -> LocalAsrProbeResult(
-                isReady = true,
-                modelDir = if (fallbackEntry.isDirectory) fallbackEntry else fallbackEntry.parentFile,
-                files = if (fallbackEntry.isFile) mapOf("model_entry" to fallbackEntry) else emptyMap(),
+        val binding = BuiltInSubtitleRuntime.resolveLocalBinding(
+            rootDir = runtimeRoot,
+            modelConfig = options.subtitleModel,
+            legacyAsrModel = options.asrModel,
+            usage = storage,
+        )
+        val modelEntry = binding.modelEntry
+            ?: error("未找到本地识别模型，请在「设置 -> 语音字幕 -> 语音识别 (ASR)」导入")
+        val runtimeExe = binding.compatibleRuntime
+            ?: error(
+                if (storage.runtimes.isEmpty()) {
+                    "未找到本地识别引擎，请导入 ${binding.requiredRuntimeHint}"
+                } else {
+                    "当前模型需要 ${binding.requiredRuntimeHint} 离线引擎，引擎目录中暂无兼容程序"
+                },
             )
-            else -> error("未找到本地识别模型，请在「设置 -> 语音字幕 -> 语音识别 (ASR)」导入")
-        }
 
         onProgress("提取音频", 0.1f)
         val wavFile = File(workDir, "audio.wav")
@@ -179,19 +195,14 @@ object BuiltInSubtitleEngine {
 
         onProgress("本地识别", 0.35f)
         val outPrefix = File(workDir, "transcript")
-        val modelArg = effectiveProbe.files["whisper_ggml"]
-            ?: effectiveProbe.files["model_entry"]
-            ?: effectiveProbe.modelDir
-            ?: fallbackEntry
-            ?: error("本地模型文件不可用")
         val cmd = buildLocalCliCommand(
             runtimeExe = runtimeExe,
-            modelEntry = modelArg,
+            modelEntry = modelEntry,
             wavFile = wavFile,
             outPrefix = outPrefix,
             language = options.language,
-            architecture = preset.architecture,
-            archFiles = effectiveProbe.files,
+            architecture = binding.architecture,
+            archFiles = binding.archFiles,
         )
         val asrResult = runControlledProcess(cmd, runtimeExe.parentFile ?: workDir, timeoutMillis = 6 * 60 * 60 * 1000L)
         val srtFile = File("${outPrefix.absolutePath}.srt").takeIf { it.isFile }
@@ -223,7 +234,9 @@ object BuiltInSubtitleEngine {
 
             return buildList {
                 add(runtimeExe.absolutePath)
-                if (tokens.isFile) add("--tokens=${tokens.absolutePath}")
+                if (resolvedArch != LocalAsrArch.QWEN3_ASR && tokens.isFile) {
+                    add("--tokens=${tokens.absolutePath}")
+                }
                 when (resolvedArch) {
                     LocalAsrArch.PARAFORMER -> {
                         val mdl = files["model_file"] ?: modelEntry
@@ -248,7 +261,13 @@ object BuiltInSubtitleEngine {
                         files["encoder_file"]?.let { add("--fire-red-asr-encoder=${it.absolutePath}") }
                         files["decoder_file"]?.let { add("--fire-red-asr-decoder=${it.absolutePath}") }
                     }
-                    LocalAsrArch.QWEN3_ASR, LocalAsrArch.SENSE_VOICE -> {
+                    LocalAsrArch.QWEN3_ASR -> {
+                        files["conv_frontend"]?.let { add("--qwen3-asr-conv-frontend=${it.absolutePath}") }
+                        files["encoder"]?.let { add("--qwen3-asr-encoder=${it.absolutePath}") }
+                        files["decoder"]?.let { add("--qwen3-asr-decoder=${it.absolutePath}") }
+                        files["tokenizer"]?.let { add("--qwen3-asr-tokenizer=${it.absolutePath}") }
+                    }
+                    LocalAsrArch.SENSE_VOICE -> {
                         val senseOnnx = files["model_file"]
                             ?: modelDir.listFiles().orEmpty().firstOrNull { it.isFile && it.extension.equals("onnx", true) && !it.name.contains("vad") }
                             ?: modelEntry
@@ -285,6 +304,7 @@ object BuiltInSubtitleEngine {
         ffmpegBin: String,
         workDir: File,
         warnings: MutableList<String>,
+        authorize: () -> Unit,
         onProgress: (String, Float) -> Unit,
     ): List<SubtitleCue> {
         val m = options.subtitleModel
@@ -302,6 +322,7 @@ object BuiltInSubtitleEngine {
         if (!allowPrivateLocal) {
             check(options.allowNetwork) { "未开启「允许联网」，无法使用在线语音识别" }
         }
+        authorize()
 
         if (engine == AsrEngine.VOLCENGINE_ASR) {
             warnings += "火山引擎当前提供凭据配置与连通性测试；批处理识别建议使用阿里云百炼 FunASR、硅基流动或 Whisper API"
@@ -331,6 +352,7 @@ object BuiltInSubtitleEngine {
             var offsetMillis = 0L
             chunks.forEachIndexed { idx, chunk ->
                 currentCoroutineContext().ensureActive()
+                authorize()
                 val prog = 0.15f + 0.65f * (idx.toFloat() / chunks.size.coerceAtLeast(1))
                 onProgress("阿里 FunASR 识别 (${idx + 1}/${chunks.size})", prog)
                 val durMs = MediaProbe.probe(chunk, ffmpegBin).durationMillis.takeIf { it > 0L }
@@ -354,7 +376,30 @@ object BuiltInSubtitleEngine {
 
         val resolvedEndpoint = CloudAsrClient.resolveAudioEndpoint(rawEndpoint, engine)
         check(resolvedEndpoint.isNotBlank() && model.isNotBlank()) { "请先在设置中配置在线识别接口与模型名称" }
-        val baseUrl = normalizeApiBaseUrl(resolvedEndpoint)
+        val isResolvedLocal = EndpointUrlPolicy.isLocalOrPrivateUrl(resolvedEndpoint)
+        if (!isResolvedLocal) {
+            check(options.allowNetwork) { "未开启「允许联网」，无法使用在线语音识别" }
+        }
+        if (engine == AsrEngine.SILICONFLOW_ASR && !isResolvedLocal) {
+            check(apiKey.isNotBlank()) { "请先在「核心引擎配置 -> 语音识别 (ASR)」配置硅基流动 API Key" }
+        }
+
+        if (CloudAsrClient.isSiliconFlowEndpoint(engine, resolvedEndpoint)) {
+            return recognizeCloudSegmentedWav(
+                video = video,
+                options = options,
+                ffmpegBin = ffmpegBin,
+                workDir = workDir,
+                endpoint = resolvedEndpoint,
+                apiKey = apiKey,
+                model = model,
+                progressLabel = "硅基流动识别",
+                includeLanguage = false,
+                authorize = authorize,
+                warnings = warnings,
+                onProgress = onProgress,
+            )
+        }
 
         onProgress("切分音频", 0.08f)
         val chunkPattern = File(workDir, "chunk_%03d.mp3")
@@ -378,23 +423,236 @@ object BuiltInSubtitleEngine {
         var offsetMillis = 0L
         chunks.forEachIndexed { idx, chunk ->
             currentCoroutineContext().ensureActive()
+            authorize()
             val baseProg = 0.15f + 0.65f * (idx.toFloat() / chunks.size.coerceAtLeast(1))
             onProgress("云端识别 (${idx + 1}/${chunks.size})", baseProg)
 
-            val responseJson = CloudAsrClient.transcribeAudioFile(
-                endpoint = "$baseUrl/audio/transcriptions",
-                apiKey = apiKey,
-                model = model,
-                language = options.language,
-                audioFile = chunk,
-            )
-            cues += parseVerboseJsonTranscription(responseJson, offsetMillis)
-
             val chunkDuration = MediaProbe.probe(chunk, ffmpegBin).durationMillis
                 .takeIf { it > 0L } ?: (CLOUD_CHUNK_SECONDS * 1000L)
+
+            val responseJson = try {
+                CloudAsrClient.transcribeAudioFileSuspend(
+                    endpoint = resolvedEndpoint,
+                    apiKey = apiKey,
+                    model = model,
+                    language = options.language,
+                    audioFile = chunk,
+                    mimeType = "audio/mpeg",
+                    responseFormat = "verbose_json",
+                    durationMillis = chunkDuration,
+                    beforeAttempt = authorize,
+                )
+            } catch (e: CloudAsrHttpException) {
+                if (idx == 0 && e.statusCode in setOf(400, 422) && !isLikelyConfigOrAuthError(e)) {
+                    AppLog.w(TAG, "接口拒绝 verbose_json/MP3 参数（HTTP ${e.statusCode}），自动切换短句 WAV 模式重试")
+                    return recognizeCloudSegmentedWav(
+                        video = video,
+                        options = options,
+                        ffmpegBin = ffmpegBin,
+                        workDir = workDir,
+                        endpoint = resolvedEndpoint,
+                        apiKey = apiKey,
+                        model = model,
+                        progressLabel = "云端识别",
+                        includeLanguage = CloudAsrClient.isoLanguageOf(options.language) != null,
+                        authorize = authorize,
+                        warnings = warnings,
+                        onProgress = onProgress,
+                    )
+                }
+                throw e
+            }
+            cues += parseVerboseJsonTranscription(
+                jsonText = responseJson,
+                offsetMillis = offsetMillis,
+                fallbackDurationMillis = chunkDuration,
+                clampToDurationMillis = chunkDuration,
+            )
             offsetMillis += chunkDuration
         }
         return cues
+    }
+
+    private fun isLikelyConfigOrAuthError(e: CloudAsrHttpException): Boolean {
+        if (e.statusCode in setOf(401, 403, 404)) return true
+        val lower = e.rawBody.lowercase(Locale.ROOT)
+        return listOf(
+            "invalid_api_key",
+            "invalid api key",
+            "incorrect api key",
+            "unauthorized",
+            "model_not_found",
+            "model not found",
+            "does not exist",
+            "insufficient_quota",
+            "quota",
+        ).any { it in lower }
+    }
+
+    private suspend fun recognizeCloudSegmentedWav(
+        video: File,
+        options: SubtitleOptions,
+        ffmpegBin: String,
+        workDir: File,
+        endpoint: String,
+        apiKey: String,
+        model: String,
+        progressLabel: String,
+        includeLanguage: Boolean,
+        authorize: () -> Unit,
+        warnings: MutableList<String>,
+        onProgress: (String, Float) -> Unit,
+    ): List<SubtitleCue> {
+        val directRange = AudioVadSegmenter.inspectPcm16Mono16kWav(video)
+        val wavFile: File
+        val dataRange: WavDataRange
+        if (directRange != null) {
+            wavFile = video
+            dataRange = directRange
+        } else {
+            onProgress("提取音频", 0.05f)
+            val extracted = File(workDir, "cloud_audio.wav")
+            val extractArgs = listOf(
+                ffmpegBin, "-nostdin", "-y",
+                "-i", video.absolutePath,
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                extracted.absolutePath,
+            )
+            val extractRes = runControlledProcess(extractArgs, workDir, timeoutMillis = 30 * 60 * 1000L)
+            val probedRange = AudioVadSegmenter.inspectPcm16Mono16kWav(extracted)
+            check(extractRes.exitCode == 0 && probedRange != null) {
+                "音频提取失败：${extractRes.diagnosticLine.ifBlank { "文件无可用音轨" }}"
+            }
+            wavFile = extracted
+            dataRange = probedRange
+        }
+
+        val scanCtx = currentCoroutineContext()
+        scanCtx.ensureActive()
+        onProgress("分析语音分段", 0.10f)
+        val sanitized = options.subtitleModel.sanitized()
+        val spans = AudioVadSegmenter.segmentWavFile(
+            wavFile = wavFile,
+            dataRange = dataRange,
+            enableVad = sanitized.enableVad,
+            minSilenceSec = sanitized.vadMinSilenceSec,
+            maxSpeechSec = sanitized.vadMaxSpeechSec,
+            onCheckActive = {
+                scanCtx.ensureActive()
+                authorize()
+            },
+        )
+        if (spans.isEmpty()) return emptyList()
+
+        val cues = mutableListOf<SubtitleCue>()
+        var consecutiveFailures = 0
+        var streakError: Throwable? = null
+        var firstAnyError: Throwable? = null
+        var sendLanguage = includeLanguage && CloudAsrClient.isoLanguageOf(options.language) != null
+
+        RandomAccessFile(wavFile, "r").use { raf ->
+            for ((idx, span) in spans.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                authorize()
+                val prog = 0.12f + 0.70f * (idx.toFloat() / spans.size.coerceAtLeast(1))
+                onProgress("$progressLabel (${idx + 1}/${spans.size})", prog)
+
+                val wavBytes = AudioVadSegmenter.readSegmentWav(raf, dataRange, span)
+                if (wavBytes.isEmpty()) continue
+
+                var retriedWithoutLanguage = false
+                while (true) {
+                    authorize()
+                    try {
+                        val rawResp = CloudAsrClient.transcribeAudioBytes(
+                            endpoint = endpoint,
+                            apiKey = apiKey,
+                            model = model,
+                            audioBytes = wavBytes,
+                            fileName = String.format(Locale.US, "seg_%04d.wav", idx),
+                            mimeType = "audio/wav",
+                            language = if (sendLanguage) options.language else null,
+                            responseFormat = null,
+                            durationMillis = span.durationMillis,
+                            beforeAttempt = authorize,
+                        )
+                        val parsed = parseSegmentedCloudResponse(rawResp, span.startMillis, span.durationMillis)
+                        consecutiveFailures = 0
+                        streakError = null
+                        cues += parsed
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: CloudAsrHttpException) {
+                        authorize()
+                        if (sendLanguage && !retriedWithoutLanguage && idx == 0 && cues.isEmpty() &&
+                            e.statusCode in setOf(400, 422) && !isLikelyConfigOrAuthError(e)
+                        ) {
+                            AppLog.w(TAG, "接口拒绝 language 参数（HTTP ${e.statusCode}），改为自动识别语言重试")
+                            sendLanguage = false
+                            retriedWithoutLanguage = true
+                            continue
+                        }
+                        val isFatal = e.statusCode in setOf(401, 403, 404) ||
+                            (e.statusCode in setOf(400, 422) && idx == 0 && cues.isEmpty()) ||
+                            isLikelyConfigOrAuthError(e)
+                        if (isFatal) throw e
+                        consecutiveFailures++
+                        if (streakError == null) streakError = e
+                        if (firstAnyError == null) firstAnyError = e
+                        warnings += "第 ${idx + 1}/${spans.size} 句识别失败：${e.message}"
+                        if (consecutiveFailures >= 3) {
+                            throw streakError
+                        }
+                        break
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        // 若本次异常源自联网/模块停用等实时授权拒绝，必须立即中止，防止按「部分完成」覆盖已有字幕
+                        authorize()
+                        consecutiveFailures++
+                        if (streakError == null) streakError = e
+                        if (firstAnyError == null) firstAnyError = e
+                        warnings += "第 ${idx + 1}/${spans.size} 句识别失败：${e.message ?: e::class.java.simpleName}"
+                        if (consecutiveFailures >= 3) {
+                            throw streakError
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        if (cues.isEmpty() && firstAnyError != null) {
+            throw firstAnyError
+        }
+        return cues
+    }
+
+    internal fun parseSegmentedCloudResponse(
+        rawBody: String,
+        offsetMillis: Long,
+        spanDurationMillis: Long,
+    ): List<SubtitleCue> {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty() || spanDurationMillis <= 0L) return emptyList()
+        val safeSpanDur = spanDurationMillis
+        if (trimmed.startsWith("{")) {
+            val root = runCatching { JSONObject(trimmed) }.getOrElse {
+                throw IOException("云端识别返回了残缺 JSON：${trimmed.take(120)}")
+            }
+            val segments = root.optJSONArray("segments")
+            if (segments != null && segments.length() > 0) {
+                return parseVerboseJsonTranscription(
+                    jsonText = trimmed,
+                    offsetMillis = offsetMillis,
+                    fallbackDurationMillis = safeSpanDur,
+                    clampToDurationMillis = safeSpanDur,
+                )
+            }
+        }
+        val text = CloudAsrClient.parseTranscriptionText(trimmed)
+        if (text.isBlank()) return emptyList()
+        return listOf(SubtitleCue(offsetMillis, offsetMillis + safeSpanDur, text))
     }
 
     internal fun normalizeApiBaseUrl(raw: String): String {
@@ -408,7 +666,12 @@ object BuiltInSubtitleEngine {
         return trimmed
     }
 
-    internal fun parseVerboseJsonTranscription(jsonText: String, offsetMillis: Long = 0L): List<SubtitleCue> {
+    internal fun parseVerboseJsonTranscription(
+        jsonText: String,
+        offsetMillis: Long = 0L,
+        fallbackDurationMillis: Long = 5000L,
+        clampToDurationMillis: Long? = null,
+    ): List<SubtitleCue> {
         val root = JSONObject(jsonText)
         val segments = root.optJSONArray("segments")
         if (segments != null && segments.length() > 0) {
@@ -417,16 +680,30 @@ object BuiltInSubtitleEngine {
                 val seg = segments.optJSONObject(i) ?: continue
                 val startSec = seg.optDouble("start", -1.0)
                 val endSec = seg.optDouble("end", -1.0)
-                val text = seg.optString("text", "").trim()
-                if (startSec < 0.0 || endSec <= startSec || text.isBlank()) continue
-                val sMs = offsetMillis + (startSec * 1000.0).toLong()
-                val eMs = offsetMillis + (endSec * 1000.0).toLong()
-                if (eMs > sMs) list += SubtitleCue(sMs, eMs, text)
+                val text = CloudAsrClient.cleanTranscriptionText(seg.optString("text", ""))
+                if (!startSec.isFinite() || !endSec.isFinite() || startSec < 0.0 || endSec <= startSec || text.isBlank()) continue
+                var relStart = (startSec * 1000.0).toLong().coerceAtLeast(0L)
+                var relEnd = (endSec * 1000.0).toLong().coerceAtLeast(relStart)
+                if (clampToDurationMillis != null) {
+                    val clampCap = clampToDurationMillis.coerceAtLeast(0L)
+                    relStart = relStart.coerceIn(0L, clampCap)
+                    relEnd = relEnd.coerceIn(relStart, clampCap)
+                }
+                if (relEnd > relStart) {
+                    list += SubtitleCue(offsetMillis + relStart, offsetMillis + relEnd, text)
+                }
             }
             if (list.isNotEmpty()) return list
         }
-        val fullText = root.optString("text", "").trim()
-        return if (fullText.isNotBlank()) listOf(SubtitleCue(offsetMillis, offsetMillis + 5000L, fullText)) else emptyList()
+        val fullText = CloudAsrClient.cleanTranscriptionText(root.optString("text", ""))
+        if (fullText.isBlank()) return emptyList()
+        if (clampToDurationMillis != null && clampToDurationMillis <= 0L) return emptyList()
+        val rawDur = if (clampToDurationMillis != null) {
+            fallbackDurationMillis.coerceIn(1L, clampToDurationMillis)
+        } else {
+            fallbackDurationMillis.coerceAtLeast(1000L)
+        }
+        return listOf(SubtitleCue(offsetMillis, offsetMillis + rawDur, fullText))
     }
 
     internal fun parseLocalAsrOutput(srtFile: File?, stdoutText: String): List<SubtitleCue> {

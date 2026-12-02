@@ -8,7 +8,9 @@ import androidx.compose.ui.graphics.asComposeCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
 import androidx.compose.ui.platform.PlatformContext
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.scene.CanvasLayersComposeScene
@@ -66,6 +68,47 @@ internal class TypographyScene(
 
     fun hover(xDp: Int, yDp: Int) {
         scene.sendPointerEvent(PointerEventType.Move, Offset(xDp * scale, yDp * scale))
+        render()
+    }
+
+    /** 发送真实的鼠标按下+抬起指针事件（走完整 hit-test 与 Final 消费阶段，不走语义 OnClick 捷径）。 */
+    fun pointerTap(offsetPx: Offset) {
+        scene.sendPointerEvent(PointerEventType.Press, offsetPx)
+        render()
+        scene.sendPointerEvent(PointerEventType.Release, offsetPx)
+        render()
+    }
+
+    /** 发送真实的鼠标按下事件（带主键按下状态，供拖拽手势实机回归测试）。 */
+    fun pointerDown(offsetPx: Offset, altPressed: Boolean = false) {
+        scene.sendPointerEvent(
+            eventType = PointerEventType.Press,
+            position = offsetPx,
+            buttons = PointerButtons(isPrimaryPressed = true),
+            keyboardModifiers = PointerKeyboardModifiers(isAltPressed = altPressed),
+        )
+        render()
+    }
+
+    /** 发送真实的鼠标移动事件（默认保持主键按下以驱动拖拽手势）。 */
+    fun pointerMove(offsetPx: Offset, primaryPressed: Boolean = true, altPressed: Boolean = false) {
+        scene.sendPointerEvent(
+            eventType = PointerEventType.Move,
+            position = offsetPx,
+            buttons = PointerButtons(isPrimaryPressed = primaryPressed),
+            keyboardModifiers = PointerKeyboardModifiers(isAltPressed = altPressed),
+        )
+        render()
+    }
+
+    /** 发送真实的鼠标抬起事件，结束拖拽手势。 */
+    fun pointerUp(offsetPx: Offset, altPressed: Boolean = false) {
+        scene.sendPointerEvent(
+            eventType = PointerEventType.Release,
+            position = offsetPx,
+            buttons = PointerButtons(isPrimaryPressed = false),
+            keyboardModifiers = PointerKeyboardModifiers(isAltPressed = altPressed),
+        )
         render()
     }
 

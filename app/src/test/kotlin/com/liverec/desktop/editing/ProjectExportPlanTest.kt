@@ -210,4 +210,55 @@ class ProjectExportPlanTest {
         assertNotNull(plan)
         assertEquals(1_000L + 2_000L + 3_000L, (plan as ExportPlan.Ready).filmMillis)
     }
+
+    @Test
+    fun `planExport 透传音量静音倍速并按输出时长推进切片起点`() {
+        val f1 = tempFolder.newFile("fast.mp4")
+        val f2 = tempFolder.newFile("normal.mp4")
+        val seg1 = ClipSegment.Video(
+            id = "s1",
+            source = ClipSource.session("a"),
+            range = ClipRange(0L, 10_000L),
+            volume = 1.4f,
+            muted = true,
+            speed = 2.0f,
+        )
+        val seg2 = ClipSegment.Video(
+            id = "s2",
+            source = ClipSource.session("b"),
+            range = ClipRange(0L, 4_000L),
+            volume = 0.8f,
+            muted = false,
+            speed = 0.5f,
+        )
+        val plan = planExport(ClipProject("speed", listOf(seg1, seg2))) { src ->
+            if (src.ref == "a") ClipMaterial(listOf(part(f1, 0L, 10_000L)))
+            else ClipMaterial(listOf(part(f2, 0L, 4_000L)))
+        } as ExportPlan.Ready
+
+        assertEquals(2, plan.slices.size)
+        assertEquals(0L, plan.slices[0].atMillis)
+        assertEquals(10_000L, plan.slices[0].sourceDurationMillis)
+        assertEquals(5_000L, plan.slices[0].durationMillis)
+        assertEquals(1.4f, plan.slices[0].volume, 0.001f)
+        assertTrue(plan.slices[0].muted)
+        assertEquals(2.0f, plan.slices[0].speed, 0.001f)
+
+        assertEquals(5_000L, plan.slices[1].atMillis)
+        assertEquals(4_000L, plan.slices[1].sourceDurationMillis)
+        assertEquals(8_000L, plan.slices[1].durationMillis)
+        assertEquals(13_000L, plan.filmMillis)
+    }
+
+    @Test
+    fun `中间删段空洞给出缺失分段提示而非误报超出末尾`() {
+        val seg0 = tempFolder.newFile("seg_000.flv")
+        val seg2 = tempFolder.newFile("seg_002.flv")
+        val project = ClipProject("gap", listOf(video("s", 0L, 30_000L)))
+        val plan = planExport(project) {
+            ClipMaterial(listOf(part(seg0, 0L, 10_000L), part(seg2, 20_000L, 30_000L)))
+        } as ExportPlan.Ready
+        assertEquals(20_000L, plan.filmMillis)
+        assertTrue("应提示已删除分段，实际：${plan.notes}", plan.notes.any { it.contains("已删除分段") })
+    }
 }

@@ -15,12 +15,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Tune
@@ -33,34 +40,55 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopStatusBadge
+import com.liverec.desktop.ui.components.DesktopTonalButton
+import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.StreamerAvatar
+import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 internal val monitorAttentionStatuses = setOf(
@@ -77,9 +105,16 @@ internal fun MonitorContextPanel(
     modifier: Modifier = Modifier,
     isMonitoring: Boolean = true,
     onToggleScheduling: (() -> Unit)? = null,
+    activeSessions: List<RecordingSession> = emptyList(),
+    onAddMarker: (RecordingSession) -> Unit = {},
+    onRenameMarker: (RecordingSession, String, String) -> Unit = { _, _, _ -> },
+    onRemoveMarker: (RecordingSession, String) -> Unit = { _, _ -> },
 ) {
     val recent = remember(rows) {
         rows.filter { it.roomStatus.lastCheckAtMillis > 0 }.sortedByDescending { it.roomStatus.lastCheckAtMillis }.take(5)
+    }
+    val recordingSessions = remember(activeSessions) {
+        activeSessions.filter { it.phase == Phase.RECORDING }
     }
     val subCardShape = RoundedCornerShape(10.dp)
     val contextListState = rememberLazyListState()
@@ -91,41 +126,130 @@ internal fun MonitorContextPanel(
     ) {
         if (onToggleScheduling != null) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PanelTitle("检视器")
+                WindowDragHandleArea(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.14f) else AppleColors.SurfaceElevated)
-                            .border(0.6.dp, if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.35f) else AppleColors.HairlineBorder, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .size(6.dp)
+                        PanelTitle("检视器")
+                        Row(
+                            modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary),
-                        )
-                        Text(
-                            text = if (isMonitoring) "自动调度中" else "调度已暂停",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
-                        )
+                                .background(if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.14f) else AppleColors.SurfaceElevated)
+                                .border(0.6.dp, if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.35f) else AppleColors.HairlineBorder, CircleShape)
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary),
+                            )
+                            Text(
+                                text = if (isMonitoring) "自动调度中" else "调度已暂停",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
             }
         }
+        if (recordingSessions.isNotEmpty()) {
+            item { PanelSectionLabel("正在录制 · 直播打点") }
+            items(recordingSessions, key = { "live-marker:${it.recordingId}" }) { recSession ->
+                val recentMarkers = remember(recSession.markers) {
+                    recSession.markers.sortedByDescending { it.createdAtMillis }.take(4)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .appleCardSurface(subCardShape)
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = recSession.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppleColors.LabelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${Format.formatClock(recSession.stats.markerPositionMillis)} · ${recSession.markers.size} 个标签",
+                                fontSize = 11.sp,
+                                color = AppleColors.LabelSecondary,
+                                style = TabularNumberStyle,
+                            )
+                        }
+                        AppTooltip("一键在当前录制进度打点标记") {
+                            DesktopTonalButton(
+                                onClick = { onAddMarker(recSession) },
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp).testTag("context-mark:${recSession.key}"),
+                            ) {
+                                Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.Accent)
+                                Spacer(Modifier.width(4.dp))
+                                Text("打点", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.Accent, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (recentMarkers.isNotEmpty()) {
+                        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            recentMarkers.forEach { marker ->
+                                key(marker.id) {
+                                    LiveMarkerListRow(
+                                        marker = marker,
+                                        onRename = { newLabel -> onRenameMarker(recSession, marker.id, newLabel) },
+                                        onRemove = { onRemoveMarker(recSession, marker.id) },
+                                    )
+                                }
+                            }
+                            if (recSession.markers.size > recentMarkers.size) {
+                                Text(
+                                    text = "共 ${recSession.markers.size} 个标签 · 点开主播卡片查看全部",
+                                    fontSize = 10.5.sp,
+                                    style = TabularNumberStyle,
+                                    color = AppleColors.LabelTertiary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
+            }
+        }
         item { PanelSectionLabel("需要关注") }
-        if (attention.isEmpty()) item { PanelText("当前没有待处理异常") }
+        if (attention.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(subCardShape)
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.48f))
+                        .border(0.6.dp, AppleColors.HairlineBorder, subCardShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    PanelText("当前没有待处理异常")
+                }
+            }
+        }
         items(attention, key = { "attention:${it.streamer.id}" }) { row ->
             Column(
                 modifier = Modifier
@@ -152,13 +276,39 @@ internal fun MonitorContextPanel(
             Spacer(Modifier.height(10.dp))
             PanelSectionLabel("最近检测")
             if (recent.isEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                PanelText("检测开始后显示记录")
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(subCardShape)
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.48f))
+                        .border(0.6.dp, AppleColors.HairlineBorder, subCardShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    PanelText("检测开始后显示记录")
+                }
             }
         }
         items(recent, key = { "recent:${it.streamer.id}" }) { row ->
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(row.streamer.label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(subCardShape)
+                    .background(AppleColors.SurfaceElevated.copy(alpha = 0.36f))
+                    .border(0.5.dp, AppleColors.HairlineBorder.copy(alpha = 0.65f), subCardShape)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = row.streamer.label,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
                 PanelText(Format.formatTimestamp(row.roomStatus.lastCheckAtMillis))
             }
         }
@@ -190,6 +340,9 @@ internal fun MonitorRoomDetail(
     onAction: (MonitorRoomAction) -> Unit,
     onClose: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onAddMarker: ((RecordingSession) -> Unit)? = null,
+    onRenameMarker: ((RecordingSession, String, String) -> Unit)? = null,
+    onRemoveMarker: ((RecordingSession, String) -> Unit)? = null,
 ) {
     val streamer = row.streamer
     val name = roomLabelsOf(streamer.platform.key, streamer.roomId, streamer.recordName, directory).main
@@ -263,6 +416,73 @@ internal fun MonitorRoomDetail(
                     metrics.forEach { MonitorMetric(it) }
                 }
                 row.roomStatus.lastCheckAtMillis.takeIf { it > 0 }?.let { PanelText("最近检测：${Format.formatTimestamp(it)}") }
+            }
+            if (session != null && (session.phase == Phase.RECORDING || session.markers.isNotEmpty())) {
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PanelSectionLabel("直播打点标签")
+                    Text(
+                        text = "${session.markers.size} 个",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TabularNumberStyle,
+                        color = if (session.markers.isNotEmpty()) AppleColors.Accent else AppleColors.LabelTertiary,
+                    )
+                }
+                if (session.phase == Phase.RECORDING && onAddMarker != null) {
+                    AppTooltip("立即在当前录制进度添加时间点标记") {
+                        DesktopTonalButton(
+                            onClick = { onAddMarker(session) },
+                            modifier = Modifier.fillMaxWidth().testTag("monitor-detail-mark:${streamer.id}"),
+                        ) {
+                            Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.Accent)
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "打点记标签 · ${Format.formatClock(session.stats.markerPositionMillis)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TabularNumberStyle,
+                                color = AppleColors.Accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (session.markers.isNotEmpty()) {
+                    val editingAllowed = session.phase == Phase.RECORDING
+                    val orderedMarkers = remember(session.markers) {
+                        session.markers.sortedByDescending { it.createdAtMillis }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(insetShape)
+                            .background(AppleColors.CardBackground)
+                            .border(0.8.dp, AppleColors.HairlineBorder, insetShape)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        orderedMarkers.forEach { marker ->
+                            key(session.recordingId, marker.id) {
+                                LiveMarkerListRow(
+                                    marker = marker,
+                                    onRename = onRenameMarker?.takeIf { editingAllowed }?.let { rename ->
+                                        { newLabel -> rename(session, marker.id, newLabel) }
+                                    },
+                                    onRemove = onRemoveMarker?.takeIf { editingAllowed }?.let { remove ->
+                                        { remove(session, marker.id) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    PanelText("点击上方「打点记标签」可快速记下精彩时刻，稍后在媒体库直接跳转播放。")
+                }
             }
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
             PanelSectionLabel("单主播策略")
@@ -436,25 +656,60 @@ private fun InspectorActionRow(
 
 @Composable
 internal fun MonitorDetailDialog(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val blurTracker = LocalModalBlurTracker.current
+    DisposableEffect(blurTracker) {
+        blurTracker.enter()
+        onDispose { blurTracker.exit() }
+    }
+    val isDark = AppleColors.isDark
+    val modalShape = RoundedCornerShape(18.dp)
+    val frostedBg = if (isDark) Color(0xF21B1E28) else Color(0xFAFFFFFF)
+    val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.95f)
+    val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorderLight
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val closeFocus = remember { FocusRequester() }
         Surface(
-            shape = AppDimens.RadiusCard,
-            color = AppleColors.CardBackground,
-            shadowElevation = 18.dp,
-            modifier = Modifier.padding(20.dp).widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 500.dp)
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
+            shape = modalShape,
+            color = frostedBg,
+            shadowElevation = 0.dp,
+            modifier = Modifier
+                .padding(20.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .heightIn(max = 500.dp)
+                .shadow(
+                    elevation = if (isDark) 26.dp else 20.dp,
+                    shape = modalShape,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.32f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.44f else 0.16f),
+                )
+                .clip(modalShape)
+                .drawWithContent {
+                    drawContent()
+                    val cornerPx = 18.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(listOf(rimTop, rimBottom)),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                },
         ) {
             Column {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PanelTitle(title)
-                    MonitorButton("关闭", onDismiss, Modifier.focusRequester(closeFocus).testTag("monitor-dialog-close"), tonal = true)
+                    DesktopSecondaryButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.focusRequester(closeFocus).testTag("monitor-dialog-close"),
+                    ) {
+                        Text("关闭")
+                    }
                 }
-                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
                 content()
             }
         }
@@ -470,6 +725,158 @@ private fun RoomPlatform(streamer: Streamer) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         PlatformBadge(streamer.platform)
         PanelText("房间 ${streamer.roomId}")
+    }
+}
+
+@Composable
+private fun LiveMarkerListRow(
+    marker: SessionMarker,
+    onRename: ((String) -> Unit)?,
+    onRemove: (() -> Unit)?,
+) {
+    var editing by remember(marker.id) { mutableStateOf(false) }
+    var draft by remember(marker.id, marker.label) { mutableStateOf(marker.label) }
+    val focusRequester = remember(marker.id) { FocusRequester() }
+    LaunchedEffect(editing) {
+        if (editing) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    val rowShape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(AppleColors.SurfaceElevated.copy(alpha = 0.45f))
+            .border(0.5.dp, AppleColors.HairlineBorder.copy(alpha = 0.7f), rowShape)
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = Format.formatClock(marker.positionMillis),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TabularNumberStyle,
+            color = AppleColors.Accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .background(AppleColors.AccentSoft)
+                .padding(horizontal = 5.dp, vertical = 1.5.dp),
+        )
+        if (editing && onRename != null) {
+            fun commit() {
+                val trimmed = draft.trim()
+                if (trimmed.isNotEmpty() && trimmed != marker.label) {
+                    onRename(trimmed)
+                } else {
+                    draft = marker.label
+                }
+                editing = false
+            }
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                textStyle = TextStyle(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 11.5.sp,
+                    color = AppleColors.LabelPrimary,
+                ),
+                cursorBrush = SolidColor(AppleColors.Accent),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(AppleColors.CardBackground)
+                    .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            when (event.key) {
+                                Key.Enter -> { commit(); true }
+                                Key.Escape -> { draft = marker.label; editing = false; true }
+                                else -> false
+                            }
+                        } else false
+                    },
+            )
+            AppTooltip("保存标签名") {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { commit() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = "保存", tint = AppleColors.Accent, modifier = Modifier.size(13.dp))
+                }
+            }
+            AppTooltip("取消编辑") {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable {
+                            draft = marker.label
+                            editing = false
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "取消", tint = AppleColors.LabelTertiary, modifier = Modifier.size(13.dp))
+                }
+            }
+        } else {
+            Text(
+                text = marker.label,
+                fontSize = 11.5.sp,
+                color = AppleColors.LabelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).then(
+                    if (onRename == null) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand).clickable {
+                        draft = marker.label
+                        editing = true
+                    },
+                ),
+            )
+            if (onRename != null) {
+                AppTooltip("修改标签名称") {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable {
+                                draft = marker.label
+                                editing = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "重命名", tint = AppleColors.LabelSecondary, modifier = Modifier.size(12.dp))
+                    }
+                }
+            }
+            if (onRemove != null) {
+                AppTooltip("删除此标签") {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = onRemove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "删除", tint = AppleColors.DangerText, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

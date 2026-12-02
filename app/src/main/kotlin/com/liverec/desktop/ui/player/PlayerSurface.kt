@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -13,11 +14,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -25,11 +28,13 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuTrack
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
@@ -210,46 +215,50 @@ private fun DanmakuLayer(
         danmaku.filter { it.kind != DanmakuKind.SUPER_CHAT }
     }
 
-    // 文字排版只算一次。
-    val prepared = remember(scrollingDanmaku, widthPx, heightPx, fontPx, areaRatio, topInsetPx, emoteBitmaps) {
+    // 文本排版按「文本/字号/列表」单独记忆，渐进下载表情批次回推时直接复用已测宽的 TextLayoutResult，不重复全量排版。
+    val measuredText = remember(scrollingDanmaku, widthPx, heightPx, fontPx) {
         val style = TextStyle(
             color = Color.White,
             fontFamily = DesktopFontFamily,
             fontSize = fontSp,
             fontWeight = FontWeight.Medium,
         )
-
-        // 表情的宽度由图片本身的长宽比定：高度跟正文字号走，
-        // 宽度按比例算。没取到图的那些在 splitSegments 里自动退回文字。
-        val aspects = emoteBitmaps.mapValues { (_, bmp) ->
-            if (bmp.height <= 0) 1f else bmp.width.toFloat() / bmp.height.toFloat()
+        val layoutsByText = HashMap<String, TextLayoutResult>()
+        val measureExact: (String) -> Float = { text ->
+            val layout = layoutsByText.getOrPut(text) { textMeasurer.measure(text, style) }
+            layout.size.width.toFloat()
         }
+        val sampleLineHeight = layoutsByText.getOrPut("汉") { textMeasurer.measure("汉", style) }
+            .size.height.toFloat().coerceAtLeast(fontPx)
 
-        // 分段与轨道分配交给 DanmakuTrack：它把每条弹幕切成
-        // 「文字段 + 表情段」，并按真实总宽度避让轨道。
+        // 先为纯文本/回退文字预测量，避免后续轨道构建重复触发排版
+        scrollingDanmaku.forEach { item ->
+            if (item.text.isNotEmpty()) measureExact(item.text)
+        }
+        MeasuredDanmakuText(layoutsByText, measureExact, sampleLineHeight)
+    }
+
+    val prepared = remember(measuredText, laneCount, widthPx, fontPx, emoteBitmaps) {
+        val aspects = EmoteImages.aspectsOfBitmaps(emoteBitmaps)
         val track = DanmakuTrack.build(
             source = scrollingDanmaku,
             laneCount = laneCount,
             viewWidthPx = widthPx,
             textSizePx = fontPx,
-            measure = { estimateTextWidth(it, fontPx) },
+            measure = measuredText.measureExact,
             emoteAspects = aspects,
+            laneHeightPx = laneHeight,
         )
+        PreparedDanmaku(track, measuredText.layoutsByText, measuredText.lineHeightPx)
+    }
 
-        // 文字段的排版只算一次（这是不能破的性能约束）。
-        // 表情段不需要排版，直接拿图。
-        val segmentLayouts = HashMap<Int, androidx.compose.ui.text.TextLayoutResult>()
-        for (i in 0 until track.size) {
-            for (s in 0 until track.segmentCountAt(i)) {
-                val seg = track.segmentAt(i, s)
-                if (seg is Segment.Text) {
-                    segmentLayouts[track.segmentIndexAt(i, s)] =
-                        textMeasurer.measure(seg.text, style)
-                }
-            }
+    LaunchedEffect(prepared.track) {
+        if (prepared.track.emoteStats.itemCount > 0) {
+            AppLog.i(
+                "PlayerSurface",
+                "表情诊断（预览）：${prepared.track.emoteStats.report(emoteBitmaps.size)}",
+            )
         }
-
-        PreparedDanmaku(track, segmentLayouts)
     }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -263,32 +272,35 @@ private fun DanmakuLayer(
         track.forEachVisible(windowStart, positionMillis) { i ->
             val at = track.timeAt(i)
             val lane = track.laneAt(i)
+            val laneSpan = track.laneSpanAt(i)
             val elapsed = (positionMillis - at).coerceAtLeast(0L)
             val width = track.widthAt(i)
             val progress = elapsed.toFloat() / travel
             val x = widthPx - progress * (widthPx + width)
             val y = topInsetPx + lane * laneHeight
+            val bandHeight = laneSpan * laneHeight
 
-            if (isDanmakuLaneVisible(lane, topInsetPx, laneHeight, maxBottomY)) {
+            if (isDanmakuLaneVisible(lane, topInsetPx, laneHeight, maxBottomY, laneSpan)) {
                 val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24)).copy(alpha = alpha)
-                // 逐段画：文字段用已排版的 layout，表情段直接拿图。
-                // 一条弹幕可能是「文字+[大笑]+文字」，两种段要混着画。
+                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, prepared.lineHeightPx)
+                // 逐段画：文字段用已排版的 layout，表情段按 DanmakuTrack 统一放大后的宽高绘制。
+                // 一条弹幕可能是「文字+[大笑]+文字」或「大表情 + (xN)」，按轨道带垂直居中对齐。
                 for (s in 0 until track.segmentCountAt(i)) {
                     val segX = track.segmentXAt(i, s, x)
                     when (val seg = track.segmentAt(i, s)) {
                         is Segment.Text -> {
-                            val layout = prepared.segmentLayouts[track.segmentIndexAt(i, s)]
+                            val layout = prepared.layoutsByText[seg.text]
                             if (layout != null) {
                                 // 描边用 Stroke 画一次，比四方向偏移画四次快得多
                                 drawText(
                                     textLayoutResult = layout,
-                                    topLeft = Offset(segX, y),
+                                    topLeft = Offset(segX, textY),
                                     color = outlineColor,
                                     drawStyle = stroke,
                                 )
                                 drawText(
                                     textLayoutResult = layout,
-                                    topLeft = Offset(segX, y),
+                                    topLeft = Offset(segX, textY),
                                     color = itemColor,
                                 )
                             }
@@ -297,16 +309,36 @@ private fun DanmakuLayer(
                         is Segment.Emote -> {
                             val bmp = emoteBitmaps[seg.url]
                             if (bmp != null) {
-                                // 表情图的高度跟正文字号走，宽度按图片自身长宽比。
-                                // 用 alpha 直接控制透明度，和文字段保持一致。
-                                val h = fontPx
-                                val w = seg.width
+                                val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                                val w = seg.width.roundToInt().coerceAtLeast(1)
+                                val h = seg.height.roundToInt().coerceAtLeast(1)
+                                val filterQuality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
+                                    FilterQuality.Medium
+                                } else {
+                                    FilterQuality.High
+                                }
                                 drawImage(
                                     image = bmp,
-                                    dstOffset = IntOffset(segX.roundToInt(), y.roundToInt()),
-                                    dstSize = IntSize(w.roundToInt(), h.roundToInt()),
+                                    dstOffset = IntOffset(segX.roundToInt(), emoteTopF.roundToInt()),
+                                    dstSize = IntSize(w, h),
                                     alpha = alpha,
+                                    filterQuality = filterQuality,
                                 )
+                            } else {
+                                val fallbackLayout = prepared.layoutsByText[seg.fallbackText]
+                                if (fallbackLayout != null) {
+                                    drawText(
+                                        textLayoutResult = fallbackLayout,
+                                        topLeft = Offset(segX, textY),
+                                        color = outlineColor,
+                                        drawStyle = stroke,
+                                    )
+                                    drawText(
+                                        textLayoutResult = fallbackLayout,
+                                        topLeft = Offset(segX, textY),
+                                        color = itemColor,
+                                    )
+                                }
                             }
                         }
                     }
@@ -319,29 +351,21 @@ private fun DanmakuLayer(
 /**
  * 弹幕层的一次性排版结果，播放过程中直接复用。
  *
- * @param track 分段与轨道分配（已考虑表情图宽度）
- * @param segmentLayouts 文字段的排版结果，key 是全局分段下标。
- *   表情段不在这里 —— 它直接拿图画，不需要排版。
+ * @param track 分段与轨道分配（已用真实测宽与表情图宽高比对齐）
+ * @param layoutsByText 按文本内容去重的排版结果缓存
+ * @param lineHeightPx 文字行高，用于让表情图与文字视觉垂直居中
  */
-private class PreparedDanmaku(
-    val track: DanmakuTrack,
-    val segmentLayouts: Map<Int, androidx.compose.ui.text.TextLayoutResult>,
+private class MeasuredDanmakuText(
+    val layoutsByText: MutableMap<String, TextLayoutResult>,
+    val measureExact: (String) -> Float,
+    val lineHeightPx: Float,
 )
 
-/**
- * 估文字宽度。
- *
- * 不用 `TextMeasurer` 逐条测量：几千条弹幕各测一次要几百毫秒，
- * 而这里只用来做轨道避让，误差 ±10% 完全不影响观感。
- * 中日韩字符按 1 个字宽，其余按 0.55 字宽——和 `DanmakuExport` 的估算口径一致。
- */
-private fun estimateTextWidth(text: String, fontPx: Float): Float {
-    var units = 0f
-    for (ch in text) {
-        units += if (ch.code in 0x2E80..0x9FFF || ch.code in 0xFF00..0xFFEF) 1.0f else 0.55f
-    }
-    return units * fontPx
-}
+private class PreparedDanmaku(
+    val track: DanmakuTrack,
+    val layoutsByText: Map<String, TextLayoutResult>,
+    val lineHeightPx: Float,
+)
 
 internal fun danmakuVisibleBottomY(
     heightPx: Float,
@@ -356,7 +380,8 @@ internal fun isDanmakuLaneVisible(
     topInsetPx: Float,
     laneHeight: Float,
     maxBottomY: Float,
-): Boolean = topInsetPx + (lane + 1) * laneHeight <= maxBottomY + 1f
+    laneSpan: Int = 1,
+): Boolean = topInsetPx + (lane + laneSpan.coerceAtLeast(1)) * laneHeight <= maxBottomY + 1f
 
 /** 按画面比例、旋转与缩放算出视频实际渲染矩形（裁剪到容器可视区），供 SC 与字幕叠加定位复用。 */
 internal fun fitVideoRect(

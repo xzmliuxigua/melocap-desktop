@@ -1,8 +1,11 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -63,8 +66,12 @@ fun AppFeedbackToastHost(
     ) {
         AnimatedVisibility(
             visible = feedback != null,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = fadeIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid)) +
+                slideInVertically(tween(AppMotion.DrillEnterMs, easing = AppMotion.EaseDrawer)) { it / 2 } +
+                scaleIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid), initialScale = 0.96f),
+            exit = fadeOut(tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid)) +
+                slideOutVertically(tween(AppMotion.DrillExitMs, easing = AppMotion.EaseOutFluid)) { it / 3 } +
+                scaleOut(tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid), targetScale = 0.97f),
         ) {
             val current = feedback ?: return@AnimatedVisibility
             Row(

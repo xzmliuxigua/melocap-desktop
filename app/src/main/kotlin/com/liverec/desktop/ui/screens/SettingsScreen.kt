@@ -38,6 +38,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,13 +60,17 @@ import com.liverec.desktop.ui.components.DesktopStatusTone
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.focus.onFocusChanged
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopDropdown
 import com.liverec.desktop.ui.components.DesktopFilterPill
+import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import com.liverec.desktop.ui.components.DesktopSwitch
+import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.LocalThemeTransitionController
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
@@ -262,7 +268,11 @@ fun SettingsScreen(
                     ) {
                         AnimatedContent(
                             targetState = activeTab,
-                            transitionSpec = { AppMotion.tabFadeSpec() },
+                            transitionSpec = {
+                                AppMotion.tabFadeSpec(
+                                    direction = targetState.ordinal.compareTo(initialState.ordinal),
+                                )
+                            },
                             label = "settings_tab_transition",
                         ) { tab ->
                             Column(
@@ -360,17 +370,13 @@ fun SettingsScreen(
 
     // 手工设置 Cookie 弹窗
     showManualCookieDialog?.let { platform ->
-        AlertDialog(
+        DesktopModalDialog(
             onDismissRequest = { showManualCookieDialog = null },
-            title = { Text("设置 ${platform.displayName} 凭据 / Cookie") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("请直接粘贴完整 Cookie 字符串：", style = MaterialTheme.typography.bodySmall)
-                    SettingsCredentialInput(manualCookieText, { manualCookieText = it })
-                }
-            },
+            title = "设置 ${platform.displayName} 凭据 / Cookie",
+            width = 480.dp,
+            showCloseButton = false,
             confirmButton = {
-                Button(
+                DesktopPrimaryButton(
                     onClick = {
                         val trimmed = manualCookieText.trim()
                         if (trimmed.isNotEmpty()) {
@@ -381,17 +387,19 @@ fun SettingsScreen(
                         showManualCookieDialog = null
                         snackbarMessage = "已保存 ${platform.displayName} 凭据"
                     },
-                    shape = AppDimens.RadiusControl,
                 ) {
                     Text("保存")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showManualCookieDialog = null }) {
+                DesktopSecondaryButton(onClick = { showManualCookieDialog = null }) {
                     Text("取消")
                 }
             },
-        )
+        ) {
+            Text("请直接粘贴完整 Cookie 字符串：", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            SettingsCredentialInput(manualCookieText, { manualCookieText = it })
+        }
     }
 
     manualUpdateInfo?.let { info ->
@@ -473,9 +481,17 @@ internal fun SettingsFeedbackPanel(feedback: FeedbackMessage, onDismiss: () -> U
 
 @Composable
 internal fun SettingsCredentialInput(value: String, onValueChange: (String) -> Unit) {
-    OutlinedTextField(value = value, onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth().height(140.dp), maxLines = 6,
-        label = { Text("凭据 / Cookie（已遮蔽）") }, visualTransformation = PasswordVisualTransformation())
+    DesktopTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = "凭据 / Cookie（已遮蔽）",
+        placeholder = "请粘贴完整 Cookie 字符串",
+        singleLine = false,
+        minLines = 4,
+        maxLines = 6,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -527,7 +543,7 @@ private fun RecordingSettingsTab(
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("全局默认分段时长", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "单场直播连续录制时，每隔指定时间在关键帧切出新分段；选「不切割」仅在达到 2 GB 抗损坏上限时切段",
+                    "单场直播连续录制时，仅按设定时长在关键帧切出新分段（不限单段大小）；选「不切割」则整场录为单个文件",
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -988,17 +1004,18 @@ private fun StorageSettingsTab(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
         ) {
-            OutlinedTextField(
+            DesktopTextField(
                 value = ffmpegDraft,
                 onValueChange = { ffmpegDraft = it },
-                label = { Text("自定义 ffmpeg.exe 路径（留空或填 ffmpeg 自动探测）") },
+                label = "自定义 ffmpeg.exe 路径（留空或填 ffmpeg 自动探测）",
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
             DesktopSecondaryButton(
                 enabled = ffmpegDraft.trim() != config.ffmpegPath,
+                modifier = Modifier.padding(bottom = 2.dp),
                 onClick = {
                     val trimmed = ffmpegDraft.trim()
                     MonitorHost.store.updateConfig { it.copy(ffmpegPath = trimmed) }
@@ -1367,53 +1384,41 @@ private fun PlatformsSettingsTab(
 }
 
 @Composable
-private fun ConfigImportConfirmDialog(
+internal fun ConfigImportConfirmDialog(
     imported: ImportedConfig,
     preview: MergeOutcome,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    DesktopConfirmDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认导入配置？") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = buildString {
-                        append("将新增 ${preview.added} 位主播，跳过 ${preview.duplicates} 位已存在主播")
-                        if (preview.localCount > 0) append("（本机现有 ${preview.localCount} 位主播保留）")
-                        append("。")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (imported.unreadableCount > 0) {
-                    Text(
-                        text = "注意：文件中有 ${imported.unreadableCount} 位主播属于当前桌面端暂不支持的平台或格式有误，将被自动跳过。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppleColors.WarningText,
-                    )
-                }
-                Text(
-                    text = "安全保护：本机录制/FFmpeg/翻译软件路径、登录凭据，以及「自动清理 / 转封装后删原文件」开关会保持本机原设置不变。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-        },
-        confirmButton = {
-            DesktopPrimaryButton(onClick = onConfirm) {
-                Text("确认导入")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            ) {
-                Text("取消")
-            }
-        },
-    )
+        title = "确认导入配置？",
+        confirmText = "确认导入",
+        dismissText = "取消",
+        onConfirm = onConfirm,
+    ) {
+        Text(
+            text = buildString {
+                append("将新增 ${preview.added} 位主播，跳过 ${preview.duplicates} 位已存在主播")
+                if (preview.localCount > 0) append("（本机现有 ${preview.localCount} 位主播保留）")
+                append("。")
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = AppleColors.LabelPrimary,
+        )
+        if (imported.unreadableCount > 0) {
+            Text(
+                text = "注意：文件中有 ${imported.unreadableCount} 位主播属于当前桌面端暂不支持的平台或格式有误，将被自动跳过。",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.WarningText,
+            )
+        }
+        Text(
+            text = "安全保护：本机录制/FFmpeg/翻译软件路径、登录凭据，以及「自动清理 / 转封装后删原文件」开关会保持本机原设置不变。",
+            style = MaterialTheme.typography.bodySmall,
+            color = AppleColors.LabelSecondary,
+        )
+    }
 }
 
 @Composable
@@ -1440,6 +1445,8 @@ private fun GeneralSettingsTab(
                 )
             }
 
+            val themeController = LocalThemeTransitionController.current
+            var segBoundsInRoot by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
             val themeOptions = remember { listOf("dark", "light") }
             DesktopSegmentedControl(
                 options = themeOptions,
@@ -1447,9 +1454,24 @@ private fun GeneralSettingsTab(
                 labelFor = { if (it == "dark") "深色" else "浅色" },
                 iconFor = { if (it == "dark") Icons.Default.DarkMode else Icons.Default.LightMode },
                 onSelect = { mode ->
-                    MonitorHost.store.updateConfig { it.copy(themeMode = mode) }
+                    val rect = segBoundsInRoot
+                    val origin = rect?.let {
+                        val fracX = if (mode == "dark") 0.25f else 0.75f
+                        androidx.compose.ui.geometry.Offset(
+                            x = it.left + it.width * fracX,
+                            y = it.top + it.height * 0.5f,
+                        )
+                    }
+                    if (themeController != null) {
+                        themeController.requestThemeChange(mode, origin)
+                    } else {
+                        MonitorHost.store.updateConfig { it.copy(themeMode = mode) }
+                    }
                 },
                 slotWidth = 76.dp,
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    segBoundsInRoot = coords.boundsInRoot()
+                },
             )
         }
     }
@@ -1752,7 +1774,8 @@ private fun SettingsSection(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(AppleColors.AccentSoft),
+                    .background(AppleColors.AccentSoft)
+                    .border(0.6.dp, AppleColors.Accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(imageVector = icon, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(15.dp))

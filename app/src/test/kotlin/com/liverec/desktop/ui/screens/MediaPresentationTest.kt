@@ -6,11 +6,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -27,9 +34,12 @@ import com.liverec.desktop.recorder.SessionSummary
 import com.liverec.desktop.ui.RoomGroup
 import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.typographyCaptureName
+import com.liverec.desktop.ui.components.DesktopModalDialog
+import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadPanel
 import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
+import com.liverec.desktop.ui.components.ModalBlurTracker
 import com.liverec.desktop.ui.forEachTypographyAppearance
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
@@ -494,5 +504,226 @@ class MediaPresentationTest {
         bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
         bmp.installPixels(bytes)
         return bmp.asComposeImageBitmap()
+    }
+
+    @Test fun `session detail sheet does not activate ancestor modal blur tracker and dialog stays sharp`() {
+        val now = 1_795_510_000_000L
+        val summary = SessionSummary(
+            dir = File("synthetic/bilibili_23197314/session_detail_noblur"),
+            platformKey = "bilibili",
+            roomId = "23197314",
+            startedAtMillis = now - 3_600_000L,
+            lastModifiedMillis = now,
+            segmentCount = 1,
+            totalBytes = 123_000_000L,
+            occupiedBytes = 123_000_000L,
+            mp4Bytes = 123_000_000L,
+            meta = SessionMeta(
+                platform = PlatformId.BILIBILI,
+                roomId = "23197314",
+                startedAtMillis = now - 3_600_000L,
+                roomTitle = "详情无自虚化验证",
+                displayName = "飞天狙想要努力变胖",
+                videoDurationMillis = 600_000L,
+            ),
+        )
+        val directory = mapOf(
+            "bilibili:23197314" to RoomDirectory.Entry(summary.meta?.roomTitle, "飞天狙想要努力变胖", fetchedAtMillis = now),
+        )
+
+        var observedTrackerCount = -1
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(800, 600), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    val tracker = remember { ModalBlurTracker() }
+                    CompositionLocalProvider(LocalModalBlurTracker provides tracker) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (tracker.activeCount > 0) {
+                                        Modifier.blur(9.dp, BlurredEdgeTreatment.Unbounded)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            SessionDetailSheet(
+                                summary = summary,
+                                directory = directory,
+                                onDismiss = {},
+                                onPlay = {},
+                                onOpenFolder = {},
+                                onInspectDanmaku = {},
+                                onOpenClipDialog = {},
+                                onRemuxMp4 = {},
+                                onRemuxMkv = {},
+                                onBurnDanmaku = {},
+                                onOpenProperties = {},
+                                onOpenExternal = {},
+                                onDelete = {},
+                                hasDanmakuOverride = false,
+                                existingClipsOverride = 0,
+                                allowMotion = false,
+                            )
+                        }
+                        observedTrackerCount = tracker.activeCount
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+            }
+        }
+        assertEquals(
+            "SessionDetailSheet is an inline overlay inside MainWindow and must not activate ModalBlurTracker",
+            0,
+            observedTrackerCount,
+        )
+
+        // 2. Verify Dialog-based DesktopModalDialog placed INSIDE an ancestor Modifier.blur(9.dp)
+        //    activates the tracker (1) while keeping its own rendered pixels crisp & unblurred.
+        var dialogTrackerCount = -1
+        lateinit var img: java.awt.image.BufferedImage
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(420, 320), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    val tracker = remember { ModalBlurTracker() }
+                    CompositionLocalProvider(LocalModalBlurTracker provides tracker) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black)
+                                .then(
+                                    if (tracker.activeCount > 0) {
+                                        Modifier.blur(9.dp, BlurredEdgeTreatment.Unbounded)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            DesktopModalDialog(
+                                onDismissRequest = {},
+                                title = null,
+                                showCloseButton = false,
+                                width = 260.dp,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(80.dp)
+                                        .background(Color.Black),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .background(Color(0xFF00FF00)),
+                                    )
+                                }
+                            }
+                        }
+                        dialogTrackerCount = tracker.activeCount
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                img = scene.snapshot()
+            }
+        }
+        assertEquals("DesktopModalDialog should increment ModalBlurTracker", 1, dialogTrackerCount)
+
+        // Check crispness of the 40x40 pure green square centered inside the 80dp black box:
+        // Locate all bright green pixels (G > 200, R < 20, B < 20) and check left/right transition width.
+        var minX = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        var midY = -1
+        for (y in 0 until img.height) {
+            for (x in 0 until img.width) {
+                val rgb = img.getRGB(x, y)
+                val r = (rgb ushr 16) and 0xFF
+                val g = (rgb ushr 8) and 0xFF
+                val b = rgb and 0xFF
+                if (g > 200 && r < 20 && b < 20) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (midY == -1) midY = y
+                }
+            }
+        }
+        assertTrue("Green test square should be visible inside DesktopModalDialog (minX=$minX, maxX=$maxX)", maxX - minX >= 35)
+        val probeY = (midY + 20).coerceAtMost(img.height - 1)
+        val outsideLeftG = (img.getRGB((minX - 3).coerceAtLeast(0), probeY) ushr 8) and 0xFF
+        val outsideRightG = (img.getRGB((maxX + 3).coerceAtMost(img.width - 1), probeY) ushr 8) and 0xFF
+        assertTrue(
+            "DesktopModalDialog must stay sharp and not inherit ancestor blur (outsideLeftG=$outsideLeftG, outsideRightG=$outsideRightG)",
+            outsideLeftG <= 5 && outsideRightG <= 5,
+        )
+    }
+
+    @Test fun `session detail sheet real pointer clicks trigger play button without canceling tap and block card click-through`() {
+        val now = 1_795_510_000_000L
+        val summary = SessionSummary(
+            dir = File("synthetic/douyin_241573122489/session_click_test"),
+            platformKey = "douyin",
+            roomId = "241573122489",
+            startedAtMillis = now - 60_000L,
+            lastModifiedMillis = now,
+            segmentCount = 1,
+            totalBytes = 8_060_651L,
+            occupiedBytes = 8_180_000L,
+            meta = SessionMeta(
+                platform = PlatformId.DOUYIN,
+                roomId = "241573122489",
+                startedAtMillis = now - 60_000L,
+                roomTitle = "无能的名（三角洲行动）",
+                displayName = "无能的名（三角洲行动）",
+            ),
+        )
+        var playClicks = 0
+        var dismissClicks = 0
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(960, 620), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    SessionDetailSheet(
+                        summary = summary,
+                        directory = emptyMap(),
+                        onDismiss = { dismissClicks++ },
+                        onPlay = { playClicks++ },
+                        onOpenFolder = {},
+                        onInspectDanmaku = {},
+                        onOpenClipDialog = {},
+                        onRemuxMp4 = {},
+                        onRemuxMkv = {},
+                        onBurnDanmaku = {},
+                        onOpenProperties = {},
+                        onOpenExternal = {},
+                        onDelete = {},
+                        hasDanmakuOverride = true,
+                        existingClipsOverride = 0,
+                        allowMotion = false,
+                    )
+                }
+            }.use { scene ->
+                scene.render()
+                val playNode = scene.semanticsNodes().first { n ->
+                    n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "播放" }
+                }
+                val playCenter = playNode.boundsInRoot.center
+
+                // 1. 真实鼠标按下+抬起点击「播放」按钮 -> 必须触发 onPlay 且不穿透关闭弹窗
+                scene.pointerTap(playCenter)
+                assertEquals("真实鼠标点击详情页「播放」按钮必须触发 onPlay", 1, playClicks)
+                assertEquals("点击按钮不得触发底层遮罩关闭", 0, dismissClicks)
+
+                // 2. 点击浮层卡片内部空白处 -> 不应穿透关闭弹窗
+                val cardBlank = androidx.compose.ui.geometry.Offset(playCenter.x + 260f, playCenter.y - 45f)
+                scene.pointerTap(cardBlank)
+                assertEquals("点击卡片内部空白处不得穿透关闭弹窗", 0, dismissClicks)
+
+                // 3. 点击卡片外部遮罩 -> 应正常关闭弹窗
+                scene.pointerTap(androidx.compose.ui.geometry.Offset(12f, 12f))
+                assertEquals("点击弹窗外遮罩应正常关闭详情页", 1, dismissClicks)
+            }
+        }
     }
 }

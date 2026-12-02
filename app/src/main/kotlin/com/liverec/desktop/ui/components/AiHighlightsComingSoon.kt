@@ -22,18 +22,28 @@ fun AiHighlightsComingSoon(modifier: Modifier = Modifier) {
 @Composable
 internal fun AiHighlightsComingSoonPanel(onDismiss: () -> Unit, docked: Boolean, modifier: Modifier) {
     if (docked) {
-        Surface(modifier, color = AppleColors.CardBackground) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("AI 爆点", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = onDismiss) { Text("收起") }
-                }
-                AiHighlightsComingSoon()
+        Column(
+            modifier = modifier.appleCardSurface(com.liverec.desktop.ui.theme.AppDimens.RadiusCard).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("AI 爆点", style = MaterialTheme.typography.titleMedium, color = AppleColors.LabelPrimary)
+                DesktopGhostButton(onClick = onDismiss) { Text("收起") }
             }
+            AiHighlightsComingSoon()
         }
     } else {
-        AlertDialog(onDismissRequest = onDismiss, title = { Text("AI 爆点") },
-            text = { AiHighlightsComingSoon() },
-            confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
+        DesktopModalDialog(
+            onDismissRequest = onDismiss,
+            title = "AI 爆点",
+            width = 420.dp,
+            confirmButton = { DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") } },
+        ) {
+            AiHighlightsComingSoon(Modifier.fillMaxWidth())
+        }
     }
 }

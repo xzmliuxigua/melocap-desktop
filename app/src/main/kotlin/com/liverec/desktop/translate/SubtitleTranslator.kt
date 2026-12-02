@@ -62,7 +62,7 @@ object SubtitleTranslator {
             "SILICONFLOW" -> "https://api.siliconflow.cn/v1/chat/completions"
             "ALIDASHSCOPE" -> "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
             "HUNYUAN" -> "https://api.hunyuan.cloud.tencent.com/v1/chat/completions"
-            "SAKURA", "SEED_X", "QWEN_LOCAL" -> "http://127.0.0.1:11434/v1/chat/completions"
+            "HY_MT3", "SAKURA", "SEED_X", "QWEN_LOCAL" -> "http://127.0.0.1:11434/v1/chat/completions"
             "NLLB_200" -> "http://127.0.0.1:8000/v1/chat/completions"
             else -> ""
         }

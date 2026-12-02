@@ -1,9 +1,16 @@
 package com.liverec.desktop.player
 
 import com.liverec.desktop.core.AppLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import javax.imageio.ImageIO
 
 /**
  * 一个媒体文件的探测结果。
@@ -47,37 +54,102 @@ object MediaProbe {
 
     private const val TAG = "MediaProbe"
 
-    fun probe(file: File, ffmpegPath: String): MediaInfo {
-        if (!file.exists()) return MediaInfo.EMPTY
-        val ffprobe = resolveFfprobe(ffmpegPath)
-        val json = runCatching {
-            val process = ProcessBuilder(
-                ffprobe,
-                "-v", "error",
-                "-print_format", "json",
-                "-show_streams",
-                "-show_format",
-                file.absolutePath,
-            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    fun probe(file: File, ffmpegPath: String): MediaInfo =
+        probeInternal(file, ffmpegPath, countPacketsIfUnknown = true, cancelJob = null)
 
-            val text = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val finished = process.waitFor(10, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                process.waitFor(200, TimeUnit.MILLISECONDS)
-                AppLog.w(TAG, "ffprobe 探测超时：${file.name}")
-                return MediaInfo.EMPTY
+    /** 仅读流与容器元数据（不跑耗时的 `-count_packets`），适合快速判定是否有视频流或图片尺寸。 */
+    fun probeStreamsOnly(file: File, ffmpegPath: String): MediaInfo =
+        probeInternal(file, ffmpegPath, countPacketsIfUnknown = false, cancelJob = null)
+
+    /** 协程可取消的媒体探测：取消时立即终止底层 ffprobe 子进程并退出。 */
+    suspend fun probeCancellable(file: File, ffmpegPath: String): MediaInfo = withContext(Dispatchers.IO) {
+        currentCoroutineContext().ensureActive()
+        val job = currentCoroutineContext()[Job]
+        probeInternal(file, ffmpegPath, countPacketsIfUnknown = true, cancelJob = job)
+    }
+
+    /** 探测静态图片真实分辨率（优先轻量读图头，WebP 等回退 ffprobe）。 */
+    fun probeImageDimensions(file: File, ffmpegPath: String): Pair<Int, Int>? {
+        if (!file.isFile) return null
+        val fromImageIo = runCatching {
+            ImageIO.createImageInputStream(file)?.use { stream ->
+                val readers = ImageIO.getImageReaders(stream)
+                if (!readers.hasNext()) return@use null
+                val reader = readers.next()
+                try {
+                    reader.input = stream
+                    val w = reader.getWidth(0)
+                    val h = reader.getHeight(0)
+                    if (w > 0 && h > 0) w to h else null
+                } finally {
+                    reader.dispose()
+                }
             }
-            if (process.exitValue() != 0 && text.isBlank()) return MediaInfo.EMPTY
-            text
-        }.getOrElse { e ->
-            AppLog.w(TAG, "ffprobe 执行失败：${e.message}")
-            return MediaInfo.EMPTY
+        }.getOrNull()
+        if (fromImageIo != null) return fromImageIo
+        val probed = probeStreamsOnly(file, ffmpegPath)
+        return if (probed.width > 0 && probed.height > 0) probed.width to probed.height else null
+    }
+
+    private fun probeInternal(
+        file: File,
+        ffmpegPath: String,
+        countPacketsIfUnknown: Boolean,
+        cancelJob: Job?,
+    ): MediaInfo {
+        if (!file.exists()) return MediaInfo.EMPTY
+        if (cancelJob != null && !cancelJob.isActive) throw CancellationException("媒体探测已取消")
+        val ffprobe = resolveFfprobe(ffmpegPath)
+        val json = run {
+            var process: Process? = null
+            var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
+            try {
+                val p = ProcessBuilder(
+                    ffprobe,
+                    "-v", "error",
+                    "-print_format", "json",
+                    "-show_streams",
+                    "-show_format",
+                    file.absolutePath,
+                ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                process = p
+                cancelHandle = cancelJob?.invokeOnCompletion {
+                    if (p.isAlive) p.destroyForcibly()
+                }
+
+                val text = p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (cancelJob != null && !cancelJob.isActive) {
+                    throw CancellationException("媒体探测已取消")
+                }
+                val finished = p.waitFor(10, TimeUnit.SECONDS)
+                if (!finished) {
+                    p.destroyForcibly()
+                    p.waitFor(200, TimeUnit.MILLISECONDS)
+                    AppLog.w(TAG, "ffprobe 探测超时：${file.name}")
+                    return MediaInfo.EMPTY
+                }
+                if (p.exitValue() != 0 && text.isBlank()) return MediaInfo.EMPTY
+                text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (cancelJob != null && !cancelJob.isActive) throw CancellationException("媒体探测已取消", e)
+                AppLog.w(TAG, "ffprobe 执行失败：${e.message}")
+                return MediaInfo.EMPTY
+            } finally {
+                cancelHandle?.dispose()
+                process?.let {
+                    if (it.isAlive) {
+                        it.destroyForcibly()
+                        runCatching { it.waitFor(500, TimeUnit.MILLISECONDS) }
+                    }
+                }
+            }
         }
 
         if (json.isBlank()) return MediaInfo.EMPTY
 
-        return runCatching {
+        return try {
             val root = JSONObject(json)
             val streams = root.optJSONArray("streams")
             var video: JSONObject? = null
@@ -92,13 +164,17 @@ object MediaProbe {
                 }
             }
 
-            val width = video?.optInt("width") ?: 0
-            val height = video?.optInt("height") ?: 0
+            val rawWidth = video?.optInt("width") ?: 0
+            val rawHeight = video?.optInt("height") ?: 0
+            val rotation = parseVideoRotation(video)
+            val (width, height) = effectiveDisplayDimensions(rawWidth, rawHeight, rotation)
             val fps = resolveFps(video?.optString("r_frame_rate"), video?.optString("avg_frame_rate"))
 
-            // 优先用容器时长；容器没给就退到视频流时长
+            // 优先用容器时长；容器没给就退到视频流或音频流时长
             val formatDuration = root.optJSONObject("format")?.optString("duration")?.toDoubleOrNull() ?: 0.0
-            val streamDuration = video?.optString("duration")?.toDoubleOrNull() ?: 0.0
+            val streamDuration = video?.optString("duration")?.toDoubleOrNull()?.takeIf { it > 0.0 }
+                ?: audio?.optString("duration")?.toDoubleOrNull()
+                ?: 0.0
             var seconds = formatDuration.takeIf { it > 0.0 } ?: streamDuration
 
             // 直播录制的 FLV **容器和流都不带 duration**（ffprobe 报 N/A）。
@@ -106,8 +182,8 @@ object MediaProbe {
             // 剪辑的时间线、导出的进度全都会是错的。
             // 用帧数 ÷ 帧率反推：`-count_packets` 只读容器不解码，
             // 一份 200 秒的分段实测 0.2 秒就返回。
-            if (seconds <= 0.0 && video != null) {
-                seconds = durationByPacketCount(file, ffprobe, fps)
+            if (countPacketsIfUnknown && seconds <= 0.0 && video != null) {
+                seconds = durationByPacketCount(file, ffprobe, fps, cancelJob)
             }
 
             val formatObj = root.optJSONObject("format")
@@ -136,10 +212,44 @@ object MediaProbe {
                 frameCount = nbFrames,
                 fileSizeBytes = file.length().coerceAtLeast(0L),
             )
-        }.getOrElse { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             AppLog.w(TAG, "解析 ffprobe 输出失败：${e.message}")
             MediaInfo.EMPTY
         }
+    }
+
+    /**
+     * 读取视频流旋转元数据（优先 `side_data_list` Display Matrix 的 `rotation`，回退 `tags.rotate`）。
+     * 返回规范化到 `[0, 360)` 的角度整数。
+     */
+    internal fun parseVideoRotation(video: JSONObject?): Int {
+        if (video == null) return 0
+        val sideData = video.optJSONArray("side_data_list")
+        if (sideData != null) {
+            for (i in 0 until sideData.length()) {
+                val entry = sideData.optJSONObject(i) ?: continue
+                if (entry.has("rotation")) {
+                    val rot = entry.optDouble("rotation", Double.NaN)
+                    if (rot.isFinite()) return normalizeRotationDegrees(rot)
+                }
+            }
+        }
+        val tagRotate = video.optJSONObject("tags")?.optString("rotate")?.trim()?.toDoubleOrNull()
+        if (tagRotate != null && tagRotate.isFinite()) {
+            return normalizeRotationDegrees(tagRotate)
+        }
+        return 0
+    }
+
+    private fun normalizeRotationDegrees(degrees: Double): Int =
+        ((kotlin.math.round(degrees).toInt() % 360) + 360) % 360
+
+    /** 当旋转角度为 90° 或 270° 时交换宽高，返回解码自动旋转后的实际展示尺寸。 */
+    internal fun effectiveDisplayDimensions(width: Int, height: Int, rotationDegrees: Int): Pair<Int, Int> {
+        val norm = ((rotationDegrees % 360) + 360) % 360
+        return if (norm == 90 || norm == 270) height to width else width to height
     }
 
     /**
@@ -150,10 +260,18 @@ object MediaProbe {
      *
      * @return 秒；量不出来时 0.0（调用方会当成「时长未知」处理）
      */
-    private fun durationByPacketCount(file: File, ffprobe: String, fps: Double): Double {
+    private fun durationByPacketCount(
+        file: File,
+        ffprobe: String,
+        fps: Double,
+        cancelJob: Job? = null,
+    ): Double {
         if (fps <= 0.0) return 0.0
-        return runCatching {
-            val process = ProcessBuilder(
+        if (cancelJob != null && !cancelJob.isActive) throw CancellationException("包计数探测已取消")
+        var process: Process? = null
+        var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
+        return try {
+            val p = ProcessBuilder(
                 ffprobe,
                 "-v", "error",
                 "-select_streams", "v:0",
@@ -162,20 +280,38 @@ object MediaProbe {
                 "-of", "csv=p=0",
                 file.absolutePath,
             ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            process = p
+            cancelHandle = cancelJob?.invokeOnCompletion {
+                if (p.isAlive) p.destroyForcibly()
+            }
 
-            val text = process.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val finished = process.waitFor(60, TimeUnit.SECONDS)
+            val text = p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (cancelJob != null && !cancelJob.isActive) {
+                throw CancellationException("包计数探测已取消")
+            }
+            val finished = p.waitFor(60, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroyForcibly()
-                process.waitFor(200, TimeUnit.MILLISECONDS)
+                p.destroyForcibly()
+                p.waitFor(200, TimeUnit.MILLISECONDS)
                 AppLog.w(TAG, "ffprobe 包计数超时：${file.name}")
                 return 0.0
             }
             val packets = text.trim().lines().firstOrNull()?.trim()?.toLongOrNull() ?: return 0.0
             if (packets <= 0L) 0.0 else packets.toDouble() / fps
-        }.getOrElse { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (cancelJob != null && !cancelJob.isActive) throw CancellationException("包计数探测已取消", e)
             AppLog.w(TAG, "包计数估时长失败：${e.message}")
             0.0
+        } finally {
+            cancelHandle?.dispose()
+            process?.let {
+                if (it.isAlive) {
+                    it.destroyForcibly()
+                    runCatching { it.waitFor(500, TimeUnit.MILLISECONDS) }
+                }
+            }
         }
     }
 

@@ -22,12 +22,14 @@ class BuiltInSubtitleCatalogAndStoreTest {
     @Test
     fun `engine catalog counts canonical aliases and slot management match mobile spec`() {
         assertEquals(6, EngineCatalog.API_TRANSLATION_ENGINES.size)
-        assertEquals(7, EngineCatalog.OPEN_SOURCE_TRANSLATION_ENGINES.size)
+        assertEquals(8, EngineCatalog.OPEN_SOURCE_TRANSLATION_ENGINES.size)
         assertEquals(4, EngineCatalog.CLOUD_ASR_ENGINES.size)
         assertEquals(8, LocalAsrModelCatalog.PRESETS.size)
 
         assertEquals("ALIDASHSCOPE", ModelPresets.canonicalTranslationId("QWEN"))
         assertEquals("OPENAI_CUSTOM", ModelPresets.canonicalTranslationId("OPENAI_COMPAT"))
+        assertEquals("HY_MT3", ModelPresets.canonicalTranslationId("hy-mt3"))
+        assertEquals("HY_MT3", ModelPresets.canonicalTranslationId("HYMT3"))
         assertEquals("ZHIPU", ModelPresets.canonicalTranslationId(""))
         assertEquals("NONE", ModelPresets.canonicalTranslationId("none"))
 
@@ -35,7 +37,64 @@ class BuiltInSubtitleCatalogAndStoreTest {
         assertTrue(EngineCatalog.supportsThinkingToggle("ZHIPU"))
         assertTrue(EngineCatalog.isKeylessTranslation("MICROSOFT"))
         assertTrue(EngineCatalog.isKeylessTranslation("GOOGLE_FREE"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("HY_MT3"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("hy-mt3"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("HY_MT3"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("HYMT3"))
+        assertFalse(ModelPresets.RECOMMENDED_COMPAT_MODELS.contains("hy-mt3:1.8b"))
+        assertEquals("hy-mt3:1.8b", EngineCatalog.defaultModelForTranslation("HY_MT3"))
+        assertEquals(
+            listOf(
+                "hy-mt3:1.8b",
+                "hy-mt3:7b",
+                "hy-mt3:30b-a3b",
+                "hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M",
+                "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M",
+            ),
+            ModelPresets.forEngine("HY_MT3"),
+        )
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            SubtitleTranslator.resolveTranslationEndpoint("HY_MT3", ""),
+        )
         assertTrue(EngineCatalog.isOpenSourceTranslation("SAKURA"))
+
+        // Alias slot key round-trip through ConfigCodec + offline boundary consistency
+        val aliasMonitorCfg = MonitorConfig(
+            subtitleModel = SubtitleModelConfig(
+                enableTranslation = true,
+                translationProvider = "hy-mt3",
+                translationModel = "hy-mt3:7b",
+                translationBaseUrl = "http://192.168.1.25:11434/v1",
+                engineConfigs = mapOf(
+                    "hy-mt3" to EngineSlotConfig(
+                        model = "hy-mt3:7b",
+                        baseUrl = "http://192.168.1.25:11434/v1",
+                        thinking = false,
+                    ),
+                ),
+            ),
+        )
+        val decodedAlias = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(aliasMonitorCfg))
+        val resolvedAliasSlot = EngineCatalog.resolveTranslationSlot(decodedAlias.subtitleModel, "HY_MT3")
+        assertEquals("hy-mt3:7b", resolvedAliasSlot.model)
+        assertEquals("http://192.168.1.25:11434/v1", resolvedAliasSlot.baseUrl)
+        assertTrue(BuiltInSubtitleEngine.isLocalTranslationEndpoint(decodedAlias.subtitleModel))
+
+        // Public translationBaseUrl must NEVER be treated as local even when legacy translateApiUrl is loopback
+        val mixedPublicOpts = SubtitleOptions(
+            translate = true,
+            allowNetwork = false,
+            translateApiUrl = "http://127.0.0.1:11434/v1",
+            subtitleModel = SubtitleModelConfig(
+                enableTranslation = true,
+                translationProvider = "HY_MT3",
+                translationModel = "hy-mt3:1.8b",
+                translationBaseUrl = "https://api.example.com/v1",
+            ),
+        )
+        val effectiveMixed = BuiltInSubtitleEngine.resolveEffectiveTranslationConfig(mixedPublicOpts)
+        assertFalse(BuiltInSubtitleEngine.isLocalTranslationEndpoint(effectiveMixed))
 
         var cfg = SubtitleModelConfig()
         cfg = EngineCatalog.applyTranslationSelection(

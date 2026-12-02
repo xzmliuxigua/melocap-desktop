@@ -67,7 +67,35 @@ data class ClipProject(
 
         /** 项目名在盘上的长度上限。名字会长在列表里，也会进文件名。 */
         const val MAX_NAME_LENGTH = 60
+
+        const val MIN_VOLUME = 0f
+        const val MAX_VOLUME = 2f
+        const val DEFAULT_VOLUME = 1f
+
+        const val MIN_SPEED = 0.25f
+        const val MAX_SPEED = 4f
+        const val DEFAULT_SPEED = 1f
     }
+}
+
+fun sanitizeVolume(volume: Float): Float =
+    if (volume.isFinite()) volume.coerceIn(ClipProject.MIN_VOLUME, ClipProject.MAX_VOLUME) else ClipProject.DEFAULT_VOLUME
+
+fun sanitizeSpeed(speed: Float): Float =
+    if (speed.isFinite()) speed.coerceIn(ClipProject.MIN_SPEED, ClipProject.MAX_SPEED) else ClipProject.DEFAULT_SPEED
+
+internal fun scaledDurationMillis(sourceDurationMillis: Long, speed: Float): Long {
+    if (sourceDurationMillis <= 0L) return 0L
+    val safeSpeed = sanitizeSpeed(speed)
+    if (safeSpeed == 1f) return sourceDurationMillis
+    return (sourceDurationMillis.toDouble() / safeSpeed.toDouble()).toLong().coerceAtLeast(1L)
+}
+
+internal fun scaledOffsetMillis(sourceOffsetMillis: Long, speed: Float): Long {
+    if (sourceOffsetMillis <= 0L) return 0L
+    val safeSpeed = sanitizeSpeed(speed)
+    if (safeSpeed == 1f) return sourceOffsetMillis
+    return (sourceOffsetMillis.toDouble() / safeSpeed.toDouble()).toLong().coerceAtLeast(0L)
 }
 
 /** 素材从哪来。决定**能不能读**（场次要能被 `RecordingStorage` 找到）。 */
@@ -131,10 +159,15 @@ sealed interface ClipSegment {
         override val id: String = java.util.UUID.randomUUID().toString(),
         override val source: ClipSource,
         override val range: ClipRange,
+        val volume: Float = ClipProject.DEFAULT_VOLUME,
+        val muted: Boolean = false,
+        val speed: Float = ClipProject.DEFAULT_SPEED,
     ) : ClipSegment {
         val inMillis: Long get() = range.startMillis
         val outMillis: Long get() = range.endMillis
-        override val durationMillis: Long get() = (range.endMillis - range.startMillis).coerceAtLeast(0L)
+        val sourceDurationMillis: Long get() = (range.endMillis - range.startMillis).coerceAtLeast(0L)
+        override val durationMillis: Long
+            get() = scaledDurationMillis(sourceDurationMillis, speed)
 
         constructor(source: ClipSource, inMillis: Long, outMillis: Long) : this(
             id = java.util.UUID.randomUUID().toString(),
@@ -242,7 +275,14 @@ fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
             if (segment.outMillis <= start) {
                 null
             } else {
-                ClipSegment.Video(id, source, ClipRange(start, segment.outMillis))
+                ClipSegment.Video(
+                    id = id,
+                    source = source,
+                    range = ClipRange(start, segment.outMillis),
+                    volume = sanitizeVolume(segment.volume),
+                    muted = segment.muted,
+                    speed = sanitizeSpeed(segment.speed),
+                )
             }
         }
         is ClipSegment.Still -> {
@@ -281,6 +321,9 @@ private const val KEY_IN = "inMillis"
 private const val KEY_OUT = "outMillis"
 private const val KEY_DURATION = "durationMillis"
 private const val KEY_ID = "id"
+private const val KEY_VOLUME = "volume"
+private const val KEY_MUTED = "muted"
+private const val KEY_SPEED = "speed"
 private const val TYPE_VIDEO = "video"
 private const val TYPE_STILL = "still"
 
@@ -292,10 +335,23 @@ fun encodeClipProject(project: ClipProject): String {
             obj.put(KEY_ID, s.id)
         }
         when (s) {
-            is ClipSegment.Video -> obj
-                .put(KEY_TYPE, TYPE_VIDEO)
-                .put(KEY_IN, s.inMillis)
-                .put(KEY_OUT, s.outMillis)
+            is ClipSegment.Video -> {
+                obj
+                    .put(KEY_TYPE, TYPE_VIDEO)
+                    .put(KEY_IN, s.inMillis)
+                    .put(KEY_OUT, s.outMillis)
+                val cleanVolume = sanitizeVolume(s.volume)
+                if (kotlin.math.abs(cleanVolume - ClipProject.DEFAULT_VOLUME) > 0.0001f) {
+                    obj.put(KEY_VOLUME, cleanVolume.toDouble())
+                }
+                if (s.muted) {
+                    obj.put(KEY_MUTED, true)
+                }
+                val cleanSpeed = sanitizeSpeed(s.speed)
+                if (kotlin.math.abs(cleanSpeed - ClipProject.DEFAULT_SPEED) > 0.0001f) {
+                    obj.put(KEY_SPEED, cleanSpeed.toDouble())
+                }
+            }
             is ClipSegment.Still -> obj
                 .put(KEY_TYPE, TYPE_STILL)
                 .put(KEY_DURATION, s.durationMillis)
@@ -355,9 +411,12 @@ private fun decodeSegment(obj: JSONObject): ClipSegment? {
     val id = obj.optString(KEY_ID, "").ifBlank { java.util.UUID.randomUUID().toString() }
     val segment = when (obj.optString(KEY_TYPE)) {
         TYPE_VIDEO -> ClipSegment.Video(
-            id,
-            source,
-            ClipRange(obj.optLong(KEY_IN, -1L), obj.optLong(KEY_OUT, -1L)),
+            id = id,
+            source = source,
+            range = ClipRange(obj.optLong(KEY_IN, -1L), obj.optLong(KEY_OUT, -1L)),
+            volume = if (obj.has(KEY_VOLUME)) obj.optDouble(KEY_VOLUME, ClipProject.DEFAULT_VOLUME.toDouble()).toFloat() else ClipProject.DEFAULT_VOLUME,
+            muted = obj.optBoolean(KEY_MUTED, false),
+            speed = if (obj.has(KEY_SPEED)) obj.optDouble(KEY_SPEED, ClipProject.DEFAULT_SPEED.toDouble()).toFloat() else ClipProject.DEFAULT_SPEED,
         )
         TYPE_STILL -> ClipSegment.Still(id, source, obj.optLong(KEY_DURATION, -1L))
         // 认不出的种类直接丢掉这一段。当成视频或图片都是猜，而猜出来的东西

@@ -4,15 +4,21 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ContextMenuItem
+import androidx.compose.foundation.ContextMenuRepresentation
+import androidx.compose.foundation.ContextMenuState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -26,9 +32,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -49,10 +58,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -61,10 +75,18 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 
 /**
  * 桌面端轻量筛选胶囊（替代直角感偏重的 Material 3 FilterChip）。
@@ -162,6 +184,7 @@ fun <T> DesktopSegmentedControl(
     modifier: Modifier = Modifier,
     slotWidth: Dp = 64.dp,
     fillWidth: Boolean = false,
+    enabled: Boolean = true,
     iconFor: ((T) -> ImageVector)? = null,
 ) {
     if (options.isEmpty()) return
@@ -173,6 +196,7 @@ fun <T> DesktopSegmentedControl(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(naturalWidth))
             .height(34.dp)
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(AppDimens.RadiusControl)
             .background(AppleColors.SurfaceElevated)
             .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
@@ -223,10 +247,11 @@ fun <T> DesktopSegmentedControl(
                             .width(effectiveSlotWidth)
                             .fillMaxHeight()
                             .clip(innerShape)
-                            .pointerHoverIcon(PointerIcon.Hand)
+                            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                             .clickable(
                                 interactionSource = interaction,
                                 indication = null,
+                                enabled = enabled,
                                 role = Role.Tab,
                                 onClick = { onSelect(item) },
                             ),
@@ -341,17 +366,41 @@ fun <T> DesktopDropdown(
             )
         }
 
+        val dark = AppleColors.isDark
+        val menuShape = RoundedCornerShape(12.dp)
+        val menuBg = if (dark) Color(0xF21E202B) else Color(0xFAFFFFFF)
+        val menuBorder = if (dark) Color.White.copy(alpha = 0.13f) else AppleColors.HairlineBorderLight
         DropdownMenu(
             expanded = expanded && dropdownEnabled,
             onDismissRequest = { expanded = false },
-            containerColor = AppleColors.CardBackground,
+            shape = menuShape,
+            containerColor = menuBg,
+            tonalElevation = 0.dp,
+            shadowElevation = if (dark) 16.dp else 10.dp,
+            border = BorderStroke(0.8.dp, menuBorder),
             modifier = Modifier
-                .background(AppleColors.CardBackground)
+                .widthIn(min = 136.dp)
                 .heightIn(max = menuMaxHeight),
         ) {
             options.forEach { option ->
                 val isCurrent = option == selected
+                val rowInteraction = remember(option) { MutableInteractionSource() }
+                val rowHovered by rowInteraction.collectIsHoveredAsState()
+                val rowBg = animateHoverWash(
+                    hovered = rowHovered,
+                    tint = if (isCurrent) AppleColors.Accent else null,
+                    lightAlpha = 0.05f,
+                    darkAlpha = 0.07f,
+                    tintAlpha = 0.08f,
+                )
                 DropdownMenuItem(
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isCurrent && !rowHovered) AppleColors.AccentSoft.copy(alpha = 0.55f) else rowBg)
+                        .pointerHoverIcon(PointerIcon.Hand),
+                    interactionSource = rowInteraction,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -360,6 +409,7 @@ fun <T> DesktopDropdown(
                         ) {
                             Text(
                                 text = labelFor(option),
+                                fontFamily = DesktopFontFamily,
                                 fontSize = 12.5.sp,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (isCurrent) AppleColors.Accent else AppleColors.LabelPrimary,
@@ -507,7 +557,9 @@ fun DesktopPrimaryButton(
 }
 
 /**
- * Apple 卡片材质容器：浅色模式补极轻顶部受光投影，深色模式保持纯粹色阶对比与发丝边。
+ * 顶光微立体桌面卡片材质：
+ * - 浅色模式：双层柔光漫反射投影 + 顶部极亮受光高光内描边
+ * - 深色模式：精确色阶卡片底色 + 顶部微高光金属内边，告别扁平线框感
  */
 fun Modifier.appleCardSurface(
     shape: Shape = AppDimens.RadiusCard,
@@ -516,18 +568,188 @@ fun Modifier.appleCardSurface(
     val dark = AppleColors.isDark
     val base = if (!dark) {
         this.shadow(
-            elevation = if (elevated) 4.dp else 1.5.dp,
+            elevation = if (elevated) 3.6.dp else 1.8.dp,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.05f),
-            spotColor = Color.Black.copy(alpha = 0.08f),
+            ambientColor = Color.Black.copy(alpha = if (elevated) 0.036f else 0.020f),
+            spotColor = Color.Black.copy(alpha = if (elevated) 0.068f else 0.044f),
         )
     } else {
         this
     }
+    val topSpecAlpha = when {
+        dark && elevated -> 0.14f
+        dark -> 0.085f
+        else -> 0.90f
+    }
+    val bottomSpecAlpha = if (dark) 0.01f else 0.0f
     base
         .clip(shape)
         .background(AppleColors.CardBackground)
         .border(0.8.dp, AppleColors.HairlineBorder, shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val strokeWidth = 1.dp.toPx()
+            val brush = Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = topSpecAlpha),
+                0.45f to Color.White.copy(alpha = bottomSpecAlpha),
+                1.0f to Color.Transparent,
+            )
+            onDrawWithContent {
+                drawContent()
+                drawOutline(outline = outline, brush = brush, style = Stroke(width = strokeWidth))
+            }
+        }
+}
+
+/**
+ * 主画布顶部极淡氛围柔光，柔和托起页面主工作区纵深感。
+ */
+fun Modifier.desktopCanvasAtmosphere(): Modifier = composed {
+    val dark = AppleColors.isDark
+    val accent = AppleColors.Accent
+    this.drawBehind {
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.0f to accent.copy(alpha = if (dark) 0.052f else 0.026f),
+                0.28f to Color.Transparent,
+            ),
+        )
+    }
+}
+
+/**
+ * 全站统一毛玻璃悬浮右键菜单（替换 Compose 默认生硬白底 ContextMenu）。
+ */
+class AppleContextMenuRepresentation(
+    private val isDark: Boolean,
+) : ContextMenuRepresentation {
+    @Composable
+    override fun Representation(state: ContextMenuState, items: () -> List<ContextMenuItem>) {
+        val status = state.status
+        if (status !is ContextMenuState.Status.Open) return
+        val menuItems = items()
+        if (menuItems.isEmpty()) return
+
+        val positionProvider = remember(status.rect) {
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset {
+                    val rawX = anchorBounds.left + status.rect.left.toInt()
+                    val rawY = anchorBounds.top + status.rect.top.toInt()
+                    val x = rawX.coerceIn(8, (windowSize.width - popupContentSize.width - 8).coerceAtLeast(8))
+                    val y = rawY.coerceIn(8, (windowSize.height - popupContentSize.height - 8).coerceAtLeast(8))
+                    return IntOffset(x, y)
+                }
+            }
+        }
+
+        val shape = RoundedCornerShape(12.dp)
+        val surfaceBg = if (isDark) Color(0xF21E202B) else Color(0xFAFFFFFF)
+        val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else AppleColors.HairlineBorderLight
+        val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorder
+
+        Popup(
+            popupPositionProvider = positionProvider,
+            onDismissRequest = { state.status = ContextMenuState.Status.Closed },
+            properties = PopupProperties(
+                focusable = true,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = true,
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 168.dp, max = 264.dp)
+                    .width(IntrinsicSize.Max)
+                    .heightIn(max = 380.dp)
+                    .shadow(
+                        elevation = if (isDark) 18.dp else 12.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.28f else 0.08f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.14f),
+                    )
+                    .clip(shape)
+                    .background(surfaceBg)
+                    .drawWithCache {
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        val stroke = 0.9.dp.toPx()
+                        val brush = Brush.verticalGradient(listOf(rimTop, rimBottom))
+                        onDrawWithContent {
+                            drawContent()
+                            drawOutline(outline, brush = brush, style = Stroke(width = stroke))
+                        }
+                    }
+                    .verticalScroll(rememberScrollState())
+                    .padding(5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                menuItems.forEach { item ->
+                    AppleContextMenuRow(
+                        item = item,
+                        isDark = isDark,
+                        onInvoke = {
+                            state.status = ContextMenuState.Status.Closed
+                            item.onClick()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleContextMenuRow(
+    item: ContextMenuItem,
+    isDark: Boolean,
+    onInvoke: () -> Unit,
+) {
+    val danger = remember(item.label) {
+        item.label.contains("删除") || item.label.contains("移除") || item.label.contains("清空")
+    }
+    val interaction = remember(item.label) { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val tint = if (danger) AppleColors.SystemRed else null
+    val bg = animateHoverWash(
+        hovered = hovered,
+        tint = tint,
+        lightAlpha = 0.06f,
+        darkAlpha = 0.085f,
+        tintAlpha = 0.12f,
+    )
+    val ink = when {
+        danger && hovered -> AppleColors.DangerText
+        danger -> AppleColors.DangerText.copy(alpha = 0.88f)
+        hovered -> if (isDark) Color(0xFFFFFFFF) else Color(0xFF0D0D12)
+        else -> AppleColors.LabelPrimary
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(31.dp)
+            .desktopPressScale(interaction, targetScale = 0.98f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onInvoke)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = item.label,
+            fontFamily = DesktopFontFamily,
+            fontSize = 12.5.sp,
+            fontWeight = if (hovered) FontWeight.Medium else FontWeight.Normal,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**

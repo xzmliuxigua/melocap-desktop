@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -29,6 +30,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -49,6 +53,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -74,19 +79,29 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick as accessibilityClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.data.MarkerMutationResult
+import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.data.SessionMarker
+import com.liverec.desktop.data.SessionMarkerStore
+import com.liverec.desktop.editing.EditingExportController
+import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.player.PlaybackMarkerTarget
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.postprocess.ConvertPhase
 import com.liverec.desktop.postprocess.FFmpegEngine
@@ -95,6 +110,7 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
 import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.ui.*
+import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppSearchField
 import com.liverec.desktop.ui.components.AppToastHost
@@ -102,7 +118,9 @@ import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.AvatarPaletteCache
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
+import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
+import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.DesktopFilterPill
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPageHeader
@@ -110,6 +128,7 @@ import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTonalButton
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadPanel
 import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
@@ -122,6 +141,7 @@ import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.StudioSummary
 import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.isDrillForwardTransition
@@ -130,7 +150,9 @@ import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.VideoPropertiesDialog
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.PlatformBrand
+import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -140,6 +162,7 @@ import org.jetbrains.skia.MaskFilter
 import org.jetbrains.skia.Paint as SkiaPaint
 import org.jetbrains.skia.RRect
 import java.io.File
+import java.io.IOException
 import java.util.TimeZone
 
 /**
@@ -195,11 +218,18 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             .map { it.sessionDir }
             .toSet(),
         subtitleBusy = SubtitleService.queue.isBusy(dir),
-    )
+    ) ?: if (EditingExportController.isSessionBusy(dir)) "该场次正在用于导出，请先取消导出任务" else null
 
     fun requestDeleteSession(summary: SessionSummary) {
         coroutineScope.launch {
-            val blocked = withContext(Dispatchers.IO) { deleteBlockReasonFor(summary.dir) }
+            val blocked = withContext(Dispatchers.IO) {
+                try {
+                    deleteBlockReasonFor(summary.dir)
+                } catch (failure: IOException) {
+                    AppLog.w("LibraryScreen", "无法检查录制场次占用：${summary.dir.name}", failure)
+                    "无法检查该场次的占用，请检查录制目录权限后重试"
+                }
+            }
             if (blocked != null) {
                 snackbarMessage = blocked
             } else {
@@ -210,6 +240,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     val directory by RoomDirectory.entries.collectAsState()
     val activeSessions by RecordingController.sessions.collectAsState()
+    val markerRevision by SessionMarkerStore.revision.collectAsState()
     val config by MonitorHost.store.config.collectAsState()
     val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
         value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
@@ -304,14 +335,10 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         if (resolvedKey != openRoomKey) openRoomKey = resolvedKey
     }
 
-    val hasModalOverlay = detailPath != null ||
-        inspectingDanmakuSession != null ||
-        propertiesSession != null ||
-        subtitleSession != null ||
-        sessionToDelete != null
+    val hasModalOverlay = detailPath != null
     val backdropBlur by animateDpAsState(
         targetValue = if (hasModalOverlay) 10.dp else 0.dp,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
         label = "library_backdrop_blur",
     )
 
@@ -467,9 +494,16 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 group = group,
                                 directory = directory,
                                 ffmpegPath = ffmpegPath,
+                                markerRevision = markerRevision,
                                 onPlay = { summary ->
                                     coroutineScope.launch {
                                         val req = withContext(Dispatchers.IO) { playbackRequestOf(summary) }
+                                        onRequestPlay(req)
+                                    }
+                                },
+                                onPlayAt = { summary, marker ->
+                                    coroutineScope.launch {
+                                        val req = withContext(Dispatchers.IO) { playbackRequestOf(summary, marker) }
                                         onRequestPlay(req)
                                     }
                                 },
@@ -535,6 +569,13 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 onPlay = {
                     coroutineScope.launch {
                         val req = withContext(Dispatchers.IO) { playbackRequestOf(target) }
+                        detailPath = null
+                        onRequestPlay(req)
+                    }
+                },
+                onPlayAt = { marker ->
+                    coroutineScope.launch {
+                        val req = withContext(Dispatchers.IO) { playbackRequestOf(target, marker) }
                         detailPath = null
                         onRequestPlay(req)
                     }
@@ -614,45 +655,21 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 
     sessionToDelete?.let { summary ->
-        AlertDialog(
+        DesktopConfirmDialog(
             onDismissRequest = { sessionToDelete = null },
-            title = { Text("确认删除录播文件", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "确定要彻底删除该场录制文件吗？\n\n目录：${summary.dir.name}\n占用容量：${Format.formatBytes(summary.occupiedBytes)}\n\n此操作将删除所有分段 FLV、MP4、弹幕字幕文件，无法撤销。",
-                    color = AppleColors.LabelSecondary,
-                )
+            title = "确认删除录播文件",
+            message = "确定要彻底删除该场录制文件吗？\n\n目录：${summary.dir.name}\n占用容量：${Format.formatBytes(summary.occupiedBytes)}\n\n此操作将删除所有分段 FLV、MP4、弹幕字幕文件，无法撤销。",
+            confirmText = "彻底删除",
+            danger = true,
+            onConfirm = {
+                sessionToDelete = null
+                coroutineScope.launch {
+                    val blocked = withContext(Dispatchers.IO) {
+                        deleteSessionWithLease(summary.dir) { deleteBlockReasonFor(summary.dir) }
+                    }
+                    if (blocked == null) refreshTrigger++ else snackbarMessage = blocked
+                }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        coroutineScope.launch {
-                            val blocked = withContext(Dispatchers.IO) { deleteBlockReasonFor(summary.dir) }
-                            if (blocked != null) {
-                                sessionToDelete = null
-                                snackbarMessage = blocked
-                                return@launch
-                            }
-                            val deleted = withContext(Dispatchers.IO) {
-                                summary.dir.deleteRecursively()
-                                !summary.dir.exists()
-                            }
-                            sessionToDelete = null
-                            if (deleted) {
-                                refreshTrigger++
-                            } else {
-                                snackbarMessage = "删除未完成，部分文件可能正被播放器或其他程序占用"
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
-                    shape = AppDimens.RadiusControl,
-                ) { Text("彻底删除", color = Color.White) }
-            },
-            dismissButton = {
-                TextButton(onClick = { sessionToDelete = null }) { Text("取消", color = AppleColors.LabelSecondary) }
-            },
-            containerColor = AppleColors.CardBackground,
         )
     }
 
@@ -664,22 +681,27 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 }
 
-/** 把一场录制包成播放请求（续播位置也一并算）。 */
-private fun playbackRequestOf(summary: SessionSummary): PlaybackRequest {
+/** 标签请求携带原录制时间，由播放器对实际打开的媒体做一次定位。 */
+internal fun playbackRequestOf(summary: SessionSummary, marker: SessionMarker? = null): PlaybackRequest {
     val best = RecordingStorage.bestVideoIn(summary.dir)
     val playlist = if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
         listOf(best)
     } else {
         RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
     }
-    val history = PlaybackHistoryStore.get(summary.dir)
-    val resumeAt = history?.takeIf { !it.isFinished && it.positionMs > 5_000L }?.positionMs ?: 0L
+    val startAt = if (marker == null) {
+        PlaybackHistoryStore.get(summary.dir)
+            ?.takeIf { !it.isFinished && it.positionMs > 5_000L }?.positionMs ?: 0L
+    } else {
+        0L
+    }
     return PlaybackRequest(
         files = playlist,
         sessionDir = summary.dir,
         title = summary.meta?.label ?: summary.roomId,
         subtitle = summary.platformKey,
-        startAtMillis = resumeAt,
+        startAtMillis = startAt,
+        initialMarker = marker?.let { PlaybackMarkerTarget(it.id, it.positionMillis) },
     )
 }
 
@@ -846,15 +868,15 @@ internal fun RoomGroupRow(
             ) {
                 // 1. 融合背景层：对角双色渐变 + 指针追光 + 左融合头像 + 右下角平台水印 + 追光流光边
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val leftAlpha = if (isDark) 0.27f else 0.17f
-                    val midAlpha = if (isDark) 0.12f else 0.07f
-                    val rightAlpha = if (isDark) 0.22f else 0.15f
+                    val leftAlpha = if (isDark) 0.24f else 0.11f
+                    val midAlpha = if (isDark) 0.10f else 0.045f
+                    val rightAlpha = if (isDark) 0.19f else 0.095f
                     val endColor = platformSecondary ?: platformAccent
                     val gradientColors = if (platformSecondary != null) {
                         listOf(
                             avatarColor.copy(alpha = leftAlpha),
                             avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.15f else 0.09f),
+                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
                             platformAccent.copy(alpha = rightAlpha),
                         )
                     } else {
@@ -916,38 +938,46 @@ internal fun RoomGroupRow(
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 40.dp)
                         .graphicsLayer {
-                            alpha = 0.74f + glowAlpha * 0.26f
+                            alpha = 0.76f + glowAlpha * 0.24f
                             if (allowMotion && glowAlpha > 0.002f) {
                                 translationX = normX * 5.dp.toPx()
                                 translationY = normY * 2.5.dp.toPx()
                             }
                         },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (platformOrNull != null) {
                         PlatformBrandMotif(
                             platform = platformOrNull,
                             color = platformAccent,
                             secondaryColor = platformSecondary,
-                            size = 16.dp,
-                            alpha = if (isDark) 0.24f else 0.18f,
+                            size = 26.dp,
+                            alpha = if (isDark) 0.24f else 0.16f,
                         )
                     }
                     Text(
                         text = platformWord,
-                        fontSize = 15.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = if (platformOrNull == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                         fontStyle = if (platformOrNull == PlatformId.HUYA || platformOrNull == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.19f else 0.14f),
+                        color = platformAccent.copy(alpha = if (isDark) 0.19f else 0.13f),
                         maxLines = 1,
                     )
                 }
 
-                if (glowAlpha > 0.01f) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cornerPx = 18.dp.toPx()
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cornerPx = 18.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.72f),
+                            0.38f to Color.Transparent,
+                        ),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                    if (glowAlpha > 0.01f) {
                         val focusStop = Color.White.copy(alpha = (if (isDark) 0.80f else 0.90f) * glowAlpha)
                         val leftStop = avatarColor.copy(alpha = 0.92f * glowAlpha)
                         val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.88f * glowAlpha)
@@ -1137,12 +1167,10 @@ private fun RoomBackBar(
         directory = directory,
     )
     val platform = PlatformId.fromKey(group.platformKey)
-    Card(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-        shape = AppDimens.RadiusCard,
-        colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+            .appleCardSurface(AppDimens.RadiusCard),
     ) {
         Row(
             Modifier
@@ -1204,7 +1232,9 @@ private fun RoomSessionsGrid(
     group: RoomGroup,
     directory: Map<String, RoomDirectory.Entry>,
     ffmpegPath: String,
+    markerRevision: Long,
     onPlay: (SessionSummary) -> Unit,
+    onPlayAt: (SessionSummary, SessionMarker) -> Unit,
     onOpenDetail: (String) -> Unit,
     onInspectDanmaku: (SessionSummary) -> Unit,
     onOpenProperties: (SessionSummary) -> Unit,
@@ -1272,8 +1302,10 @@ private fun RoomSessionsGrid(
                         summary = summary,
                         media = media,
                         directory = directory,
+                        markerRevision = markerRevision,
                         isKeepForever = isKeepForever,
                         onPlay = { onPlay(summary) },
+                        onPlayAt = { marker -> onPlayAt(summary, marker) },
                         onOpenDetail = { onOpenDetail(path) },
                         onInspectDanmaku = { onInspectDanmaku(summary) },
                         onOpenProperties = { onOpenProperties(summary) },
@@ -1331,8 +1363,10 @@ private fun SessionGridCard(
     summary: SessionSummary,
     media: SessionMedia?,
     directory: Map<String, RoomDirectory.Entry>,
+    markerRevision: Long = 0L,
     isKeepForever: Boolean = false,
     onPlay: () -> Unit,
+    onPlayAt: (SessionMarker) -> Unit = { onPlay() },
     onOpenDetail: () -> Unit,
     onInspectDanmaku: () -> Unit,
     onOpenProperties: () -> Unit,
@@ -1359,6 +1393,15 @@ private fun SessionGridCard(
             File(summary.dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(summary.dir).exists()
         }
     }
+    val markers by produceState(
+        initialValue = emptyList<SessionMarker>(),
+        key1 = summary.dir.absolutePath,
+        key2 = markerRevision,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            SessionMarkerStore.read(summary.dir)
+        }
+    }
 
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
@@ -1381,21 +1424,22 @@ private fun SessionGridCard(
         },
     ) {
         if (compact) {
+            val markerSuffix = if (markers.isNotEmpty()) " · ${markers.size} 个标签" else ""
             MediaListItem(labels.main, summary.meta?.roomTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
-                "${sessionTimeText(summary.startedAtMillis, zone)} · ${durationBadge(media?.durationMillis ?: 0L)} · ${Format.formatBytes(summary.occupiedBytes)}",
+                "${sessionTimeText(summary.startedAtMillis, zone)} · ${durationBadge(media?.durationMillis ?: 0L)} · ${Format.formatBytes(summary.occupiedBytes)}$markerSuffix",
                 coverBitmap, media == null || coverLoading, onPlay, onOpenDetail, onRetryThumbnail,
                 playable = summary.hasVideo)
-        } else Card(
+        } else Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .desktopPressScale(cardInteraction, targetScale = 0.985f)
-                .clip(AppDimens.RadiusCard)
+                .appleCardSurface(AppDimens.RadiusCard)
                 .hoverable(cardInteraction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = cardInteraction, indication = null, onClick = onOpenDetail)
-                .border(0.8.dp, cardBorderColor, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .then(
+                    if (cardHovered) Modifier.border(1.0.dp, cardBorderColor, AppDimens.RadiusCard) else Modifier,
+                ),
         ) {
             Column {
                 Box(
@@ -1468,6 +1512,7 @@ private fun SessionGridCard(
                         if (isKeepForever) GridBadge("永久保留", AppleColors.SystemTeal.copy(alpha = 0.85f))
                         if (summary.incomplete) GridBadge("⚠ 有问题", AppleColors.SystemRed.copy(alpha = 0.85f))
                         if (summary.hasMp4) GridBadge("MP4", AppleColors.SystemGreen.copy(alpha = 0.85f))
+                        if (markers.isNotEmpty()) GridBadge("${markers.size} 标签", AppleColors.Accent.copy(alpha = 0.90f))
                     }
 
                     androidx.compose.animation.AnimatedVisibility(
@@ -1525,6 +1570,59 @@ private fun SessionGridCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (markers.isNotEmpty()) {
+                        val previewMarkers = remember(markers) { markers.take(2) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            previewMarkers.forEach { marker ->
+                                val clock = Format.formatClock(marker.positionMillis)
+                                AppTooltip("点击从 $clock · ${marker.label} 开始播放") {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AppleColors.AccentSoft)
+                                            .border(0.6.dp, AppleColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                                            .then(if (summary.hasVideo) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                                            .clickable(enabled = summary.hasVideo) { onPlayAt(marker) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .testTag("session-card-marker:${marker.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = clock,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = TabularNumberStyle,
+                                            color = AppleColors.Accent,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            text = marker.label,
+                                            fontSize = 10.5.sp,
+                                            color = AppleColors.LabelPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            if (markers.size > previewMarkers.size) {
+                                Text(
+                                    text = "+${markers.size - previewMarkers.size}",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = TabularNumberStyle,
+                                    color = AppleColors.LabelTertiary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1578,6 +1676,8 @@ internal fun SessionDetailSheet(
     hasDanmakuOverride: Boolean? = null,
     existingClipsOverride: Int? = null,
     allowMotion: Boolean = true,
+    onPlayAt: ((SessionMarker) -> Unit)? = null,
+    markersOverride: List<SessionMarker>? = null,
 ) {
     var subtitleOpen by remember { mutableStateOf(false) }
     if (subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(
@@ -1606,6 +1706,31 @@ internal fun SessionDetailSheet(
             RecordingStorage.clipsIn(summary.dir).size
         }
     }
+    val detailCoroutineScope = rememberCoroutineScope()
+    var markerFeedback by remember(summary.dir) { mutableStateOf<FeedbackMessage?>(null) }
+    fun persistMarker(action: String, success: String, block: () -> MarkerMutationResult) {
+        val write = SessionMarkerStore.submit(summary.dir, block)
+        detailCoroutineScope.launch {
+            markerFeedback = try {
+                if (write.await().target == null) FeedbackMessage(DesktopFeedbackTone.Error, "${action}失败：标签已不存在")
+                else FeedbackMessage(DesktopFeedbackTone.Success, success)
+            } catch (failure: IOException) {
+                AppLog.w("LibraryScreen", "${action}标签失败：${summary.dir.name}", failure)
+                FeedbackMessage(DesktopFeedbackTone.Error, "${action}标签失败：请检查录制目录和标签文件后重试")
+            }
+        }
+    }
+    val markerRevision by SessionMarkerStore.revision.collectAsState()
+    val markers by produceState(
+        initialValue = markersOverride ?: emptyList(),
+        key1 = summary.dir.absolutePath,
+        key2 = markerRevision,
+        key3 = markersOverride,
+    ) {
+        value = markersOverride ?: withContext(Dispatchers.IO) {
+            SessionMarkerStore.read(summary.dir)
+        }
+    }
     val coverBitmap by produceState<ImageBitmap?>(
         initialValue = previewBitmap,
         key1 = summary.dir.absolutePath,
@@ -1622,13 +1747,18 @@ internal fun SessionDetailSheet(
     var entered by remember(allowMotion) { mutableStateOf(!allowMotion) }
     LaunchedEffect(allowMotion) { entered = true }
     val enterScale by animateFloatAsState(
-        targetValue = if (!allowMotion || entered) 1f else 0.97f,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        targetValue = if (!allowMotion || entered) 1f else 0.965f,
+        animationSpec = AppMotion.ModalScaleSpring,
         label = "detail_sheet_scale",
+    )
+    val enterOffsetY by animateDpAsState(
+        targetValue = if (!allowMotion || entered) 0.dp else 12.dp,
+        animationSpec = AppMotion.ModalOffsetSpring,
+        label = "detail_sheet_offset_y",
     )
     val enterAlpha by animateFloatAsState(
         targetValue = if (!allowMotion || entered) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
         label = "detail_sheet_alpha",
     )
 
@@ -1678,6 +1808,7 @@ internal fun SessionDetailSheet(
                 .graphicsLayer {
                     scaleX = enterScale
                     scaleY = enterScale
+                    translationY = enterOffsetY.toPx()
                     alpha = enterAlpha
                 },
         ) {
@@ -1717,14 +1848,9 @@ internal fun SessionDetailSheet(
                     .fillMaxWidth()
                     .clip(sheetShape)
                     .background(frostedBg)
-                    // 仅拦截穿透到底层遮罩的指针点击，不使用 clickable 以免合并弹窗内全部文本的语义树
+                    // 仅吞掉落在浮层空白处的未消费点击，防止穿透关闭底层遮罩，同时绝不干扰子按钮在 Final 阶段的点击判定
                     .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
+                        detectTapGestures { }
                     }
                     .border(
                         width = 0.9.dp,
@@ -1895,6 +2021,7 @@ internal fun SessionDetailSheet(
                         summary.hasMkv ||
                         summary.hasDanmakuMp4 ||
                         existingClipsCount > 0 ||
+                        markers.isNotEmpty() ||
                         summary.incomplete
                     if (hasDerivedBadges) {
                         FlowRow(
@@ -1907,6 +2034,7 @@ internal fun SessionDetailSheet(
                             if (summary.hasMkv) SessionMetaPill("MKV 软字幕 · ${Format.formatBytes(summary.mkvBytes)}", AppleColors.SystemIndigo)
                             if (summary.hasDanmakuMp4) SessionMetaPill("硬压制 · ${Format.formatBytes(summary.danmakuMp4Bytes)}", AppleColors.SystemOrange)
                             if (existingClipsCount > 0) SessionMetaPill("高光切片 · $existingClipsCount 个", AppleColors.SystemBlue)
+                            if (markers.isNotEmpty()) SessionMetaPill("打点标签 · ${markers.size} 个", AppleColors.Accent)
                             if (summary.incomplete) SessionMetaPill("含残留分段，末尾可能有几秒缺失", AppleColors.SystemRed)
                         }
                     }
@@ -1964,6 +2092,70 @@ internal fun SessionDetailSheet(
                         thickness = 0.7.dp,
                     )
 
+                    if (markers.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().testTag("session-detail-markers"),
+                            verticalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "打点标签 (${markers.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TabularNumberStyle,
+                                    color = AppleColors.LabelTertiary,
+                                )
+                                Text(
+                                    text = "点击标签直达对应时刻播放",
+                                    fontSize = 10.5.sp,
+                                    color = AppleColors.LabelTertiary,
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 176.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(insetBg)
+                                    .border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(13.dp))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                markers.forEach { marker ->
+                                    key(marker.id) {
+                                        SessionMarkerDetailRow(
+                                            marker = marker,
+                                            playable = summary.hasVideo,
+                                            editable = markersOverride == null,
+                                            onPlayAt = {
+                                                if (summary.hasVideo) onPlayAt?.invoke(marker) ?: onPlay()
+                                            },
+                                            onRename = { newLabel ->
+                                                persistMarker("重命名", "已更新标签「$newLabel」") {
+                                                    SessionMarkerStore.rename(summary.dir, marker.id, newLabel)
+                                                }
+                                            },
+                                            onRemove = {
+                                                persistMarker("删除", "已删除标签「${marker.label}」") {
+                                                    SessionMarkerStore.remove(summary.dir, marker.id)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(
+                            color = AppleColors.HairlineBorder.copy(alpha = 0.72f),
+                            thickness = 0.7.dp,
+                        )
+                    }
+
                     // 5. 两组清晰归类的次级操作区（留白充裕、不再挤成一团）
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -2011,6 +2203,11 @@ internal fun SessionDetailSheet(
                 }
             }
         }
+        AppFeedbackToastHost(
+            feedback = markerFeedback,
+            onDismiss = { markerFeedback = null },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
 
@@ -2108,6 +2305,21 @@ internal fun LibraryAiHighlightsAction(onClick: () -> Unit) {
         { if (availability.enabled) onClick() }, enabled = availability.enabled)
 }
 
+internal fun deleteSessionWithLease(sessionDir: File, recheck: () -> String?): String? {
+    return try {
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(sessionDir))
+            ?: return "该场次正在使用中，请等待转换、导出或字幕任务完成后再删除"
+        lease.use {
+            recheck()?.let { return it }
+            sessionDir.deleteRecursively()
+            if (sessionDir.exists()) "删除未完成，部分文件可能正被播放器或其他程序占用" else null
+        }
+    } catch (failure: IOException) {
+        AppLog.w("LibraryScreen", "删除录制场次失败：${sessionDir.name}", failure)
+        "无法删除该场次，请检查录制目录权限后重试"
+    }
+}
+
 internal fun sessionDeleteBlockReason(
     sessionDir: File,
     activeRecordingPaths: Set<String>,
@@ -2132,4 +2344,172 @@ internal fun sessionDeleteBlockReason(
         return "该场次正在生成字幕，请先取消字幕任务"
     }
     return null
+}
+
+@Composable
+private fun SessionMarkerDetailRow(
+    marker: SessionMarker,
+    playable: Boolean,
+    editable: Boolean,
+    onPlayAt: () -> Unit,
+    onRename: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var editing by remember(marker.id) { mutableStateOf(false) }
+    var draft by remember(marker.id, marker.label) { mutableStateOf(marker.label) }
+    val focusRequester = remember(marker.id) { FocusRequester() }
+    LaunchedEffect(editing) {
+        if (editing) runCatching { focusRequester.requestFocus() }
+    }
+
+    val rowShape = RoundedCornerShape(9.dp)
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val clock = Format.formatClock(marker.positionMillis)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(
+                if (hovered && !editing) AppleColors.SurfaceHover.copy(alpha = 0.6f)
+                else AppleColors.CardBackground.copy(alpha = 0.72f),
+            )
+            .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.7f), rowShape)
+            .hoverable(interaction)
+            .then(
+                if (!editing && playable) {
+                    Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = onPlayAt,
+                    )
+                } else Modifier,
+            )
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .testTag("session-detail-marker:${marker.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = clock,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TabularNumberStyle,
+            color = AppleColors.Accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(5.dp))
+                .background(AppleColors.AccentSoft)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+        Text(
+            text = if (marker.source == MarkerSource.LIVE) "直播" else "书签",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (marker.source == MarkerSource.LIVE) AppleColors.WarningText else AppleColors.LabelTertiary,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(
+                    if (marker.source == MarkerSource.LIVE) StatusColors.QueuedBg else AppleColors.SurfaceElevated,
+                )
+                .padding(horizontal = 5.dp, vertical = 1.5.dp),
+        )
+        if (editing) {
+            fun commit() {
+                val trimmed = draft.trim()
+                if (trimmed.isNotEmpty() && trimmed != marker.label) {
+                    onRename(trimmed)
+                } else {
+                    draft = marker.label
+                }
+                editing = false
+            }
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                textStyle = TextStyle(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelPrimary,
+                ),
+                cursorBrush = SolidColor(AppleColors.Accent),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(AppleColors.CardBackground)
+                    .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            when (event.key) {
+                                Key.Enter -> { commit(); true }
+                                Key.Escape -> { draft = marker.label; editing = false; true }
+                                else -> false
+                            }
+                        } else false
+                    },
+            )
+            AppTooltip("保存标签名") {
+                Box(
+                    modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
+                        .pointerHoverIcon(PointerIcon.Hand).clickable { commit() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = "保存", tint = AppleColors.Accent, modifier = Modifier.size(13.dp))
+                }
+            }
+            AppTooltip("取消编辑") {
+                Box(
+                    modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
+                        .pointerHoverIcon(PointerIcon.Hand).clickable { draft = marker.label; editing = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "取消", tint = AppleColors.LabelTertiary, modifier = Modifier.size(13.dp))
+                }
+            }
+        } else {
+            Text(
+                text = marker.label,
+                fontSize = 12.sp,
+                color = AppleColors.LabelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (editable) {
+                AppTooltip("修改标签名称") {
+                    Box(
+                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { draft = marker.label; editing = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "重命名", tint = AppleColors.LabelSecondary, modifier = Modifier.size(12.dp))
+                    }
+                }
+                AppTooltip("删除此标签") {
+                    Box(
+                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onRemove),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "删除", tint = AppleColors.DangerText, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+            if (playable) {
+                AppTooltip("从 $clock 开始播放") {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "跳转播放",
+                        tint = if (hovered) AppleColors.Accent else AppleColors.LabelTertiary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+    }
 }

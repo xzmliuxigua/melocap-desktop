@@ -93,22 +93,31 @@ fun HighlightAnalysisDialog(
         }) { Text(if (busy) "取消分析" else "开始分析") }
     }
     if (docked) {
-        Surface(modifier, color = com.liverec.desktop.ui.theme.AppleColors.CardBackground) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("AI 爆点", style = MaterialTheme.typography.titleMedium)
-                    TextButton(onClick = { job?.cancel(); onDismiss() }) { Text("收起") }
-                }
-                HorizontalDivider()
-                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-                action()
+        Column(
+            modifier = modifier.appleCardSurface(com.liverec.desktop.ui.theme.AppDimens.RadiusCard).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text("AI 爆点", style = MaterialTheme.typography.titleMedium)
+                DesktopGhostButton(onClick = { job?.cancel(); onDismiss() }) { Text("收起") }
             }
+            HorizontalDivider()
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+            action()
         }
     } else {
-        AlertDialog(onDismissRequest = { job?.cancel(); onDismiss() }, title = { Text("AI 爆点") },
-            text = { Box(Modifier.width(640.dp).heightIn(max = 560.dp)) { content() } },
+        DesktopModalDialog(
+            onDismissRequest = { job?.cancel(); onDismiss() },
+            title = "AI 爆点",
+            width = 640.dp,
             confirmButton = action,
-            dismissButton = { TextButton(onClick = { job?.cancel(); onDismiss() }) { Text("关闭") } })
+            dismissButton = { DesktopSecondaryButton(onClick = { job?.cancel(); onDismiss() }) { Text("关闭") } },
+        ) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 500.dp)) { content() }
+        }
     }
 }

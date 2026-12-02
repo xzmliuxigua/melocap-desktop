@@ -16,16 +16,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -96,15 +90,13 @@ internal fun SubtitleGlossaryView(
                 DesktopSecondaryButton(onClick = { showImportDialog = true }) {
                     Text("导入导出", fontSize = 12.sp)
                 }
-                Button(
+                DesktopPrimaryButton(
                     onClick = {
                         editingTerm = null
                         showAddDialog = true
                     },
-                    shape = AppDimens.RadiusControl,
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent, contentColor = Color.White),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                    modifier = Modifier.height(32.dp),
                 ) {
                     Icon(Icons.Default.Add, null, Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
@@ -282,35 +274,16 @@ internal fun SubtitleGlossaryView(
     }
 
     if (showClearConfirm) {
-        AlertDialog(
+        DesktopConfirmDialog(
             onDismissRequest = { showClearConfirm = false },
-            containerColor = AppleColors.CardBackground,
-            title = {
-                Text("确认清空术语库？", fontWeight = FontWeight.Bold, color = AppleColors.LabelPrimary)
-            },
-            text = {
-                Text(
-                    "将删除当前共 ${terms.size} 条专业术语配置，此操作不可撤销。",
-                    color = AppleColors.LabelSecondary,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        SubtitleGlossary.clearAll()
-                        showClearConfirm = false
-                        banner = SubtitleBannerTone.INFO to "已清空全部专业术语"
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed, contentColor = Color.White),
-                    shape = AppDimens.RadiusControl,
-                ) {
-                    Text("确认清空")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
-                    Text("取消", color = AppleColors.LabelSecondary)
-                }
+            title = "确认清空术语库？",
+            message = "将删除当前共 ${terms.size} 条专业术语配置，此操作不可撤销。",
+            confirmText = "确认清空",
+            danger = true,
+            onConfirm = {
+                SubtitleGlossary.clearAll()
+                showClearConfirm = false
+                banner = SubtitleBannerTone.INFO to "已清空全部专业术语"
             },
         )
     }
@@ -326,58 +299,48 @@ private fun TermEditDialog(
     var target by remember { mutableStateOf(initial?.target.orEmpty()) }
     var note by remember { mutableStateOf(initial?.note.orEmpty()) }
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismiss,
-        containerColor = AppleColors.CardBackground,
-        title = {
-            Text(
-                text = if (initial == null) "添加专业术语" else "编辑术语",
-                fontWeight = FontWeight.Bold,
-                color = AppleColors.LabelPrimary,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = source,
-                    onValueChange = { source = it },
-                    label = { Text("原文（精确匹配）") },
-                    placeholder = { Text("例如：下饭操作 / gg") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = target,
-                    onValueChange = { target = it },
-                    label = { Text("目标译文") },
-                    placeholder = { Text("例如：Clumsy play") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("备注（可选）") },
-                    placeholder = { Text("直播间黑话 / 角色昵称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
+        title = if (initial == null) "添加专业术语" else "编辑术语",
+        width = 440.dp,
+        showCloseButton = false,
         confirmButton = {
-            Button(
+            DesktopPrimaryButton(
                 onClick = { onSave(source.trim(), target.trim(), note.trim()) },
                 enabled = source.isNotBlank() && target.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent, contentColor = Color.White),
-                shape = AppDimens.RadiusControl,
             ) {
                 Text("保存术语")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = AppleColors.LabelSecondary) }
+            DesktopSecondaryButton(onClick = onDismiss) { Text("取消") }
         },
-    )
+    ) {
+        DesktopTextField(
+            value = source,
+            onValueChange = { source = it },
+            label = "原文（精确匹配）",
+            placeholder = "例如：下饭操作 / gg",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DesktopTextField(
+            value = target,
+            onValueChange = { target = it },
+            label = "目标译文",
+            placeholder = "例如：Clumsy play",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DesktopTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = "备注（可选）",
+            placeholder = "直播间黑话 / 角色昵称",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
@@ -389,54 +352,41 @@ private fun ImportExportGlossaryDialog(
 ) {
     var text by remember { mutableStateOf(currentTsv) }
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismiss,
-        containerColor = AppleColors.CardBackground,
-        title = { Text("批量导入 / 导出术语", fontWeight = FontWeight.Bold, color = AppleColors.LabelPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "支持 Tab / -> / => / = / 逗号分隔，每行一条；可直接粘贴批量导入。",
-                    fontSize = 11.5.sp,
-                    color = AppleColors.LabelSecondary,
-                )
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    minLines = 6,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = AppleColors.LabelPrimary,
-                    ),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AppleColors.Accent,
-                        unfocusedBorderColor = AppleColors.HairlineBorder,
-                    ),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DesktopSecondaryButton(onClick = { onCopyAll(text) }) {
-                        Text("复制全部 TSV", fontSize = 11.5.sp)
-                    }
-                    DesktopSecondaryButton(onClick = { onImportText(text, false) }) {
-                        Text("合并导入", fontSize = 11.5.sp)
-                    }
-                    Button(
-                        onClick = { onImportText(text, true) },
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent, contentColor = Color.White),
-                        shape = AppDimens.RadiusControl,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand),
-                    ) {
-                        Text("覆盖导入", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        },
+        title = "批量导入 / 导出术语",
+        subtitle = "支持 Tab / -> / => / = / 逗号分隔，每行一条；可直接粘贴批量导入。",
+        width = 520.dp,
+        showCloseButton = false,
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", color = AppleColors.LabelSecondary) }
+            DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") }
         },
-    )
+    ) {
+        DesktopTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = false,
+            minLines = 6,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = TextStyle(
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                color = AppleColors.LabelPrimary,
+            ),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DesktopSecondaryButton(onClick = { onCopyAll(text) }) {
+                Text("复制全部 TSV", fontSize = 11.5.sp)
+            }
+            DesktopSecondaryButton(onClick = { onImportText(text, false) }) {
+                Text("合并导入", fontSize = 11.5.sp)
+            }
+            DesktopPrimaryButton(
+                onClick = { onImportText(text, true) },
+            ) {
+                Text("覆盖导入", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
 }

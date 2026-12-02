@@ -23,10 +23,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.translate.formatStyleSummary
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.components.DesktopGhostButton
+import com.liverec.desktop.ui.components.DesktopModalDialog
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.delay
 
 /**
  * 挑几段切片的状态机与界面组件，与移动端 E:\AI\record\app\src\main\java\com\liverec\ui\ClipPicker.kt 100% 对齐。
@@ -34,6 +41,8 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 internal const val MIN_CLIP_MILLIS = 1_000L
 internal const val FINE_STEP_MILLIS = 1_000L
+internal const val TIMELINE_PENDING_TOLERANCE_MS = 2_000L
+internal const val TIMELINE_PENDING_TIMEOUT_MS = 1_500L
 
 class ClipPicker(
     val ranges: List<ClipRange>,
@@ -49,6 +58,8 @@ data class ClipPickState(
     val ranges: List<ClipRange> = emptyList(),
     val pendingStart: Long? = null,
     val message: String? = null,
+    /** 按用户实际标记先后记录的历史顺序，确保「撤销」总是撤回最近一次标记而非按时间轴最靠后的一段。 */
+    val markHistory: List<ClipRange> = ranges,
 ) {
     fun markedAt(at: Long): ClipPickState {
         val start = pendingStart ?: return copy(pendingStart = at, message = null)
@@ -56,24 +67,56 @@ data class ClipPickState(
             at <= start -> copy(message = "终点比起点还早，请往后播再标一次")
             at - start < MIN_CLIP_MILLIS ->
                 copy(message = "这一段不到 ${MIN_CLIP_MILLIS / 1000} 秒，太短了，请往后多播一点再标终点")
-            else -> copy(
-                ranges = (ranges + ClipRange(start, at)).sortedBy { it.startMillis },
-                pendingStart = null,
-                message = null,
-            )
+            else -> {
+                val added = ClipRange(start, at)
+                copy(
+                    ranges = (ranges + added).sortedBy { it.startMillis },
+                    pendingStart = null,
+                    message = null,
+                    markHistory = markHistory + added,
+                )
+            }
         }
     }
 
-    fun undone(): ClipPickState = copy(
-        ranges = if (pendingStart != null) ranges else ranges.dropLast(1),
-        pendingStart = null,
-        message = null,
-    )
+    fun undone(): ClipPickState {
+        if (pendingStart != null) {
+            return copy(pendingStart = null, message = null)
+        }
+        if (ranges.isEmpty()) {
+            return copy(pendingStart = null, message = null, markHistory = emptyList())
+        }
+        var remainingHistory = markHistory
+        while (remainingHistory.isNotEmpty()) {
+            val lastMarked = remainingHistory.last()
+            remainingHistory = remainingHistory.dropLast(1)
+            val idx = ranges.lastIndexOf(lastMarked)
+            if (idx >= 0) {
+                return copy(
+                    ranges = ranges.filterIndexed { i, _ -> i != idx },
+                    pendingStart = null,
+                    message = null,
+                    markHistory = remainingHistory,
+                )
+            }
+        }
+        return copy(
+            ranges = ranges.dropLast(1),
+            pendingStart = null,
+            message = null,
+            markHistory = emptyList(),
+        )
+    }
 
-    fun removeAt(index: Int): ClipPickState = copy(
-        ranges = ranges.filterIndexed { i, _ -> i != index },
-        message = null,
-    )
+    fun removeAt(index: Int): ClipPickState {
+        if (index !in ranges.indices) return copy(message = null)
+        val removed = ranges[index]
+        return copy(
+            ranges = ranges.filterIndexed { i, _ -> i != index },
+            markHistory = removeLastOccurrence(markHistory, removed),
+            message = null,
+        )
+    }
 
     fun finish(onDone: (List<ClipRange>) -> Unit): ClipPickState =
         if (ranges.isEmpty()) {
@@ -82,6 +125,27 @@ data class ClipPickState(
             onDone(ranges)
             copy(message = null)
         }
+}
+
+private fun removeLastOccurrence(list: List<ClipRange>, target: ClipRange): List<ClipRange> {
+    val idx = list.lastIndexOf(target)
+    if (idx < 0) return list
+    return list.filterIndexed { i, _ -> i != idx }
+}
+
+internal fun shouldClearPendingSeek(
+    pendingTargetMs: Long,
+    pendingOriginPlayheadMs: Long?,
+    currentPlayheadMs: Long,
+    toleranceMs: Long = TIMELINE_PENDING_TOLERANCE_MS,
+): Boolean {
+    if (kotlin.math.abs(currentPlayheadMs - pendingTargetMs) <= toleranceMs) return true
+    if (pendingOriginPlayheadMs != null &&
+        kotlin.math.abs(currentPlayheadMs - pendingOriginPlayheadMs) > toleranceMs
+    ) {
+        return true
+    }
+    return false
 }
 
 @Composable
@@ -135,15 +199,33 @@ fun TimelineBar(
     provisional: TimelineSpan? = null,
     onScrub: (Long) -> Unit = {},
     onScrubEnd: (Long) -> Unit = {},
+    onScrubCancel: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     var dragging by remember { mutableStateOf<Long?>(null) }
     var pending by remember { mutableStateOf<Long?>(null) }
+    var pendingOriginPlayhead by remember { mutableStateOf<Long?>(null) }
+    var pendingNonce by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(playheadMillis) {
+    val latestPlayhead by rememberUpdatedState(playheadMillis)
+    val latestOnScrub by rememberUpdatedState(onScrub)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+
+    LaunchedEffect(playheadMillis, pending) {
         val target = pending
-        if (target != null && kotlin.math.abs(playheadMillis - target) <= 2000L) {
+        if (target != null && shouldClearPendingSeek(target, pendingOriginPlayhead, playheadMillis)) {
             pending = null
+            pendingOriginPlayhead = null
+        }
+    }
+
+    // 超时兜底：若关键帧落点偏差大或播放器暂停未动，最多 1.5 秒自动解除 pending，避免播放头白线永久卡死
+    LaunchedEffect(pending, pendingNonce) {
+        if (pending != null) {
+            delay(TIMELINE_PENDING_TIMEOUT_MS)
+            pending = null
+            pendingOriginPlayhead = null
         }
     }
 
@@ -156,32 +238,39 @@ fun TimelineBar(
             .pointerInput(totalMillis) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
+                        pending = null
+                        pendingOriginPlayhead = null
                         val t = timeAtX(offset.x, totalMillis, size.width.toFloat())
                         dragging = t
-                        onScrub(t)
+                        latestOnScrub(t)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val t = timeAtX(change.position.x, totalMillis, size.width.toFloat())
                         dragging = t
-                        onScrub(t)
+                        latestOnScrub(t)
                     },
                     onDragEnd = {
-                        val finalTime = dragging ?: shownTime
+                        val finalTime = dragging ?: latestPlayhead
                         dragging = null
+                        pendingOriginPlayhead = latestPlayhead
                         pending = finalTime
-                        onScrubEnd(finalTime)
+                        pendingNonce++
+                        latestOnScrubEnd(finalTime)
                     },
                     onDragCancel = {
                         dragging = null
+                        latestOnScrubCancel()
                     },
                 )
             }
             .pointerInput(totalMillis) {
                 detectTapGestures { offset ->
                     val t = timeAtX(offset.x, totalMillis, size.width.toFloat())
+                    pendingOriginPlayhead = latestPlayhead
                     pending = t
-                    onScrubEnd(t)
+                    pendingNonce++
+                    latestOnScrubEnd(t)
                 }
             },
     ) {
@@ -274,6 +363,8 @@ fun ClipMarkBar(
 ) {
     val pending = picker.pendingStart
     val spans = picker.ranges.map { TimelineSpan(it.startMillis, it.endMillis) }
+    var scrubbingMillis by remember { mutableStateOf<Long?>(null) }
+    val activePositionMillis = scrubbingMillis ?: positionMillis
 
     Column(
         modifier = modifier
@@ -282,14 +373,19 @@ fun ClipMarkBar(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // 时间轴色块
+        // 时间轴色块（拖动中通过 onScrub 实时联动预选区拉伸与高亮段）
         TimelineBar(
             spans = spans,
             totalMillis = totalMillis,
             playheadMillis = positionMillis,
-            highlightIndex = spanIndexAtTime(spans, positionMillis),
-            provisional = pending?.let { TimelineSpan(it, positionMillis) },
-            onScrubEnd = onSeek,
+            highlightIndex = spanIndexAtTime(spans, activePositionMillis),
+            provisional = pending?.let { TimelineSpan(it, activePositionMillis) },
+            onScrub = { scrubbingMillis = it },
+            onScrubEnd = { target ->
+                scrubbingMillis = null
+                onSeek(target)
+            },
+            onScrubCancel = { scrubbingMillis = null },
         )
 
         // 引导提示与错误提示
@@ -388,7 +484,8 @@ fun ClipMarkBar(
 }
 
 /**
- * 挑完切片后的确认弹窗，支持勾选是否烧录弹幕、删除某一段。
+ * 挑完切片后的确认弹窗，支持勾选烧录弹幕/SC、烧录已有字幕或自动识别所选片段字幕并烧录，
+ * 勾选字幕烧录后可直接调整字幕样式与画面位置。
  */
 @Composable
 fun ClipConfirmDialog(
@@ -406,129 +503,260 @@ fun ClipConfirmDialog(
     burnSubtitles: Boolean = false,
     hasSubtitles: Boolean = false,
     onBurnSubtitlesChange: (Boolean) -> Unit = {},
+    autoRecognizeSubtitles: Boolean = false,
+    canAutoRecognizeSubtitles: Boolean = false,
+    subtitleEngineHint: String? = null,
+    onAutoRecognizeSubtitlesChange: (Boolean) -> Unit = {},
+    subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    isRecordingSession: Boolean = true,
+    onAdjustSubtitleStyle: (() -> Unit)? = null,
+    onOpenSubtitleConfig: (() -> Unit)? = null,
 ) {
     val totalDuration = ranges.sumOf { (it.endMillis - it.startMillis).coerceAtLeast(0L) }
-    val needReencode = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat) || (burnSubtitles && hasSubtitles)
+    val effectiveBurnExistingSub = burnSubtitles && hasSubtitles
+    val effectiveAutoRecognizeSub = autoRecognizeSubtitles && !hasSubtitles && canAutoRecognizeSubtitles
+    val effectiveBurnSub = effectiveBurnExistingSub || effectiveAutoRecognizeSub
+    val needReencode = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat) || effectiveBurnSub
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = { Text("剪辑「$label」", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "挑了 ${ranges.size} 个片段，合计时长 ${Format.formatClock(totalDuration)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppleColors.LabelPrimary,
-                )
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ranges.forEachIndexed { i, range ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "${i + 1}. ${Format.formatClock(range.startMillis)} – ${Format.formatClock(range.endMillis)}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            style = TabularNumberStyle,
-                            color = AppleColors.LabelPrimary,
-                        )
-                        TextButton(
-                            onClick = { onRemove(i) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text("删除", color = AppleColors.SystemRed, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (hasDanmaku) Modifier.clickable { onBurnChange(!burnDanmaku) } else Modifier,
-                ) {
-                    Checkbox(
-                        checked = burnDanmaku && hasDanmaku,
-                        onCheckedChange = onBurnChange,
-                        enabled = hasDanmaku,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (hasDanmaku) "将普通滚动弹幕烧录进画面（需重编码）" else "这一场没有抓到普通弹幕，烧不了",
-                        fontSize = 12.sp,
-                        color = if (hasDanmaku) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (hasSuperChat) Modifier.clickable { onBurnSuperChatChange(!burnSuperChat) } else Modifier,
-                ) {
-                    Checkbox(
-                        checked = burnSuperChat && hasSuperChat,
-                        onCheckedChange = onBurnSuperChatChange,
-                        enabled = hasSuperChat,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (hasSuperChat) "将醒目留言（SC）烧录进画面（左下角渐变卡片）" else "这一场没有抓到醒目留言（SC）",
-                        fontSize = 12.sp,
-                        color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (hasSubtitles) Modifier.clickable { onBurnSubtitlesChange(!burnSubtitles) } else Modifier,
-                ) {
-                    Checkbox(
-                        checked = burnSubtitles && hasSubtitles,
-                        onCheckedChange = onBurnSubtitlesChange,
-                        enabled = hasSubtitles,
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (hasSubtitles) "将字幕烧录进画面（按当前自定义位置与样式硬编码）" else "这一场尚未生成字幕，烧不了",
-                        fontSize = 12.sp,
-                        color = if (hasSubtitles) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
-                    )
-                }
-
-                Text(
-                    text = if (needReencode) {
-                        "已启用画面烧录：将按当前显卡硬件/CPU 自动重编码并归档至「导出作品」。"
-                    } else {
-                        "无损切片将按关键帧瞬时导出至录像目录（clip_001.mp4…）并归档至「导出作品」。"
-                    },
-                    fontSize = 11.sp,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-        },
+        title = "剪辑「$label」",
+        width = 500.dp,
         confirmButton = {
-            Button(
+            DesktopPrimaryButton(
                 enabled = ranges.isNotEmpty(),
                 onClick = onStart,
-                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
             ) {
-                Text("开始剪辑", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("开始剪辑", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = AppleColors.LabelSecondary)
+            DesktopSecondaryButton(onClick = onDismiss) {
+                Text("取消")
             }
         },
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "挑了 ${ranges.size} 个片段，合计时长 ${Format.formatClock(totalDuration)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = AppleColors.LabelPrimary,
+            )
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            ranges.forEachIndexed { i, range ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${i + 1}. ${Format.formatClock(range.startMillis)} – ${Format.formatClock(range.endMillis)}",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        style = TabularNumberStyle,
+                        color = AppleColors.LabelPrimary,
+                    )
+                    TextButton(
+                        onClick = { onRemove(i) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("删除", color = AppleColors.SystemRed, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (hasDanmaku) Modifier.clickable { onBurnChange(!burnDanmaku) } else Modifier,
+            ) {
+                Checkbox(
+                    checked = burnDanmaku && hasDanmaku,
+                    onCheckedChange = onBurnChange,
+                    enabled = hasDanmaku,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        hasDanmaku -> "将普通滚动弹幕烧录进画面（需重编码）"
+                        isRecordingSession -> "这一场没有抓到普通弹幕，烧不了"
+                        else -> "当前视频无弹幕文件，不可烧录"
+                    },
+                    fontSize = 12.sp,
+                    color = if (hasDanmaku) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (hasSuperChat) Modifier.clickable { onBurnSuperChatChange(!burnSuperChat) } else Modifier,
+            ) {
+                Checkbox(
+                    checked = burnSuperChat && hasSuperChat,
+                    onCheckedChange = onBurnSuperChatChange,
+                    enabled = hasSuperChat,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        hasSuperChat -> "将醒目留言（SC）烧录进画面（左下角渐变卡片）"
+                        isRecordingSession -> "这一场没有抓到醒目留言（SC）"
+                        else -> "当前视频无醒目留言（SC）数据"
+                    },
+                    fontSize = 12.sp,
+                    color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                )
+            }
+
+            if (hasSubtitles) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { onBurnSubtitlesChange(!burnSubtitles) },
+                ) {
+                    Checkbox(
+                        checked = burnSubtitles,
+                        onCheckedChange = onBurnSubtitlesChange,
+                        enabled = true,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "将字幕烧录进画面（按当前自定义位置与样式硬编码）",
+                        fontSize = 12.sp,
+                        color = AppleColors.LabelPrimary,
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = if (canAutoRecognizeSubtitles) {
+                            Modifier.clickable { onAutoRecognizeSubtitlesChange(!autoRecognizeSubtitles) }
+                        } else {
+                            Modifier
+                        },
+                    ) {
+                        Checkbox(
+                            checked = effectiveAutoRecognizeSub,
+                            onCheckedChange = onAutoRecognizeSubtitlesChange,
+                            enabled = canAutoRecognizeSubtitles,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (canAutoRecognizeSubtitles) {
+                                "识别所选片段字幕并烧录进画面（需重编码）"
+                            } else {
+                                "识别所选片段字幕并烧录进画面（字幕引擎未就绪）"
+                            },
+                            fontSize = 12.sp,
+                            color = if (canAutoRecognizeSubtitles) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                        )
+                    }
+                    if (!canAutoRecognizeSubtitles) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 34.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = subtitleEngineHint?.takeIf { it.isNotBlank() }
+                                    ?: "请先在「设置 → 语音字幕」完成引擎与联网/模型配置",
+                                fontSize = 11.sp,
+                                color = AppleColors.LabelTertiary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
+                            if (onOpenSubtitleConfig != null) {
+                                DesktopGhostButton(
+                                    onClick = onOpenSubtitleConfig,
+                                    modifier = Modifier.height(26.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text("查看字幕配置", fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    } else if (!effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
+                        Text(
+                            text = "$subtitleEngineHint · 仅识别所选片段，不耗时扫描整场",
+                            fontSize = 11.sp,
+                            color = AppleColors.LabelTertiary,
+                            modifier = Modifier.padding(start = 34.dp),
+                        )
+                    }
+                }
+            }
+
+            if (effectiveBurnSub) {
+                val styleSummary = remember(subtitleStyle) { formatStyleSummary(subtitleStyle.sanitized()) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 28.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.72f))
+                        .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "字幕烧录样式与位置",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleColors.LabelPrimary,
+                        )
+                        Text(
+                            text = styleSummary,
+                            fontSize = 11.sp,
+                            style = TabularNumberStyle,
+                            color = AppleColors.LabelSecondary,
+                        )
+                        if (effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
+                            Text(
+                                text = "引擎：$subtitleEngineHint（仅识别所选片段）",
+                                fontSize = 10.5.sp,
+                                color = AppleColors.LabelTertiary,
+                            )
+                        }
+                    }
+                    if (onAdjustSubtitleStyle != null) {
+                        DesktopSecondaryButton(
+                            onClick = onAdjustSubtitleStyle,
+                            modifier = Modifier.height(30.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                        ) {
+                            Text("调整样式与位置", fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = when {
+                    effectiveAutoRecognizeSub ->
+                        "已启用片段字幕识别与画面烧录：任务将进入「转码队列」实时显示识别与压制步骤，完成后自动归档至「导出作品」。"
+                    needReencode ->
+                        "已启用画面烧录：任务将进入「转码队列」实时显示压制进度，完成后自动归档至「导出作品」。"
+                    else ->
+                        "无损切片将进入「转码队列」极速导出并自动归档至「导出作品」。"
+                },
+                fontSize = 11.sp,
+                color = AppleColors.LabelSecondary,
+            )
+        }
+    }
 }

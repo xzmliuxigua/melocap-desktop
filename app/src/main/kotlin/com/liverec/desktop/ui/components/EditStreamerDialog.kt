@@ -112,45 +112,94 @@ fun EditStreamerDialog(
     var probe by remember(streamer.id, selectedQuality) { mutableStateOf<QualityProbe?>(null) }
     var probing by remember(streamer.id, selectedQuality) { mutableStateOf(false) }
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismissRequest,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        title = "配置主播设置",
+        subtitle = "${streamer.platform.displayName} · 房间 ${streamer.roomId}",
+        width = 500.dp,
+        confirmButton = {
+            DesktopPrimaryButton(
+                onClick = {
+                    MonitorHost.store.upsert(
+                        streamer.copy(
+                            displayName = displayName.trim(),
+                            quality = selectedQuality,
+                            segmentMinutes = if (segmentTouched) segmentMinutes else streamer.segmentMinutes,
+                            recordDanmaku = if (danmakuTouched) {
+                                if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
+                            } else {
+                                streamer.recordDanmaku
+                            },
+                            autoRecord = autoRecord,
+                            autoConvertToMp4 = if (mp4Touched) {
+                                if (autoConvertToMp4) SWITCH_ON else SWITCH_OFF
+                            } else {
+                                streamer.autoConvertToMp4
+                            },
+                            deleteSourceAfterConvert = if (deleteSourceTouched) {
+                                if (deleteSourceAfterConvert) SWITCH_ON else SWITCH_OFF
+                            } else {
+                                streamer.deleteSourceAfterConvert
+                            },
+                            recordDanmakuGift = if (giftTouched) {
+                                if (recordDanmakuGift) SWITCH_ON else SWITCH_OFF
+                            } else {
+                                streamer.recordDanmakuGift
+                            },
+                            recordDanmakuSuperChat = if (scTouched) {
+                                if (recordDanmakuSuperChat) SWITCH_ON else SWITCH_OFF
+                            } else {
+                                streamer.recordDanmakuSuperChat
+                            },
+                            keepForever = keepForever,
+                        ),
+                    )
+                    onDismissRequest()
+                },
             ) {
-                PlatformBadge(streamer.platform)
-                Text("配置主播设置")
+                Text("保存")
             }
         },
-        text = {
-            Box(
+        dismissButton = {
+            DesktopSecondaryButton(onClick = onDismissRequest) {
+                Text("取消")
+            }
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 460.dp),
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp),
+                    .verticalScroll(scrollState)
+                    .animateContentSize(AppMotion.ExpandSpring)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(scrollState)
-                        .animateContentSize(AppMotion.ExpandSpring)
-                        .padding(top = 4.dp, bottom = 4.dp, end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    PlatformBadge(streamer.platform)
                     Text(
-                        text = "房间号：${streamer.roomId}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = "房间 ${streamer.roomId}",
+                        fontSize = 12.sp,
+                        color = AppleColors.LabelSecondary,
                     )
+                }
 
-                    // 备注名称
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = { Text("主播备注名称") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                // 备注名称
+                DesktopTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = "主播备注名称",
+                    placeholder = "输入自定义昵称，留空显示房间原名",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                     // 画质偏好
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -345,56 +394,6 @@ fun EditStreamerDialog(
                     scrollState = scrollState,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-                onClick = {
-                    MonitorHost.store.upsert(
-                        streamer.copy(
-                            displayName = displayName.trim(),
-                            quality = selectedQuality,
-                            segmentMinutes = if (segmentTouched) segmentMinutes else streamer.segmentMinutes,
-                            recordDanmaku = if (danmakuTouched) {
-                                if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
-                            } else {
-                                streamer.recordDanmaku
-                            },
-                            autoRecord = autoRecord,
-                            autoConvertToMp4 = if (mp4Touched) {
-                                if (autoConvertToMp4) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.autoConvertToMp4
-                            },
-                            deleteSourceAfterConvert = if (deleteSourceTouched) {
-                                if (deleteSourceAfterConvert) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.deleteSourceAfterConvert
-                            },
-                            recordDanmakuGift = if (giftTouched) {
-                                if (recordDanmakuGift) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.recordDanmakuGift
-                            },
-                            recordDanmakuSuperChat = if (scTouched) {
-                                if (recordDanmakuSuperChat) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.recordDanmakuSuperChat
-                            },
-                            keepForever = keepForever,
-                        ),
-                    )
-                    onDismissRequest()
-                },
-            ) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismissRequest) {
-                Text("取消")
-            }
-        },
-    )
+        }
+    }
 }

@@ -2,13 +2,14 @@ package com.liverec.desktop.ui.editing
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -25,31 +26,44 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,24 +71,31 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.editing.ClipSourceKind
 import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 /**
- * 左栏素材库：三个标签 + 卡片网格。
+ * 左栏素材库：三个等分短标签 + 搜索过滤 + 异步导入进度 + 卡片网格。
  *
- * 卡片两种用法 —— 单击追加到时间线末尾，拖动则把**指针的窗口坐标**交给上层，
- * 由上层拿时间线的 `boundsInRoot()` 换算成落点。面板自己不知道时间线在哪儿，
- * 也就不需要把它们耦合在一起。
+ * 卡片支持：
+ * - 单击追加到时间线末尾（异步探测期间带按项防连点加载态）；
+ * - 拖动把指针窗口坐标交给上层落点插轨；
+ * - 悬浮 Tooltip 展示完整标题与元数据；
+ * - 右键菜单（追加末尾、插在播放头、打开目录、删除未引用外部副本）。
  */
 @Composable
 fun MaterialLibraryPanel(
@@ -88,10 +109,30 @@ fun MaterialLibraryPanel(
     onDragEnd: (MaterialItem, Offset) -> Unit,
     onDragCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
+    busyItemIds: Set<String> = emptySet(),
+    importProgress: MaterialImportProgress? = null,
+    onCancelImport: () -> Unit = {},
+    onInsertAtPlayhead: ((MaterialItem) -> Unit)? = null,
+    onOpenFolder: ((MaterialItem) -> Unit)? = null,
+    onDeleteExternal: ((MaterialItem) -> Unit)? = null,
+    onTextEditingChange: (Boolean) -> Unit = {},
+    selectedTab: MaterialTab? = null,
+    onTabChange: ((MaterialTab) -> Unit)? = null,
 ) {
-    var tab by remember { mutableStateOf(MaterialTab.RECORDING) }
-    val visible = remember(items, tab) { items.filter { it.tab == tab } }
+    var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
+    val tab = selectedTab ?: internalTab
+    val setTab: (MaterialTab) -> Unit = { next ->
+        internalTab = next
+        onTabChange?.invoke(next)
+    }
+    var searchQuery by remember { mutableStateOf("") }
+    val visible = remember(items, tab, searchQuery) { filterMaterials(items, tab, searchQuery) }
     val gridState = rememberLazyGridState()
+
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+    DisposableEffect(Unit) {
+        onDispose { currentOnTextEditingChange(false) }
+    }
 
     Surface(
         color = EditorColors.Panel,
@@ -101,29 +142,38 @@ fun MaterialLibraryPanel(
             .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
     ) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize().padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            // 统一分段选项卡槽位；窗口最窄时仍可横向滚动不裁切
+            // 三等分短标签槽位：980px 最窄状态下也全部完整可见，无需隐藏横滚
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(EditorColors.Track)
                     .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
-                    .padding(3.dp)
-                    .horizontalScroll(rememberScrollState()),
+                    .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MaterialTab.entries.forEach { entry ->
                     TabChip(
-                        label = entry.label,
+                        shortLabel = entry.shortLabel,
+                        fullLabel = entry.label,
                         selected = entry == tab,
-                        onClick = { tab = entry },
+                        onClick = { setTab(entry) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
+
+            // 紧凑素材检索框（聚焦时自动暂停工作台单键快捷键）
+            MaterialSearchField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "搜索${tab.label}…",
+                onFocusChanged = { currentOnTextEditingChange(it) },
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -139,31 +189,103 @@ fun MaterialLibraryPanel(
                 if (tab != MaterialTab.RECORDING) {
                     val importInteraction = remember { MutableInteractionSource() }
                     val importHovered by importInteraction.collectIsHoveredAsState()
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (importHovered) EditorColors.AccentSoft else EditorColors.Raised)
-                            .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
-                            .hoverable(importInteraction)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(
-                                interactionSource = importInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { onImport(tab) },
+                    val importEnabled = importProgress == null
+                    AppTooltip("选择本地${tab.label}导入当前草稿（支持多选或直接拖入窗口）") {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        !importEnabled -> EditorColors.Raised.copy(alpha = 0.6f)
+                                        importHovered -> EditorColors.AccentSoft
+                                        else -> EditorColors.Raised
+                                    },
+                                )
+                                .border(
+                                    0.7.dp,
+                                    if (importEnabled) EditorColors.Accent.copy(alpha = 0.45f) else EditorColors.Divider,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .hoverable(importInteraction)
+                                .pointerHoverIcon(if (importEnabled) PointerIcon.Hand else PointerIcon.Default)
+                                .clickable(
+                                    interactionSource = importInteraction,
+                                    indication = null,
+                                    enabled = importEnabled,
+                                    role = Role.Button,
+                                    onClick = { onImport(tab) },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = null,
+                                tint = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                modifier = Modifier.size(13.dp),
                             )
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = EditorColors.Accent, modifier = Modifier.size(13.dp))
-                        Text(
-                            text = "导入文件",
-                            color = EditorColors.Accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
+                            Text(
+                                text = if (importEnabled) "导入文件" else "导入中…",
+                                color = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
                     }
+                }
+            }
+
+            if (importProgress != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EditorColors.AccentSoft)
+                        .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "导入 ${importProgress.completed}/${importProgress.total} · ${importProgress.currentName}",
+                            color = EditorColors.TextPrimary,
+                            fontSize = 10.5.sp,
+                            style = TabularNumberStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AppTooltip("取消剩余导入") {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(EditorColors.Raised)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(role = Role.Button, onClick = onCancelImport),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "取消导入",
+                                    tint = EditorColors.TextSecondary,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { importProgress.fraction.coerceAtLeast(0.08f) },
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        color = EditorColors.Accent,
+                        trackColor = EditorColors.Raised,
+                    )
                 }
             }
 
@@ -172,11 +294,23 @@ fun MaterialLibraryPanel(
                     CircularProgressIndicator(color = EditorColors.Accent, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 }
                 visible.isEmpty() -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (tab == MaterialTab.RECORDING) "录制根目录里没有可用的场次" else "还没有导入过${tab.label}",
-                        color = EditorColors.TextSecondary,
-                        fontSize = 12.sp,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                searchQuery.isNotBlank() -> "未找到匹配「${searchQuery.trim()}」的素材"
+                                tab == MaterialTab.RECORDING -> "录制根目录里没有可用的场次"
+                                else -> "还没有导入过${tab.label}，可点击右上角或直接拖入窗口"
+                            },
+                            color = EditorColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 16.sp,
+                        )
+                    }
                 }
                 else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyVerticalGrid(
@@ -184,17 +318,27 @@ fun MaterialLibraryPanel(
                         columns = GridCells.Adaptive(132.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(end = 8.dp, bottom = 4.dp),
+                        contentPadding = PaddingValues(end = 10.dp, bottom = 6.dp),
                         modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
                     ) {
                         items(visible, key = { it.id }) { item ->
+                            val isAdded = item.id in addedIds
+                            val isBusy = item.id in busyItemIds
                             MaterialCard(
                                 item = item,
-                                added = item.id in addedIds,
+                                added = isAdded,
+                                busy = isBusy,
                                 coverCache = coverCache,
-                                onClick = { onAdd(item) },
-                                onDrag = onDrag,
-                                onDragEnd = onDragEnd,
+                                onClick = { if (!isBusy) onAdd(item) },
+                                onInsertAtPlayhead = onInsertAtPlayhead?.let { cb -> { if (!isBusy) cb(item) } },
+                                onOpenFolder = onOpenFolder?.let { cb -> { cb(item) } },
+                                onDeleteExternal = if (item.source.kind == ClipSourceKind.FILE && !isAdded && onDeleteExternal != null) {
+                                    { onDeleteExternal(item) }
+                                } else {
+                                    null
+                                },
+                                onDrag = { dragged, offset -> if (!isBusy) onDrag(dragged, offset) },
+                                onDragEnd = { dragged, offset -> if (!isBusy) onDragEnd(dragged, offset) },
                                 onDragCancel = onDragCancel,
                             )
                         }
@@ -210,44 +354,160 @@ fun MaterialLibraryPanel(
 }
 
 @Composable
-private fun TabChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun MaterialSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onFocusChanged: (Boolean) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(8.dp)
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) EditorColors.Accent else EditorColors.Divider,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "mat_search_border",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .clip(shape)
+            .background(EditorColors.InputBackground)
+            .border(if (focused) 1.1.dp else 0.7.dp, borderColor, shape)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = null,
+            tint = if (focused) EditorColors.Accent else EditorColors.TextSecondary,
+            modifier = Modifier.size(13.dp),
+        )
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                color = EditorColors.TextPrimary,
+            ),
+            cursorBrush = SolidColor(EditorColors.Accent),
+            modifier = Modifier
+                .weight(1f)
+                .onFocusChanged { state ->
+                    focused = state.isFocused
+                    onFocusChanged(state.isFocused)
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && value.isNotEmpty()) {
+                        onValueChange("")
+                        true
+                    } else {
+                        false
+                    }
+                },
+            decorationBox = { inner ->
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = EditorColors.TextSecondary.copy(alpha = 0.75f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    inner()
+                }
+            },
+        )
+        if (value.isNotEmpty()) {
+            AppTooltip("清空搜索 (Esc)") {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(EditorColors.Raised)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable { onValueChange("") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Clear,
+                        contentDescription = "清空搜索",
+                        tint = EditorColors.TextSecondary,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabChip(
+    shortLabel: String,
+    fullLabel: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val hoverWash = com.liverec.desktop.ui.components.animateHoverWash(hovered = !selected && hovered, darkAlpha = 0.07f)
-    val bg = if (selected) EditorColors.Accent else hoverWash
+    val bg = when {
+        selected -> EditorColors.Accent
+        hovered -> EditorColors.Hover
+        else -> Color.Transparent
+    }
     val textColor = when {
         selected -> EditorColors.OnAccent
         hovered -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
-    Text(
-        text = label,
-        color = textColor,
-        fontSize = 11.5.sp,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        maxLines = 1,
-        modifier = Modifier
-            .desktopPressScale(interaction, targetScale = 0.97f)
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .hoverable(interaction)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Tab,
-                onClick = onClick,
-            )
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
+    Box(modifier = modifier) {
+        AppTooltip(fullLabel) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .desktopPressScale(interaction, targetScale = 0.97f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(bg)
+                    .hoverable(interaction)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = onClick,
+                    )
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = shortLabel,
+                    color = textColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
 }
 
 @Composable
 private fun MaterialCard(
     item: MaterialItem,
     added: Boolean,
+    busy: Boolean,
     coverCache: CoverFrameCache,
     onClick: () -> Unit,
+    onInsertAtPlayhead: (() -> Unit)?,
+    onOpenFolder: (() -> Unit)?,
+    onDeleteExternal: (() -> Unit)?,
     onDrag: (MaterialItem, Offset) -> Unit,
     onDragEnd: (MaterialItem, Offset) -> Unit,
     onDragCancel: () -> Unit,
@@ -257,109 +517,151 @@ private fun MaterialCard(
     val cardInteraction = remember { MutableInteractionSource() }
     val hovered by cardInteraction.collectIsHoveredAsState()
     val cardBorder by animateColorAsState(
-        targetValue = if (hovered) EditorColors.Accent.copy(alpha = 0.65f) else EditorColors.Divider,
+        targetValue = if (hovered && !busy) EditorColors.Accent.copy(alpha = 0.65f) else EditorColors.Divider,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "mat_card_border",
     )
+    // 优先直读已有封面图（含录播 cover.jpg 与静态图片），仅在缺失时才回退 FFmpeg 抽帧
     val bitmap = rememberCoverBitmap(
         cache = coverCache,
-        video = item.file.takeIf { item.tab != MaterialTab.IMAGE },
-        still = item.coverFile.takeIf { item.tab == MaterialTab.IMAGE },
+        video = item.file.takeIf { item.tab != MaterialTab.IMAGE && item.coverFile == null },
+        still = item.coverFile,
     )
 
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
+
     val cardShape = RoundedCornerShape(10.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { originInRoot = it.positionInRoot() }
-            .clip(cardShape)
-            .background(EditorColors.Raised)
-            .border(0.8.dp, cardBorder, cardShape)
-            .hoverable(cardInteraction)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .pointerInput(item.id) { detectTapGestures { onClick() } }
-            .pointerInput(item.id) {
-                detectDragGestures(
-                    onDragStart = { startOffset ->
-                        lastDrag = startOffset
-                        onDrag(item, originInRoot + startOffset)
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        lastDrag = change.position
-                        onDrag(item, originInRoot + lastDrag)
-                    },
-                    onDragEnd = {
-                        val dropPos = originInRoot + lastDrag
-                        lastDrag = Offset.Zero
-                        onDragEnd(item, dropPos)
-                    },
-                    onDragCancel = {
-                        lastDrag = Offset.Zero
-                        onDragCancel()
-                    },
-                )
-            },
+    ContextMenuArea(
+        items = {
+            buildList {
+                add(ContextMenuItem("追加到时间线末尾") { currentOnClick() })
+                if (onInsertAtPlayhead != null) {
+                    add(ContextMenuItem("在播放头处插入") { onInsertAtPlayhead() })
+                }
+                if (onOpenFolder != null) {
+                    add(ContextMenuItem("在文件夹中显示") { onOpenFolder() })
+                }
+                if (onDeleteExternal != null) {
+                    add(ContextMenuItem("删除素材副本") { onDeleteExternal() })
+                }
+            }
+        },
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .background(EditorColors.Background),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = if (item.tab == MaterialTab.IMAGE) Icons.Default.Image else Icons.Default.Movie,
-                    contentDescription = null,
-                    tint = EditorColors.TextSecondary.copy(alpha = 0.45f),
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            if (added) {
-                Text(
-                    text = "已添加",
-                    color = EditorColors.OnAccent,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+        AppTooltip(text = "${item.title} · ${item.subtitle}") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { originInRoot = it.positionInRoot() }
+                    .clip(cardShape)
+                    .background(EditorColors.Raised)
+                    .border(0.8.dp, cardBorder, cardShape)
+                    .hoverable(cardInteraction)
+                    .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
+                    .pointerInput(item.id, busy) {
+                        if (!busy) detectTapGestures { currentOnClick() }
+                    }
+                    .pointerInput(item.id, busy) {
+                        if (busy) return@pointerInput
+                        detectDragGestures(
+                            onDragStart = { startOffset ->
+                                lastDrag = startOffset
+                                currentOnDrag(item, originInRoot + startOffset)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                lastDrag = change.position
+                                currentOnDrag(item, originInRoot + lastDrag)
+                            },
+                            onDragEnd = {
+                                val dropPos = originInRoot + lastDrag
+                                lastDrag = Offset.Zero
+                                currentOnDragEnd(item, dropPos)
+                            },
+                            onDragCancel = {
+                                lastDrag = Offset.Zero
+                                currentOnDragCancel()
+                            },
+                        )
+                    },
+            ) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(EditorColors.Accent)
-                        .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                )
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .background(EditorColors.Track),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bitmap != null) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (item.tab == MaterialTab.IMAGE) Icons.Default.Image else Icons.Default.Movie,
+                            contentDescription = null,
+                            tint = EditorColors.TextSecondary.copy(alpha = 0.50f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (added) {
+                        Text(
+                            text = "已添加",
+                            color = EditorColors.OnAccent,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(5.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(EditorColors.Accent)
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        )
+                    }
+                    if (busy) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = item.title,
+                        color = EditorColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = item.subtitle,
+                        color = EditorColors.TextSecondary,
+                        fontSize = 10.sp,
+                        style = TabularNumberStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = item.title,
-                color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = item.subtitle,
-                color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
-                style = TabularNumberStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

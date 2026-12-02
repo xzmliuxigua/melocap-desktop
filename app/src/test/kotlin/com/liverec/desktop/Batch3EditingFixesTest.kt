@@ -8,7 +8,9 @@ import com.liverec.desktop.editing.ClipProjectStore
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPlan
+import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.editing.FilmOutcome
 import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
 import com.liverec.desktop.editing.MaterialPart
@@ -17,6 +19,7 @@ import com.liverec.desktop.editing.formatExportDoneMessage
 import com.liverec.desktop.editing.planExport
 import com.liverec.desktop.editing.resizeSegment
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.MediaTimelineMap
 import com.liverec.desktop.postprocess.MediaTimelineSpan
 import com.liverec.desktop.postprocess.SessionMediaTimeline
@@ -28,10 +31,12 @@ import com.liverec.desktop.translate.mapSliceSubtitles
 import com.liverec.desktop.ui.editing.EditorShortcut
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.computePreviewSliceStart
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -252,5 +257,60 @@ class Batch3EditingFixesTest {
             EditorShortcut.BACK,
             EditorShortcut.resolve("Escape", ctrl = false, shift = false, textEditing = false),
         )
+    }
+
+    @Test
+    fun `MediaProbe parses rotation metadata and swaps portrait display dimensions`() {
+        val sideDataStream = JSONObject(
+            """{"width":1920,"height":1080,"side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]}""",
+        )
+        assertEquals(270, MediaProbe.parseVideoRotation(sideDataStream))
+        assertEquals(1080 to 1920, MediaProbe.effectiveDisplayDimensions(1920, 1080, MediaProbe.parseVideoRotation(sideDataStream)))
+
+        val tagRotateStream = JSONObject("""{"width":1920,"height":1080,"tags":{"rotate":"90"}}""")
+        assertEquals(90, MediaProbe.parseVideoRotation(tagRotateStream))
+        assertEquals(1080 to 1920, MediaProbe.effectiveDisplayDimensions(1920, 1080, 90))
+
+        val upsideDownStream = JSONObject("""{"width":1920,"height":1080,"tags":{"rotate":"180"}}""")
+        assertEquals(180, MediaProbe.parseVideoRotation(upsideDownStream))
+        assertEquals(1920 to 1080, MediaProbe.effectiveDisplayDimensions(1920, 1080, 180))
+    }
+
+    @Test
+    fun `TimelineSubtitles returns early when legacy FLV session has no subtitles and scales speed plus coalesces boundary cues`() {
+        val dir = tmp.newFolder("legacy-no-sub")
+        SessionMetaStore.write(dir, SessionMeta(PlatformId.BILIBILI, "99", 1000L))
+        val seg0 = File(dir, "seg_000.flv").apply { writeText("a") }
+        val seg1 = File(dir, "seg_001.flv").apply { writeText("b") }
+        var probeCalled = false
+        val emptyCues = loadFileCues(seg0) {
+            probeCalled = true
+            0L
+        }
+        assertTrue(emptyCues.isEmpty())
+        assertFalse("无字幕旧录播必须直接早退，不能触发无意义的 ffprobe", probeCalled)
+
+        // 倍速缩放 + 跨段边界相邻同文案自动合并
+        val slices = listOf(
+            ExportSlice(seg0, inMillis = 0L, outMillis = 4_000L, atMillis = 0L, speed = 2.0f),
+            ExportSlice(seg1, inMillis = 0L, outMillis = 4_000L, atMillis = 2_000L, speed = 2.0f),
+        )
+        val mapped = mapSliceSubtitles(slices) { f ->
+            if (f == seg0) listOf(SubtitleCue(2_000L, 4_000L, "跨段字幕", "cross"))
+            else listOf(SubtitleCue(0L, 2_000L, "跨段字幕", "cross"))
+        }
+        assertEquals(1, mapped.size)
+        assertEquals(1_000L, mapped[0].startMillis)
+        assertEquals(3_000L, mapped[0].endMillis)
+        assertEquals("跨段字幕", mapped[0].source)
+        assertEquals("cross", mapped[0].translation)
+    }
+
+    @Test
+    fun `EditingStorage projects returns shared singleton store across callers`() {
+        val recRoot = tmp.newFolder("rec-singleton")
+        val a = EditingStorage.projects(recRoot)
+        val b = EditingStorage.projects(recRoot)
+        assertSame(a, b)
     }
 }

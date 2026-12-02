@@ -716,15 +716,15 @@ internal fun LiveAlertPopupCard(
             // 2A. 裁切艺术背景层：对角双色渐变 + 左半羽化头像 + 到达高光 + 实时聚光 + 右下平台品牌锁 + 玻璃高光与流光描边
             Box(modifier = Modifier.matchParentSize().clip(cardShape)) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val leftAlpha = if (isDark) 0.28f else 0.18f
-                    val midAlpha = if (isDark) 0.12f else 0.07f
-                    val rightAlpha = if (isDark) 0.22f else 0.15f
+                    val leftAlpha = if (isDark) 0.25f else 0.12f
+                    val midAlpha = if (isDark) 0.10f else 0.05f
+                    val rightAlpha = if (isDark) 0.20f else 0.10f
                     val endColor = platformSecondary ?: platformAccent
                     val gradientColors = if (platformSecondary != null) {
                         listOf(
                             avatarColor.copy(alpha = leftAlpha),
                             avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.15f else 0.09f),
+                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
                             platformAccent.copy(alpha = rightAlpha),
                         )
                     } else {
@@ -809,29 +809,29 @@ internal fun LiveAlertPopupCard(
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 44.dp)
                         .graphicsLayer {
-                            alpha = 0.78f + glowAlpha * 0.22f
+                            alpha = 0.80f + glowAlpha * 0.20f
                             if (allowMotion && glowAlpha > 0.002f) {
                                 translationX = normX * 5.dp.toPx()
                                 translationY = normY * 2.5.dp.toPx()
                             }
                         },
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     PlatformBrandMotif(
                         platform = streamer.platform,
                         color = platformAccent,
                         secondaryColor = platformSecondary,
-                        size = 18.dp,
-                        alpha = if (isDark) 0.26f else 0.20f,
+                        size = 28.dp,
+                        alpha = if (isDark) 0.26f else 0.17f,
                     )
                     Text(
                         text = platformWord,
-                        fontSize = 16.sp,
+                        fontSize = 23.sp,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                         fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.22f else 0.16f),
+                        color = platformAccent.copy(alpha = if (isDark) 0.21f else 0.14f),
                         maxLines = 1,
                     )
                 }
@@ -841,7 +841,7 @@ internal fun LiveAlertPopupCard(
                     val cornerPx = cornerDp.toPx()
                     drawRoundRect(
                         brush = Brush.verticalGradient(
-                            0.0f to Color.White.copy(alpha = if (isDark) 0.16f else 0.72f),
+                            0.0f to Color.White.copy(alpha = if (isDark) 0.16f else 0.85f),
                             0.18f to Color.White.copy(alpha = if (isDark) 0.04f else 0.14f),
                             0.42f to Color.Transparent,
                             1.0f to Color.Transparent,

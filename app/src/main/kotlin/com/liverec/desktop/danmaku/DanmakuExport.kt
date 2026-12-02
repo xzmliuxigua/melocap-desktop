@@ -170,16 +170,24 @@ object DanmakuExport {
             val lane = lanes[i]
             if (lane == DanmakuLayout.NO_LANE) continue
             val item = normalItems[i]
-            val start = item.atMillis
-            val end = start + DanmakuLayout.TRAVEL_MILLIS
+            val rawStart = item.atMillis
+            val rawEnd = rawStart + DanmakuLayout.TRAVEL_MILLIS
+            if (rawEnd <= 0L) continue
+            val start = rawStart.coerceAtLeast(0L)
             val y = topMargin + lane * laneHeight
             val textWidth = widths[i]
+            val startX = if (rawStart < 0L) {
+                val elapsedRatio = (-rawStart).toDouble() / DanmakuLayout.TRAVEL_MILLIS
+                (safeWidth - elapsedRatio * (safeWidth + textWidth)).toFloat()
+            } else {
+                safeWidth.toFloat()
+            }
 
             out.append("Dialogue: 0,")
-                .append(assTime(start)).append(',').append(assTime(end))
+                .append(assTime(start)).append(',').append(assTime(rawEnd))
                 .append(",Danmaku,,0,0,0,,")
                 .append("{\\an7\\move(")
-                .append(safeWidth).append(',').append(fmt(y)).append(',')
+                .append(fmt(startX)).append(',').append(fmt(y)).append(',')
                 .append(fmt(-textWidth)).append(',').append(fmt(y))
                 .append(")\\c").append(assInlineColor(rgbFor(item.kind)))
                 .append('}')

@@ -23,13 +23,10 @@ private val languages = linkedMapOf(
 private val backends = linkedMapOf("none" to "不翻译", "local_nmt" to "本地离线翻译", "cloud" to "DeepSeek", "custom" to "自定义 API", "free" to "微软在线翻译")
 private val domains = linkedMapOf("general" to "通用", "game_anime" to "动漫游戏", "business" to "商务", "academic" to "学术", "entertainment" to "影视综艺")
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubtitleModelSettingsDialog(config: MonitorConfig, snapshot: TranslatorSettingsSnapshot?, onSave: (MonitorConfig)->Unit, onDismiss: ()->Unit) {
-    BasicAlertDialog(onDismissRequest=onDismiss, modifier=Modifier.width(660.dp)) {
-        Surface(shape=AppDimens.RadiusCard, color=AppleColors.CardBackground) {
-            SubtitleModelSettingsContent(config,snapshot,onSave,onDismiss)
-        }
+    DesktopModalDialog(onDismissRequest=onDismiss, width=680.dp, showCloseButton=false) {
+        SubtitleModelSettingsContent(config,snapshot,onSave,onDismiss)
     }
 }
 
@@ -87,13 +84,27 @@ fun SubtitleModelSettingsContent(config: MonitorConfig, snapshot: TranslatorSett
                         models.firstOrNull {it.id==id}?.let {"${it.name} · ${if(it.available) "可用" else "未安装"}"} ?: "$id · 未安装"
                     }) {draft=draft.copy(subtitleTranslationModelOverride=it)}
                 } else if(backend in listOf("cloud","custom")) {
-                    OutlinedTextField(value=draft.subtitleTranslationModelOverride,onValueChange={draft=draft.copy(subtitleTranslationModelOverride=it)},
-                        label={Text("翻译模型名称")},placeholder={Text(effective?.translationModel.orEmpty())},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("subtitle-translation-model"))
+                    DesktopTextField(
+                        value=draft.subtitleTranslationModelOverride,
+                        onValueChange={draft=draft.copy(subtitleTranslationModelOverride=it)},
+                        label="翻译模型名称",
+                        placeholder=effective?.translationModel.orEmpty(),
+                        singleLine=true,
+                        modifier=Modifier.fillMaxWidth(),
+                        fieldModifier=Modifier.testTag("subtitle-translation-model"),
+                    )
                     if(models.isNotEmpty()) ModelChoice("已配置的模型","subtitle-model-preset",models.map {it.id},effective?.translationModel.orEmpty(),{it}) {draft=draft.copy(subtitleTranslationModelOverride=it)}
                 }
                 if(backend=="custom") {
-                    OutlinedTextField(value=draft.subtitleTranslationBaseUrlOverride,onValueChange={draft=draft.copy(subtitleTranslationBaseUrlOverride=it)},
-                        label={Text("自定义 API 地址")},placeholder={Text("留空沿用西瓜翻译")},singleLine=true,modifier=Modifier.fillMaxWidth().testTag("subtitle-base-url"))
+                    DesktopTextField(
+                        value=draft.subtitleTranslationBaseUrlOverride,
+                        onValueChange={draft=draft.copy(subtitleTranslationBaseUrlOverride=it)},
+                        label="自定义 API 地址",
+                        placeholder="留空沿用西瓜翻译",
+                        singleLine=true,
+                        modifier=Modifier.fillMaxWidth(),
+                        fieldModifier=Modifier.testTag("subtitle-base-url"),
+                    )
                     Text("支持标准 API 路径；特殊路径或含凭据地址请在西瓜翻译配置并留空沿用。更换地址不会复用另一服务的密钥。",style=MaterialTheme.typography.bodySmall,color=AppleColors.LabelSecondary)
                     if(snapshot.settings.translationBaseUrlRedacted) Text("原地址为特殊路径或含凭据，已隐藏；留空时仍由西瓜翻译读取。",style=MaterialTheme.typography.bodySmall,color=AppleColors.LabelSecondary)
                 }
@@ -108,9 +119,9 @@ fun SubtitleModelSettingsContent(config: MonitorConfig, snapshot: TranslatorSett
         }
         HorizontalDivider(color=AppleColors.HairlineBorder)
         FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick={onSave(config.followTranslatorModels())}) {Text("恢复跟随西瓜翻译")}
-            TextButton(onClick=onDismiss) {Text("取消")}
-            Button(enabled=editing && error.isEmpty(),onClick={onSave(draft)}) {Text("保存覆盖")}
+            DesktopGhostButton(onClick={onSave(config.followTranslatorModels())}) {Text("恢复跟随西瓜翻译")}
+            DesktopSecondaryButton(onClick=onDismiss) {Text("取消")}
+            DesktopPrimaryButton(enabled=editing && error.isEmpty(),onClick={onSave(draft)}) {Text("保存覆盖")}
         }
     }
 }

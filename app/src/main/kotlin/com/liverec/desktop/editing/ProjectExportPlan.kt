@@ -74,8 +74,17 @@ data class ExportSlice(
     val outMillis: Long,
     val atMillis: Long,
     val isStill: Boolean = false,
+    val volume: Float = ClipProject.DEFAULT_VOLUME,
+    val muted: Boolean = false,
+    val speed: Float = ClipProject.DEFAULT_SPEED,
 ) {
-    val durationMillis: Long get() = outMillis - inMillis
+    val sourceDurationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
+    val durationMillis: Long
+        get() = if (isStill) {
+            sourceDurationMillis
+        } else {
+            scaledDurationMillis(sourceDurationMillis, speed)
+        }
 }
 
 /**
@@ -166,19 +175,38 @@ fun planExport(
             continue
         }
 
-        val cut = cutMaterial(parts, video.inMillis, video.outMillis, at)
+        val cut = cutMaterial(
+            parts = parts,
+            inMillis = video.inMillis,
+            outMillis = video.outMillis,
+            atMillis = at,
+            volume = sanitizeVolume(video.volume),
+            muted = video.muted,
+            speed = sanitizeSpeed(video.speed),
+        )
         // 一片都没切出来：用户标的那一段整个落在素材外面了。
         // 给它硬凑一片出来就是凭空造画面
-        if (cut.producedMillis == 0L) {
+        if (cut.producedSourceMillis == 0L) {
             problems += "$who：要的那一段在这份素材里没有（素材比它短）"
             continue
         }
-        if (cut.producedMillis < video.durationMillis) {
-            notes += "$who：比素材长，只取到了素材的末尾"
+        if (cut.producedSourceMillis < video.sourceDurationMillis) {
+            val maxPartEnd = parts.maxOf { it.endMillis }
+            val hasTailTruncation = video.outMillis > maxPartEnd
+            val expectedWithinMax = (minOf(video.outMillis, maxPartEnd) - video.inMillis).coerceAtLeast(0L)
+            val hasInternalGap = cut.producedSourceMillis < expectedWithinMax
+            notes += when {
+                hasInternalGap && hasTailTruncation ->
+                    "$who：包含已删除分段且超出素材末尾，已跳过缺失部分并截断至末尾"
+                hasInternalGap ->
+                    "$who：中间包含已删除分段，导出时已自动跳过缺失片段"
+                else ->
+                    "$who：比素材长，只取到了素材的末尾"
+            }
         }
         slices += cut.slices
         estimated += cut.bytes
-        at += cut.producedMillis
+        at += cut.producedOutputMillis
     }
 
     if (problems.isNotEmpty()) return ExportPlan.Blocked(problems)
@@ -199,8 +227,13 @@ fun planExport(
 private fun ClipMaterial?.usableParts(): List<MaterialPart> =
     this?.parts.orEmpty().filter { it.endMillis > it.startMillis }
 
-/** 一次裁剪的产物：切出来的那几片、它们一共多长、以及大约要读多少字节。 */
-private data class Cut(val slices: List<ExportSlice>, val producedMillis: Long, val bytes: Long)
+/** 一次裁剪的产物：切出来的那几片、读取的源时长、占用的输出时长以及大约要读多少字节。 */
+private data class Cut(
+    val slices: List<ExportSlice>,
+    val producedSourceMillis: Long,
+    val producedOutputMillis: Long,
+    val bytes: Long,
+)
 
 /**
  * 把「要 [inMillis] `..` [outMillis]」和素材的几段求交集，摆到那条轨的 [atMillis] 处。
@@ -210,10 +243,14 @@ private fun cutMaterial(
     inMillis: Long,
     outMillis: Long,
     atMillis: Long,
+    volume: Float,
+    muted: Boolean,
+    speed: Float,
 ): Cut {
     val slices = ArrayList<ExportSlice>(parts.size)
     var at = atMillis
-    var produced = 0L
+    var producedSource = 0L
+    var producedOutput = 0L
     var bytes = 0L
     for (part in parts) {
         // 取「要的区间」和「这一段素材」的交集。区间是**含开头、不含结尾**的，
@@ -221,17 +258,24 @@ private fun cutMaterial(
         val start = maxOf(inMillis, part.startMillis)
         val end = minOf(outMillis, part.endMillis)
         if (end <= start) continue
-        bytes += part.estimatedBytesFor(end - start)
-        slices += ExportSlice(
+        val sliceSourceMillis = end - start
+        bytes += part.estimatedBytesFor(sliceSourceMillis)
+        val slice = ExportSlice(
             file = part.file,
             inMillis = part.mediaOffsetMillis + (start - part.startMillis),
             outMillis = part.mediaOffsetMillis + (end - part.startMillis),
             atMillis = at,
+            volume = volume,
+            muted = muted,
+            speed = speed,
         )
-        at += end - start
-        produced += end - start
+        slices += slice
+        val outDur = slice.durationMillis
+        at += outDur
+        producedSource += sliceSourceMillis
+        producedOutput += outDur
     }
-    return Cut(slices, produced, bytes)
+    return Cut(slices, producedSource, producedOutput, bytes)
 }
 
 /**

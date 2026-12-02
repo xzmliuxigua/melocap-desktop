@@ -1,7 +1,9 @@
 package com.liverec.desktop.ui.player
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,26 +92,27 @@ fun PlayerSettingsSheet(
     onOpenSubtitleStyle: (() -> Unit)? = null,
     onOpenMediaInfo: (() -> Unit)? = null,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.45f))
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = onDismiss,
-            ),
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(340.dp)
-                .fillMaxHeight()
-                .background(EditorColors.Panel)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.42f))
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
-                ) { /* 吞掉点击，别让遮罩收走 */ }
+                    onClick = onDismiss,
+                ),
+        )
+        val sheetShape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .width(344.dp)
+                .fillMaxHeight()
+                .clip(sheetShape)
+                .background(Color(0xEE141720))
+                .border(0.8.dp, Color.White.copy(alpha = 0.14f), sheetShape)
+                .pointerInput(Unit) { detectTapGestures { /* 阻止穿透而不合并内部语义 */ } }
                 .verticalScroll(rememberScrollState())
                 .padding(18.dp),
         ) {

@@ -35,8 +35,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -429,32 +427,25 @@ internal fun SubtitleSecretField(
     var revealed by remember { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SubtitleFieldHeader(label = label, actionLabel = actionLabel, onActionClick = onActionClick)
-        OutlinedTextField(
+        DesktopTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            placeholder = { Text(placeholder, fontSize = 12.5.sp, color = AppleColors.LabelTertiary) },
+            placeholder = placeholder,
             visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
                 IconButton(
                     onClick = { revealed = !revealed },
-                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    modifier = Modifier.size(24.dp).pointerHoverIcon(PointerIcon.Hand),
                 ) {
                     Icon(
                         imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                         contentDescription = if (revealed) "隐藏密钥" else "显示密钥",
                         tint = AppleColors.LabelSecondary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             },
-            shape = AppDimens.RadiusControl,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AppleColors.Accent,
-                unfocusedBorderColor = AppleColors.HairlineBorder,
-                focusedTextColor = AppleColors.LabelPrimary,
-                unfocusedTextColor = AppleColors.LabelPrimary,
-            ),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -472,18 +463,11 @@ internal fun SubtitleLabeledField(
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SubtitleFieldHeader(label = label, actionLabel = actionLabel, onActionClick = onActionClick)
-        OutlinedTextField(
+        DesktopTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            placeholder = { Text(placeholder, fontSize = 12.5.sp, color = AppleColors.LabelTertiary) },
-            shape = AppDimens.RadiusControl,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = AppleColors.Accent,
-                unfocusedBorderColor = AppleColors.HairlineBorder,
-                focusedTextColor = AppleColors.LabelPrimary,
-                unfocusedTextColor = AppleColors.LabelPrimary,
-            ),
+            placeholder = placeholder,
             modifier = Modifier.fillMaxWidth(),
         )
     }

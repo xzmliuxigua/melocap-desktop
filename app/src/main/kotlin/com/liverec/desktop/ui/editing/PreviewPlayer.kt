@@ -8,6 +8,18 @@ import com.liverec.desktop.player.AudioOutput
 import com.liverec.desktop.player.FfmpegVideoSource
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
+import java.io.BufferedInputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.DataLine
+import javax.sound.sampled.SourceDataLine
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,8 +35,6 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
-import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 编辑页中栏的实时预览播放器。
@@ -33,24 +43,17 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * 那个播放器的时间轴是「素材自己的时间轴」：给它一场录制，它从 0 播到结尾。
  * 而预览要的是**成片时间轴** —— 第 8 秒可能已经跳到另一份文件、
- * 也可能落在一张图片上。两套坐标混用就会出现「时间线 8 秒处显示的是第 2 秒的画面」。
+ * 可能是 2x 倍速裁剪片段、也可能落在一张图片上。两套坐标混用就会出现
+ * 「时间线 8 秒处显示的是第 2 秒的画面」。
  *
  * 所以这里直接吃 [ExportSlice] 列表（和导出**同一份**切片表，`planExport` 的产物），
- * 播什么、从哪开始，全部由它说了算。预览和成片因此不可能对不上。
- *
- * ## 暂停为什么要停解码进程
- *
- * 主播放器用「阻塞读 + 轮询暂停标志」保持进程活着，那是为了暂停后立刻恢复、不闪黑。
- * 预览里暂停后用户常常去改时间线，画面本来就要重算；留着进程只是占 CPU。
- * 直接停掉、恢复时按当前位置重新拉起，代码少一半，行为也更符合直觉。
+ * 播什么、从哪开始、倍速/静音/音量增益全部由它说了算。预览和成片因此不可能对不上。
  *
  * ## 拖动播放头
  *
- * 拖动时 seek 以每帧一次的频率打进来。**不能**每次都起一个解码进程（拖动时 CPU 打满、
- * 画面反而更卡），也**不能**像早先那样防抖到「松手才出画面」——用户要的是指针到哪、
- * 画面到哪。这里用一条常驻的追帧协程 + 一个「最新目标位置」：拖动只更新目标，
- * 协程解完一帧立刻看目标有没有变，变了就接着解。中间位置被自然丢弃，
- * 只保证最终落在指针停下的地方。
+ * 拖动时 seek 以每帧一次的频率打进来。这里用单工常驻的追帧协程 + [LatestScrubQueue]：
+ * 静止起手时短暂合并突发电平，解码完一帧立刻上屏并马上追最新目标（不再反复空等防抖窗口），
+ * 且单帧追帧仅分配 1 份帧缓冲，并纳入 `scrubSource` 生命周期，切播放/退出立刻中断无孤儿进程。
  *
  * 线程：解码在 [Dispatchers.IO] 上跑，对外只暴露 StateFlow。UI 侧只读不写。
  */
@@ -59,13 +62,148 @@ internal fun computePreviewSliceStart(
     sliceAtMillis: Long,
     sliceInMillis: Long,
     sliceDurationMillis: Long,
+    speed: Float = 1f,
 ): Pair<Long, Long> {
+    val safeSpeed = speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
     val clampedCursor = cursorMillis.coerceIn(sliceAtMillis, sliceAtMillis + sliceDurationMillis)
-    val localIn = sliceInMillis + (clampedCursor - sliceAtMillis)
+    val localIn = sliceInMillis + ((clampedCursor - sliceAtMillis) * safeSpeed).toLong()
     return clampedCursor to localIn
 }
 
+/** 把成片时间 [millis] 映射到切片对应素材的本地时间点（考虑倍速与切片边界）。 */
+internal fun computeScrubLocalMillis(millis: Long, slice: ExportSlice): Long {
+    val safeSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    val offsetInTimeline = (millis - slice.atMillis).coerceAtLeast(0L)
+    val rawLocal = slice.inMillis + (offsetInTimeline * safeSpeed).toLong()
+    return rawLocal.coerceIn(slice.inMillis, slice.outMillis.coerceAtLeast(slice.inMillis))
+}
+
+/**
+ * 16bit 小端 PCM 增益缩放，支持 `0f..2f`（含静音与 200% 增益并做 Int16 饱和截断）。
+ */
+internal fun applyPcm16Gain(buffer: ByteArray, length: Int, volume: Float) {
+    val safe = volume.coerceIn(0f, MAX_PREVIEW_VOLUME)
+    val usable = length.coerceAtMost(buffer.size)
+    if (usable <= 0) return
+    if (safe <= SILENT_VOLUME_THRESHOLD) {
+        buffer.fill(0, 0, usable)
+        return
+    }
+    if (safe in 0.999f..1.001f) return
+    var i = 0
+    while (i + 1 < usable) {
+        val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort()
+        val scaled = (sample * safe).toInt().coerceIn(-32768, 32767)
+        buffer[i] = (scaled and 0xFF).toByte()
+        buffer[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+        i += 2
+    }
+}
+
+/**
+ * 把管道读入的 [totalBytes] 按 [frameSize] 字节帧边界对齐消费，并将未满一帧的尾字节搬回缓冲区开头，
+ * 避免 16bit 立体声 PCM 因丢弃 1~3 字节产生高低字节错位爆音或左右声道互换。
+ *
+ * @return 留在 [chunk] 开头等待下一轮拼接的剩余字节数（`0 until frameSize`）。
+ */
+internal inline fun drainAlignedPcmFrames(
+    chunk: ByteArray,
+    totalBytes: Int,
+    frameSize: Int,
+    onAlignedBytes: (usableBytes: Int) -> Unit,
+): Int {
+    if (totalBytes <= 0 || frameSize <= 0) return 0
+    val usable = totalBytes - (totalBytes % frameSize)
+    if (usable > 0) {
+        onAlignedBytes(usable)
+    }
+    val remainder = totalBytes - usable
+    if (remainder > 0) {
+        System.arraycopy(chunk, usable, chunk, 0, remainder)
+    }
+    return remainder
+}
+
+/**
+ * 判断相邻两个切片是否同源、同速、同静音状态且素材时间连续（如按 S 分割的两段），
+ * 满足条件时可直接复用正在运行的视频/音频解码流，做到 0ms 无缝跨切点。
+ */
+internal fun canContinueSeamlessSlice(prev: ExportSlice, next: ExportSlice): Boolean {
+    if (prev.isStill || next.isStill) return false
+    if (prev.file.absolutePath != next.file.absolutePath) return false
+    val prevSpeed = prev.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    val nextSpeed = next.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    if (abs(prevSpeed - nextSpeed) > 0.001f) return false
+    val prevSilent = prev.muted || prev.volume <= SILENT_VOLUME_THRESHOLD
+    val nextSilent = next.muted || next.volume <= SILENT_VOLUME_THRESHOLD
+    if (prevSilent != nextSilent) return false
+    return abs(next.inMillis - prev.outMillis) <= SEAMLESS_GAP_TOLERANCE_MS
+}
+
+internal fun isPreviewAudioClockHealthy(
+    advancedSourceMs: Long,
+    wallElapsedMs: Long,
+    speed: Float,
+): Boolean {
+    val safeSpeed = speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    val minExpected = (wallElapsedMs * safeSpeed / 3.0).toLong().coerceAtLeast(50L)
+    return advancedSourceMs >= minExpected
+}
+
+/** 有界 LRU 缓存；淘汰和清空时在锁外回调 [onEvict] 安全释放底层资源。 */
+internal class BoundedLruCache<K, V>(
+    private val maxEntries: Int,
+    private val onEvict: (V) -> Unit,
+) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive: $maxEntries" }
+    }
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<K, V>(maxEntries + 1, 0.75f, true)
+
+    fun get(key: K): V? = synchronized(lock) { entries[key] }
+
+    fun put(key: K, value: V) {
+        val evicted = ArrayList<V>(2)
+        synchronized(lock) {
+            val previous = entries.put(key, value)
+            if (previous != null && previous !== value) {
+                evicted += previous
+            }
+            val iter = entries.entries.iterator()
+            while (entries.size > maxEntries && iter.hasNext()) {
+                evicted += iter.next().value
+                iter.remove()
+            }
+        }
+        evicted.forEach(onEvict)
+    }
+
+    fun clear() {
+        val removed: List<V>
+        synchronized(lock) {
+            removed = entries.values.toList()
+            entries.clear()
+        }
+        removed.forEach(onEvict)
+    }
+
+    fun size(): Int = synchronized(lock) { entries.size }
+}
+
+private const val MIN_PREVIEW_SPEED = 0.25f
+private const val MAX_PREVIEW_SPEED = 4f
+private const val MAX_PREVIEW_VOLUME = 2f
+private const val SILENT_VOLUME_THRESHOLD = 0.001f
+private const val SEAMLESS_GAP_TOLERANCE_MS = 50L
+
 class PreviewPlayer(private val ffmpegPath: String) {
+
+    private data class TimelineSnapshot(
+        val slices: List<ExportSlice> = emptyList(),
+        val totalMillis: Long = 0L,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -78,8 +216,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private val _playing = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = _playing.asStateFlow()
 
-    private var slices: List<ExportSlice> = emptyList()
-    private var totalMillis: Long = 0L
+    /** 不可变时间线快照，保证播放/追帧读取切片列表与总时长始终原子一致、绝不并发越界。 */
+    @Volatile
+    private var timeline = TimelineSnapshot()
 
     private var job: Job? = null
 
@@ -98,14 +237,30 @@ class PreviewPlayer(private val ffmpegPath: String) {
     @Volatile
     private var lastDecodedKey: String? = null
 
+    private val mediaLock = Any()
+
+    @Volatile
     private var source: FfmpegVideoSource? = null
-    private var audio: AudioOutput? = null
+
+    /** 正在运行中的单帧追帧解码源；halt/release 时同步强杀，杜绝阻塞 15s 或残留孤儿进程。 */
+    @Volatile
+    private var scrubSource: FfmpegVideoSource? = null
+
+    @Volatile
+    private var audioEngine: PreviewAudioEngine? = null
+
+    /** 待异步释放的资源集合；保证 `halt()` 后立刻 `release()` 也不会因 `scope.cancel()` 遗漏清理。 */
+    private val pendingStopSources = LinkedHashSet<FfmpegVideoSource>()
+    private val pendingStopAudios = LinkedHashSet<PreviewAudioEngine>()
+
+    private val cleanupExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "liverec-preview-cleanup-${CLEANUP_THREAD_SEQ.incrementAndGet()}").apply {
+            isDaemon = true
+        }
+    }
 
     /**
      * 每次停解码都 +1。旧的帧循环看到代次变了就退出，不会和新循环抢着写画面。
-     *
-     * 之前用一个布尔 stopFlag：halt() 置 true、新一轮置 false，旧循环如果恰好在这一瞬间
-     * 读到 false，就会和新循环并行跑，两路同时往 [_frame] 里塞帧 —— 画面会闪回上一段。
      */
     @Volatile
     private var generation = 0
@@ -113,15 +268,15 @@ class PreviewPlayer(private val ffmpegPath: String) {
     /** 同一份文件在一次预览里会被反复起解码，探测结果按文件指纹缓存。 */
     private val probeCache = ConcurrentHashMap<String, MediaInfo>()
 
-    /** 图片解码结果，按文件指纹缓存。 */
-    private val stillCache = ConcurrentHashMap<String, ImageBitmap>()
+    /** 保护 `_frame` 发布与 `release()` 原子性，确保释放后绝不再发布新帧。 */
+    private val frameLock = Any()
 
     /**
-     * 交给 Skia 的帧必须延迟释放：渲染线程可能还在画上一帧。
-     * 见 [com.liverec.desktop.player.PlaybackController] 里同名字段的说明。
+     * 图片解码结果有界 LRU 缓存（上限 24 张）。
+     * 交给 Compose 的 [ImageBitmap] 由 Skiko Cleaner 按引用回收，绝不在后台线程手动 close 底层 SkiaBitmap
+     * 以避免渲染线程正在绘制时触发 use-after-close 崩溃。
      */
-    private val pendingClose = ArrayDeque<SkiaImage>()
-    private val pendingLock = Any()
+    private val stillCache = BoundedLruCache<String, ImageBitmap>(MAX_STILL_CACHE_ENTRIES) {}
 
     @Volatile
     private var released = false
@@ -130,23 +285,38 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     /** 换时间线。正在播就用新时间线从当前位置续上，不打断用户的观看位置。 */
     fun setSlices(newSlices: List<ExportSlice>, total: Long) {
-        slices = newSlices
-        totalMillis = total
-        lastDecodedKey = null
-        val pos = _positionMillis.value.coerceIn(0L, total)
-        if (_playing.value) {
+        val safeTotal = total.coerceAtLeast(0L)
+        val snapshot = TimelineSnapshot(newSlices.toList(), safeTotal)
+        val shouldRestart: Boolean
+        val pos: Long
+        synchronized(frameLock) {
+            if (released) return
+            timeline = snapshot
+            lastDecodedKey = null
+            pos = _positionMillis.value.coerceIn(0L, safeTotal)
+            shouldRestart = _playing.value
+            if (!shouldRestart) {
+                _positionMillis.value = pos
+                if (snapshot.slices.isEmpty()) {
+                    _frame.value = null
+                    return
+                }
+            }
+        }
+        if (shouldRestart) {
             restart(pos)
         } else {
-            _positionMillis.value = pos
-            if (slices.isEmpty()) _frame.value = null else scrubTo(pos, immediate = true)
+            scrubTo(pos, immediate = true)
         }
     }
 
     // ------------------------------------------------------------ 控制
 
     fun play() {
-        if (slices.isEmpty()) return
-        val from = if (_positionMillis.value >= totalMillis) 0L else _positionMillis.value
+        if (released) return
+        val snap = timeline
+        if (snap.slices.isEmpty()) return
+        val from = if (_positionMillis.value >= snap.totalMillis) 0L else _positionMillis.value
         _playing.value = true
         restart(from)
     }
@@ -163,7 +333,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     /** 跳转。播着就接着播，暂停着就只把那一帧画出来。 */
     fun seekTo(millis: Long) {
-        val target = millis.coerceIn(0L, totalMillis)
+        if (released) return
+        val target = millis.coerceIn(0L, timeline.totalMillis)
         _positionMillis.value = target
         if (_playing.value) {
             restart(target)
@@ -177,6 +348,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
      * 否则播放循环会一直往 [_frame] 写帧，和追帧协程抢画面。
      */
     fun beginScrub() {
+        if (released) return
         scrubbing = true
         resumeAfterScrub = _playing.value
         if (_playing.value) {
@@ -188,234 +360,476 @@ class PreviewPlayer(private val ffmpegPath: String) {
     /** 拖动结束。拖动前在播就从当前位置接着播，否则立刻补解停靠帧。 */
     fun endScrub() {
         scrubbing = false
-        if (resumeAfterScrub && slices.isNotEmpty()) {
+        if (released) return
+        val snap = timeline
+        if (resumeAfterScrub && snap.slices.isNotEmpty()) {
             resumeAfterScrub = false
             play()
         } else {
             resumeAfterScrub = false
-            if (slices.isNotEmpty()) {
+            if (snap.slices.isNotEmpty()) {
                 scrubTo(_positionMillis.value, immediate = true)
             }
         }
     }
 
     /**
-     * 拖动播放头。只更新目标位置，由常驻的追帧协程节流合并后再解。
+     * 拖动播放头。只更新目标位置，由常驻的追帧协程合并后再解。
      *
-     * 位置读数立刻更新（时间码要跟手），拖动中跳过过密中间位置以免连续启停 ffmpeg。
+     * 位置读数立刻更新（时间码要跟手），拖动中持续出帧并在解完后立刻追最新目标。
      */
     private fun scrubTo(millis: Long, immediate: Boolean = false) {
-        val targetPos = millis.coerceIn(0L, totalMillis)
-        _positionMillis.value = targetPos
-        scrubQueue.request(targetPos, immediate = immediate)
-        if (scrubJob?.isActive == true) return
-        scrubJob = scope.launch {
-            scrubQueue.consume(coalesceMillis = SCRUB_COALESCE_MS) { target -> decodeFrameAt(target) }
+        val targetPos = millis.coerceIn(0L, timeline.totalMillis)
+        synchronized(frameLock) {
+            if (released) return
+            _positionMillis.value = targetPos
+            scrubQueue.request(targetPos, immediate = immediate)
+            if (scrubJob?.isActive == true) return
+            scrubJob = scope.launch {
+                scrubQueue.consume(coalesceMillis = SCRUB_COALESCE_MS) { target -> decodeFrameAt(target) }
+            }
         }
     }
 
     fun release() {
-        released = true
-        generation++
-        lastDecodedKey = null
-        scrubQueue.clear()
-        scrubJob?.cancel()
-        scrubJob = null
-        job?.cancel()
-        job = null
-        val oldSource = source
-        source = null
-        val oldAudio = audio
-        audio = null
-        _frame.value = null
-        synchronized(pendingLock) {
-            while (pendingClose.isNotEmpty()) {
-                runCatching { pendingClose.removeFirst().close() }
-            }
+        val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
+            released = true
+            generation++
+            _frame.value = null
+            scrubQueue.clear()
+            scrubJob?.cancel()
+            scrubJob = null
+            job?.cancel()
+            job = null
+            collectMediaToStopLocked()
         }
+        lastDecodedKey = null
         stillCache.clear()
         probeCache.clear()
         scope.cancel()
-        if (oldSource != null || oldAudio != null) {
-            Thread({
-                runCatching { oldSource?.stop() }
-                runCatching { oldAudio?.release() }
-            }, "liverec-preview-cleanup").apply {
-                isDaemon = true
-                start()
-            }
-        }
+        submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = true)
     }
+
+    /** 在 [frameLock] 保护下原子校验代次与释放态后发布帧，避免与 [release] 竞态写入陈旧帧。 */
+    private fun publishFrame(bitmap: ImageBitmap?, gen: Int, requireActiveScrub: Boolean = false): Boolean =
+        synchronized(frameLock) {
+            if (released || gen != generation) return false
+            if (requireActiveScrub && scrubQueue.isCleared()) return false
+            _frame.value = bitmap
+            true
+        }
 
     // ------------------------------------------------------------ 内部
 
     private fun halt() {
-        generation++
-        job?.cancel()
-        job = null
-        scrubQueue.clear()
-        scrubJob?.cancel()
-        scrubJob = null
-        val oldSource = source
-        source = null
-        val oldAudio = audio
-        audio = null
-        if (oldSource != null || oldAudio != null) {
-            scope.launch {
-                runCatching { oldSource?.stop() }
-                runCatching { oldAudio?.release() }
+        val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
+            generation++
+            scrubQueue.clear()
+            job?.cancel()
+            job = null
+            scrubJob?.cancel()
+            scrubJob = null
+            collectMediaToStopLocked()
+        }
+        submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
+    }
+
+    /**
+     * 将摘除并登记待停的资源投递到独立守护线程池停止。
+     * 不走 [scope]（不会被 [release] 的 `scope.cancel()` 取消），且若旧清理尚未执行便再次触发
+     * [release]，[pendingStopSources]/[pendingStopAudios] 集合保证所有残留解码器与声卡实例 100% 完成停止与关闭。
+     */
+    private fun submitCleanup(
+        sourcesToStop: List<FfmpegVideoSource>,
+        audiosToRelease: List<PreviewAudioEngine>,
+        shutdownExecutor: Boolean,
+    ) {
+        if (sourcesToStop.isNotEmpty() || audiosToRelease.isNotEmpty()) {
+            val task = Runnable {
+                for (src in sourcesToStop) {
+                    runCatching { src.stop() }
+                    synchronized(mediaLock) {
+                        pendingStopSources.remove(src)
+                    }
+                }
+                for (eng in audiosToRelease) {
+                    runCatching { eng.release() }
+                    synchronized(mediaLock) {
+                        pendingStopAudios.remove(eng)
+                    }
+                }
             }
+            val submitted = runCatching {
+                if (!cleanupExecutor.isShutdown) cleanupExecutor.execute(task) else throw IllegalStateException("shutdown")
+            }.isSuccess
+            if (!submitted) {
+                Thread(task, "liverec-preview-cleanup-fallback").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+        if (shutdownExecutor) {
+            runCatching { cleanupExecutor.shutdown() }
+        }
+    }
+
+    /** 原子提取当前活跃与待停资源；由 [halt]、[restart]、[release] 共用。 */
+    private fun collectMediaToStopLocked(): Pair<List<FfmpegVideoSource>, List<PreviewAudioEngine>> =
+        synchronized(mediaLock) {
+            source?.let {
+                pendingStopSources.add(it)
+                source = null
+            }
+            scrubSource?.let {
+                pendingStopSources.add(it)
+                scrubSource = null
+            }
+            audioEngine?.let {
+                pendingStopAudios.add(it)
+                audioEngine = null
+            }
+            pendingStopSources.toList() to pendingStopAudios.toList()
+        }
+
+    private fun markSourceClosed(src: FfmpegVideoSource) {
+        synchronized(mediaLock) {
+            pendingStopSources.remove(src)
+            if (scrubSource === src) scrubSource = null
+            if (source === src) source = null
+        }
+    }
+
+    private fun markAudioClosed(eng: PreviewAudioEngine) {
+        synchronized(mediaLock) {
+            pendingStopAudios.remove(eng)
+            if (audioEngine === eng) audioEngine = null
         }
     }
 
     private fun restart(fromMillis: Long) {
-        halt()
-        val gen = generation
-        _positionMillis.value = fromMillis
-        job = scope.launch { runFrom(fromMillis, gen) }
+        val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
+            if (released) return
+            generation++
+            val gen = generation
+            scrubQueue.clear()
+            val media = collectMediaToStopLocked()
+            job?.cancel()
+            scrubJob?.cancel()
+            scrubJob = null
+            _positionMillis.value = fromMillis
+            job = scope.launch { runFrom(fromMillis, gen) }
+            media
+        }
+        submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
     }
 
     /**
      * 解出成片时间 [millis] 处的那一帧。
      *
-     * 和播放循环一样认代次：解到一半被新的拖动顶掉就丢掉这帧，
-     * 免得慢的那次解码把画面拽回旧位置。
+     * [LatestScrubQueue] 串行保证绝不会并发乱序，只要代次未变且队列未被清空即可立即上屏，
+     * 拖动过程中预览持续更新、不再定格；解码完成后队列会零延迟立刻追下一个最新目标。
      */
     private suspend fun decodeFrameAt(millis: Long) {
-        val gen = generation
-        val slice = sliceAt(millis) ?: run {
-            _frame.value = null
-            lastDecodedKey = null
+        val gen = synchronized(frameLock) {
+            if (released) return
+            generation
+        }
+        if (released || gen != generation || scrubQueue.isCleared()) return
+        val snap = timeline
+        val slice = sliceAt(snap, millis) ?: run {
+            if (publishFrame(null, gen, requireActiveScrub = true)) {
+                lastDecodedKey = null
+            }
             return
         }
         if (slice.isStill) {
             val stillKey = "still:${slice.file.absolutePath}:${slice.file.lastModified()}"
             if (_frame.value != null && lastDecodedKey == stillKey) return
-            if (gen == generation && scrubQueue.isLatest(millis)) {
-                val bmp = loadStill(slice.file)
-                _frame.value = bmp
+            val bmp = loadStill(slice.file)
+            if (publishFrame(bmp, gen, requireActiveScrub = true)) {
                 lastDecodedKey = if (bmp != null) stillKey else null
             }
             return
         }
         val info = probeOf(slice.file)
         if (!info.hasVideo || info.width <= 0) {
-            _frame.value = null
-            lastDecodedKey = null
+            if (publishFrame(null, gen, requireActiveScrub = true)) {
+                lastDecodedKey = null
+            }
             return
         }
-        val local = slice.inMillis + (millis - slice.atMillis).coerceAtLeast(0L)
+        val local = computeScrubLocalMillis(millis, slice)
         val bucket = if (scrubbing) (local / SCRUB_BUCKET_MS) else local
         val frameKey = "video:${slice.file.absolutePath}:${slice.file.lastModified()}:$bucket"
         if (_frame.value != null && lastDecodedKey == frameKey) return
 
-        val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
+        val src = FfmpegVideoSource(ffmpegPath, slice.file, info, poolSize = 1, singleFrame = true)
+        val publishOk = synchronized(frameLock) {
+            if (released || gen != generation || scrubQueue.isCleared()) {
+                false
+            } else {
+                synchronized(mediaLock) {
+                    scrubSource = src
+                }
+                true
+            }
+        }
+        if (!publishOk) {
+            src.stop()
+            return
+        }
         try {
             src.start(local)
             val bytes = src.readFrame() ?: return
-            if (gen == generation && scrubQueue.isLatest(millis)) {
-                _frame.value = toImageBitmap(bytes, info.width, info.height)
-                lastDecodedKey = frameKey
+            if (!released && gen == generation && !scrubQueue.isCleared()) {
+                val bmp = toImageBitmap(bytes, info.width, info.height) ?: return
+                if (publishFrame(bmp, gen, requireActiveScrub = true)) {
+                    lastDecodedKey = frameKey
+                }
             }
         } catch (e: Exception) {
-            AppLog.w(TAG, "预览追帧中断：${e.message}")
+            if (!released && gen == generation) AppLog.w(TAG, "预览追帧中断：${e.message}")
         } finally {
+            synchronized(mediaLock) {
+                if (scrubSource === src) scrubSource = null
+            }
             src.stop()
+            markSourceClosed(src)
         }
     }
 
     private suspend fun runFrom(startMillis: Long, gen: Int) {
-        var cursorMillis = startMillis.coerceIn(0L, totalMillis)
-        var index = indexAt(cursorMillis)
+        val snap = timeline
+        val currentSlices = snap.slices
+        val currentTotal = snap.totalMillis
+        var cursorMillis = startMillis.coerceIn(0L, currentTotal)
+        var index = indexAt(currentSlices, currentTotal, cursorMillis)
         if (index < 0) {
-            _playing.value = false
+            if (!released && gen == generation) _playing.value = false
             return
         }
 
-        while (index < slices.size && scope.isActive && gen == generation) {
-            val slice = slices[index]
-            val sliceEnd = slice.atMillis + slice.durationMillis
-
-            if (slice.isStill) {
-                val sliceStartAt = maxOf(cursorMillis, slice.atMillis).coerceAtMost(sliceEnd)
-                val stillBaseNanos = System.nanoTime()
-                _frame.value = loadStill(slice.file)
-                while (gen == generation && positionAt(stillBaseNanos, sliceStartAt) < sliceEnd) {
-                    val pos = positionAt(stillBaseNanos, sliceStartAt)
-                    _positionMillis.value = pos.coerceIn(0L, totalMillis)
-                    if (pos >= sliceEnd) break
-                    delay(16)
+        // 整次播放复用同一个音频引擎，跨切片不频繁关闭/重开 OS 声卡句柄
+        val sessionAudio = PreviewAudioEngine(ffmpegPath)
+        val audioPublished = synchronized(frameLock) {
+            if (released || gen != generation) {
+                false
+            } else {
+                synchronized(mediaLock) {
+                    audioEngine = sessionAudio
                 }
-                cursorMillis = sliceEnd
-                if (gen == generation) _positionMillis.value = sliceEnd.coerceIn(0L, totalMillis)
-                index++
-                continue
+                true
             }
-
-            val info = probeOf(slice.file)
-            if (!info.hasVideo || info.width <= 0) {
-                cursorMillis = sliceEnd
-                index++
-                continue
-            }
-
-            val (sliceStartAt, localIn) = computePreviewSliceStart(
-                cursorMillis = cursorMillis,
-                sliceAtMillis = slice.atMillis,
-                sliceInMillis = slice.inMillis,
-                sliceDurationMillis = slice.durationMillis,
-            )
-            val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
-            source = src
-            var sound: AudioOutput? = null
-
-            val fps = if (info.fps > 1.0) info.fps else 30.0
-            val frameMillis = 1000.0 / fps
-            try {
-                src.start(localIn)
-                val firstBytes = src.readFrame()
-                if (firstBytes != null && gen == generation) {
-                    // 等首帧解码吐出后再启动音频并立墙钟，消除冷启动延迟导致的声音超前与开头跳帧
-                    if (info.hasAudio) {
-                        sound = AudioOutput(ffmpegPath, slice.file).also { it.start(localIn, 1f) }
-                        audio = sound
-                    }
-                    val streamStartNanos = System.nanoTime()
-                    _frame.value = toImageBitmap(firstBytes, info.width, info.height)
-                    val firstGlobal = slice.atMillis + (localIn - slice.inMillis)
-                    if (firstGlobal < sliceEnd) {
-                        _positionMillis.value = firstGlobal.coerceIn(0L, totalMillis)
-                    }
-                    var frameIndex = 1L
-                    while (gen == generation && firstGlobal < sliceEnd) {
-                        val bytes = src.readFrame() ?: break
-                        val global = slice.atMillis + (localIn - slice.inMillis) +
-                            (frameIndex * frameMillis).toLong()
-                        if (global >= sliceEnd) break
-                        waitUntil(streamStartNanos, sliceStartAt, global, gen)
-                        if (gen != generation) break
-                        _frame.value = toImageBitmap(bytes, info.width, info.height)
-                        _positionMillis.value = global.coerceIn(0L, totalMillis)
-                        frameIndex++
-                    }
-                }
-            } catch (e: Exception) {
-                if (gen == generation) AppLog.w(TAG, "预览解码中断：${e.message}")
-            } finally {
-                src.stop()
-                if (source === src) source = null
-                sound?.release()
-                if (audio === sound) audio = null
-            }
-
-            cursorMillis = sliceEnd
-            if (gen == generation) _positionMillis.value = sliceEnd.coerceIn(0L, totalMillis)
-            index++
+        }
+        if (!audioPublished) {
+            sessionAudio.release()
+            return
         }
 
-        if (gen == generation) {
-            _playing.value = false
-            _positionMillis.value = totalMillis
+        try {
+            while (index < currentSlices.size && scope.isActive && !released && gen == generation) {
+                var slice = currentSlices[index]
+                var sliceEnd = slice.atMillis + slice.durationMillis
+
+                if (slice.isStill) {
+                    sessionAudio.silenceSlice()
+                    val sliceStartAt = maxOf(cursorMillis, slice.atMillis).coerceAtMost(sliceEnd)
+                    val stillBaseNanos = System.nanoTime()
+                    loadStill(slice.file)?.let { bmp ->
+                        publishFrame(bmp, gen)
+                    }
+                    while (!released && gen == generation) {
+                        val pos = positionAt(stillBaseNanos, sliceStartAt)
+                        _positionMillis.value = pos.coerceIn(0L, currentTotal)
+                        if (pos >= sliceEnd) break
+                        delay(16)
+                    }
+                    cursorMillis = sliceEnd
+                    if (!released && gen == generation) {
+                        _positionMillis.value = sliceEnd.coerceIn(0L, currentTotal)
+                    }
+                    index++
+                    continue
+                }
+
+                val info = probeOf(slice.file)
+                if (!info.hasVideo || info.width <= 0) {
+                    sessionAudio.silenceSlice()
+                    cursorMillis = sliceEnd
+                    index++
+                    continue
+                }
+
+                val safeSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                val (streamStartGlobal, streamLocalIn) = computePreviewSliceStart(
+                    cursorMillis = cursorMillis,
+                    sliceAtMillis = slice.atMillis,
+                    sliceInMillis = slice.inMillis,
+                    sliceDurationMillis = slice.durationMillis,
+                    speed = safeSpeed,
+                )
+                if (streamStartGlobal >= sliceEnd) {
+                    cursorMillis = sliceEnd
+                    index++
+                    continue
+                }
+
+                val src = FfmpegVideoSource(ffmpegPath, slice.file, info)
+                val publishOk = synchronized(frameLock) {
+                    if (released || gen != generation) {
+                        false
+                    } else {
+                        synchronized(mediaLock) {
+                            source = src
+                        }
+                        true
+                    }
+                }
+                if (!publishOk) {
+                    src.stop()
+                    return
+                }
+
+                val fps = if (info.fps > 1.0) info.fps else 30.0
+                val timelineFrameMillis = (1000.0 / fps) / safeSpeed
+                val sliceWantsAudio = info.hasAudio && !slice.muted && slice.volume > SILENT_VOLUME_THRESHOLD
+
+                try {
+                    src.start(streamLocalIn)
+                    val firstBytes = src.readFrame()
+                    if (firstBytes != null && !released && gen == generation) {
+                        if (sliceWantsAudio) {
+                            sessionAudio.startSlice(slice.file, streamLocalIn, safeSpeed, slice.volume)
+                        } else {
+                            sessionAudio.silenceSlice()
+                        }
+
+                        var wallBaseNanos = System.nanoTime()
+                        var wallBaseGlobal = streamStartGlobal
+                        var audioClockUsable = sliceWantsAudio && sessionAudio.available
+                        var audioAnchored = false
+                        var audioProbePos = -1L
+                        var audioProbeNanos = 0L
+                        var audioProbeStrikes = 0
+
+                        fun currentClockGlobalMillis(): Long {
+                            val wallGlobal = positionAt(wallBaseNanos, wallBaseGlobal)
+                            if (!sliceWantsAudio || !audioClockUsable || !sessionAudio.available) {
+                                return wallGlobal
+                            }
+                            if (!sessionAudio.hasDeliveredAudio) {
+                                return wallGlobal
+                            }
+                            val localAudio = sessionAudio.positionMillis
+                            val audioGlobal = streamStartGlobal + ((localAudio - streamLocalIn) / safeSpeed).toLong()
+                            val now = System.nanoTime()
+                            if (!audioAnchored) {
+                                audioAnchored = true
+                                wallBaseNanos = now
+                                wallBaseGlobal = audioGlobal
+                                audioProbePos = localAudio
+                                audioProbeNanos = now
+                                audioProbeStrikes = 0
+                                return audioGlobal
+                            }
+                            val wallElapsedMs = (now - audioProbeNanos) / 1_000_000L
+                            if (wallElapsedMs >= AUDIO_PROBE_WINDOW_MILLIS) {
+                                val advancedSourceMs = localAudio - audioProbePos
+                                if (!isPreviewAudioClockHealthy(advancedSourceMs, wallElapsedMs, safeSpeed)) {
+                                    audioProbeStrikes++
+                                    if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
+                                        audioClockUsable = false
+                                        wallBaseNanos = now
+                                        wallBaseGlobal = audioGlobal
+                                        AppLog.w(
+                                            TAG,
+                                            "预览音频时钟连续 $audioProbeStrikes 次推进异常（${advancedSourceMs}ms/${wallElapsedMs}ms, speed=$safeSpeed），降级系统时钟",
+                                        )
+                                        return audioGlobal
+                                    }
+                                } else {
+                                    audioProbeStrikes = 0
+                                }
+                                audioProbePos = localAudio
+                                audioProbeNanos = now
+                            }
+                            return audioGlobal
+                        }
+
+                        toImageBitmap(firstBytes, info.width, info.height)?.let { bmp ->
+                            publishFrame(bmp, gen)
+                        }
+                        _positionMillis.value = streamStartGlobal.coerceIn(0L, currentTotal)
+
+                        var frameIndex = 1L
+                        while (!released && gen == generation) {
+                            val bytes = src.readFrame() ?: break
+                            val global = streamStartGlobal + (frameIndex * timelineFrameMillis).toLong()
+                            while (global >= sliceEnd) {
+                                val nextSlice = currentSlices.getOrNull(index + 1)
+                                if (nextSlice != null && canContinueSeamlessSlice(slice, nextSlice)) {
+                                    slice = nextSlice
+                                    sliceEnd = slice.atMillis + slice.durationMillis
+                                    index++
+                                    if (sliceWantsAudio) {
+                                        sessionAudio.setVolume(slice.volume)
+                                    }
+                                } else {
+                                    break
+                                }
+                            }
+                            if (global >= sliceEnd) break
+
+                            val clock = currentClockGlobalMillis()
+                            val behind = global - clock
+                            if (behind > 0L) {
+                                waitUntilClock(
+                                    targetGlobal = global,
+                                    gen = gen,
+                                    clockMillis = ::currentClockGlobalMillis,
+                                    wallMillis = { positionAt(wallBaseNanos, wallBaseGlobal) },
+                                )
+                                if (released || gen != generation) break
+                            } else if (behind < -FRAME_DROP_THRESHOLD_MS) {
+                                // 落后超过 250ms 直接丢弃中间帧追时钟，防高码率/高倍速持续拖慢
+                                frameIndex++
+                                continue
+                            }
+
+                            val bmp = toImageBitmap(bytes, info.width, info.height) ?: break
+                            if (!publishFrame(bmp, gen)) break
+                            _positionMillis.value = global.coerceIn(0L, currentTotal)
+                            frameIndex++
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (!released && gen == generation) AppLog.w(TAG, "预览解码中断：${e.message}")
+                } finally {
+                    synchronized(mediaLock) {
+                        if (source === src) source = null
+                    }
+                    src.stop()
+                    markSourceClosed(src)
+                }
+
+                cursorMillis = sliceEnd
+                if (!released && gen == generation) {
+                    _positionMillis.value = sliceEnd.coerceIn(0L, currentTotal)
+                }
+                index++
+            }
+
+            if (!released && gen == generation) {
+                _playing.value = false
+                _positionMillis.value = currentTotal
+            }
+        } finally {
+            synchronized(mediaLock) {
+                if (audioEngine === sessionAudio) audioEngine = null
+            }
+            sessionAudio.release()
+            markAudioClosed(sessionAudio)
         }
     }
 
@@ -424,18 +838,20 @@ class PreviewPlayer(private val ffmpegPath: String) {
         startMillis + (System.nanoTime() - baseNanos) / 1_000_000L
 
     /**
-     * 等到成片时间 [targetMedia] 该上屏的那一刻。
-     *
-     * 和主播放器同一套做法：`delay()` 在 Windows 上精度只有 15ms 量级，
-     * 30fps 下每帧都晚一点，一分钟就能看出画面落后于时间码。
-     * 剩得多就粗睡，剩不到 2ms 才自旋。
+     * 等到成片时间 [targetGlobal] 该上屏的那一刻。
+     * 优先跟随音频主时钟；若声卡完全停滞，墙钟超出安全余量后放行以免卡死探测循环。
      */
-    private fun waitUntil(baseNanos: Long, startMillis: Long, targetMedia: Long, gen: Int) {
-        val targetNanos = baseNanos + (targetMedia - startMillis) * 1_000_000L
-        while (gen == generation) {
-            val remain = targetNanos - System.nanoTime()
-            if (remain <= 0L) return
-            if (remain > 2_000_000L) {
+    private fun waitUntilClock(
+        targetGlobal: Long,
+        gen: Int,
+        clockMillis: () -> Long,
+        wallMillis: () -> Long,
+    ) {
+        while (!released && gen == generation) {
+            val remainMs = targetGlobal - clockMillis()
+            if (remainMs <= 0L) return
+            if (wallMillis() > targetGlobal + AUDIO_STALL_GUARD_MS) return
+            if (remainMs > 2L) {
                 runCatching { Thread.sleep(1) }
             } else {
                 Thread.onSpinWait()
@@ -443,7 +859,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
     }
 
-    private fun indexAt(millis: Long): Int {
+    private fun indexAt(slices: List<ExportSlice>, totalMillis: Long, millis: Long): Int {
         if (slices.isEmpty()) return -1
         val clamped = millis.coerceIn(0L, totalMillis)
         for ((index, slice) in slices.withIndex()) {
@@ -454,9 +870,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
         return slices.lastIndex
     }
 
-    private fun sliceAt(millis: Long): ExportSlice? {
-        val index = indexAt(millis)
-        return slices.getOrNull(index)
+    private fun sliceAt(snap: TimelineSnapshot, millis: Long): ExportSlice? {
+        val index = indexAt(snap.slices, snap.totalMillis, millis)
+        return snap.slices.getOrNull(index)
     }
 
     private fun probeOf(file: File): MediaInfo {
@@ -465,35 +881,242 @@ class PreviewPlayer(private val ffmpegPath: String) {
     }
 
     private fun loadStill(file: File): ImageBitmap? {
+        if (released) return null
+        if (!file.isFile || file.length() !in 1L..MAX_STILL_FILE_BYTES) return null
         val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
-        stillCache[key]?.let { return it }
+        stillCache.get(key)?.let { return it }
         val bitmap = runCatching {
-            SkiaImage.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
+            SkiaImage.makeFromEncoded(file.readBytes()).use { it.toComposeImageBitmap() }
         }.getOrNull() ?: return null
-        stillCache[key] = bitmap
+        if (released) return null
+        stillCache.put(key, bitmap)
         return bitmap
     }
 
-    /** BGRA 裸字节 → Compose 位图。和主播放器一样走零色彩转换。 */
-    private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap {
+    /**
+     * BGRA 裸字节 → Compose 位图。
+     * 临时 [SkiaImage] 立即通过 `.use` 关闭，交给 Compose 的独立 [ImageBitmap] 由 Skiko Cleaner 按引用回收，
+     * 彻底杜绝渲染线程绘制中遭遇 use-after-close 原生崩溃。
+     */
+    private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap? {
+        if (released || width <= 0 || height <= 0) return null
         val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-        val image = SkiaImage.makeRaster(info, bytes, width * 4)
-        synchronized(pendingLock) {
-            if (released) {
-                runCatching { image.close() }
-            } else {
-                while (pendingClose.size >= 5) {
-                    runCatching { pendingClose.removeFirst().close() }
+        return runCatching {
+            SkiaImage.makeRaster(info, bytes, width * 4).use { it.toComposeImageBitmap() }
+        }.getOrNull()
+    }
+
+    /**
+     * 预览专用可复用音频输出引擎：一次播放会话仅打开一次 [SourceDataLine]，
+     * 跨切片切换只重起 ffmpeg PCM 流，避免反复关闭/重开 OS 声卡带来数百毫秒卡顿与爆音，
+     * 并支持 `0f..2f` PCM 增益缩放与 `0.25f..4f` 倍速时钟换算。
+     */
+    private class PreviewAudioEngine(
+        private val ffmpegPath: String,
+        private val sampleRate: Int = 48_000,
+        private val channels: Int = 2,
+    ) {
+        private val frameSize = channels * 2
+        private val stateLock = Any()
+
+        @Volatile
+        private var line: SourceDataLine? = null
+
+        @Volatile
+        private var process: Process? = null
+
+        @Volatile
+        private var thread: Thread? = null
+
+        @Volatile
+        private var running = false
+
+        @Volatile
+        private var closed = false
+
+        @Volatile
+        var available: Boolean = false
+            private set
+
+        @Volatile
+        private var baseMillis: Long = 0L
+
+        @Volatile
+        private var baselineFrames: Long = 0L
+
+        @Volatile
+        private var speed: Float = 1f
+
+        @Volatile
+        private var volume: Float = 1f
+
+        @Volatile
+        private var deliveredBytes: Long = 0L
+
+        val hasDeliveredAudio: Boolean get() = deliveredBytes > 0L
+
+        val positionMillis: Long
+            get() {
+                val l = line ?: return baseMillis
+                val played = (l.longFramePosition - baselineFrames).coerceAtLeast(0L)
+                return baseMillis + AudioOutput.scaleAudioMillis(played, sampleRate, speed)
+            }
+
+        fun setVolume(v: Float) {
+            volume = v.coerceIn(0f, MAX_PREVIEW_VOLUME)
+        }
+
+        fun startSlice(file: File, startMillis: Long, playbackSpeed: Float, sliceVolume: Float) {
+            synchronized(stateLock) {
+                if (closed) return
+                // 先停并排空声卡，立刻唤醒可能阻塞在 line.write() 中的旧 pump 线程
+                runCatching {
+                    line?.stop()
+                    line?.flush()
                 }
-                pendingClose.addLast(image)
+                stopProcessLocked()
+                baseMillis = startMillis.coerceAtLeast(0L)
+                speed = playbackSpeed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                volume = sliceVolume.coerceIn(0f, MAX_PREVIEW_VOLUME)
+                deliveredBytes = 0L
+
+                val l = ensureLine() ?: run {
+                    available = false
+                    AppLog.w(TAG, "预览没有可用的音频输出设备，按无声播放")
+                    return
+                }
+                available = true
+                runCatching {
+                    l.stop()
+                    l.flush()
+                    baselineFrames = l.longFramePosition
+                    l.start()
+                }
+
+                val args = AudioOutput.buildFfmpegArgs(ffmpegPath, file, baseMillis, speed, sampleRate, channels)
+                val p = runCatching {
+                    ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                }.getOrElse { e ->
+                    AppLog.w(TAG, "预览音频进程起不来：${e.message}")
+                    available = false
+                    return
+                }
+                process = p
+                running = true
+                thread = Thread({ pump(p) }, "liverec-preview-audio").apply {
+                    isDaemon = true
+                    start()
+                }
             }
         }
-        return image.toComposeImageBitmap()
+
+        fun silenceSlice() {
+            synchronized(stateLock) {
+                runCatching {
+                    line?.stop()
+                    line?.flush()
+                }
+                stopProcessLocked()
+                deliveredBytes = 0L
+            }
+        }
+
+        fun release() {
+            synchronized(stateLock) {
+                closed = true
+                runCatching {
+                    line?.stop()
+                    line?.flush()
+                }
+                stopProcessLocked()
+                runCatching { line?.close() }
+                line = null
+                available = false
+            }
+        }
+
+        private fun pump(p: Process) {
+            val stream = BufferedInputStream(p.inputStream, 64 * 1024)
+            val chunk = ByteArray(frameSize * 1024)
+            val l = line ?: return
+            var remainder = 0
+            try {
+                while (running && !closed && process === p) {
+                    val read = stream.read(chunk, remainder, chunk.size - remainder)
+                    if (read <= 0) break
+                    val total = remainder + read
+                    var aborted = false
+                    remainder = drainAlignedPcmFrames(chunk, total, frameSize) { usable ->
+                        applyPcm16Gain(chunk, usable, volume)
+                        if (!running || closed || process !== p) {
+                            aborted = true
+                        } else {
+                            l.write(chunk, 0, usable)
+                            deliveredBytes += usable
+                        }
+                    }
+                    if (aborted) break
+                }
+            } catch (e: Exception) {
+                if (!closed && process === p) AppLog.w(TAG, "预览音频输出中断：${e.message}")
+            } finally {
+                runCatching { stream.close() }
+                if (!closed && process === p && deliveredBytes == 0L) {
+                    available = false
+                    AppLog.w(TAG, "预览音频进程退出前未产出采样，降级系统时钟")
+                }
+            }
+        }
+
+        private fun stopProcessLocked() {
+            running = false
+            val t = thread
+            thread = null
+            val p = process
+            process = null
+            if (p != null) {
+                runCatching { p.destroy() }
+                val exited = runCatching { p.waitFor(120, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+                if (!exited) {
+                    runCatching { p.destroyForcibly() }
+                    runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
+                }
+            }
+            if (t != null && t != Thread.currentThread()) {
+                runCatching { t.join(200) }
+            }
+        }
+
+        private fun ensureLine(): SourceDataLine? {
+            line?.let { if (it.isOpen) return it }
+            return runCatching {
+                val format = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
+                val info = DataLine.Info(SourceDataLine::class.java, format)
+                if (!AudioSystem.isLineSupported(info)) {
+                    AppLog.w(TAG, "声卡不支持 ${sampleRate}Hz/${channels}ch/16bit")
+                    return null
+                }
+                val l = AudioSystem.getLine(info) as SourceDataLine
+                l.open(format, sampleRate * frameSize * 4 / 10)
+                line = l
+                l
+            }.getOrElse { e ->
+                AppLog.w(TAG, "预览打开声卡失败：${e.message}")
+                null
+            }
+        }
     }
 
     private companion object {
         const val TAG = "PreviewPlayer"
-        const val SCRUB_COALESCE_MS = 90L
+        const val SCRUB_COALESCE_MS = 60L
         const val SCRUB_BUCKET_MS = 40L
+        const val MAX_STILL_CACHE_ENTRIES = 24
+        const val MAX_STILL_FILE_BYTES = 32L shl 20
+        const val FRAME_DROP_THRESHOLD_MS = 250L
+        const val AUDIO_PROBE_WINDOW_MILLIS = 3_000L
+        const val AUDIO_PROBE_STRIKES_TO_FAIL = 3
+        const val AUDIO_STALL_GUARD_MS = 500L
+        val CLEANUP_THREAD_SEQ = AtomicInteger(0)
     }
 }

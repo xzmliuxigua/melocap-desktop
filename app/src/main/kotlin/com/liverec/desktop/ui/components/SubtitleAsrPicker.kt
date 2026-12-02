@@ -44,6 +44,7 @@ import com.liverec.desktop.data.SubtitleModelConfig
 import com.liverec.desktop.translate.BuiltInSubtitleRuntime
 import com.liverec.desktop.translate.CloudAsrClient
 import com.liverec.desktop.translate.EngineCatalog
+import com.liverec.desktop.translate.LocalAsrArch
 import com.liverec.desktop.translate.LocalAsrArchiveImporter
 import com.liverec.desktop.translate.LocalAsrModelCatalog
 import com.liverec.desktop.translate.LocalAsrProbeResult
@@ -54,6 +55,7 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,7 +87,8 @@ internal fun SubtitleAsrPicker(
 
     var localPresets by remember { mutableStateOf(LocalAsrModelCatalog.getAllPresets(rootDir)) }
     var probeMap by remember { mutableStateOf<Map<String, LocalAsrProbeResult>>(emptyMap()) }
-    var runtimeCount by remember { mutableIntStateOf(0) }
+    var runtimes by remember { mutableStateOf<List<File>>(emptyList()) }
+    var catalogLoaded by remember { mutableStateOf(false) }
     var asrTab by rememberSaveable {
         mutableIntStateOf(if (modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL) 0 else 1)
     }
@@ -102,22 +105,29 @@ internal fun SubtitleAsrPicker(
 
     var localBanner by remember { mutableStateOf<Pair<SubtitleBannerTone, String>?>(null) }
     var isImporting by remember { mutableStateOf(false) }
+    var catalogSeq by remember { mutableIntStateOf(0) }
 
     var apiBanner by remember(selectedApiEngineName) { mutableStateOf<Pair<SubtitleBannerTone, String>?>(null) }
     var isTestingApi by remember { mutableStateOf(false) }
     var apiGuideExpanded by remember(selectedApiEngineName) { mutableStateOf(false) }
 
-    fun refreshLocalCatalog() {
-        scope.launch {
-            val all = withContext(Dispatchers.IO) { LocalAsrModelCatalog.getAllPresets(rootDir) }
-            val probes = withContext(Dispatchers.IO) {
-                all.associate { preset -> preset.id to LocalAsrModelCatalog.probe(rootDir, preset.id) }
-            }
-            val rtCnt = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.inspectStorage(rootDir).runtimes.size }
-            localPresets = all
-            probeMap = probes
-            runtimeCount = rtCnt
+    suspend fun reloadLocalCatalog() {
+        val seq = ++catalogSeq
+        val (all, probes, rtList) = withContext(Dispatchers.IO) {
+            val loaded = LocalAsrModelCatalog.getAllPresets(rootDir)
+            val probeRes = loaded.associate { preset -> preset.id to LocalAsrModelCatalog.probe(rootDir, preset.id) }
+            val rts = BuiltInSubtitleRuntime.inspectStorage(rootDir).runtimes
+            Triple(loaded, probeRes, rts)
         }
+        if (seq != catalogSeq) return
+        localPresets = all
+        probeMap = probes
+        runtimes = rtList
+        catalogLoaded = true
+    }
+
+    fun refreshLocalCatalog() {
+        scope.launch { reloadLocalCatalog() }
     }
 
     LaunchedEffect(Unit) {
@@ -158,7 +168,7 @@ internal fun SubtitleAsrPicker(
         )
 
         if (asrTab == 0) {
-            if (runtimeCount == 0) {
+            if (catalogLoaded && runtimes.isEmpty()) {
                 SubtitleNoticeBanner(
                     text = "尚未导入本地离线推理引擎（如 sherpa-onnx-offline.exe 或 whisper-cli.exe）。可点击下方「导入离线引擎 (.exe)」添加，或切换至「云端 API」。",
                     tone = SubtitleBannerTone.WARNING,
@@ -166,7 +176,15 @@ internal fun SubtitleAsrPicker(
             }
 
             SubtitleTwoColumnGrid(items = localPresets) { preset, tileMod ->
-                val ready = probeMap[preset.id]?.isReady == true
+                val presetProbe = probeMap[preset.id]
+                val ready = presetProbe?.isReady == true
+                val probeFiles = presetProbe?.files.orEmpty()
+                val hasCompatRt = catalogLoaded && BuiltInSubtitleRuntime.selectCompatibleRuntime(
+                    runtimes = runtimes,
+                    architecture = preset.architecture,
+                    probedFiles = probeFiles,
+                ) != null
+                val neededRt = BuiltInSubtitleRuntime.requiredRuntimeHint(preset.architecture, probeFiles)
                 val inUse = modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL &&
                     modelConfig.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID } == preset.id
                 SubtitleEngineTile(
@@ -183,16 +201,36 @@ internal fun SubtitleAsrPicker(
                     },
                     modifier = tileMod,
                     statusPill = {
+                        val statusText = when {
+                            !catalogLoaded -> "检测中…"
+                            !ready -> "未导入"
+                            hasCompatRt -> "已就绪"
+                            runtimes.isEmpty() -> "缺引擎(.exe)"
+                            else -> "缺 ${neededRt.removeSuffix(".exe")}"
+                        }
+                        val statusTint = when {
+                            !catalogLoaded || !ready -> AppleColors.LabelSecondary
+                            hasCompatRt -> AppleColors.SystemGreen
+                            else -> StatusColors.Queued
+                        }
                         SubtitlePillBadge(
-                            text = if (ready) "已就绪" else "未导入",
-                            tint = if (ready) AppleColors.SystemGreen else AppleColors.LabelSecondary,
+                            text = statusText,
+                            tint = statusTint,
                         )
                     },
                 )
             }
 
             val selectedPreset = localPresets.firstOrNull { it.id == selectedLocalId } ?: localPresets.first()
-            val isReady = probeMap[selectedPreset.id]?.isReady == true
+            val selectedProbe = probeMap[selectedPreset.id]
+            val isReady = selectedProbe?.isReady == true
+            val selectedProbeFiles = selectedProbe?.files.orEmpty()
+            val requiredRuntime = BuiltInSubtitleRuntime.requiredRuntimeHint(selectedPreset.architecture, selectedProbeFiles)
+            val hasCompatibleRuntime = catalogLoaded && BuiltInSubtitleRuntime.selectCompatibleRuntime(
+                runtimes = runtimes,
+                architecture = selectedPreset.architecture,
+                probedFiles = selectedProbeFiles,
+            ) != null
             val isActive = modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL &&
                 modelConfig.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID } == selectedPreset.id
 
@@ -218,9 +256,20 @@ internal fun SubtitleAsrPicker(
                                 fontWeight = FontWeight.Bold,
                                 color = AppleColors.LabelPrimary,
                             )
+                            val detailStatusText = when {
+                                !catalogLoaded -> "检测中…"
+                                !isReady -> "待导入权重"
+                                hasCompatibleRuntime -> "模型已就绪"
+                                else -> "权重已导入 · 缺 $requiredRuntime"
+                            }
+                            val detailStatusTint = when {
+                                !catalogLoaded -> AppleColors.LabelSecondary
+                                isReady && hasCompatibleRuntime -> AppleColors.SystemGreen
+                                else -> StatusColors.Queued
+                            }
                             SubtitlePillBadge(
-                                text = if (isReady) "模型已就绪" else "待导入权重",
-                                tint = if (isReady) AppleColors.SystemGreen else StatusColors.Queued,
+                                text = detailStatusText,
+                                tint = detailStatusTint,
                             )
                         }
                         Text(
@@ -260,26 +309,49 @@ internal fun SubtitleAsrPicker(
                                 val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
                                 scope.launch {
                                     isImporting = true
-                                    localBanner = SubtitleBannerTone.INFO to "正在解析压缩包权重文件…"
-                                    val result = LocalAsrArchiveImporter.importFromArchive(
-                                        archiveFile = chosen,
-                                        rootDir = rootDir,
-                                        targetModelId = selectedLocalId,
-                                        onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to msg },
-                                    )
-                                    isImporting = false
-                                    when (result) {
-                                        is ModelImportResult.Success -> {
-                                            refreshLocalCatalog()
-                                            selectedLocalId = result.modelId
-                                            onSelectLocalAsr(result.modelId)
-                                            val mb = String.format(Locale.US, "%.1f", result.totalBytes / (1024f * 1024f))
-                                            localBanner = SubtitleBannerTone.SUCCESS to
-                                                "已导入「${result.modelName}」（${result.fileCount} 个文件 / ${mb}MB）并自动启用"
+                                    try {
+                                        localBanner = SubtitleBannerTone.INFO to "正在解析压缩包权重文件…"
+                                        val result = LocalAsrArchiveImporter.importFromArchive(
+                                            archiveFile = chosen,
+                                            rootDir = rootDir,
+                                            targetModelId = selectedLocalId,
+                                            onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to msg },
+                                        )
+                                        when (result) {
+                                            is ModelImportResult.Success -> {
+                                                val (freshRts, freshPreset, freshProbe) = withContext(Dispatchers.IO) {
+                                                    Triple(
+                                                        BuiltInSubtitleRuntime.inspectStorage(rootDir).runtimes,
+                                                        LocalAsrModelCatalog.getPresetById(rootDir, result.modelId),
+                                                        LocalAsrModelCatalog.probe(rootDir, result.modelId),
+                                                    )
+                                                }
+                                                reloadLocalCatalog()
+                                                selectedLocalId = result.modelId
+                                                val hasRt = freshProbe.isReady && BuiltInSubtitleRuntime.selectCompatibleRuntime(
+                                                    runtimes = freshRts,
+                                                    architecture = freshPreset.architecture,
+                                                    probedFiles = freshProbe.files,
+                                                ) != null
+                                                val mb = String.format(Locale.US, "%.1f", result.totalBytes / (1024f * 1024f))
+                                                if (hasRt) {
+                                                    onSelectLocalAsr(result.modelId)
+                                                    localBanner = SubtitleBannerTone.SUCCESS to
+                                                        "已导入「${result.modelName}」（${result.fileCount} 个文件 / ${mb}MB）并自动启用"
+                                                } else {
+                                                    val needRt = BuiltInSubtitleRuntime.requiredRuntimeHint(freshPreset.architecture, freshProbe.files)
+                                                    localBanner = SubtitleBannerTone.WARNING to
+                                                        "已导入「${result.modelName}」权重（${result.fileCount} 个文件 / ${mb}MB），但缺少 $needRt；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用"
+                                                }
+                                            }
+                                            is ModelImportResult.Failure -> {
+                                                localBanner = SubtitleBannerTone.ERROR to result.reason
+                                            }
                                         }
-                                        is ModelImportResult.Failure -> {
-                                            localBanner = SubtitleBannerTone.ERROR to result.reason
-                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } finally {
+                                        isImporting = false
                                     }
                                 }
                             }
@@ -298,13 +370,20 @@ internal fun SubtitleAsrPicker(
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                 val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
                                 scope.launch {
-                                    localBanner = runCatching {
+                                    isImporting = true
+                                    try {
                                         val dst = withContext(Dispatchers.IO) {
                                             BuiltInSubtitleRuntime.importRuntime(chosen, rootDir)
                                         }
-                                        refreshLocalCatalog()
-                                        SubtitleBannerTone.SUCCESS to "已导入离线引擎：${dst.name}"
-                                    }.getOrElse { SubtitleBannerTone.ERROR to "导入引擎失败：${it.message}" }
+                                        reloadLocalCatalog()
+                                        localBanner = SubtitleBannerTone.SUCCESS to "已导入离线引擎：${dst.name}"
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        localBanner = SubtitleBannerTone.ERROR to "导入引擎失败：${e.message}"
+                                    } finally {
+                                        isImporting = false
+                                    }
                                 }
                             }
                         },
@@ -321,20 +400,57 @@ internal fun SubtitleAsrPicker(
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                 val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
                                 scope.launch {
-                                    localBanner = runCatching {
-                                        val dst = withContext(Dispatchers.IO) {
-                                            val target = File(rootDir, "models/asr/${selectedPreset.id}").apply { mkdirs() }
-                                            if (chosen.isDirectory) {
-                                                chosen.copyRecursively(target, overwrite = true)
-                                                target
-                                            } else {
-                                                BuiltInSubtitleRuntime.importModel(chosen, rootDir)
+                                    isImporting = true
+                                    try {
+                                        val (dst, modelUsable, hasRt, needRt) = withContext(Dispatchers.IO) {
+                                            val isGgmlFile = chosen.isFile && chosen.extension.lowercase() in setOf("bin", "gguf")
+                                            val copied = when {
+                                                chosen.isDirectory ->
+                                                    BuiltInSubtitleRuntime.importPresetModelDir(chosen, selectedPreset, rootDir)
+                                                isGgmlFile && selectedPreset.architecture == LocalAsrArch.WHISPER ->
+                                                    BuiltInSubtitleRuntime.importPresetModelFile(chosen, selectedPreset, rootDir)
+                                                else -> BuiltInSubtitleRuntime.importModel(chosen, rootDir)
                                             }
+                                            val freshRts = BuiltInSubtitleRuntime.inspectStorage(rootDir).runtimes
+                                            val freshProbe = LocalAsrModelCatalog.probe(rootDir, selectedPreset.id)
+                                            val resolvedMatchesImported = freshProbe.isReady && (
+                                                copied.isDirectory ||
+                                                    freshProbe.files.values.any { it.canonicalFile == copied.canonicalFile }
+                                                )
+                                            val usable = resolvedMatchesImported
+                                            val ok = usable && BuiltInSubtitleRuntime.selectCompatibleRuntime(
+                                                runtimes = freshRts,
+                                                architecture = selectedPreset.architecture,
+                                                probedFiles = freshProbe.files,
+                                            ) != null
+                                            val req = BuiltInSubtitleRuntime.requiredRuntimeHint(
+                                                architecture = selectedPreset.architecture,
+                                                probedFiles = freshProbe.files,
+                                            )
+                                            listOf(copied, usable, ok, req)
                                         }
-                                        refreshLocalCatalog()
-                                        onSelectLocalAsr(selectedPreset.id)
-                                        SubtitleBannerTone.SUCCESS to "已导入模型：${dst.name}"
-                                    }.getOrElse { SubtitleBannerTone.ERROR to "导入模型失败：${it.message}" }
+                                        val importedFile = dst as File
+                                        val isUsable = modelUsable as Boolean
+                                        val hasCompatible = hasRt as Boolean
+                                        val requiredExe = needRt as String
+                                        reloadLocalCatalog()
+                                        localBanner = when {
+                                            !isUsable -> SubtitleBannerTone.WARNING to
+                                                "已复制「${importedFile.name}」，但与当前「${selectedPreset.shortName}」不匹配或权重尚不完整，未切换现有识别配置"
+                                            hasCompatible -> {
+                                                onSelectLocalAsr(selectedPreset.id)
+                                                SubtitleBannerTone.SUCCESS to "已导入模型：${importedFile.name} 并自动启用"
+                                            }
+                                            else -> SubtitleBannerTone.WARNING to
+                                                "已导入模型「${importedFile.name}」，但缺少 $requiredExe；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用"
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        localBanner = SubtitleBannerTone.ERROR to "导入模型失败：${e.message}"
+                                    } finally {
+                                        isImporting = false
+                                    }
                                 }
                             }
                         },
@@ -384,34 +500,58 @@ internal fun SubtitleAsrPicker(
                     }
                 }
 
+                if (catalogLoaded && isReady && !hasCompatibleRuntime) {
+                    SubtitleNoticeBanner(
+                        text = "当前仅导入了模型权重，仍需导入 $requiredRuntime（支持导入包含配套 .dll 的引擎目录）才能启用并生成字幕。",
+                        tone = SubtitleBannerTone.WARNING,
+                    )
+                }
+
                 if (isReady) {
                     SubtitleActionPair(
                         secondaryLabel = "删除本地模型",
                         secondaryDanger = true,
+                        secondaryEnabled = !isImporting,
                         onSecondary = {
                             scope.launch {
-                                val deleted = withContext(Dispatchers.IO) {
-                                    if (isActive) {
-                                        SubtitleService.shutdown()
+                                isImporting = true
+                                try {
+                                    val deleted = withContext(Dispatchers.IO) {
+                                        if (isActive) {
+                                            SubtitleService.shutdown()
+                                        }
+                                        LocalAsrModelCatalog.deleteModelFiles(rootDir, selectedPreset.id)
                                     }
-                                    LocalAsrModelCatalog.deleteModelFiles(rootDir, selectedPreset.id)
-                                }
-                                refreshLocalCatalog()
-                                if (isActive) {
-                                    selectedLocalId = LocalAsrModelCatalog.DEFAULT_MODEL_ID
-                                    onSelectLocalAsr(LocalAsrModelCatalog.DEFAULT_MODEL_ID)
-                                }
-                                localBanner = if (deleted) {
-                                    SubtitleBannerTone.INFO to "已删除 ${selectedPreset.shortName} 模型文件并释放空间"
-                                } else {
-                                    SubtitleBannerTone.ERROR to "未找到可删除的权重文件"
+                                    reloadLocalCatalog()
+                                    if (isActive) {
+                                        selectedLocalId = LocalAsrModelCatalog.DEFAULT_MODEL_ID
+                                        onSelectLocalAsr(LocalAsrModelCatalog.DEFAULT_MODEL_ID)
+                                    }
+                                    localBanner = if (deleted) {
+                                        SubtitleBannerTone.INFO to "已删除 ${selectedPreset.shortName} 模型文件并释放空间"
+                                    } else {
+                                        SubtitleBannerTone.ERROR to "未找到可删除的权重文件"
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } finally {
+                                    isImporting = false
                                 }
                             }
                         },
-                        primaryLabel = if (isActive) "当前正在使用" else "切换并启用此模型",
+                        primaryLabel = when {
+                            isActive && hasCompatibleRuntime -> "当前正在使用"
+                            isActive -> "当前已选中（缺 $requiredRuntime）"
+                            !catalogLoaded -> "检测引擎中…"
+                            hasCompatibleRuntime -> "切换并启用此模型"
+                            else -> "需先导入 $requiredRuntime"
+                        },
+                        primaryEnabled = !isImporting && catalogLoaded && hasCompatibleRuntime && !isActive,
                         onPrimary = {
-                            onSelectLocalAsr(selectedPreset.id)
-                            localBanner = SubtitleBannerTone.SUCCESS to "已切换本地 ASR 模型为：${selectedPreset.shortName}"
+                            if (hasCompatibleRuntime) {
+                                onSelectLocalAsr(selectedPreset.id)
+                                localBanner = SubtitleBannerTone.SUCCESS to "已切换本地 ASR 模型为：${selectedPreset.shortName}"
+                            }
                         },
                     )
                 }

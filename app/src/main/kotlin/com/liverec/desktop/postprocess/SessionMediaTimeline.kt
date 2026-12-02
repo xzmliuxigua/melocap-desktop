@@ -2,6 +2,9 @@ package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.editing.MaterialPart
@@ -130,6 +133,46 @@ data class MediaTimelineMap(
             }
         }
         return mapped.sortedWith(compareBy<SubtitleCue> { it.startMillis }.thenBy { it.endMillis })
+    }
+
+    /**
+     * 把原录制整场时间轴上的弹幕与 SC 映射到合并成片的紧凑媒体时间轴；
+     * 落在已删除片段空洞中的普通弹幕会被裁掉，跨分段边界的 SC 按有效交集裁剪并平移。
+     */
+    fun mapDanmakuToMedia(items: List<DanmakuItem>): List<DanmakuItem> {
+        if (items.isEmpty() || spans.isEmpty()) return emptyList()
+        val orderedSpans = spans
+            .filter { it.sourceDurationMillis > 0L && it.mediaDurationMillis > 0L }
+            .sortedBy { it.sourceStartMillis }
+        if (orderedSpans.isEmpty()) return emptyList()
+
+        val mapped = ArrayList<DanmakuItem>(items.size)
+        for (item in items) {
+            if (item.kind == DanmakuKind.SUPER_CHAT) {
+                val scEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
+                for (span in orderedSpans) {
+                    val start = maxOf(item.atMillis, span.sourceStartMillis)
+                    val end = minOf(scEnd, span.sourceEndMillis)
+                    if (end <= start) continue
+                    val mediaStart = span.mediaStartMillis + (start - span.sourceStartMillis)
+                    val mediaEnd = minOf(
+                        span.mediaStartMillis + (end - span.sourceStartMillis),
+                        span.mediaEndMillis,
+                    )
+                    if (mediaEnd <= mediaStart) continue
+                    mapped += item.copy(atMillis = mediaStart, holdMillis = mediaEnd - mediaStart)
+                }
+            } else {
+                for (span in orderedSpans) {
+                    if (item.atMillis < span.sourceStartMillis || item.atMillis >= span.sourceEndMillis) continue
+                    val mediaAt = (span.mediaStartMillis + (item.atMillis - span.sourceStartMillis))
+                        .coerceAtMost(span.mediaEndMillis)
+                    mapped += item.copy(atMillis = mediaAt)
+                    break
+                }
+            }
+        }
+        return mapped.sortedBy { it.atMillis }
     }
 }
 

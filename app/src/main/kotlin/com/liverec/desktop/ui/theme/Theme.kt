@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.theme
 
+import androidx.compose.foundation.LocalContextMenuRepresentation
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -13,6 +14,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
+import com.liverec.desktop.ui.components.AppleContextMenuRepresentation
 
 /**
  * 动态应用配色契约（支持方案 A 剪映暗黑风 与 方案 B macOS 磨砂白 一键即时无缝切换）。
@@ -251,8 +253,11 @@ fun LiveRecDesktopTheme(
         )
     }
 
+    val contextMenuRep = remember(isDark) { AppleContextMenuRepresentation(isDark) }
+
     CompositionLocalProvider(
         LocalAppColors provides colors,
+        LocalContextMenuRepresentation provides contextMenuRep,
         androidx.compose.material3.LocalContentColor provides colors.labelPrimary,
     ) {
         MaterialTheme(

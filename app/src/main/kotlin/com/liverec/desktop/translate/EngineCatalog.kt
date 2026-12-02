@@ -183,6 +183,13 @@ object ModelPresets {
             "qwen-mt-plus",
         ),
         "OPENAI_CUSTOM" to RECOMMENDED_COMPAT_MODELS,
+        "HY_MT3" to listOf(
+            "hy-mt3:1.8b",
+            "hy-mt3:7b",
+            "hy-mt3:30b-a3b",
+            "hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M",
+            "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M",
+        ),
         "SAKURA" to listOf("sakura:14b", "sakura-14b-qwen2.5-v1.0", "sakura-7b-qwen2.5-v1.0"),
         "SEED_X" to listOf("seed-x:7b", "seed-x-ppo-7b"),
         "QWEN_LOCAL" to listOf("qwen2.5:7b", "qwen2.5:14b", "qwen2.5:3b"),
@@ -204,6 +211,7 @@ object ModelPresets {
     fun canonicalTranslationId(raw: String): String = when (raw.trim().uppercase()) {
         "QWEN" -> "ALIDASHSCOPE"
         "OPENAI_COMPAT" -> "OPENAI_CUSTOM"
+        "HY-MT3", "HY_MT3", "HYMT3" -> "HY_MT3"
         "" -> "ZHIPU"
         else -> raw.trim().uppercase()
     }
@@ -354,6 +362,30 @@ object EngineCatalog {
     )
 
     val OPEN_SOURCE_TRANSLATION_ENGINES: List<OpenSourceTranslationSpec> = listOf(
+        OpenSourceTranslationSpec(
+            id = "HY_MT3",
+            name = "腾讯混元 Hy-MT3 (多语种开源)",
+            shortName = "混元 Hy-MT3",
+            badgeText = "MT3",
+            brandColorLong = 0xFF0052D9,
+            categoryBadge = "本机 / 局域网 · 102语种专精",
+            developer = "腾讯混元 (Apache 2.0)",
+            highlight = "1.8B 纯 CPU 可流畅跑 · 游戏本地化与口语/OCR 纠偏优化",
+            costDesc = "开源免费 (Apache 2.0) · Ollama 本机或局域网运行",
+            suitableScenarios = "全语种直播双语字幕、游戏/二次元台词本地化、无独显电脑离线翻译",
+            detailText = "腾讯混元第三代专用开源翻译模型（1.8B / 7B / 30B-A3B），支持 102 种语言并专项优化游戏本地化与口语纠错。1.8B Q4 峰值内存约 1.6~2GB，支持本机 127.0.0.1 或局域网 Ollama / llama.cpp 部署。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "hy-mt3:1.8b",
+            ollamaCommand = "ollama run hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M",
+            modelScopeUrl = "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF",
+            hfMirrorUrl = "https://hf-mirror.com/tencent/Hy-MT3-1.8B-GGUF",
+            guideSteps = listOf(
+                "推荐方式：解压网盘模型包后双击「一键导入Ollama.bat」，会自动创建本地别名 hy-mt3:1.8b 或 hy-mt3:7b（与默认模型名直接对应，本机监听 http://127.0.0.1:11434/v1）",
+                "或直接运行下方 ollama run 命令从远程拉取；此方式注册的模型名为 hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M，请在上方模型选择器中点选该项（或执行 ollama cp 为 hy-mt3:1.8b）",
+                "Key 保持留空即可，连局域网其他电脑时将地址改为对方内网 IP，点击「保存并测试连接」验证生效",
+            ),
+        ),
         OpenSourceTranslationSpec(
             id = "SAKURA",
             name = "SakuraLLM (日漫汉化)",
@@ -574,13 +606,13 @@ object EngineCatalog {
     }
 
     fun findOpenSourceTranslation(rawId: String): OpenSourceTranslationSpec? {
-        val id = rawId.trim().uppercase()
-        return OPEN_SOURCE_TRANSLATION_ENGINES.firstOrNull { it.id == id }
+        val canonical = ModelPresets.canonicalTranslationId(rawId)
+        return OPEN_SOURCE_TRANSLATION_ENGINES.firstOrNull { it.id == canonical }
     }
 
     fun isOpenSourceTranslation(rawId: String): Boolean = findOpenSourceTranslation(rawId) != null
 
-    fun isKeylessTranslation(rawId: String): Boolean = when (rawId.trim().uppercase()) {
+    fun isKeylessTranslation(rawId: String): Boolean = when (ModelPresets.canonicalTranslationId(rawId)) {
         "MICROSOFT", "GOOGLE_FREE", "NONE" -> true
         else -> false
     }
@@ -628,6 +660,10 @@ object EngineCatalog {
         val canonical = ModelPresets.canonicalTranslationId(providerId)
         cfg.engineConfigs[canonical]?.let { return it }
         cfg.engineConfigs[providerId.trim().uppercase()]?.let { return it }
+        cfg.engineConfigs.entries
+            .firstOrNull { ModelPresets.canonicalTranslationId(it.key) == canonical }
+            ?.value
+            ?.let { return it }
         if (ModelPresets.canonicalTranslationId(cfg.translationProvider) == canonical) {
             return EngineSlotConfig(
                 model = cfg.translationModel.ifBlank { defaultModelForTranslation(canonical) },
@@ -654,6 +690,7 @@ object EngineCatalog {
         val cleanModel = model.trim().ifBlank { defaultModelForTranslation(canonical) }
         val cleanUrl = baseUrl.trim().ifBlank { defaultBaseUrlForTranslation(canonical) }
         val updatedMap = cfg.engineConfigs.toMutableMap().apply {
+            keys.removeAll { it != canonical && ModelPresets.canonicalTranslationId(it) == canonical }
             this[canonical] = EngineSlotConfig(model = cleanModel, baseUrl = cleanUrl, thinking = thinking)
         }
         return if (activate) {
@@ -717,6 +754,42 @@ object EngineCatalog {
             asrWorkspaceId = cleanWorkspace,
             asrAppId = cleanAppId,
             asrConfigs = updatedMap,
+        )
+    }
+
+    data class EffectiveCloudAsrConfig(
+        val engine: AsrEngine,
+        val spec: CloudAsrSpec?,
+        val endpoint: String,
+        val model: String,
+        val workspaceId: String,
+        val appId: String,
+    )
+
+    /** 统一解析当前生效的云端 ASR 引擎、地址与模型，确保预检与实际上传共用同一配置快照。 */
+    fun resolveEffectiveCloudAsr(config: com.liverec.desktop.data.MonitorConfig): EffectiveCloudAsrConfig {
+        val modelCfg = config.subtitleModel
+        val explicitEngine = modelCfg.asrEngine
+        val effectiveEngine = if (explicitEngine != AsrEngine.SENSEVOICE_LOCAL) explicitEngine else AsrEngine.WHISPER_API
+        val slot = resolveAsrSlot(modelCfg, effectiveEngine)
+        val spec = findCloudAsr(effectiveEngine)
+        val endpoint = if (explicitEngine != AsrEngine.SENSEVOICE_LOCAL) {
+            slot.endpoint.trim().ifBlank { modelCfg.asrEndpoint.trim().ifBlank { spec?.defaultEndpoint.orEmpty() } }
+        } else {
+            config.subtitleAsrApiUrl.trim().ifBlank { slot.endpoint.trim().ifBlank { spec?.defaultEndpoint.orEmpty() } }
+        }
+        val model = if (explicitEngine != AsrEngine.SENSEVOICE_LOCAL) {
+            slot.model.trim().ifBlank { modelCfg.asrModel.trim().ifBlank { spec?.defaultModel.orEmpty() } }
+        } else {
+            config.subtitleAsrModel.trim().ifBlank { slot.model.trim().ifBlank { spec?.defaultModel.orEmpty() } }
+        }
+        return EffectiveCloudAsrConfig(
+            engine = effectiveEngine,
+            spec = spec,
+            endpoint = endpoint,
+            model = model,
+            workspaceId = slot.workspaceId.trim().ifBlank { modelCfg.asrWorkspaceId.trim() },
+            appId = slot.appId.trim().ifBlank { modelCfg.asrAppId.trim() },
         )
     }
 }

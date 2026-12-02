@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -129,6 +129,16 @@ internal fun PlatformPassCard(
     val platformWord = PlatformBrand.brandWordOf(streamer.platform)
     val status = row.presentedStatus()
     val telemetry = monitorTelemetry(session)
+    val isRecording = session?.phase == Phase.RECORDING
+    // 录制中右上角打点胶囊（MonitorScreen.LiveCardMarkPill）宽度随标签数变化：
+    // 「打点」约 55dp、「打点 · N」约 70dp、「打点 · NN」约 76dp（按等线粗体字宽估算），房间号据此让位
+    val markCount = session?.markers?.size ?: 0
+    val roomIdEndPadding = when {
+        !isRecording -> 0.dp
+        markCount >= 10 -> 90.dp
+        markCount > 0 -> 78.dp
+        else -> 62.dp
+    }
 
     val trigger = remember(streamer.id) { FocusRequester() }
     LaunchedEffect(restoreFocus) {
@@ -185,7 +195,7 @@ internal fun PlatformPassCard(
 
     Box(modifier = modifier) {
         ContextMenuArea(items = { monitorActions(row).map { action -> ContextMenuItem(action.label) { onAction(action) } } }) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(PassCardHeight)
@@ -235,12 +245,21 @@ internal fun PlatformPassCard(
                 // 底卡必须保持 100% 不透明，避免浅色模式下 Modifier.shadow 内部投影渗透成一块内嵌方框
                 .background(AppleColors.CardBackground)
                 .border(
-                    width = if (selected) 1.25.dp else 0.8.dp,
-                    color = if (selected) platformAccent.copy(alpha = if (isDark) 0.62f else 0.52f) else AppleColors.HairlineBorder,
+                    width = if (selected || row.activeRecording) 1.1.dp else 0.8.dp,
+                    color = when {
+                        selected -> platformAccent.copy(alpha = if (isDark) 0.62f else 0.52f)
+                        row.activeRecording -> StatusColors.Recording.copy(alpha = if (isDark) 0.45f else 0.36f)
+                        else -> AppleColors.HairlineBorder
+                    },
                     shape = PassCardShape,
                 ),
         ) {
-            // 1. 裁切艺术背景层：双色渐变交融 + 光标跟随光晕 + 左半边羽化融合头像 + 指针追光 + 右下平台品牌锁 + 追光边框
+            // 先限定头像 [112, 220]dp，再让右栏至少保住 196dp 操作区（窄卡双列时头像让位，最小保留 72dp）
+            val avatarWidth = (maxWidth * 0.46f)
+                .coerceIn(112.dp, 220.dp)
+                .coerceAtMost((maxWidth - 196.dp).coerceAtLeast(72.dp))
+
+            // 1. 裁切艺术背景层：双色渐变交融 + 光标跟随光晕 + 左半边完整头像 + 指针追光 + 右下平台品牌锁 + 追光边框
             // 点击挂载在背景层而非最外层，避免 clickable(mergeDescendants=true) 吞掉子节点的 monitor-pulse testTag
             Box(
                 modifier = Modifier
@@ -255,15 +274,15 @@ internal fun PlatformPassCard(
                 // 1A. 对角线双色渐变交融 & 响应式光斑
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val selBoost = if (selected) 0.05f else 0f
-                    val leftAlpha = (if (isDark) 0.27f else 0.17f) + selBoost
-                    val midAlpha = (if (isDark) 0.12f else 0.07f) + selBoost * 0.5f
-                    val rightAlpha = (if (isDark) 0.22f else 0.15f) + selBoost
+                    val leftAlpha = (if (isDark) 0.24f else 0.11f) + selBoost
+                    val midAlpha = (if (isDark) 0.10f else 0.045f) + selBoost * 0.5f
+                    val rightAlpha = (if (isDark) 0.19f else 0.095f) + selBoost
                     val endColor = platformSecondary ?: platformAccent
                     val gradientColors = if (platformSecondary != null) {
                         listOf(
                             avatarColor.copy(alpha = leftAlpha),
                             avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.15f else 0.09f),
+                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
                             platformAccent.copy(alpha = rightAlpha),
                         )
                     } else {
@@ -295,14 +314,15 @@ internal fun PlatformPassCard(
                     }
                 }
 
-                // 1B. 左侧无缝羽化融合真实头像（无缓存图片时优雅降级为同色首字光环）
+                // 1B. 左半边真实头像区（四周轻量柔化 + 右侧宽幅柔和交融进卡面）
                 PassAvatarBleed(
                     visual = avatarVisual,
                     isDark = isDark,
                     glowAlpha = glowAlpha,
                     normX = normX,
                     normY = normY,
-                    modifier = Modifier.align(Alignment.CenterStart).width(114.dp).fillMaxHeight(),
+                    splitMode = true,
+                    modifier = Modifier.align(Alignment.CenterStart).width(avatarWidth + 10.dp).fillMaxHeight(),
                 )
 
                 // 1C. 实时鼠标聚光扫光层（跟随 cursorX / cursorY）
@@ -322,44 +342,54 @@ internal fun PlatformPassCard(
                     }
                 }
 
-                // 1D. 右下角平台图标与艺术字并排水印锁（带反方向微视差）
-                val lockupAlpha = 0.76f + glowAlpha * 0.24f
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 46.dp)
-                        .graphicsLayer {
-                            alpha = lockupAlpha
-                            if (allowMotion && glowAlpha > 0.002f) {
-                                translationX = normX * 6.dp.toPx()
-                                translationY = normY * 3.dp.toPx()
-                            }
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    PlatformBrandMotif(
-                        platform = streamer.platform,
-                        color = platformAccent,
-                        secondaryColor = platformSecondary,
-                        size = 18.dp,
-                        alpha = if (isDark) 0.26f else 0.20f,
-                    )
-                    Text(
-                        text = platformWord,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
-                        fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.20f else 0.15f),
-                        maxLines = 1,
-                    )
+                // 1D. 右下角动作区上方平台品牌水印锁（去掉分割线后自然浮在按钮上方）
+                if (!isRecording) {
+                    val lockupAlpha = 0.80f + glowAlpha * 0.20f
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 14.dp, bottom = 46.dp)
+                            .graphicsLayer {
+                                alpha = lockupAlpha
+                                if (allowMotion && glowAlpha > 0.002f) {
+                                    translationX = normX * 5.dp.toPx()
+                                    translationY = normY * 2.5.dp.toPx()
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PlatformBrandMotif(
+                            platform = streamer.platform,
+                            color = platformAccent,
+                            secondaryColor = platformSecondary,
+                            size = 26.dp,
+                            alpha = if (isDark) 0.22f else 0.14f,
+                        )
+                        Text(
+                            text = platformWord,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
+                            fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
+                            color = platformAccent.copy(alpha = if (isDark) 0.17f else 0.11f),
+                            maxLines = 1,
+                        )
+                    }
                 }
 
-                // 1E. 光标追光流光边框（仅点亮指针附近的 1.6.dp 边界，双色过渡）
-                if (glowAlpha > 0.01f) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cornerPx = 18.dp.toPx()
+                // 1E. 顶部受光高光内描边 + 光标追光流光边框
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cornerPx = 18.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.72f),
+                            0.38f to Color.Transparent,
+                        ),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                    if (glowAlpha > 0.01f) {
                         val focusStop = Color.White.copy(alpha = (if (isDark) 0.85f else 0.92f) * glowAlpha)
                         val leftStop = avatarColor.copy(alpha = 0.95f * glowAlpha)
                         val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.92f * glowAlpha)
@@ -379,40 +409,17 @@ internal fun PlatformPassCard(
                 }
             }
 
-            // 正在录制时，左下角轻质 LIVE 角标贴在融合头像上（绝不重复“录制中”和 monitor-pulse tag）
-            if (session?.phase == Phase.RECORDING) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 10.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xE6CB3026))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White))
-                    Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            // 2. 前景内容区：向右缩进 78.dp，将左半边纯正空间留给无缝融合的头像；严格固定高度避免两列错位跳动
+            // 2. 右半边前景信息区：完整让出左半边头像，全栏清晰左对齐且不遮挡左侧头像
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(PassCardHeight)
-                    .padding(start = 78.dp, end = 12.dp, top = 11.dp, bottom = 9.dp),
+                    .padding(start = avatarWidth + 8.dp, end = 12.dp, top = 11.dp, bottom = 9.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                // 顶行：平台色条 + 平台角标 + 房间号（极简干净，去掉右上角冗余开关）
+                // 顶行：平台色条 + 平台角标 + 房间号（非录制态占满右半边；录制中右端为「打点」留白；点击穿透到底层卡面 onDetails）
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onDetails,
-                        ),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -425,17 +432,17 @@ internal fun PlatformPassCard(
                         color = AppleColors.LabelTertiary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(end = roomIdEndPadding),
                     )
                 }
 
-                // 中段：主播名 + 标题 + 状态胶囊 + 实时遥测/单行历史诊断（占满剩余弹性高度）
+                // 中段：分为「主播名+标题」与「状态胶囊+实时遥测/历史诊断」两组
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                        .padding(vertical = 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
                     Column(
                         modifier = Modifier
@@ -454,6 +461,7 @@ internal fun PlatformPassCard(
                             text = label,
                             color = AppleColors.LabelPrimary,
                             style = MaterialTheme.typography.bodyLarge,
+                            lineHeight = 19.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -464,85 +472,95 @@ internal fun PlatformPassCard(
                                 text = title,
                                 color = AppleColors.LabelSecondary,
                                 fontSize = 11.sp,
+                                lineHeight = 15.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
-                    if (session?.phase == Phase.RECORDING) {
-                        StatusBadgePill(
-                            text = status.label,
-                            color = StatusColors.Recording,
-                            isPulsing = allowMotion,
-                            modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
-                        )
-                    } else {
-                        DesktopStatusBadge(status.copy(detail = null))
-                    }
 
-                    val metricItems = listOfNotNull(telemetry.duration, telemetry.bitrate, telemetry.size)
-                    if (metricItems.isNotEmpty()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            metricItems.forEachIndexed { idx, value ->
-                                if (idx > 0) {
-                                    Text("·", fontSize = 11.sp, color = AppleColors.LabelTertiary)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (isRecording) {
+                            StatusBadgePill(
+                                text = status.label,
+                                color = StatusColors.Recording,
+                                isPulsing = allowMotion,
+                                modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
+                            )
+                        } else {
+                            DesktopStatusBadge(status.copy(detail = null))
+                        }
+
+                        val metricItems = listOfNotNull(telemetry.duration, telemetry.bitrate, telemetry.size)
+                        if (metricItems.isNotEmpty()) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                metricItems.forEachIndexed { idx, value ->
+                                    if (idx > 0) {
+                                        Text(
+                                            "·",
+                                            fontSize = 11.sp,
+                                            lineHeight = 14.sp,
+                                            style = TabularNumberStyle,
+                                            color = AppleColors.LabelTertiary,
+                                        )
+                                    }
+                                    MonitorMetric(value)
                                 }
-                                MonitorMetric(value)
                             }
                         }
-                    }
 
-                    val diagnosis = listOfNotNull(
-                        telemetry.connectionMessage,
-                        status.detail?.takeUnless { it == status.label },
-                    ).joinToString(" · ").replace('\n', '·')
-                    if (diagnosis.isNotEmpty()) {
-                        Text(
-                            text = diagnosis,
-                            fontSize = 11.sp,
-                            style = TabularNumberStyle,
-                            color = AppleColors.LabelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
+                            row.roomStatus.lastError.isNullOrBlank() &&
+                            !row.roomStatus.rateLimited
+                        val diagnosis = listOfNotNull(
+                            telemetry.connectionMessage,
+                            status.detail?.takeUnless { it == status.label || hideWatchOnlyNote },
+                        ).joinToString(" · ").replace('\n', '·')
+                        if (diagnosis.isNotEmpty()) {
+                            Text(
+                                text = diagnosis,
+                                fontSize = 11.sp,
+                                style = TabularNumberStyle,
+                                color = AppleColors.LabelSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
 
-                // 底部动作条：发丝分割线 + 仅保留「在浏览器中打开」与「自动录制 / 仅检测 / 停止录制」两个简洁按钮
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HorizontalDivider(
-                        color = AppleColors.HairlineBorder.copy(alpha = 0.65f),
-                        thickness = 0.6.dp,
+                // 底部动作条：以干净留白取代分割黑线，保持「在浏览器中打开」与主状态动作并排
+                val (actionLabel, action) = when {
+                    row.activeRecording -> "停止录制" to MonitorRoomAction.Stop
+                    row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> "重新检测" to MonitorRoomAction.Check
+                    row.uiStatus == MonitorUiStatus.WatchOnly -> "立即录制" to MonitorRoomAction.Start
+                    !streamer.autoRecord -> "自动录制" to MonitorRoomAction.Resume
+                    else -> "仅检测" to MonitorRoomAction.Pause
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                ) {
+                    MonitorButton(
+                        label = "在浏览器中打开",
+                        onClick = { onAction(MonitorRoomAction.Open) },
+                        ghost = true,
                     )
-                    val (actionLabel, action) = when {
-                        row.activeRecording -> "停止录制" to MonitorRoomAction.Stop
-                        row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> "重新检测" to MonitorRoomAction.Check
-                        row.uiStatus == MonitorUiStatus.WatchOnly -> "立即录制" to MonitorRoomAction.Start
-                        !streamer.autoRecord -> "自动录制" to MonitorRoomAction.Resume
-                        else -> "仅检测" to MonitorRoomAction.Pause
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                    ) {
-                        MonitorButton(
-                            label = "在浏览器中打开",
-                            onClick = { onAction(MonitorRoomAction.Open) },
-                            ghost = true,
-                        )
-                        MonitorButton(
-                            label = actionLabel,
-                            onClick = { onAction(action) },
-                            danger = action == MonitorRoomAction.Stop,
-                            tonal = true,
-                        )
-                    }
+                    MonitorButton(
+                        label = actionLabel,
+                        onClick = { onAction(action) },
+                        danger = action == MonitorRoomAction.Stop,
+                        tonal = true,
+                    )
                 }
             }
         }
@@ -558,6 +576,7 @@ internal fun PassAvatarBleed(
     normX: Float,
     normY: Float,
     modifier: Modifier = Modifier,
+    splitMode: Boolean = false,
 ) {
     Box(
         modifier = modifier
@@ -565,29 +584,65 @@ internal fun PassAvatarBleed(
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .drawWithContent {
                 drawContent()
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color.Black.copy(alpha = 0.96f),
-                        0.34f to Color.Black.copy(alpha = 0.88f),
-                        0.68f to Color.Black.copy(alpha = 0.34f),
-                        0.92f to Color.Transparent,
-                        1.0f to Color.Transparent,
-                        startX = 0f,
-                        endX = size.width,
-                    ),
-                    topLeft = Offset(-8f, -8f),
-                    size = Size(size.width + 16f, size.height + 16f),
-                    blendMode = BlendMode.DstIn,
-                )
+                if (splitMode) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.00f to Color.Black.copy(alpha = 0.74f),
+                            0.08f to Color.Black.copy(alpha = 1.00f),
+                            0.48f to Color.Black.copy(alpha = 0.98f),
+                            0.62f to Color.Black.copy(alpha = 0.76f),
+                            0.74f to Color.Black.copy(alpha = 0.46f),
+                            0.85f to Color.Black.copy(alpha = 0.20f),
+                            0.93f to Color.Black.copy(alpha = 0.06f),
+                            0.98f to Color.Transparent,
+                            1.00f to Color.Transparent,
+                            startX = 0f,
+                            endX = size.width,
+                        ),
+                        topLeft = Offset(-8f, -8f),
+                        size = Size(size.width + 16f, size.height + 16f),
+                        blendMode = BlendMode.DstIn,
+                    )
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.Black.copy(alpha = 0.72f),
+                            0.09f to Color.Black.copy(alpha = 0.96f),
+                            0.16f to Color.Black.copy(alpha = 1.00f),
+                            0.84f to Color.Black.copy(alpha = 1.00f),
+                            0.91f to Color.Black.copy(alpha = 0.96f),
+                            1.00f to Color.Black.copy(alpha = 0.72f),
+                            startY = 0f,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(-8f, -8f),
+                        size = Size(size.width + 16f, size.height + 16f),
+                        blendMode = BlendMode.DstIn,
+                    )
+                } else {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.96f),
+                            0.34f to Color.Black.copy(alpha = 0.88f),
+                            0.68f to Color.Black.copy(alpha = 0.34f),
+                            0.92f to Color.Transparent,
+                            1.0f to Color.Transparent,
+                            startX = 0f,
+                            endX = size.width,
+                        ),
+                        topLeft = Offset(-8f, -8f),
+                        size = Size(size.width + 16f, size.height + 16f),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
         val parallaxMod = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
-            val scaleFactor = 1.12f + glowAlpha * 0.06f
+            val scaleFactor = if (splitMode) (1.04f + glowAlpha * 0.04f) else (1.12f + glowAlpha * 0.06f)
             scaleX = scaleFactor
             scaleY = scaleFactor
-            translationX = -normX * 5.dp.toPx()
-            translationY = -normY * 4.dp.toPx()
+            translationX = -normX * (if (splitMode) 3f else 5f).dp.toPx()
+            translationY = -normY * (if (splitMode) 2.5f else 4f).dp.toPx()
         }
         val bmp = visual.bitmap
         if (bmp != null) {
@@ -599,6 +654,7 @@ internal fun PassAvatarBleed(
                 bitmap = bmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.Center,
                 colorFilter = ColorFilter.colorMatrix(colorMatrix),
                 modifier = parallaxMod,
             )
@@ -621,13 +677,13 @@ internal fun PassAvatarBleed(
                     val center = Offset(size.width * 0.42f, size.height * 0.50f)
                     drawCircle(
                         color = Color.White.copy(alpha = 0.16f),
-                        radius = size.minDimension * 0.34f,
+                        radius = size.minDimension * if (splitMode) 0.32f else 0.34f,
                         center = center,
                         style = Stroke(width = 1.4.dp.toPx()),
                     )
                     drawCircle(
                         color = Color.White.copy(alpha = 0.24f),
-                        radius = size.minDimension * 0.23f,
+                        radius = size.minDimension * if (splitMode) 0.22f else 0.23f,
                         center = center,
                         style = Stroke(width = 1.2.dp.toPx()),
                     )
@@ -635,15 +691,55 @@ internal fun PassAvatarBleed(
                 Text(
                     text = visual.glyph,
                     color = Color.White.copy(alpha = 0.92f),
-                    fontSize = 30.sp,
+                    fontSize = if (splitMode) 32.sp else 30.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(end = 16.dp),
+                    modifier = Modifier.padding(end = if (splitMode) 22.dp else 16.dp),
                 )
             }
         }
 
-        // 暗黑模式与白底头像边缘柔和面纱（消除纯白背景在深色下产生的生硬色块）
-        if (isDark) {
+        // 暗黑模式与白底头像边缘柔和面纱（splitMode 下保留左半区饱满原色，宽幅平滑溶入卡面过渡带）
+        if (splitMode) {
+            if (isDark) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x30101118),
+                                0.24f to Color.Transparent,
+                                0.76f to Color.Transparent,
+                                1.0f to Color(0x30101118),
+                            ),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.54f to Color.Transparent,
+                                0.80f to visual.dominantColor.copy(alpha = 0.14f),
+                                1.00f to AppleColors.CardBackground.copy(alpha = 0.88f),
+                            ),
+                        ),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.54f to Color.Transparent,
+                                0.78f to visual.dominantColor.copy(alpha = 0.07f),
+                                1.00f to AppleColors.CardBackground.copy(alpha = 0.28f),
+                            ),
+                        ),
+                )
+            }
+        } else if (isDark) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

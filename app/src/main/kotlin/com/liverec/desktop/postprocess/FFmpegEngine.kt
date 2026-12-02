@@ -2,11 +2,15 @@ package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.editing.secondsOf
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +73,8 @@ object FFmpegEngine {
     private val speedPattern = Pattern.compile("""speed=\s*([\d.]+)x""")
     private val fpsPattern = Pattern.compile("""fps=\s*([\d.]+)""")
     private val durationPattern = Pattern.compile("""Duration:\s*(\d{2}):(\d{2}):(\d{2})\.(\d{2,3})""")
+    private val progressOnlyPattern = Pattern.compile("""^\s*(?:frame=|size=).*time=.*(?:bitrate=|speed=)""")
+    private const val STDERR_TAIL_LINES = 20
 
     fun resolveFfmpegPath(configuredPath: String = ""): String {
         if (configuredPath.isNotBlank()) {
@@ -227,6 +233,7 @@ object FFmpegEngine {
         ffmpegBin: String = resolveFfmpegPath(),
         totalDurationMillis: Long = 0L,
         onProgress: (FFmpegProgress) -> Unit = {},
+        onStderrTail: ((List<String>) -> Unit)? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val fullCommand = listOf(ffmpegBin, "-nostdin", "-hide_banner") + args
         AppLog.i(TAG, "执行 FFmpeg 命令：${fullCommand.joinToString(" ")}")
@@ -236,75 +243,110 @@ object FFmpegEngine {
                 .redirectErrorStream(true)
                 .start()
         } catch (e: Exception) {
-            AppLog.e(TAG, "启动 FFmpeg 进程失败：${e.message}", e)
+            val msg = "启动 FFmpeg 进程失败：${e.message}"
+            AppLog.e(TAG, msg, e)
+            onStderrTail?.invoke(listOf(msg))
             return@withContext false
         }
 
-        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            if (process.isAlive) process.destroyForcibly()
-        }
-        try {
-            val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
-            var lastProgress = FFmpegProgress()
+        coroutineScope {
+            var completed = false
+            val cancelWatch = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (!completed && process.isAlive) {
+                        process.destroyForcibly()
+                    }
+                }
+            }
+            val errorTail = ArrayDeque<String>(STDERR_TAIL_LINES + 1)
+            try {
+                val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+                var lastProgress = FFmpegProgress()
 
-            while (true) {
+                while (true) {
+                    if (!currentCoroutineContext().isActive) {
+                        process.destroyForcibly()
+                        AppLog.i(TAG, "协程被取消，已强制终止 FFmpeg 进程")
+                        throw kotlinx.coroutines.CancellationException("FFmpeg 执行已取消")
+                    }
+
+                    val line = try {
+                        reader.readLine()
+                    } catch (e: java.io.IOException) {
+                        if (!currentCoroutineContext().isActive) {
+                            throw kotlinx.coroutines.CancellationException("FFmpeg 执行已取消", e)
+                        }
+                        null
+                    } ?: break
+
+                    val trimmed = line.trim()
+                    if (trimmed.isNotEmpty() && !progressOnlyPattern.matcher(trimmed).find()) {
+                        if (errorTail.size >= STDERR_TAIL_LINES) errorTail.removeFirst()
+                        errorTail.addLast(trimmed)
+                    }
+
+                    var updated = false
+                    val timeMatcher = timePattern.matcher(line)
+                    var currentMillis = lastProgress.timeMillis
+                    if (timeMatcher.find()) {
+                        val h = timeMatcher.group(1).toLong()
+                        val m = timeMatcher.group(2).toLong()
+                        val s = timeMatcher.group(3).toLong()
+                        val fracStr = timeMatcher.group(4).padEnd(3, '0').take(3)
+                        val ms = fracStr.toLong()
+                        currentMillis = ((h * 3600 + m * 60 + s) * 1000) + ms
+                        updated = true
+                    }
+
+                    var speed = lastProgress.speed
+                    val speedMatcher = speedPattern.matcher(line)
+                    if (speedMatcher.find()) {
+                        speed = speedMatcher.group(1).toFloatOrNull() ?: speed
+                        updated = true
+                    }
+
+                    var fps = lastProgress.fps
+                    val fpsMatcher = fpsPattern.matcher(line)
+                    if (fpsMatcher.find()) {
+                        fps = fpsMatcher.group(1).toFloatOrNull() ?: fps
+                        updated = true
+                    }
+
+                    if (updated) {
+                        val percentage = if (totalDurationMillis > 0L) {
+                            (currentMillis.toFloat() / totalDurationMillis).coerceIn(0f, 1f)
+                        } else 0f
+                        lastProgress = FFmpegProgress(currentMillis, speed, fps, percentage)
+                        onProgress(lastProgress)
+                    }
+                }
+
                 if (!currentCoroutineContext().isActive) {
+                    throw kotlinx.coroutines.CancellationException("FFmpeg 执行已取消")
+                }
+
+                val exitCode = process.waitFor()
+                if (exitCode == 0) {
+                    onProgress(FFmpegProgress(totalDurationMillis, lastProgress.speed, lastProgress.fps, 1f))
+                    AppLog.i(TAG, "FFmpeg 执行成功")
+                    true
+                } else {
+                    val tailList = errorTail.toList()
+                    val detail = if (tailList.isNotEmpty()) "\n" + tailList.joinToString("\n") else ""
+                    AppLog.e(TAG, "FFmpeg 执行退出异常 code=$exitCode$detail")
+                    onStderrTail?.invoke(tailList)
+                    false
+                }
+            } finally {
+                completed = true
+                cancelWatch.cancel()
+                if (process.isAlive) {
                     process.destroyForcibly()
-                    AppLog.i(TAG, "协程被取消，已强制终止 FFmpeg 进程")
-                    return@withContext false
                 }
-
-                val line = reader.readLine() ?: break
-
-                var updated = false
-                val timeMatcher = timePattern.matcher(line)
-                var currentMillis = lastProgress.timeMillis
-                if (timeMatcher.find()) {
-                    val h = timeMatcher.group(1).toLong()
-                    val m = timeMatcher.group(2).toLong()
-                    val s = timeMatcher.group(3).toLong()
-                    val fracStr = timeMatcher.group(4).padEnd(3, '0').take(3)
-                    val ms = fracStr.toLong()
-                    currentMillis = ((h * 3600 + m * 60 + s) * 1000) + ms
-                    updated = true
-                }
-
-                var speed = lastProgress.speed
-                val speedMatcher = speedPattern.matcher(line)
-                if (speedMatcher.find()) {
-                    speed = speedMatcher.group(1).toFloatOrNull() ?: speed
-                    updated = true
-                }
-
-                var fps = lastProgress.fps
-                val fpsMatcher = fpsPattern.matcher(line)
-                if (fpsMatcher.find()) {
-                    fps = fpsMatcher.group(1).toFloatOrNull() ?: fps
-                    updated = true
-                }
-
-                if (updated) {
-                    val percentage = if (totalDurationMillis > 0L) {
-                        (currentMillis.toFloat() / totalDurationMillis).coerceIn(0f, 1f)
-                    } else 0f
-                    lastProgress = FFmpegProgress(currentMillis, speed, fps, percentage)
-                    onProgress(lastProgress)
-                }
-            }
-
-            val exitCode = process.waitFor()
-            if (exitCode == 0) {
-                onProgress(FFmpegProgress(totalDurationMillis, lastProgress.speed, lastProgress.fps, 1f))
-                AppLog.i(TAG, "FFmpeg 执行成功")
-                true
-            } else {
-                AppLog.e(TAG, "FFmpeg 执行退出异常 code=$exitCode")
-                false
-            }
-        } finally {
-            cancelHandle?.dispose()
-            if (process.isAlive) {
-                process.destroyForcibly()
+                // Windows 上 TerminateProcess 异步释放文件句柄，必须短暂等待子进程彻底退出，避免紧接着删 .tmp 失败
+                runCatching { process.waitFor(3, TimeUnit.SECONDS) }
             }
         }
     }
@@ -377,26 +419,36 @@ object FFmpegEngine {
         durationSeconds: Long,
         burnDanmakuFile: File? = null,
         ffmpegBin: String = resolveFfmpegPath(),
+    ): Boolean = cutClipMillis(inputFile, outputFile, TimeUnit.SECONDS.toMillis(startSeconds),
+        TimeUnit.SECONDS.toMillis(durationSeconds), burnDanmakuFile, ffmpegBin)
+
+    internal fun cutClipTimeArgs(inputFile: File, startMillis: Long, durationMillis: Long): List<String> =
+        listOf("-ss", secondsOf(startMillis.coerceAtLeast(0)), "-i", inputFile.absolutePath, "-t", secondsOf(durationMillis))
+
+    /** 流复制仍由关键帧决定实际解码边界；不额外把选区起点或时长截断到秒。 */
+    suspend fun cutClipMillis(
+        inputFile: File,
+        outputFile: File,
+        startMillis: Long,
+        durationMillis: Long,
+        burnDanmakuFile: File? = null,
+        ffmpegBin: String = resolveFfmpegPath(),
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!inputFile.exists() || durationSeconds <= 0L) return@withContext false
+        if (!inputFile.isFile || durationMillis <= 0L) return@withContext false
+        val timeArgs = cutClipTimeArgs(inputFile, startMillis, durationMillis)
         val parent = outputFile.absoluteFile.parentFile?.apply { mkdirs() }
         val tmpFile = File.createTempFile(".${outputFile.nameWithoutExtension}.", ".tmp", parent)
 
         val needBurn = burnDanmakuFile != null && burnDanmakuFile.exists()
         val cmdAttempts: List<Pair<String, List<String>>> = if (!needBurn) {
             listOf(
-                "无损切片" to listOf(
-                    ffmpegBin,
-                    "-nostdin",
-                    "-ss", startSeconds.coerceAtLeast(0L).toString(),
-                    "-i", inputFile.absolutePath,
-                    "-t", durationSeconds.toString(),
+                "无损切片" to (listOf(ffmpegBin, "-nostdin") + timeArgs + listOf(
                     "-c", "copy",
                     "-avoid_negative_ts", "make_zero",
                     "-f", "mp4",
                     "-y",
                     tmpFile.absolutePath,
-                )
+                ))
             )
         } else {
             val vfString = assFilterFor(burnDanmakuFile!!)
@@ -410,9 +462,7 @@ object FFmpegEngine {
                 enc.displayName to buildList {
                     add(ffmpegBin)
                     add("-nostdin")
-                    add("-ss"); add(startSeconds.coerceAtLeast(0L).toString())
-                    add("-i"); add(inputFile.absolutePath)
-                    add("-t"); add(durationSeconds.toString())
+                    addAll(timeArgs)
                     add("-vf"); add(vfString)
                     addAll(enc.encoderArgs())
                     add("-c:a"); add("aac")
@@ -426,31 +476,47 @@ object FFmpegEngine {
 
         try {
             for ((label, cmd) in cmdAttempts) {
+                currentCoroutineContext().ensureActive()
                 if (tmpFile.exists()) tmpFile.delete()
                 val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-                val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-                    if (proc.isAlive) proc.destroyForcibly()
+                val outputBuf = StringBuilder()
+                val readerThread = thread(isDaemon = true, name = "ffmpeg-cut-drain") {
+                    runCatching {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            lines.forEach { line ->
+                                synchronized(outputBuf) {
+                                    if (outputBuf.length > 8192) outputBuf.delete(0, outputBuf.length - 4096)
+                                    outputBuf.appendLine(line)
+                                }
+                            }
+                        }
+                    }
                 }
                 val output = try {
-                    // 必须把 stderr 读干净：不读的话管道写满，FFmpeg 会阻塞在写日志上永远退不出去
-                    val text = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val exitCode = proc.waitFor()
+                    while (!proc.waitFor(100, TimeUnit.MILLISECONDS)) {
+                        currentCoroutineContext().ensureActive()
+                    }
+                    readerThread.join(1_500)
+                    val exitCode = proc.exitValue()
                     val produced = tmpFile.exists() && tmpFile.length() > 0L
                     if (exitCode == 0 && produced) {
-                        if (AtomicFiles.promoteTemp(tmpFile, outputFile, replaceExisting = true)) {
+                        currentCoroutineContext().ensureActive()
+                        if (AtomicFiles.promoteTemp(tmpFile, outputFile, replaceExisting = false)) {
                             return@withContext true
                         }
                         AppLog.w(TAG, "切片输出替换目标失败：${outputFile.absolutePath}")
                         return@withContext false
                     }
-                    text
+                    synchronized(outputBuf) { outputBuf.toString() }
                 } finally {
-                    cancelHandle?.dispose()
-                    if (proc.isAlive) proc.destroyForcibly()
+                    if (proc.isAlive) {
+                        proc.destroyForcibly()
+                        runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
+                    }
                 }
                 AppLog.w(
                     TAG,
-                    "切片导出失败（$label）：- ${startSeconds}s+${durationSeconds}s 输出=${outputFile.name}\n" +
+                    "切片导出失败（$label）：${startMillis}ms+${durationMillis}ms 输出=${outputFile.name}\n" +
                         output.lines().takeLast(6).joinToString("\n"),
                 )
             }
@@ -464,4 +530,199 @@ object FFmpegEngine {
             if (tmpFile.exists()) tmpFile.delete()
         }
     }
+
+    /** 切片音频抽取结果：区分正常产出、源切片均无音轨与执行失败。 */
+    enum class AudioExtractStatus {
+        OK,
+        NO_AUDIO,
+        FAILED,
+    }
+
+    /**
+     * 构造切片区间音频抽取滤镜图与命令：
+     * - 与 [com.liverec.desktop.editing.FilmExporter] 对齐：缺音轨切片用等长 `anullsrc` 占位，
+     *   每段统一 `apad + atrim=duration=<sliceDur> + asetpts=PTS-STARTPTS`，保证识别出的字幕时间戳与成片严格同步；
+     * - 多段时优先通过 [filterScriptFile] 传 `-filter_complex_script`，避开 Windows 32KB 命令行长度上限。
+     */
+    internal fun buildSlicesAudioWavFilterGraph(
+        slices: List<com.liverec.desktop.editing.ExportSlice>,
+        hasAudioFlags: List<Boolean> = List(slices.size) { true },
+    ): String {
+        val mediaSlices = slices.filterNot { it.isStill }
+        require(mediaSlices.isNotEmpty()) { "没有可抽取音频的视频片段" }
+        fun fmtSec(ms: Long): String = String.format(java.util.Locale.US, "%.3f", ms.coerceAtLeast(1L) / 1000.0)
+        return buildString {
+            mediaSlices.forEachIndexed { i, s ->
+                val dur = fmtSec(s.durationMillis)
+                append("[$i:a]aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,apad,atrim=duration=$dur,asetpts=PTS-STARTPTS[a$i];")
+            }
+            mediaSlices.indices.forEach { i -> append("[a$i]") }
+            append("concat=n=${mediaSlices.size}:v=0:a=1[aout]")
+        }
+    }
+
+    internal fun buildSlicesAudioWavArgs(
+        slices: List<com.liverec.desktop.editing.ExportSlice>,
+        outputWav: File,
+        ffmpegBin: String = resolveFfmpegPath(),
+        hasAudioFlags: List<Boolean> = List(slices.size) { true },
+        filterScriptFile: File? = null,
+    ): List<String> {
+        val pairs = slices.mapIndexedNotNull { idx, s ->
+            if (s.isStill) null else s to (hasAudioFlags.getOrElse(idx) { true })
+        }
+        require(pairs.isNotEmpty()) { "没有可抽取音频的视频片段" }
+        fun fmtSec(ms: Long): String = String.format(java.util.Locale.US, "%.3f", ms.coerceAtLeast(0L) / 1000.0)
+        fun fmtDur(ms: Long): String = String.format(java.util.Locale.US, "%.3f", ms.coerceAtLeast(1L) / 1000.0)
+
+        if (pairs.size == 1) {
+            val (s, hasAudio) = pairs[0]
+            val dur = fmtDur(s.durationMillis)
+            return buildList {
+                add(ffmpegBin)
+                add("-nostdin")
+                add("-y")
+                if (hasAudio) {
+                    add("-ss"); add(fmtSec(s.inMillis))
+                    add("-t"); add(dur)
+                    add("-i"); add(s.file.absolutePath)
+                } else {
+                    add("-f"); add("lavfi")
+                    add("-t"); add(dur)
+                    add("-i"); add("anullsrc=channel_layout=mono:sample_rate=16000")
+                }
+                add("-vn")
+                add("-af"); add("aresample=16000,aformat=sample_fmts=s16:channel_layouts=mono,apad,atrim=duration=$dur,asetpts=PTS-STARTPTS")
+                add("-ac"); add("1")
+                add("-ar"); add("16000")
+                add("-c:a"); add("pcm_s16le")
+                add("-f"); add("wav")
+                add(outputWav.absolutePath)
+            }
+        }
+        val mediaSlices = pairs.map { it.first }
+        val mediaAudioFlags = pairs.map { it.second }
+        val filter = buildSlicesAudioWavFilterGraph(mediaSlices, mediaAudioFlags)
+        return buildList {
+            add(ffmpegBin)
+            add("-nostdin")
+            add("-y")
+            pairs.forEach { (s, hasAudio) ->
+                val dur = fmtDur(s.durationMillis)
+                if (hasAudio) {
+                    add("-ss"); add(fmtSec(s.inMillis))
+                    add("-t"); add(dur)
+                    add("-i"); add(s.file.absolutePath)
+                } else {
+                    add("-f"); add("lavfi")
+                    add("-t"); add(dur)
+                    add("-i"); add("anullsrc=channel_layout=mono:sample_rate=16000")
+                }
+            }
+            if (filterScriptFile != null) {
+                add("-filter_complex_script"); add(filterScriptFile.absolutePath)
+            } else {
+                add("-filter_complex"); add(filter)
+            }
+            add("-map"); add("[aout]")
+            add("-ac"); add("1")
+            add("-ar"); add("16000")
+            add("-c:a"); add("pcm_s16le")
+            add("-f"); add("wav")
+            add(outputWav.absolutePath)
+        }
+    }
+
+    /**
+     * 将选中的切片区间合并抽取为临时 16kHz 单声道 WAV，逐段对齐静音补齐并与协程取消联动即时终止 FFmpeg。
+     */
+    suspend fun extractSlicesAudioWavStatus(
+        slices: List<com.liverec.desktop.editing.ExportSlice>,
+        outputWav: File,
+        ffmpegBin: String = resolveFfmpegPath(),
+    ): AudioExtractStatus = withContext(Dispatchers.IO) {
+        val mediaSlices = slices.filterNot { it.isStill }
+        if (mediaSlices.isEmpty()) return@withContext AudioExtractStatus.NO_AUDIO
+
+        val hasAudioCache = HashMap<String, Boolean>()
+        val hasAudioFlags = mediaSlices.map { s ->
+            currentCoroutineContext().ensureActive()
+            val key = s.file.absolutePath
+            hasAudioCache.getOrPut(key) {
+                com.liverec.desktop.player.MediaProbe.probe(s.file, ffmpegBin).hasAudio
+            }
+        }
+        if (hasAudioFlags.none { it }) {
+            return@withContext AudioExtractStatus.NO_AUDIO
+        }
+
+        outputWav.absoluteFile.parentFile?.mkdirs()
+        if (outputWav.exists()) outputWav.delete()
+        var filterScript: File? = null
+        try {
+            if (mediaSlices.size > 1) {
+                filterScript = File.createTempFile("liverec-clip-audio-", ".filters.txt")
+                filterScript.writeText(buildSlicesAudioWavFilterGraph(mediaSlices, hasAudioFlags), Charsets.UTF_8)
+            }
+            val cmd = buildSlicesAudioWavArgs(
+                slices = mediaSlices,
+                outputWav = outputWav,
+                ffmpegBin = ffmpegBin,
+                hasAudioFlags = hasAudioFlags,
+                filterScriptFile = filterScript,
+            )
+            currentCoroutineContext().ensureActive()
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val outputBuf = StringBuilder()
+            val readerThread = thread(isDaemon = true, name = "ffmpeg-wav-drain") {
+                runCatching {
+                    proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                        lines.forEach { line ->
+                            synchronized(outputBuf) {
+                                if (outputBuf.length > 8192) outputBuf.delete(0, outputBuf.length - 4096)
+                                outputBuf.appendLine(line)
+                            }
+                        }
+                    }
+                }
+            }
+            try {
+                while (!proc.waitFor(100, TimeUnit.MILLISECONDS)) {
+                    currentCoroutineContext().ensureActive()
+                }
+                readerThread.join(1_500)
+                val exitCode = proc.exitValue()
+                val ok = exitCode == 0 && outputWav.isFile && outputWav.length() > 44L
+                if (!ok) {
+                    val tail = synchronized(outputBuf) { outputBuf.toString() }
+                    AppLog.w(
+                        TAG,
+                        "切片音频抽取失败（exit=$exitCode）：\n" + tail.lines().takeLast(6).joinToString("\n"),
+                    )
+                    AudioExtractStatus.FAILED
+                } else {
+                    AudioExtractStatus.OK
+                }
+            } finally {
+                if (proc.isAlive) {
+                    proc.destroyForcibly()
+                    runCatching { proc.waitFor(2, TimeUnit.SECONDS) }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (outputWav.exists()) outputWav.delete()
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "切片音频抽取异常：${e.message}", e)
+            AudioExtractStatus.FAILED
+        } finally {
+            filterScript?.delete()
+        }
+    }
+
+    suspend fun extractSlicesAudioWav(
+        slices: List<com.liverec.desktop.editing.ExportSlice>,
+        outputWav: File,
+        ffmpegBin: String = resolveFfmpegPath(),
+    ): Boolean = extractSlicesAudioWavStatus(slices, outputWav, ffmpegBin) == AudioExtractStatus.OK
 }

@@ -111,7 +111,9 @@ class FilmExportArgsTest {
 
         assertEquals("scale 应出现两次", 2, Regex("scale=1280:720").findAll(graph).count())
         assertEquals("pad 应出现两次", 2, Regex("pad=1280:720").findAll(graph).count())
-        assertEquals("setpts 应出现四次（每路音视各一）", 4, Regex("setpts=PTS-STARTPTS").findAll(graph).count())
+        assertTrue("视频链应在 fps 前归零 PTS 并用 trim=duration 裁齐", graph.contains("[0:v]setpts=PTS-STARTPTS,scale=1280:720") && graph.contains("trim=duration=1.000,setpts=PTS-STARTPTS[v0]"))
+        assertTrue("音频链应先 asetpts 再 aresample async 与 atrim=duration", graph.contains("[0:a]asetpts=PTS-STARTPTS,aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=1.000,asetpts=PTS-STARTPTS[a0]"))
+        assertFalse("不得在 asetpts 之前使用绝对时间 atrim=0:", graph.contains("atrim=0:"))
         assertTrue("SAR 必须归一", graph.contains("setsar=1"))
     }
 
@@ -185,5 +187,86 @@ class FilmExportArgsTest {
         val plan = ready(videoSlice("a.flv", 0, 1_000), videoSlice("b.flv", 0, 2_500))
         assertEquals(3_500L, plan.filmMillis)
         assertFalse(plan.slices.isEmpty())
+    }
+
+    @Test
+    fun `GIF 使用 stream_loop 与 ignore_loop 而非 image2 的 loop 和 framerate`() {
+        val plan = ready(stillSlice("meme.gif", 3_000))
+        val args = argsOf(plan, listOf(SliceShape(480, 480, 30.0, true, false, isStill = true)))
+        assertTrue("GIF 应使用 -stream_loop -1", args.contains("-stream_loop") && args[args.indexOf("-stream_loop") + 1] == "-1")
+        assertTrue("GIF 应使用 -ignore_loop 0", args.contains("-ignore_loop") && args[args.indexOf("-ignore_loop") + 1] == "0")
+        assertFalse("GIF 不得传 -loop", args.contains("-loop"))
+        assertFalse("GIF 不得传 -framerate", args.contains("-framerate"))
+    }
+
+    @Test
+    fun `普通静态图禁用 pattern_type 防止文件名中的百分号触发序列解析`() {
+        val plan = ready(stillSlice("100%高光.png", 2_500))
+        val args = argsOf(plan, listOf(SliceShape(1920, 1080, 30.0, true, false, isStill = true)))
+        val patternIdx = args.indexOf("-pattern_type")
+        assertTrue("静态图应禁用 pattern_type", patternIdx in 0 until args.indexOf("-i"))
+        assertEquals("none", args[patternIdx + 1])
+    }
+
+    @Test
+    fun `倍速与音量与静音正确映射到输入时长与滤镜链`() {
+        val fastSlice = ExportSlice(File("fast.mp4"), 1_000L, 11_000L, atMillis = 0L, volume = 1.5f, muted = false, speed = 2.0f)
+        val slowSlice = ExportSlice(File("slow.mp4"), 0L, 2_000L, atMillis = 5_000L, volume = 1.0f, muted = false, speed = 0.25f)
+        val mutedSlice = ExportSlice(File("mute.mp4"), 0L, 3_000L, atMillis = 13_000L, volume = 1.0f, muted = true, speed = 1.0f)
+        val plan = ready(fastSlice, slowSlice, mutedSlice)
+        val shapes = listOf(
+            SliceShape(1280, 720, 30.0, true, true),
+            SliceShape(1280, 720, 30.0, true, true),
+            SliceShape(1280, 720, 30.0, true, true),
+        )
+        val args = argsOf(plan, shapes)
+        // 第一片源时长 10s、2x 输出 5s：输入 -t 必须用源时长 10.000
+        assertEquals("10.000", args[args.indexOf("-t") + 1])
+        // 静音片即使有原音轨也走 anullsrc
+        assertEquals("静音片应补一个静音源", 1, args.count { it.startsWith("anullsrc=") })
+
+        val graph = args[args.indexOf("-filter_complex") + 1]
+        assertTrue("2x 视频应设 setpts=(PTS-STARTPTS)/2.0：$graph", graph.contains("setpts=(PTS-STARTPTS)/2.0"))
+        assertTrue("2x 音频应含 atempo=2.0 与 volume=1.5：$graph", graph.contains("atempo=2.0,volume=1.5,apad,atrim=duration=5.000"))
+        assertTrue("0.25x 音频应级联两个 atempo=0.5：$graph", graph.contains("atempo=0.5,atempo=0.5,apad,atrim=duration=8.000"))
+        assertTrue("静音片音频应走第 3 路静音源：$graph", graph.contains("[3:a]aresample=48000"))
+    }
+
+    @Test
+    fun `atempo 级联覆盖边界倍速`() {
+        assertEquals(emptyList<String>(), atempoFiltersFor(1.0f))
+        assertEquals(listOf("atempo=0.5", "atempo=0.5"), atempoFiltersFor(0.25f))
+        assertEquals(listOf("atempo=2.0", "atempo=2.0"), atempoFiltersFor(4.0f))
+        assertEquals(listOf("atempo=2.0", "atempo=1.5"), atempoFiltersFor(3.0f))
+        assertEquals(listOf("atempo=0.75"), atempoFiltersFor(0.75f))
+    }
+
+    @Test
+    fun `纯图工程保留图片真实分辨率且混剪优先视频画布`() {
+        val stillOnly = canvasOf(listOf(SliceShape(1920, 1080, 30.0, true, false, isStill = true)))
+        assertEquals(1920, stillOnly.width)
+        assertEquals(1080, stillOnly.height)
+
+        val mixed = canvasOf(
+            listOf(
+                SliceShape(1920, 1080, 30.0, true, true, isStill = false),
+                SliceShape(3840, 2160, 30.0, true, false, isStill = true),
+            ),
+        )
+        assertEquals(1920, mixed.width)
+        assertEquals(1080, mixed.height)
+    }
+
+    @Test
+    fun `stderr 摘要跳过笼统收尾行并提取核心原因`() {
+        val summary = FilmExporter.summarizeFfmpegError(
+            listOf(
+                "Input #0, mp4",
+                "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory (10)",
+                "Error opening output file out.mp4.tmp",
+                "Conversion failed!",
+            ),
+        )
+        assertTrue("应提取 NVENC 具体报错，实际：$summary", summary?.contains("OpenEncodeSessionEx") == true)
     }
 }

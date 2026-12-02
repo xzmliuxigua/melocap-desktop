@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui.editing
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,6 +76,31 @@ class ClipHitGeometryTest {
         )
         assertEquals(0f, g.leftHandlePx, 0.01f)
         assertEquals(8f, g.rightHandlePx, 0.01f)
+    }
+
+    @Test
+    fun `长片段中部的命中框与绘制块覆盖同一整个视口`() {
+        val scroll = 1_152_000f
+        val viewport = 720f
+        val width = 2_304_000f
+        val hit = TimelineMetrics.clipHitGeometry(0f, width, minHit, handle)
+        val visible = TimelineMetrics.viewportSlice(hit.hitLeftPx, hit.hitWidthPx, scroll, viewport)
+        val drawn = TimelineMetrics.clipBlockVisualSlice(0f, width, 2f, scroll, viewport)!!
+        assertEquals(0f, visible.leftPx, 0f)
+        assertEquals(viewport, visible.rightPx, 0f)
+        assertEquals(drawn.screenLeftPx, visible.leftPx, 0f)
+        assertEquals(drawn.clippedWidthPx, visible.widthPx, 0f)
+    }
+
+    @Test
+    fun `仅预取或刚贴边的片段不会占据视口内的像素`() {
+        val span = SegmentSpanPx(900f, 100f)
+        assertTrue(0 in TimelineMetrics.visibleSegmentIndices(listOf(span), 1000f, 720f))
+        assertEquals(0f, TimelineMetrics.viewportSlice(900f, 100f, 1000f, 720f).widthPx, 0f)
+        assertNull(TimelineMetrics.clipBlockVisualSlice(900f, 100f, 0f, 1000f, 720f))
+        val sliver = TimelineMetrics.clipBlockVisualSlice(1719f, 10f, 0f, 1000f, 720f)!!
+        assertEquals(719f, sliver.screenLeftPx, 0f)
+        assertEquals(1f, sliver.clippedWidthPx, 0f)
     }
 
     @Test

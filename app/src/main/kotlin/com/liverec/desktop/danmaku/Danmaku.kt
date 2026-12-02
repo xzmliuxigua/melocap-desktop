@@ -77,7 +77,19 @@ fun collapseDuplicateDanmaku(
 ): List<DanmakuItem> {
     if (items.isEmpty()) return emptyList()
     val result = mutableListOf<DanmakuItem>()
-    val openGroups = LinkedHashMap<String, MutableList<DanmakuItem>>()
+    // 分组键同时包含正文与表情签名：避免纯文字「害怕」与大表情「害怕」错误折叠成纯文字或错图
+    val openGroups = LinkedHashMap<Pair<String, String>, MutableList<DanmakuItem>>()
+
+    fun emoteSignature(emotes: Map<String, EmoteSpec>): String {
+        if (emotes.isEmpty()) return ""
+        if (emotes.size == 1) {
+            val e = emotes.entries.first()
+            return "${e.key}=${e.value.url}"
+        }
+        return emotes.entries
+            .sortedBy { it.key }
+            .joinToString("\u0000") { "${it.key}=${it.value.url}" }
+    }
 
     fun emitGroup(group: List<DanmakuItem>) {
         val first = group.first()
@@ -114,11 +126,12 @@ fun collapseDuplicateDanmaku(
             continue
         }
 
-        val existing = openGroups[item.text]
+        val groupKey = item.text to emoteSignature(item.emotes)
+        val existing = openGroups[groupKey]
         if (existing != null) {
             existing.add(item)
         } else {
-            openGroups[item.text] = mutableListOf(item)
+            openGroups[groupKey] = mutableListOf(item)
         }
     }
     flushAll()

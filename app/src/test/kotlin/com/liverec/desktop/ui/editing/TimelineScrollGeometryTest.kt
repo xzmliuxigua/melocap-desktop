@@ -44,12 +44,32 @@ class TimelineScrollGeometryTest {
         val viewport = 800f
         for (totalMs in listOf(1_000L, 10_000L, 60_000L, 600_000L)) {
             val tailX = TimelineMetrics.xForTime(totalMs, px)
-            val contentWidth = maxOf(tailX + tailPadding, viewport)
+            val contentWidth = TimelineMetrics.scrollContentWidthPx(tailX, viewport, viewport - 12f, tailPadding)
             assertTrue(
                 "totalMs=$totalMs 的内容宽度 $contentWidth 必须覆盖末尾 $tailX",
                 contentWidth >= tailX,
             )
         }
+    }
+
+    @Test
+    fun `适配回算和一个设备像素以内的偏差都没有尾白和横滚范围`() {
+        val viewport = 732f
+        val usable = TimelineMetrics.usableViewportPx(viewport, 12f)
+        val totalMs = 43_200_000L
+        val fit = TimelineMetrics.fitPxPerSecond(totalMs, usable)
+        val mediaWidth = TimelineMetrics.xForTime(totalMs, fit)
+        assertTrue("该样本应重现正向舍入误差", mediaWidth > usable)
+        for (width in listOf(usable - 1f, usable, mediaWidth, usable + 1f)) {
+            assertEquals(viewport, TimelineMetrics.scrollContentWidthPx(width, viewport, usable, 48f), 0f)
+        }
+        val anchored = TimelineMetrics.externalZoomScrollPx(
+            rawScrollPx = 500f, playheadMs = totalMs / 2, totalMs = totalMs,
+            oldPxPerSecond = 24f, newPxPerSecond = fit, tailPaddingPx = 48f,
+            viewportWidthPx = viewport, usableViewportPx = usable,
+        )
+        assertEquals(0f, anchored, 0f)
+        assertEquals(usable + 2f + 48f, TimelineMetrics.scrollContentWidthPx(usable + 2f, viewport, usable, 48f), 0f)
     }
 
     @Test

@@ -163,4 +163,31 @@ class EditingLogicTest {
         assertFalse(stack.canUndo)
         assertFalse(stack.canRedo)
     }
+
+    @Test
+    fun `splitSegment 按倍速换算切点并保留音量静音与倍速`() {
+        val fast = ClipSegment.Video(
+            id = "v-fast",
+            source = ClipSource.session("s"),
+            range = ClipRange(2_000L, 12_000L),
+            volume = 1.6f,
+            muted = true,
+            speed = 2.0f,
+        )
+        // 源时长 10s，2x 输出时长 5s；在输出 2s 处切开 -> 源时间 +4s = 6000ms
+        val (first, second) = splitSegment(fast, 2_000L)!!
+        val v1 = first as ClipSegment.Video
+        val v2 = second as ClipSegment.Video
+        assertEquals(2_000L, v1.inMillis)
+        assertEquals(6_000L, v1.outMillis)
+        assertEquals(6_000L, v2.inMillis)
+        assertEquals(12_000L, v2.outMillis)
+        assertEquals(2_000L, v1.durationMillis)
+        assertEquals(3_000L, v2.durationMillis)
+        assertEquals(1.6f, v1.volume, 0.001f)
+        assertEquals(1.6f, v2.volume, 0.001f)
+        assertTrue(v1.muted && v2.muted)
+        assertEquals(2.0f, v1.speed, 0.001f)
+        assertEquals(2.0f, v2.speed, 0.001f)
+    }
 }

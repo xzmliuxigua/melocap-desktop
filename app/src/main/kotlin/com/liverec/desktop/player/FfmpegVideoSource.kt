@@ -48,6 +48,8 @@ class FfmpegVideoSource(
     private val ffmpegPath: String,
     private val file: File,
     private val info: MediaInfo,
+    poolSize: Int = 8,
+    private val singleFrame: Boolean = false,
 ) {
 
     private val safeDimensions =
@@ -55,6 +57,8 @@ class FfmpegVideoSource(
 
     /** 单帧字节数。BGRA 每像素 4 字节；无效分辨率时为 0。 */
     val frameBytes: Int = if (safeDimensions) info.width * info.height * 4 else 0
+
+    private val effectivePoolSize = poolSize.coerceAtLeast(1)
 
     private val lifecycleLock = Any()
 
@@ -74,13 +78,15 @@ class FfmpegVideoSource(
      * 帧缓冲池。
      *
      * 每帧新分配 3.7MB 的话，30fps 就是 110MB/s 的分配率，G1 会被打爆。
-     * 但缓冲不能只留一份：`Image.makeRaster` 是零拷贝的，它直接引用这块内存，
-     * 所以缓冲必须等到对应 Image 被 close 之后才能复用。
-     * [PlaybackController] 延迟 5 帧才释放 Image，这里给 8 个缓冲，留足余量。
+     * 但缓冲不能只留一份：`Image.makeRaster` 交出后，缓冲必须等到对应 Image 被 close 之后才能复用。
+     * [PlaybackController] 延迟 5 帧才释放 Image，默认给 8 个缓冲，留足余量；
+     * 单帧追帧场景传入 `poolSize = 1`，避免每次寻帧额外分配 7 份闲置大数组。
      */
     private val framePool: Array<ByteArray> =
-        if (frameBytes > 0) Array(POOL_SIZE) { ByteArray(frameBytes) } else emptyArray()
+        if (frameBytes > 0) Array(effectivePoolSize) { ByteArray(frameBytes) } else emptyArray()
     private var poolCursor = 0
+
+    internal val bufferPoolSize: Int get() = framePool.size
 
     /** 当前这次解码的起始位置，用于把帧序号换算成绝对时间。 */
     @Volatile
@@ -90,19 +96,23 @@ class FfmpegVideoSource(
     @Volatile
     private var closed = false
 
+    private var started = false
+
     /**
-     * 从 [startMillis] 开始拉起解码进程。
+     * 从 [startMillis] 开始拉起解码进程（单次使用；一旦调用过 [stop] 即不可逆中止，绝不复活进程）。
      *
      * `-ss` 放在 `-i` 之前是输入侧 seek，配合 ffmpeg 默认开启的 accurate_seek，
      * 会先跳到最近关键帧再解码丢弃到目标位置，对直播录制产物（关键帧稀疏）比输出侧 seek 快得多。
      */
     fun start(startMillis: Long) {
-        stop()
+        synchronized(lifecycleLock) {
+            if (closed || started) return
+            started = true
+        }
         if (frameBytes <= 0) {
             AppLog.w(TAG, "无效视频尺寸 ${info.width}x${info.height}，跳过解码：${file.name}")
             return
         }
-        closed = false
         this.startMillis = startMillis.coerceAtLeast(0L)
 
         // 先监听，再让 ffmpeg 连进来。端口交给系统分配，避免冲突
@@ -129,6 +139,11 @@ class FfmpegVideoSource(
             "-i", file.absolutePath,
             "-map", "0:v:0",
             "-an", "-sn", "-dn",
+        )
+        if (singleFrame) {
+            args += listOf("-frames:v", "1")
+        }
+        args += listOf(
             "-f", "rawvideo",
             "-pix_fmt", "bgra",
             "tcp://127.0.0.1:$port",
@@ -178,8 +193,13 @@ class FfmpegVideoSource(
             return
         }
 
+        val recvBufferSize = if (singleFrame && frameBytes > 0) {
+            frameBytes.coerceIn(MIN_SINGLE_FRAME_BUFFER, SOCKET_BUFFER)
+        } else {
+            SOCKET_BUFFER
+        }
         runCatching {
-            accepted.receiveBufferSize = SOCKET_BUFFER
+            accepted.receiveBufferSize = recvBufferSize
             accepted.tcpNoDelay = true
         }
         synchronized(lifecycleLock) {
@@ -188,7 +208,7 @@ class FfmpegVideoSource(
                 return
             }
             socket = accepted
-            input = BufferedInputStream(accepted.getInputStream(), SOCKET_BUFFER)
+            input = BufferedInputStream(accepted.getInputStream(), recvBufferSize)
         }
         AppLog.i(TAG, "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${file.name}（port=$port）")
     }
@@ -203,7 +223,7 @@ class FfmpegVideoSource(
         if (closed || frameBytes <= 0 || framePool.isEmpty()) return null
         val stream = input ?: return null
         val buffer = framePool[poolCursor]
-        poolCursor = (poolCursor + 1) % POOL_SIZE
+        poolCursor = (poolCursor + 1) % framePool.size
 
         var offset = 0
         try {
@@ -255,10 +275,10 @@ class FfmpegVideoSource(
     private companion object {
         const val TAG = "FfmpegVideo"
 
-        /** 帧缓冲池大小，必须大于播放器延迟释放的帧数。 */
-        const val POOL_SIZE = 8
-
         /** socket 接收缓冲。给到 4MB，一帧 3.7MB 基本一次读完。 */
         const val SOCKET_BUFFER = 4 shl 20
+
+        /** 单帧追帧模式下的最小流缓冲（64KB）。 */
+        const val MIN_SINGLE_FRAME_BUFFER = 64 shl 10
     }
 }

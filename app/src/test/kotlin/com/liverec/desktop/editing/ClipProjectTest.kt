@@ -177,4 +177,58 @@ class ClipProjectTest {
         assertNull(decodeClipProject("not json"))
         assertFalse(decodeClipProject("") is ClipProject)
     }
+
+    @Test
+    fun `视频音量静音与倍速支持范围夹断与输出时长换算`() {
+        val fast = ClipSegment.Video(
+            id = "v-fast",
+            source = ClipSource.session("s"),
+            range = ClipRange(0L, 10_000L),
+            volume = 3.5f,
+            muted = true,
+            speed = 2.0f,
+        )
+        assertEquals(10_000L, fast.sourceDurationMillis)
+        assertEquals(5_000L, fast.durationMillis)
+
+        val clean = sanitizeClipSegment(fast) as ClipSegment.Video
+        assertEquals(2.0f, clean.volume, 0.0001f)
+        assertTrue(clean.muted)
+        assertEquals(2.0f, clean.speed, 0.0001f)
+
+        val slow = sanitizeClipSegment(
+            ClipSegment.Video(
+                id = "v-slow",
+                source = ClipSource.session("s"),
+                range = ClipRange(0L, 1_000L),
+                volume = -2f,
+                speed = 0.05f,
+            ),
+        ) as ClipSegment.Video
+        assertEquals(0f, slow.volume, 0.0001f)
+        assertEquals(0.25f, slow.speed, 0.0001f)
+        assertEquals(4_000L, slow.durationMillis)
+    }
+
+    @Test
+    fun `音量静音倍速仅在非默认值时序列化并向后兼容旧版 v1 草稿`() {
+        val defaultSeg = ClipSegment.Video(id = "v1", source = ClipSource.session("s"), range = ClipRange(0L, 2_000L))
+        val defaultJson = encodeClipProject(ClipProject("默认", listOf(defaultSeg)))
+        assertFalse("默认值不应污染 JSON", defaultJson.contains("\"volume\"") || defaultJson.contains("\"muted\"") || defaultJson.contains("\"speed\""))
+
+        val customSeg = ClipSegment.Video(
+            id = "v2",
+            source = ClipSource.session("s"),
+            range = ClipRange(1_000L, 9_000L),
+            volume = 1.4f,
+            muted = true,
+            speed = 2.0f,
+        )
+        val decoded = decodeClipProject(encodeClipProject(ClipProject("自定义", listOf(customSeg))))!!
+        val restored = decoded.segments.single() as ClipSegment.Video
+        assertEquals(1.4f, restored.volume, 0.001f)
+        assertTrue(restored.muted)
+        assertEquals(2.0f, restored.speed, 0.001f)
+        assertEquals(4_000L, restored.durationMillis)
+    }
 }

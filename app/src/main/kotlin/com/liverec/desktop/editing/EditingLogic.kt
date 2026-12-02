@@ -27,17 +27,34 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
             if (splitOffsetMs < MIN_VIDEO_MILLIS || duration - splitOffsetMs < MIN_VIDEO_MILLIS) {
                 return null
             }
-            val splitPoint = segment.range.startMillis + splitOffsetMs
+            val speed = sanitizeSpeed(segment.speed)
+            val sourceDuration = segment.sourceDurationMillis
+            val sourceOffset = if (speed == 1f) {
+                splitOffsetMs
+            } else {
+                kotlin.math.round(splitOffsetMs.toDouble() * speed.toDouble()).toLong()
+            }
+            if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return null
+            val splitPoint = segment.range.startMillis + sourceOffset
             val first = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
                 range = ClipRange(segment.range.startMillis, splitPoint),
+                volume = segment.volume,
+                muted = segment.muted,
+                speed = segment.speed,
             )
             val second = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
                 range = ClipRange(splitPoint, segment.range.endMillis),
+                volume = segment.volume,
+                muted = segment.muted,
+                speed = segment.speed,
             )
+            if (first.durationMillis < MIN_VIDEO_MILLIS || second.durationMillis < MIN_VIDEO_MILLIS) {
+                return null
+            }
             Pair(first, second)
         }
         is ClipSegment.Still -> {

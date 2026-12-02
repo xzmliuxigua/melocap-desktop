@@ -90,6 +90,40 @@ class PanelWeightsTest {
         assertEquals(0.78f, clampStageFraction(0.9f, 0f, 156f), 0.0001f)
     }
 
+    @Test
+    fun `净高不足或刚好等于时间线最小高度时两个权重仍严格为正`() {
+        for (hasDanmaku in listOf(false, true)) {
+            val minTimeline = minTimelineHeightDp(hasDanmaku)
+            for (netHeight in listOf(-8f, 0f, 1f, minTimeline - 1f, minTimeline, minTimeline + 1f)) {
+                val fractions = listOf(
+                    defaultStageFraction(netHeight, minTimeline),
+                    clampStageFraction(0f, netHeight, minTimeline),
+                    clampStageFraction(1f, netHeight, minTimeline),
+                )
+                for (stage in fractions) {
+                    assertTrue("net=$netHeight, timeline=$minTimeline, stage=$stage", stage > 0f && 1f - stage > 0f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `动态最小时间线高度按弹幕有无精确区分并守住底部轨道`() {
+        assertEquals(162f, minTimelineHeightDp(hasDanmaku = false), 0.001f)
+        assertEquals(196f, minTimelineHeightDp(hasDanmaku = true), 0.001f)
+
+        // 980x640 最小窗口扣掉顶栏后约 569dp，有弹幕时时间线至少保住 196dp（含 30dp 密度条与 4dp 间距）
+        val splitHeight = 569f
+        val maxStage = clampStageFraction(0.78f, splitHeight, minTimelineHeightDp(hasDanmaku = true))
+        val timelineHeight = splitHeight * (1f - maxStage)
+        assertTrue("有弹幕时时间线高度 $timelineHeight 必须 >= 196dp", timelineHeight >= 195.9f)
+
+        // defaultStageFraction 在 980x640 下也同时保证上半工作台充足且底部时间线不低于最小高度
+        val defaultStage = defaultStageFraction(splitHeight, minTimelineHeightDp(hasDanmaku = true))
+        assertEquals(0.60f, defaultStage, 0.001f)
+        assertTrue(splitHeight * (1f - defaultStage) >= 196f)
+    }
+
     @Test fun `splitters provide non-pointer resize actions in physical callback units`() {
         for (vertical in listOf(true, false)) {
             var delta = 0f

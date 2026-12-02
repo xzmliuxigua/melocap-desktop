@@ -54,7 +54,7 @@ class EditingScreenTest {
                 scene = TypographyScene(IntSize(719, 540), 1f) {
                     LiveRecDesktopTheme(false) {
                         Surface(color = AppleColors.WindowBackground) {
-                            EditingScreen(onOpenEditor = {}, onRequestPlay = { error("Draft page must not invoke output playback") })
+                            EditingScreen(onOpenEditor = {})
                         }
                     }
                 }

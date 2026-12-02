@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,6 +23,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -46,6 +49,7 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.WatermelonLogo
+import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.theme.AppleColors
@@ -131,13 +135,25 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Card(
+            val heroDark = AppleColors.isDark
+            val heroAccent = AppleColors.Accent
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-                shape = AppDimens.RadiusCard,
-                colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                    .appleCardSurface(AppDimens.RadiusCard, elevated = true),
             ) {
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                heroAccent.copy(alpha = if (heroDark) 0.14f else 0.08f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.09f, size.height * 0.25f),
+                            radius = size.width * 0.56f,
+                        ),
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -161,6 +177,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(AppleColors.AccentSoft)
+                                    .border(0.6.dp, AppleColors.Accent.copy(alpha = 0.30f), CircleShape)
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
@@ -174,14 +191,11 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
             }
 
         // 1. 作者信息与使用方法卡片 (对齐手机版 spec §7.6)
-        Card(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .appleCardSurface(AppDimens.RadiusCard),
         ) {
-            Column {
                 // 作者署名行：整行可点击直达 B站主页
                 val authorInteraction = remember { MutableInteractionSource() }
                 val authorHovered by authorInteraction.collectIsHoveredAsState()
@@ -309,20 +323,15 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     )
                 }
             }
-        }
 
         // 2. 免责声明与系统行为规范卡片 (对齐手机版 Onboarding.kt 共享文案)
-        Card(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .appleCardSurface(AppDimens.RadiusCard)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -353,17 +362,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     lineHeight = 18.sp,
                 )
             }
-        }
 
         // 3. 版本与更新检查卡片 (对齐手机版 VersionCard)
-        Card(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .appleCardSurface(AppDimens.RadiusCard),
         ) {
-            Column {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -412,17 +417,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     }
                 }
             }
-        }
 
         // 4. 桌面端存储路径与运行环境卡片
-        Card(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .appleCardSurface(AppDimens.RadiusCard),
         ) {
-            Column {
                 val recordRoot = RecordingStorage.root()
                 Row(
                     modifier = Modifier
@@ -513,7 +514,6 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 }
             }
         }
-    }
     }
     AppVerticalScrollbar(
         scrollState = scrollState,

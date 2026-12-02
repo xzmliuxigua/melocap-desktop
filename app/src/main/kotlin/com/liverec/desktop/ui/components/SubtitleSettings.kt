@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -232,45 +231,14 @@ fun SubtitleSettings(
     )
 
     if (confirmUninstall) {
-        AlertDialog(
+        DesktopModalDialog(
             onDismissRequest = { if (!busyAction) confirmUninstall = false },
-            title = { Text("确认卸载并关闭字幕模块", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "将立即停止正在进行的字幕识别、释放子进程资源，并删除以下本地字幕组件：\n\n" +
-                            "• 离线识别引擎：${Format.formatBytes(state.storage.runtimeBytes)}\n" +
-                            "• 离线语音模型：${Format.formatBytes(state.storage.modelsBytes)}\n" +
-                            "• 临时音频缓存：${Format.formatBytes(state.storage.cacheBytes)}\n" +
-                            "共预计释放：${Format.formatBytes(state.storage.totalBytes)}\n\n" +
-                            "您录播与导出目录中已生成的 .srt 字幕会完整保留；日后如需使用可随时在此页面重新启用。",
-                        color = AppleColors.LabelSecondary,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(AppDimens.RadiusControl)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(enabled = !busyAction) { clearGlossaryOnUninstall = !clearGlossaryOnUninstall }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Checkbox(
-                            checked = clearGlossaryOnUninstall,
-                            onCheckedChange = { if (!busyAction) clearGlossaryOnUninstall = it },
-                        )
-                        Text(
-                            "同时清空专业术语表（${state.storage.glossaryTermCount} 条 / ${Format.formatBytes(state.storage.glossaryBytes)}）",
-                            fontSize = 12.sp,
-                            color = AppleColors.LabelPrimary,
-                        )
-                    }
-                }
-            },
+            title = "确认卸载并关闭字幕模块",
+            width = 460.dp,
+            showCloseButton = false,
+            dismissOnClickOutside = !busyAction,
             confirmButton = {
-                Button(
+                DesktopDangerPrimaryButton(
                     enabled = !busyAction,
                     onClick = {
                         scope.launch {
@@ -296,19 +264,47 @@ fun SubtitleSettings(
                             refresh++
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
-                    shape = AppDimens.RadiusControl,
                 ) {
-                    Text(if (busyAction) "卸载中…" else "确认卸载", color = Color.White)
+                    Text(if (busyAction) "卸载中…" else "确认卸载")
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busyAction, onClick = { confirmUninstall = false }) {
-                    Text("取消", color = AppleColors.LabelSecondary)
+                DesktopSecondaryButton(enabled = !busyAction, onClick = { confirmUninstall = false }) {
+                    Text("取消")
                 }
             },
-            containerColor = AppleColors.CardBackground,
-        )
+        ) {
+            Text(
+                "将立即停止正在进行的字幕识别、释放子进程资源，并删除以下本地字幕组件：\n\n" +
+                    "• 离线识别引擎：${Format.formatBytes(state.storage.runtimeBytes)}\n" +
+                    "• 离线语音模型：${Format.formatBytes(state.storage.modelsBytes)}\n" +
+                    "• 临时音频缓存：${Format.formatBytes(state.storage.cacheBytes)}\n" +
+                    "共预计释放：${Format.formatBytes(state.storage.totalBytes)}\n\n" +
+                    "您录播与导出目录中已生成的 .srt 字幕会完整保留；日后如需使用可随时在此页面重新启用。",
+                color = AppleColors.LabelSecondary,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AppDimens.RadiusControl)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(enabled = !busyAction) { clearGlossaryOnUninstall = !clearGlossaryOnUninstall }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Checkbox(
+                    checked = clearGlossaryOnUninstall,
+                    onCheckedChange = { if (!busyAction) clearGlossaryOnUninstall = it },
+                )
+                Text(
+                    "同时清空专业术语表（${state.storage.glossaryTermCount} 条 / ${Format.formatBytes(state.storage.glossaryBytes)}）",
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelPrimary,
+                )
+            }
+        }
     }
 }
 

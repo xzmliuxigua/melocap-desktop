@@ -103,4 +103,30 @@ class TimelineEditsTest {
         assertEquals(original.id, resized.id)
         assertTrue(resized.durationMillis > original.durationMillis)
     }
+
+    @Test
+    fun `倍速片段裁剪按倍速换算素材增量并保留音频与倍速属性`() {
+        val fast = ClipSegment.Video(
+            id = "fast-1",
+            source = source,
+            range = ClipRange(2_000L, 10_000L),
+            volume = 0.7f,
+            muted = true,
+            speed = 2.0f,
+        )
+        // 2x 片段右边缘外扩输出 +1000ms -> 素材 outMillis +2000ms
+        val expanded = resizeSegment(fast, TrimEdge.RIGHT, 1_000L, maxOutMillis = 20_000L) as ClipSegment.Video
+        assertEquals(fast.id, expanded.id)
+        assertEquals(2_000L, expanded.inMillis)
+        assertEquals(12_000L, expanded.outMillis)
+        assertEquals(5_000L, expanded.durationMillis)
+        assertEquals(0.7f, expanded.volume, 0.001f)
+        assertTrue(expanded.muted)
+        assertEquals(2.0f, expanded.speed, 0.001f)
+
+        // 2x 片段左边缘极限右拖，输出时长仍不少于 MIN_VIDEO_MILLIS (100ms -> 源 200ms)
+        val shrunk = resizeSegment(expanded, TrimEdge.LEFT, 20_000L) as ClipSegment.Video
+        assertEquals(11_800L, shrunk.inMillis)
+        assertEquals(100L, shrunk.durationMillis)
+    }
 }

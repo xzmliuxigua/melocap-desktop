@@ -34,14 +34,11 @@ class ClipProjectStore(private val root: File) {
         val ok: Boolean get() = this != FAILED
     }
 
-    private class WriteGate {
-        val lock = Any()
-        val version = java.util.concurrent.atomic.AtomicLong(0L)
+    private fun gateFor(id: String): WriteGate {
+        val dir = dirOf(id)
+        val key = runCatching { dir.canonicalFile.path }.getOrElse { dir.absoluteFile.path }
+        return sharedWriteGates.computeIfAbsent(key) { WriteGate() }
     }
-
-    private val writeGates = java.util.concurrent.ConcurrentHashMap<String, WriteGate>()
-
-    private fun gateFor(id: String): WriteGate = writeGates.computeIfAbsent(id) { WriteGate() }
 
     /** 读不到 / 读不懂一律 `null`。绝不猜。 */
     fun read(id: String): ClipProject? {
@@ -127,7 +124,7 @@ class ClipProjectStore(private val root: File) {
             // mkdirs 的返回值就是「这个 id 归我了」的凭据：目录已经存在时它返回 false，
             // 于是同一秒里的第二次新建会自动落到 _2 上，而不是覆盖前一个草稿
             if (!dir.mkdirs()) continue
-            write(
+            val ok = write(
                 id,
                 ClipProject(
                     name = cleanProjectName(name),
@@ -135,6 +132,10 @@ class ClipProjectStore(private val root: File) {
                     updatedAtMillis = nowMillis,
                 ),
             )
+            if (!ok) {
+                runCatching { dir.deleteRecursively() }
+                return null
+            }
             return id
         }
         AppLog.w(TAG, "同一秒里建了太多项目，放弃：$base")
@@ -157,7 +158,12 @@ class ClipProjectStore(private val root: File) {
         )
     }
 
-    /** 删掉一个项目（连同它的整个目录）。不存在返回 `false`。 */
+    /**
+     * 删掉一个项目（连同它的整个目录）。不存在返回 `false`。
+     *
+     * 先删 `media/` 等除 `project.json` 外的全部子项，全部成功后最后再删 `project.json` 与目录本身，
+     * 避免 Windows 下媒体文件仍被占用时先删掉 `project.json` 造成列表不可见的孤儿媒体目录。
+     */
     fun delete(id: String): Boolean {
         if (!isValidId(id)) return false
         val gate = gateFor(id)
@@ -165,7 +171,20 @@ class ClipProjectStore(private val root: File) {
             gate.version.incrementAndGet()
             val dir = dirOf(id)
             if (!dir.exists()) return@synchronized false
-            dir.deleteRecursively()
+            val projectFile = fileOf(id)
+            for (child in dir.listFiles().orEmpty()) {
+                if (child.name == FILE_NAME) continue
+                val ok = if (child.isDirectory) child.deleteRecursively() else child.delete()
+                if (!ok && child.exists()) {
+                    AppLog.w(TAG, "删除草稿子项失败（可能正被占用），保留 project.json 以防残留孤儿目录：${child.absolutePath}")
+                    return@synchronized false
+                }
+            }
+            if (projectFile.exists() && !projectFile.delete() && projectFile.exists()) {
+                AppLog.w(TAG, "删除 project.json 失败：${projectFile.absolutePath}")
+                return@synchronized false
+            }
+            dir.delete()
             !dir.exists()
         }
     }
@@ -182,8 +201,16 @@ class ClipProjectStore(private val root: File) {
      */
     private fun isValidId(id: String): Boolean = ID_PATTERN.matches(id)
 
+    private class WriteGate {
+        val lock = Any()
+        val version = java.util.concurrent.atomic.AtomicLong(0L)
+    }
+
     companion object {
         private const val TAG = "ClipProjectStore"
+
+        /** 进程级按规范目录路径共享写门控，即使直接 new ClipProjectStore 也不会互相绕过。 */
+        private val sharedWriteGates = java.util.concurrent.ConcurrentHashMap<String, WriteGate>()
 
         /** 项目文件的固定名字。 */
         const val FILE_NAME = "project.json"

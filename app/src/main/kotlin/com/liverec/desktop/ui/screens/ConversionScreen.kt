@@ -14,7 +14,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
@@ -147,30 +150,41 @@ internal fun ConversionWorkbench(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasExtras) {
-                DesktopSegmentedControl(
-                    options = listOf(null) + UnifiedTaskKind.entries,
-                    selected = kindFilter,
-                    labelFor = { k -> k?.label ?: "全部类型" },
-                    onSelect = { kindFilter = it },
-                    slotWidth = 76.dp,
-                )
-            }
-            DesktopDropdown(
-                options = listOf(null) + ConversionUiState.entries.filter { it != ConversionUiState.Empty },
-                selected = filter,
-                labelFor = { state -> state?.let { conversionStatusModel(it).label } ?: "全部状态" },
-                onSelect = { filter = it }, modifier = Modifier.width(145.dp),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("同时转换", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleCardSurface(AppDimens.RadiusCard)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (hasExtras) {
+                    DesktopSegmentedControl(
+                        options = listOf(null) + UnifiedTaskKind.entries,
+                        selected = kindFilter,
+                        labelFor = { k -> k?.label ?: "全部类型" },
+                        onSelect = { kindFilter = it },
+                        slotWidth = 76.dp,
+                    )
+                }
                 DesktopDropdown(
-                    options = (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + 0,
-                    selected = maxConcurrent,
-                    labelFor = { if (it == 0) "无限制" else "$it 路" },
-                    onSelect = onConcurrencyChange, modifier = Modifier.width(110.dp),
+                    options = listOf(null) + ConversionUiState.entries.filter { it != ConversionUiState.Empty },
+                    selected = filter,
+                    labelFor = { state -> state?.let { conversionStatusModel(it).label } ?: "全部状态" },
+                    onSelect = { filter = it }, modifier = Modifier.width(145.dp),
                 )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("同时转换", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                    DesktopDropdown(
+                        options = (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + 0,
+                        selected = maxConcurrent,
+                        labelFor = { if (it == 0) "无限制" else "$it 路" },
+                        onSelect = onConcurrencyChange, modifier = Modifier.width(110.dp),
+                    )
+                }
             }
         }
         if (visible.isEmpty() && visibleExtras.isEmpty()) {
@@ -182,9 +196,9 @@ internal fun ConversionWorkbench(
                     } else {
                         "清除筛选条件以查看其它任务；已有任务不会被删除。"
                     }),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth().appleCardSurface(AppDimens.RadiusCard),
                 action = if (tasks.isEmpty() && extraItems.isEmpty()) null else ({
-                    TextButton(onClick = { filter = null; kindFilter = null }) { Text("清除筛选") }
+                    DesktopSecondaryButton(onClick = { filter = null; kindFilter = null }) { Text("清除筛选") }
                 }),
             )
         } else {
@@ -273,19 +287,32 @@ private fun UnifiedExtraTaskCard(
                 val animated by animateFloatAsState(item.progress, animationSpec = AppMotion.ProgressSpring, label = "unified_progress")
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        listOfNotNull(item.subtitle.takeIf { it.isNotBlank() }, item.message?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                        listOfNotNull(
+                            item.message?.takeIf { it.isNotBlank() } ?: "处理中…",
+                            item.subtitle.takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
                         fontSize = 11.5.sp,
                         color = AppleColors.LabelSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Text("${(item.progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
                 }
+                val luminousBrush = Brush.horizontalGradient(listOf(AppleColors.Accent, Color(0xFF34D399)))
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(AppDimens.RadiusCircle).background(AppleColors.SurfaceElevated),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(AppDimens.RadiusCircle)
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.9f)),
                 ) {
                     Box(
-                        modifier = Modifier.fillMaxWidth(animated).fillMaxHeight().clip(AppDimens.RadiusCircle).background(AppleColors.Accent),
+                        modifier = Modifier
+                            .fillMaxWidth(animated)
+                            .fillMaxHeight()
+                            .clip(AppDimens.RadiusCircle)
+                            .background(luminousBrush),
                     )
                 }
             } else {
@@ -360,19 +387,20 @@ private fun ConversionTaskCard(
                     )
                     Text("${(progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
                 }
+                val luminousBrush = Brush.horizontalGradient(listOf(AppleColors.Accent, Color(0xFF34D399)))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
+                        .height(6.dp)
                         .clip(AppDimens.RadiusCircle)
-                        .background(AppleColors.SurfaceElevated),
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.9f)),
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(animated)
                             .fillMaxHeight()
                             .clip(AppDimens.RadiusCircle)
-                            .background(AppleColors.Accent),
+                            .background(luminousBrush),
                     )
                 }
             } else {

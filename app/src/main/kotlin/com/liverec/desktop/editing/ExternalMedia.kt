@@ -1,6 +1,7 @@
 package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -10,9 +11,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
  * 从外面导进来的视频，在项目里叫什么名、放在哪儿。
@@ -148,18 +146,7 @@ suspend fun importExternalMedia(
 
 private fun moveAtomicIfAbsent(temp: File, target: File): Boolean {
     if (target.exists()) return false
-    if (temp.renameTo(target)) return true
-    return try {
-        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        true
-    } catch (_: AtomicMoveNotSupportedException) {
-        runCatching {
-            Files.move(temp.toPath(), target.toPath())
-            true
-        }.getOrDefault(false)
-    } catch (_: Exception) {
-        false
-    }
+    return AtomicFiles.promoteTemp(temp, target, replaceExisting = false)
 }
 
 /** 把源倒进目标。**每个块之间检查一次取消**。 */

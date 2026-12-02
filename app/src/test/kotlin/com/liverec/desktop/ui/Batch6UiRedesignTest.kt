@@ -1,21 +1,46 @@
 package com.liverec.desktop.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.editing.ExportJob
@@ -38,8 +63,26 @@ import com.liverec.desktop.translate.SubtitleKeyStore
 import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.SubtitleStorageUsage
 import com.liverec.desktop.translate.SubtitleTaskState
+import com.liverec.desktop.player.PlaybackAbRepeat
+import com.liverec.desktop.ui.alert.LiveAlertPopupCard
+import com.liverec.desktop.ui.components.DesktopDropOverlay
+import com.liverec.desktop.ui.components.DesktopDropdown
+import com.liverec.desktop.ui.components.DesktopModalDialog
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopTextField
+import com.liverec.desktop.ui.components.LocalModalBlurTracker
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.ModalBlurTracker
 import com.liverec.desktop.ui.components.SubtitleSettingsContent
 import com.liverec.desktop.ui.components.SubtitleSettingsRoute
+import com.liverec.desktop.ui.components.WindowCaptionButtons
+import com.liverec.desktop.ui.components.WindowChromeActions
+import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
+import com.liverec.desktop.ui.player.PlayerClock
+import com.liverec.desktop.ui.player.PlayerIconButton
+import com.liverec.desktop.ui.player.PlayerPillButton
+import com.liverec.desktop.ui.player.PlayerSeekBar
 import com.liverec.desktop.ui.screens.AboutScreen
 import com.liverec.desktop.ui.screens.ConversionWorkbench
 import com.liverec.desktop.ui.screens.MonitorWorkbench
@@ -365,5 +408,322 @@ class Batch6UiRedesignTest {
             SubtitleGlossary.resetForTest()
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `luxury shell modal drop overlay player hud and alert popup capture cleanly`() {
+        val streamers = sampleStreamers()
+        val statuses = mapOf(
+            "s1" to RoomStatus("s1", MonitorPhase.RECORDING),
+            "s3" to RoomStatus("s3", MonitorPhase.WATCH_ONLY),
+            "s4" to RoomStatus("s4", MonitorPhase.BACKOFF, lastError = "连接超时，退避重试"),
+        )
+        val sessions = listOf(
+            RecordingSession(
+                key = streamers[0].sessionKey,
+                platform = streamers[0].platform,
+                roomInput = streamers[0].roomInput,
+                phase = Phase.RECORDING,
+                qualityLabel = "原画",
+                stats = RecorderStats(outputDurationMillis = 6_138_000L, kbps = 6800, bytesTotal = 4_820_000_000L),
+            ),
+        )
+        val directory = mapOf(
+            streamers[0].sessionKey to RoomDirectory.Entry("深夜杂谈与弹幕点歌 · 1080P", "晚安星野", fetchedAtMillis = System.currentTimeMillis()),
+        )
+        val chromeActions = WindowChromeActions(isMaximized = false, onMinimize = {}, onToggleMaximize = {}, onClose = {})
+
+        for (dark in listOf(false, true)) {
+            val suffix = if (dark) "dark" else "light"
+            SwingUtilities.invokeAndWait {
+                var addClicks = 0
+                var navSelected: NavItem? = null
+                // 1. Frameless shell with WindowCaptionButtons + single MonitorWorkbench
+                TypographyScene(IntSize(1160, 720), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        CompositionLocalProvider(LocalWindowChromeActions provides chromeActions) {
+                            Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground).desktopCanvasAtmosphere()) {
+                                MacSidebar(
+                                    selected = NavItem.MONITOR,
+                                    onSelect = { navSelected = it },
+                                    liveBadge = 1,
+                                    recordingBadge = 1,
+                                    convertingBadge = 1,
+                                    isMonitoring = true,
+                                    totalKbps = 6800,
+                                    diskFreeBytes = 428_600_000_000L,
+                                    diskTotalBytes = 1_000_000_000_000L,
+                                    diskRootPath = "E:\\Recordings",
+                                    isLowDisk = false,
+                                    isDark = dark,
+                                    modifier = Modifier.width(204.dp).fillMaxHeight(),
+                                )
+                                Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    MonitorWorkbench(
+                                        streamers = streamers,
+                                        statuses = statuses,
+                                        activeSessions = sessions,
+                                        directory = directory,
+                                        config = MonitorConfig(),
+                                        isMonitoring = true,
+                                        allowRecordingPulse = false,
+                                        onAdd = { addClicks++ },
+                                        onBatchCheck = {},
+                                        onManualRecord = {},
+                                        onSniffer = {},
+                                        onToggleScheduling = {},
+                                        onRoomAction = { _, _ -> },
+                                        onOpenSettings = {},
+                                        wideThreshold = 820.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    scene.capture("luxury-shell-monitor-$suffix.png")
+                    scene.click("添加主播")
+                    scene.click("录播媒体库")
+                    assertTrue("Top bar action must remain clickable inside WindowDragHandleArea", addClicks == 1)
+                    assertTrue("Sidebar item must remain clickable inside WindowDragHandleArea", navSelected == NavItem.LIBRARY)
+                }
+
+                // 2. Frosted modal over blurred backdrop
+                TypographyScene(IntSize(980, 640), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        val tracker = remember { ModalBlurTracker() }
+                        CompositionLocalProvider(
+                            LocalModalBlurTracker provides tracker,
+                            LocalWindowChromeActions provides chromeActions,
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .background(AppleColors.WindowBackground)
+                                    .desktopCanvasAtmosphere()
+                                    .then(if (tracker.activeCount > 0) Modifier.blur(7.dp) else Modifier),
+                            ) {
+                                MonitorWorkbench(
+                                    streamers = streamers,
+                                    statuses = statuses,
+                                    activeSessions = sessions,
+                                    directory = directory,
+                                    config = MonitorConfig(),
+                                    isMonitoring = true,
+                                    allowRecordingPulse = false,
+                                    onAdd = {},
+                                    onBatchCheck = {},
+                                    onManualRecord = {},
+                                    onSniffer = {},
+                                    onToggleScheduling = {},
+                                    onRoomAction = { _, _ -> },
+                                    onOpenSettings = {},
+                                )
+                            }
+                            DesktopModalDialog(
+                                onDismissRequest = {},
+                                title = "添加监控主播",
+                                subtitle = "填入房间号或分享链接，开播自动监测与抓取",
+                                width = 460.dp,
+                                confirmButton = {
+                                    DesktopPrimaryButton(onClick = {}) { Text("确认添加") }
+                                },
+                                dismissButton = {
+                                    DesktopSecondaryButton(onClick = {}) { Text("取消") }
+                                },
+                            ) {
+                                DesktopTextField(
+                                    value = "https://live.bilibili.com/21452505",
+                                    onValueChange = {},
+                                    label = "直播间号或链接",
+                                    placeholder = "粘贴 B站 / 抖音 / 虎牙 / 斗鱼等分享链接",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                DesktopDropdown(
+                                    options = listOf("原画", "蓝光", "超清"),
+                                    selected = "原画",
+                                    labelFor = { it },
+                                    onSelect = {},
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    scene.layout("添加监控主播")
+                    scene.capture("luxury-modal-blur-$suffix.png")
+                }
+
+                // 3. Drag-and-drop overlay
+                TypographyScene(IntSize(980, 640), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                            DesktopDropOverlay(visible = true, modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    scene.capture("luxury-drop-overlay-$suffix.png")
+                }
+
+                // 4. LiveAlertPopupCard
+                TypographyScene(IntSize(400, 178), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        LiveAlertPopupCard(
+                            streamer = streamers[0],
+                            onRecord = {},
+                            onOpenBrowser = {},
+                            onClose = {},
+                            floatingCanvas = true,
+                            allowMotion = false,
+                            allowDiskAvatarLookup = false,
+                            previewLiveTitle = "深夜杂谈与弹幕点歌 · 1080P",
+                        )
+                    }
+                }.use { scene ->
+                    scene.render()
+                    scene.capture("luxury-live-alert-$suffix.png")
+                }
+            }
+        }
+
+        // 5. Player HUD floating frosted dark capsules
+        SwingUtilities.invokeAndWait {
+            val chrome = WindowChromeActions(isMaximized = false, onMinimize = {}, onToggleMaximize = {}, onClose = {})
+            TypographyScene(IntSize(1024, 580), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF0A0C12))) {
+                            val topCapsuleShape = RoundedCornerShape(16.dp)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(topCapsuleShape)
+                                        .background(Color(0xCC12141C))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    PlayerIconButton(Icons.AutoMirrored.Filled.ArrowBack, onClick = {}, contentDescription = "返回")
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("晚安星野 · 深夜杂谈与弹幕点歌", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("第 1/2 段 · 1920×1080", color = Color.White.copy(alpha = 0.58f), fontSize = 10.sp)
+                                    }
+                                    PlayerPillButton("字幕", onClick = {}, active = true)
+                                    Spacer(Modifier.width(4.dp))
+                                    PlayerIconButton(Icons.Default.Info, onClick = {}, contentDescription = "视频属性")
+                                    Spacer(Modifier.width(4.dp))
+                                    PlayerIconButton(Icons.Default.Settings, onClick = {}, contentDescription = "播放设置")
+                                    Spacer(Modifier.width(8.dp))
+                                    WindowCaptionButtons(onDarkSurface = true)
+                                }
+                            }
+                            val bottomCapsuleShape = RoundedCornerShape(18.dp)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                            ) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(bottomCapsuleShape)
+                                        .background(Color(0xD612141C))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.14f), bottomCapsuleShape)
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                ) {
+                                    PlayerSeekBar(
+                                        positionMillis = 385_000L,
+                                        durationMillis = 1_000_000L,
+                                        abRepeat = PlaybackAbRepeat(startMs = 200_000L, endMs = 450_000L),
+                                        bookmarks = emptyList(),
+                                        onSeek = {},
+                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        PlayerIconButton(Icons.Default.Pause, onClick = {}, contentDescription = "暂停")
+                                        PlayerClock(positionMillis = 385_000L, durationMillis = 1_000_000L, remaining = false)
+                                        Spacer(Modifier.weight(1f))
+                                        PlayerPillButton("1.25x", onClick = {}, active = true)
+                                        PlayerPillButton("A-B 区间", onClick = {}, active = true)
+                                        PlayerIconButton(Icons.AutoMirrored.Filled.VolumeUp, onClick = {}, contentDescription = "音量")
+                                        PlayerIconButton(Icons.Default.ContentCut, onClick = {}, contentDescription = "切片")
+                                        PlayerIconButton(Icons.Default.Fullscreen, onClick = {}, contentDescription = "全屏")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                scene.capture("luxury-player-hud-dark.png")
+            }
+        }
+    }
+
+    @Test
+    fun `DesktopModalDialog exposes window caption controls above modal so frameless window stays movable and minimizable`() {
+        var minimized = false
+        var toggledMax = false
+        SwingUtilities.invokeAndWait {
+            val chrome = WindowChromeActions(
+                isMaximized = false,
+                onMinimize = { minimized = true },
+                onToggleMaximize = { toggledMax = true },
+                onClose = {},
+            )
+            TypographyScene(IntSize(1080, 720), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                        Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                            DesktopModalDialog(
+                                onDismissRequest = {},
+                                title = "全能资源嗅探工作台",
+                                subtitle = "验证弹窗打开期间顶部窗控与拖拽区可用",
+                                width = 960.dp,
+                                maxHeight = 680.dp,
+                            ) {
+                                Text("正文内容", color = AppleColors.LabelPrimary)
+                            }
+                        }
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val nodes = scene.semanticsNodes()
+                val minNode = nodes.firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("最小化窗口")
+                }
+                val maxNode = nodes.firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("最大化窗口")
+                }
+                val titleNode = nodes.firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "全能资源嗅探工作台" }
+                }
+                assertTrue("弹窗打开时仍应保留最小化窗控按钮", minNode != null && minNode.boundsInRoot.width > 0f)
+                assertTrue("弹窗打开时仍应保留最大化/还原窗控按钮", maxNode != null && maxNode.boundsInRoot.width > 0f)
+                assertTrue("弹窗标题应正常渲染且位于顶部窗控栏下方", titleNode != null && titleNode.boundsInRoot.top >= minNode!!.boundsInRoot.bottom)
+
+                minNode!!.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action?.invoke()
+                maxNode!!.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)?.action?.invoke()
+            }
+        }
+        assertTrue("弹窗打开期间点击最小化按钮应触发主窗口最小化", minimized)
+        assertTrue("弹窗打开期间点击最大化按钮应触发主窗口最大化切换", toggledMax)
     }
 }

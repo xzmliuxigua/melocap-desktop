@@ -1,0 +1,674 @@
+package com.liverec.desktop.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
+import com.liverec.desktop.ui.theme.EditorColors
+
+/**
+ * 追踪当前是否打开了桌面模态弹窗，以便底层主工作台自动触发轻柔背景虚化（Blur）。
+ */
+class ModalBlurTracker {
+    var activeCount by mutableIntStateOf(0)
+        private set
+
+    fun enter() {
+        activeCount++
+    }
+
+    fun exit() {
+        activeCount = (activeCount - 1).coerceAtLeast(0)
+    }
+}
+
+val LocalModalBlurTracker = compositionLocalOf { ModalBlurTracker() }
+
+/**
+ * 全站统一的桌面端毛玻璃悬浮弹窗容器（替代生硬的原生 Android Material AlertDialog）：
+ * - 自动通知 [LocalModalBlurTracker] 为主画布施加实时高斯微虚化
+ * - 带轻量物理弹簧缩放浮现（0.96 -> 1.0）
+ * - 顶部微高光受光描边与分层柔光阴影
+ */
+@Composable
+fun DesktopModalDialog(
+    onDismissRequest: () -> Unit,
+    title: String? = null,
+    subtitle: String? = null,
+    width: Dp = 460.dp,
+    maxHeight: Dp = 640.dp,
+    showCloseButton: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    confirmButton: (@Composable () -> Unit)? = null,
+    dismissButton: (@Composable () -> Unit)? = null,
+    extraFooterStart: (@Composable RowScope.() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val blurTracker = LocalModalBlurTracker.current
+    DisposableEffect(blurTracker) {
+        blurTracker.enter()
+        onDispose { blurTracker.exit() }
+    }
+
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+
+    val scale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.965f,
+        animationSpec = AppMotion.ModalScaleSpring,
+        label = "modal_scale",
+    )
+    val liftOffsetY by animateDpAsState(
+        targetValue = if (entered) 0.dp else 12.dp,
+        animationSpec = AppMotion.ModalOffsetSpring,
+        label = "modal_offset_y",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
+        label = "modal_alpha",
+    )
+
+    val isDark = AppleColors.isDark
+    val chromeActions = LocalWindowChromeActions.current
+    val dragScope = LocalWindowDragScope.current
+    val modalShape = RoundedCornerShape(20.dp)
+    val frostedBg = if (isDark) Color(0xF21B1E28) else Color(0xFAFFFFFF)
+    val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.95f)
+    val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorderLight
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = dismissOnClickOutside,
+        ),
+    ) {
+        val scrimInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (if (isDark) 0.46f else 0.22f) * alpha))
+                    .clickable(
+                        interactionSource = scrimInteraction,
+                        indication = null,
+                        enabled = dismissOnClickOutside,
+                        onClick = onDismissRequest,
+                    ),
+            )
+            // 保留无边框主窗口顶部拖拽区与最小化/最大化/关闭按钮，弹窗打开期间依然可自由移动、缩放与最小化主窗口
+            if (chromeActions != null || dragScope != null) {
+                WindowDragHandleArea(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(38.dp),
+                    onDoubleClick = chromeActions?.onToggleMaximize,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(end = 14.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        WindowCaptionButtons(onDarkSurface = isDark)
+                    }
+                }
+            }
+            Column(
+                modifier = modifier
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = if (chromeActions != null || dragScope != null) 38.dp else 20.dp,
+                        bottom = 16.dp,
+                    )
+                    .widthIn(max = width)
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight)
+                    .graphicsLayer {
+                        this.scaleX = scale
+                        this.scaleY = scale
+                        this.translationY = liftOffsetY.toPx()
+                        this.alpha = alpha
+                    }
+                    .shadow(
+                        elevation = if (isDark) 28.dp else 22.dp,
+                        shape = modalShape,
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.12f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
+                    )
+                    .clip(modalShape)
+                    .background(frostedBg)
+                    .drawWithContent {
+                        drawContent()
+                        val cornerPx = 20.dp.toPx()
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(colors = listOf(rimTop, rimBottom)),
+                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            style = Stroke(width = 1.dp.toPx()),
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* block click-through to scrim without merging descendant semantics */ }
+                    },
+            ) {
+                if (title != null || showCloseButton) {
+                    // 按住弹窗标题栏同样可直接拖拽移动整个主窗口（双击可切换最大化/还原）
+                    WindowDragHandleArea(
+                        modifier = Modifier.fillMaxWidth(),
+                        onDoubleClick = chromeActions?.onToggleMaximize,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 22.dp, end = 18.dp, top = 18.dp, bottom = if (subtitle != null) 12.dp else 10.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (title != null) {
+                                    Text(
+                                        text = title,
+                                        fontFamily = DesktopFontFamily,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppleColors.LabelPrimary,
+                                    )
+                                }
+                                if (!subtitle.isNullOrBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        fontFamily = DesktopFontFamily,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = AppleColors.LabelSecondary,
+                                    )
+                                }
+                            }
+                            if (showCloseButton) {
+                                ModalCloseButton(onClick = onDismissRequest)
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .padding(
+                            start = 22.dp,
+                            end = 22.dp,
+                            top = if (title != null || showCloseButton) 2.dp else 20.dp,
+                            bottom = if (confirmButton != null || dismissButton != null || extraFooterStart != null) 14.dp else 20.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+
+                if (confirmButton != null || dismissButton != null || extraFooterStart != null) {
+                    HorizontalDivider(
+                        color = AppleColors.HairlineBorder.copy(alpha = 0.72f),
+                        thickness = 0.7.dp,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 22.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            extraFooterStart?.invoke(this)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            dismissButton?.invoke()
+                            confirmButton?.invoke()
+                        }
+                    }
+                }
+            }
+            WindowEdgeResizeHandles(
+                window = dragScope?.window,
+                enabled = chromeActions != null && !chromeActions.isMaximized,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModalCloseButton(onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
+    val ink = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .desktopPressScale(interaction, targetScale = 0.92f)
+            .clip(CircleShape)
+            .background(bg)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(10.dp)) {
+            val stroke = 1.4.dp.toPx()
+            val pad = 1.dp.toPx()
+            drawLine(ink, Offset(pad, pad), Offset(size.width - pad, size.height - pad), stroke, StrokeCap.Round)
+            drawLine(ink, Offset(size.width - pad, pad), Offset(pad, size.height - pad), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+/**
+ * 统一危险 / 信息二次确认毛玻璃弹窗（替代原生 AlertDialog）。
+ */
+@Composable
+fun DesktopConfirmDialog(
+    onDismissRequest: () -> Unit,
+    title: String,
+    message: String? = null,
+    confirmText: String = "确认",
+    dismissText: String = "取消",
+    danger: Boolean = false,
+    confirmEnabled: Boolean = true,
+    onConfirm: () -> Unit,
+    body: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    DesktopModalDialog(
+        onDismissRequest = onDismissRequest,
+        title = title,
+        width = 420.dp,
+        showCloseButton = false,
+        confirmButton = {
+            if (danger) {
+                DesktopDangerPrimaryButton(
+                    onClick = onConfirm,
+                    enabled = confirmEnabled,
+                ) {
+                    Text(confirmText)
+                }
+            } else {
+                DesktopPrimaryButton(
+                    onClick = onConfirm,
+                    enabled = confirmEnabled,
+                ) {
+                    Text(confirmText)
+                }
+            }
+        },
+        dismissButton = {
+            DesktopSecondaryButton(onClick = onDismissRequest) {
+                Text(dismissText)
+            }
+        },
+    ) {
+        if (!message.isNullOrBlank()) {
+            Text(
+                text = message,
+                fontFamily = DesktopFontFamily,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                color = AppleColors.LabelSecondary,
+            )
+        }
+        body?.invoke(this)
+    }
+}
+
+/**
+ * 强提示危险主按钮（高对比度警示填充，保留弹簧按压反馈）。
+ */
+@Composable
+fun DesktopDangerPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val resting = AppleColors.SystemRed
+    val hoveredBg = Color(0xFFFF5E54)
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> resting.copy(alpha = 0.42f)
+            hovered -> hoveredBg
+            else -> resting
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "danger_primary_bg",
+    )
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .clip(AppDimens.RadiusControl)
+            .background(bg)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            ProvideTextStyle(
+                value = TextStyle(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                ),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * 精致紧凑的桌面端文本输入框（替代笨重高挑的 Material 3 OutlinedTextField）：
+ * - 清爽顶部外置标签，消除悬浮标签切割边框线条感
+ * - 柔和凹陷内井底色 + 聚焦高光描边与微光晕
+ * - 单行默认 36.dp 黄金桌面尺寸，同时完整保留占位符、辅助说明、错误态及密码语义
+ */
+@Composable
+fun DesktopTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    fieldModifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    textStyle: TextStyle = LocalTextStyle.current,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    val isDark = AppleColors.isDark
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+
+    val wellBg by animateColorAsState(
+        targetValue = when {
+            !enabled -> AppleColors.SurfaceElevated.copy(alpha = 0.55f)
+            focused -> if (isDark) Color(0xFF1E212D) else Color.White
+            hovered -> if (isDark) Color(0xFF181A24) else Color(0xFFF9FAFD)
+            else -> if (isDark) Color(0xFF13151D) else Color(0xFFF3F5F9)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "textfield_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isError -> AppleColors.DangerText
+            focused -> AppleColors.Accent
+            hovered && enabled -> AppleColors.HairlineBorderLight
+            else -> AppleColors.HairlineBorderLight.copy(alpha = if (isDark) 0.72f else 0.85f)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "textfield_border",
+    )
+
+    val mergedStyle = textStyle.merge(
+        TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            color = if (enabled) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
+        ),
+    )
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                fontFamily = DesktopFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isError) AppleColors.DangerText else AppleColors.LabelSecondary,
+            )
+        }
+
+        val fieldShape = RoundedCornerShape(10.dp)
+        val minHeight = if (singleLine) 36.dp else (minLines.coerceAtLeast(2) * 20 + 18).dp
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            readOnly = readOnly,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            textStyle = mergedStyle,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(if (isError) AppleColors.DangerText else AppleColors.Accent),
+            modifier = fieldModifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused },
+            decorationBox = { innerTextField ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = minHeight)
+                        .then(
+                            if (focused && !isError) {
+                                Modifier.border(
+                                    width = 2.5.dp,
+                                    color = AppleColors.Accent.copy(alpha = if (isDark) 0.18f else 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(if (focused && !isError) 1.5.dp else 0.dp)
+                        .clip(fieldShape)
+                        .background(wellBg)
+                        .border(if (focused || isError) 1.2.dp else 0.85.dp, borderColor, fieldShape)
+                        .padding(horizontal = 11.dp, vertical = if (singleLine) 7.dp else 9.dp),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (leadingIcon != null) {
+                        Box(contentAlignment = Alignment.Center) { leadingIcon() }
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+                    ) {
+                        if (value.isEmpty() && !placeholder.isNullOrBlank()) {
+                            Text(
+                                text = placeholder,
+                                style = mergedStyle.copy(color = AppleColors.LabelTertiary),
+                                maxLines = if (singleLine) 1 else maxLines,
+                            )
+                        }
+                        innerTextField()
+                    }
+                    if (trailingIcon != null) {
+                        Box(contentAlignment = Alignment.Center) { trailingIcon() }
+                    }
+                }
+            },
+        )
+
+        if (!supportingText.isNullOrBlank()) {
+            Text(
+                text = supportingText,
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = if (isError) AppleColors.DangerText else AppleColors.LabelTertiary,
+            )
+        }
+    }
+}
+
+/**
+ * 剪辑暗黑工作室专用紧凑文本输入框（适配 EditorColors 色彩令牌）。
+ */
+@Composable
+fun StudioTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(9.dp)
+    val style = TextStyle(
+        fontFamily = DesktopFontFamily,
+        fontSize = 12.5.sp,
+        color = EditorColors.TextPrimary,
+    )
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        textStyle = style,
+        cursorBrush = SolidColor(EditorColors.Accent),
+        modifier = modifier
+            .fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused },
+        decorationBox = { inner ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 34.dp)
+                    .clip(shape)
+                    .background(if (focused) EditorColors.Raised else Color(0xFF14151B))
+                    .border(
+                        width = if (focused) 1.2.dp else 0.8.dp,
+                        color = if (focused) EditorColors.Accent else EditorColors.Divider,
+                        shape = shape,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty() && !placeholder.isNullOrBlank()) {
+                    Text(placeholder, style = style.copy(color = EditorColors.TextSecondary.copy(alpha = 0.65f)))
+                }
+                inner()
+            }
+        },
+    )
+}

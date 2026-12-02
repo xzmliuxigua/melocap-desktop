@@ -1,0 +1,434 @@
+package com.liverec.desktop.ui.editing
+
+import androidx.compose.ui.graphics.asSkiaBitmap
+import com.liverec.desktop.editing.ClipMaterial
+import com.liverec.desktop.editing.ExportSlice
+import com.liverec.desktop.editing.MaterialPart
+import com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS
+import com.liverec.desktop.player.FfmpegVideoSource
+import com.liverec.desktop.player.MediaInfo
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withTimeout
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PreviewPlayerTest {
+
+    @Test
+    fun `computePreviewSliceStart maps timeline cursor to source time with speed and clamping`() {
+        // 2x 倍速：时间线推进 2.5s 对应原素材推进 5.0s
+        val (cursor2x, local2x) = computePreviewSliceStart(
+            cursorMillis = 12_500L,
+            sliceAtMillis = 10_000L,
+            sliceInMillis = 2_000L,
+            sliceDurationMillis = 4_000L,
+            speed = 2f,
+        )
+        assertEquals(12_500L, cursor2x)
+        assertEquals(7_000L, local2x)
+
+        // 0.5x 慢放：时间线推进 4s 对应原素材推进 2s
+        val (cursorHalf, localHalf) = computePreviewSliceStart(
+            cursorMillis = 4_000L,
+            sliceAtMillis = 0L,
+            sliceInMillis = 1_000L,
+            sliceDurationMillis = 10_000L,
+            speed = 0.5f,
+        )
+        assertEquals(4_000L, cursorHalf)
+        assertEquals(3_000L, localHalf)
+
+        // 越界倍速被夹在 [0.25f, 4f]
+        val (_, localClampedHigh) = computePreviewSliceStart(
+            cursorMillis = 1_000L,
+            sliceAtMillis = 0L,
+            sliceInMillis = 0L,
+            sliceDurationMillis = 2_000L,
+            speed = 10f,
+        )
+        assertEquals(4_000L, localClampedHigh)
+
+        val (_, localClampedLow) = computePreviewSliceStart(
+            cursorMillis = 4_000L,
+            sliceAtMillis = 0L,
+            sliceInMillis = 0L,
+            sliceDurationMillis = 8_000L,
+            speed = 0.05f,
+        )
+        assertEquals(1_000L, localClampedLow)
+    }
+
+    @Test
+    fun `computeScrubLocalMillis respects speed and clamps within slice bounds`() {
+        val file = File("sample.mp4")
+        val fastSlice = ExportSlice(
+            file = file,
+            inMillis = 10_000L,
+            outMillis = 20_000L,
+            atMillis = 5_000L,
+            speed = 2f,
+        )
+        // 成片 7s 处 = 切片内 2s -> 2x 对应素材 10s + 4s = 14s
+        assertEquals(14_000L, computeScrubLocalMillis(7_000L, fastSlice))
+        // 超出切片末尾应夹到 outMillis
+        assertEquals(20_000L, computeScrubLocalMillis(15_000L, fastSlice))
+        // 早于切片起点应夹到 inMillis
+        assertEquals(10_000L, computeScrubLocalMillis(2_000L, fastSlice))
+    }
+
+    @Test
+    fun `applyPcm16Gain handles mute attenuation unity and saturating boost`() {
+        fun encodeSamples(vararg samples: Short): ByteArray {
+            val out = ByteArray(samples.size * 2)
+            samples.forEachIndexed { idx, s ->
+                out[idx * 2] = (s.toInt() and 0xFF).toByte()
+                out[idx * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        fun decodeSamples(bytes: ByteArray): ShortArray {
+            val out = ShortArray(bytes.size / 2)
+            for (i in out.indices) {
+                out[i] = ((bytes[i * 2 + 1].toInt() shl 8) or (bytes[i * 2].toInt() and 0xFF)).toShort()
+            }
+            return out
+        }
+
+        // 静音清零
+        val muted = encodeSamples(10_000, -12_000)
+        applyPcm16Gain(muted, muted.size, 0f)
+        assertArrayEquals(shortArrayOf(0, 0), decodeSamples(muted))
+
+        // 减半
+        val half = encodeSamples(10_000, -12_000)
+        applyPcm16Gain(half, half.size, 0.5f)
+        assertArrayEquals(shortArrayOf(5_000, -6_000), decodeSamples(half))
+
+        // 1.0x 原样不变
+        val unity = encodeSamples(12_345, -23_456)
+        applyPcm16Gain(unity, unity.size, 1f)
+        assertArrayEquals(shortArrayOf(12_345, -23_456), decodeSamples(unity))
+
+        // 2.0x 增益且饱和夹到 [-32768, 32767]
+        val boosted = encodeSamples(10_000, 25_000, -25_000)
+        applyPcm16Gain(boosted, boosted.size, 2f)
+        assertArrayEquals(shortArrayOf(20_000, 32_767, -32_768), decodeSamples(boosted))
+    }
+
+    @Test
+    fun `canContinueSeamlessSlice matches only contiguous same-file compatible slices`() {
+        val fileA = File("a.mp4")
+        val fileB = File("b.mp4")
+        val s1 = ExportSlice(fileA, inMillis = 0L, outMillis = 10_000L, atMillis = 0L, volume = 1f, speed = 1.5f)
+        val s2SameVol = ExportSlice(fileA, inMillis = 10_000L, outMillis = 20_000L, atMillis = s1.durationMillis, volume = 1f, speed = 1.5f)
+        val s2DiffVol = s2SameVol.copy(volume = 0.6f)
+        val s2Muted = s2SameVol.copy(muted = true)
+        val s2DiffSpeed = s2SameVol.copy(speed = 2f)
+        val s2Jump = s2SameVol.copy(inMillis = 15_000L, outMillis = 25_000L)
+        val s2OtherFile = s2SameVol.copy(file = fileB)
+        val s2Still = s2SameVol.copy(isStill = true)
+
+        assertTrue(canContinueSeamlessSlice(s1, s2SameVol))
+        assertTrue("仅调整非静音音量时可直接热改增益无缝衔接", canContinueSeamlessSlice(s1, s2DiffVol))
+        assertFalse(canContinueSeamlessSlice(s1, s2Muted))
+        assertFalse(canContinueSeamlessSlice(s1, s2DiffSpeed))
+        assertFalse(canContinueSeamlessSlice(s1, s2Jump))
+        assertFalse(canContinueSeamlessSlice(s1, s2OtherFile))
+        assertFalse(canContinueSeamlessSlice(s1, s2Still))
+    }
+
+    @Test
+    fun `isPreviewAudioClockHealthy scales expected progress by playback speed`() {
+        assertTrue(isPreviewAudioClockHealthy(advancedSourceMs = 2_900L, wallElapsedMs = 3_000L, speed = 1f))
+        assertFalse(isPreviewAudioClockHealthy(advancedSourceMs = 200L, wallElapsedMs = 3_000L, speed = 1f))
+        // 2x 倍速 3 秒至少应推进 2000ms 原素材时间
+        assertFalse(isPreviewAudioClockHealthy(advancedSourceMs = 1_500L, wallElapsedMs = 3_000L, speed = 2f))
+        assertTrue(isPreviewAudioClockHealthy(advancedSourceMs = 5_800L, wallElapsedMs = 3_000L, speed = 2f))
+    }
+
+    @Test
+    fun `BoundedLruCache evicts least recently used entries and clears all resources`() {
+        val evicted = mutableListOf<String>()
+        val cache = BoundedLruCache<Int, String>(maxEntries = 3) { evicted += it }
+
+        cache.put(1, "v1")
+        cache.put(2, "v2")
+        cache.put(3, "v3")
+        // 访问 key=1 使其成为最近使用，最旧的变为 key=2
+        assertEquals("v1", cache.get(1))
+
+        cache.put(4, "v4")
+        assertEquals(3, cache.size())
+        assertEquals(listOf("v2"), evicted)
+        assertNull(cache.get(2))
+        assertNotNull(cache.get(1))
+
+        cache.clear()
+        assertEquals(0, cache.size())
+        assertEquals(4, evicted.size)
+        assertTrue(evicted.containsAll(listOf("v1", "v2", "v3", "v4")))
+    }
+
+    @Test
+    fun `FfmpegVideoSource honors custom poolSize to avoid 8x scrub allocations`() {
+        val info = MediaInfo(
+            width = 160,
+            height = 90,
+            fps = 30.0,
+            durationMillis = 5_000L,
+            hasVideo = true,
+            hasAudio = false,
+            videoCodec = "h264",
+            audioCodec = "",
+        )
+        val defaultSrc = FfmpegVideoSource("ffmpeg", File("missing.mp4"), info)
+        val scrubSrc = FfmpegVideoSource("ffmpeg", File("missing.mp4"), info, poolSize = 1, singleFrame = true)
+        assertEquals(8, defaultSrc.bufferPoolSize)
+        assertEquals(1, scrubSrc.bufferPoolSize)
+        defaultSrc.stop()
+        scrubSrc.stop()
+    }
+
+    @Test
+    fun `resolveMaterialCoverTarget maps multi-part recordings gaps and mediaOffsetMillis accurately`() {
+        val part0 = File("seg_000.flv")
+        val part1 = File("seg_001.flv")
+        val coalesced = File("session.mp4")
+
+        val multiPart = ClipMaterial(
+            parts = listOf(
+                MaterialPart(part0, startMillis = 0L, endMillis = 600_000L),
+                // 中间 600s..1200s 被删掉的空洞
+                MaterialPart(part1, startMillis = 1_200_000L, endMillis = 1_800_000L),
+            ),
+        )
+        assertEquals(part0 to 15, resolveMaterialCoverTarget(multiPart, 15_000L))
+        assertEquals(part1 to 300, resolveMaterialCoverTarget(multiPart, 1_500_000L))
+        // 空洞内坐标落到后一个可用分片起点
+        assertEquals(part1 to 0, resolveMaterialCoverTarget(multiPart, 800_000L))
+        // 恰好落在末尾边界回退到末段结束前 1 秒
+        assertEquals(part1 to 599, resolveMaterialCoverTarget(multiPart, 1_800_000L))
+
+        val withOffset = ClipMaterial(
+            parts = listOf(
+                MaterialPart(coalesced, startMillis = 1_200_000L, endMillis = 1_800_000L, mediaOffsetMillis = 600_000L),
+            ),
+        )
+        assertEquals(coalesced to 900, resolveMaterialCoverTarget(withOffset, 1_500_000L))
+
+        val unknownEnd = ClipMaterial(
+            parts = listOf(MaterialPart(part0, startMillis = 0L, endMillis = UNKNOWN_MATERIAL_MILLIS)),
+        )
+        assertEquals(part0 to 42, resolveMaterialCoverTarget(unknownEnd, 42_500L))
+    }
+
+    @Test
+    fun `CoverFrameCache enforces Semaphore 3 deduplicates same key and falls back to offset 0`() = runBlocking {
+        val tempDir = Files.createTempDirectory("cover-cache-test").toFile()
+        try {
+            val cacheDir = File(tempDir, "covers")
+            val active = AtomicInteger(0)
+            val maxConcurrent = AtomicInteger(0)
+            val totalCalls = AtomicInteger(0)
+
+            val cache = CoverFrameCache(
+                cacheDir = cacheDir,
+                extractCover = { _, target, offset ->
+                    totalCalls.incrementAndGet()
+                    val now = active.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(now) { prev, next -> if (next > prev) next else prev }
+                    try {
+                        delay(40L)
+                        // 模拟偏移 99s 抽帧失败，回退 0s 成功
+                        if (offset == 99) {
+                            false
+                        } else {
+                            target.writeBytes(byteArrayOf(1, 2, 3, 4))
+                            true
+                        }
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                },
+                semaphore = Semaphore(3),
+                useSharedDir = false,
+            )
+
+            // 12 个不同视频并发抽帧，并发峰值绝不能超过 3
+            val videos = (1..12).map { i -> File(tempDir, "v$i.mp4").apply { writeBytes(byteArrayOf(i.toByte())) } }
+            val results = videos.map { v -> async { cache.frameFor(v, offsetSeconds = 3) } }.awaitAll()
+            assertTrue(results.all { it != null && it.isFile })
+            assertTrue("并发数应受限 <= 3，实际=${maxConcurrent.get()}", maxConcurrent.get() <= 3)
+
+            // 同一视频同一偏移并发 6 次请求，只能触发 1 次抽取
+            val sharedVideo = File(tempDir, "dup.mp4").apply { writeBytes(byteArrayOf(9, 9)) }
+            val callsBefore = totalCalls.get()
+            val dupResults = (1..6).map { async { cache.frameFor(sharedVideo, offsetSeconds = 5) } }.awaitAll()
+            assertTrue(dupResults.all { it != null && it.isFile })
+            assertEquals(1, totalCalls.get() - callsBefore)
+
+            // frameForMaterial 指定偏移抽帧失败时自动回退 0 秒
+            val fallbackVideo = File(tempDir, "fallback.mp4").apply { writeBytes(byteArrayOf(7)) }
+            val material = ClipMaterial(listOf(MaterialPart(fallbackVideo, 0L, 120_000L)))
+            val fallbackCover = cache.frameForMaterial(material, inMillis = 99_000L)
+            assertNotNull(fallbackCover)
+            assertTrue(fallbackCover!!.isFile)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `PreviewPlayer release safely ignores subsequent calls and clears state`() {
+        val player = PreviewPlayer("ffmpeg")
+        player.setSlices(emptyList(), 0L)
+        player.play()
+        assertFalse(player.playing.value)
+        player.beginScrub()
+        player.seekTo(1_000L)
+        player.endScrub()
+        player.release()
+
+        // 释放后再调用控制方法不抛异常、不重新进入播放态
+        player.setSlices(listOf(ExportSlice(File("missing.mp4"), 0L, 5_000L, 0L)), 5_000L)
+        player.play()
+        player.seekTo(2_000L)
+        player.beginScrub()
+        player.endScrub()
+        assertFalse(player.playing.value)
+        assertNull(player.frame.value)
+    }
+
+    @Test
+    fun `PreviewPlayer release does not close SkiaBitmap already handed to Compose`() = runBlocking {
+        val tempDir = Files.createTempDirectory("preview-skia-life").toFile()
+        val player = PreviewPlayer("ffmpeg")
+        try {
+            val pngFile = File(tempDir, "still.png")
+            val bmp = Bitmap()
+            bmp.allocPixels(ImageInfo(4, 4, ColorType.BGRA_8888, ColorAlphaType.OPAQUE))
+            bmp.installPixels(ByteArray(4 * 4 * 4) { 0x7F })
+            val encoded = Image.makeFromBitmap(bmp).use { it.encodeToData(EncodedImageFormat.PNG) }
+            bmp.close()
+            assertNotNull(encoded)
+            pngFile.writeBytes(encoded!!.bytes)
+
+            val slice = ExportSlice(pngFile, inMillis = 0L, outMillis = 3_000L, atMillis = 0L, isStill = true)
+            player.setSlices(listOf(slice), 3_000L)
+            val published = withTimeout(3_000L) {
+                player.frame.first { it != null }!!
+            }
+
+            // 模拟 Compose 渲染层仍持有 published 引用期间调用 release()
+            player.release()
+            assertNull(player.frame.value)
+            assertFalse("已交付给 Compose 的 SkiaBitmap 绝不能被后台手动 close", published.asSkiaBitmap().isClosed)
+        } finally {
+            player.release()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `FfmpegVideoSource stop is irreversible so late start never spawns orphan ffmpeg`() {
+        val info = MediaInfo(
+            width = 320,
+            height = 180,
+            fps = 30.0,
+            durationMillis = 5_000L,
+            hasVideo = true,
+            hasAudio = false,
+            videoCodec = "h264",
+            audioCodec = "",
+        )
+        val src = FfmpegVideoSource("nonexistent-ffmpeg-binary", File("missing.mp4"), info, poolSize = 1, singleFrame = true)
+        src.stop()
+        val startedAt = System.currentTimeMillis()
+        src.start(1_000L)
+        val elapsed = System.currentTimeMillis() - startedAt
+        assertTrue("已 stop 的解码源再次 start 应立刻返回而不启动进程，耗时=${elapsed}ms", elapsed < 500L)
+        assertNull(src.readFrame())
+    }
+
+    @Test
+    fun `drainAlignedPcmFrames preserves unaligned tail bytes across pipe reads without corruption`() {
+        // 3 个立体声 16bit PCM 帧（每帧 4 字节，共 12 字节）
+        val original = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+        // 故意切成非 4 字节对齐的碎片：1, 2, 3, 1, 5 字节
+        val splits = intArrayOf(1, 2, 3, 1, 5)
+        val chunk = ByteArray(16)
+        val output = ByteArrayOutputStream()
+        var cursor = 0
+        var remainder = 0
+
+        for (pieceLen in splits) {
+            System.arraycopy(original, cursor, chunk, remainder, pieceLen)
+            cursor += pieceLen
+            val total = remainder + pieceLen
+            remainder = drainAlignedPcmFrames(chunk, total, frameSize = 4) { usable ->
+                output.write(chunk, 0, usable)
+            }
+        }
+
+        assertEquals(0, remainder)
+        assertArrayEquals(original, output.toByteArray())
+    }
+
+    @Test
+    fun `PreviewPlayer scrubTo after release ignores work without spawning jobs`() {
+        val player = PreviewPlayer("ffmpeg")
+        player.setSlices(listOf(ExportSlice(File("missing.mp4"), 0L, 5_000L, 0L)), 5_000L)
+        // 连续触发 halt() 后立刻 release() 不抛异常且不卡死清理线程
+        player.beginScrub()
+        player.seekTo(1_000L)
+        player.seekTo(2_000L)
+        player.release()
+        player.pause()
+        player.togglePlay()
+        assertFalse(player.playing.value)
+        assertNull(player.frame.value)
+    }
+
+    @Test
+    fun `CoverFrameCache default constructor honors custom ffmpegBinProvider`() = runBlocking {
+        val tempDir = Files.createTempDirectory("cover-ffmpeg-provider").toFile()
+        try {
+            val providerCalled = AtomicBoolean(false)
+            val cache = CoverFrameCache(
+                cacheDir = File(tempDir, "covers"),
+                ffmpegBinProvider = {
+                    providerCalled.set(true)
+                    "nonexistent-custom-ffmpeg"
+                },
+            )
+            val missing = File(tempDir, "sample.mp4").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val result = cache.frameFor(missing, offsetSeconds = 1)
+            assertNull(result)
+            assertTrue("CoverFrameCache 应调用传入的 ffmpegBinProvider 解析路径", providerCalled.get())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+}

@@ -1,14 +1,33 @@
 package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
+import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.postprocess.DanmakuOverlayRenderer
+import com.liverec.desktop.postprocess.DanmakuOverlaySpec
+import com.liverec.desktop.postprocess.DanmakuOverlayStreamSession
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
+import com.liverec.desktop.recorder.RecordingCleaner
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * 一份导出计划渲染出来的产物。
@@ -36,6 +55,7 @@ internal data class SliceShape(
     val fps: Double,
     val hasVideo: Boolean,
     val hasAudio: Boolean,
+    val isStill: Boolean = false,
 )
 
 /**
@@ -55,35 +75,68 @@ internal fun evenFloor(value: Int): Int {
 /**
  * 从各切片的探测结果里定画布。
  *
- * 取**面积最大的那个有画面的切片**，而不是第一个 —— 第一个可能是用户随手加的
- * 一张低分辨率表情包，用它的尺寸当画布会把后面 1080p 的素材全部糊掉。
+ * 优先取**面积最大的视频切片**（防止混入高分辨率静态图把整片视频无谓放大），
+ * 纯图片工程则取最大静态图分辨率，再兜底 720p。
  */
 internal fun canvasOf(shapes: List<SliceShape>): Canvas {
-    val videos = shapes.filter { it.hasVideo && it.width > 0 && it.height > 0 }
-    val base = videos.maxByOrNull { it.width.toLong() * it.height } ?: return Canvas(1280, 720, 30.0)
+    val realVideos = shapes.filter { !it.isStill && it.hasVideo && it.width > 0 && it.height > 0 }
+    val candidates = if (realVideos.isNotEmpty()) {
+        realVideos
+    } else {
+        shapes.filter { it.hasVideo && it.width > 0 && it.height > 0 }
+    }
+    val base = candidates.maxByOrNull { it.width.toLong() * it.height } ?: return Canvas(1280, 720, 30.0)
     val fps = base.fps.takeIf { it in 1.0..120.0 }?.coerceIn(24.0, 60.0) ?: 30.0
     return Canvas(evenFloor(base.width), evenFloor(base.height), fps)
+}
+
+internal fun needsSilentAudio(slice: ExportSlice, shape: SliceShape?): Boolean {
+    val hasAudio = shape?.hasAudio ?: false
+    val effectiveVolume = sanitizeVolume(slice.volume)
+    return slice.isStill || !hasAudio || slice.muted || effectiveVolume <= 0.001f
+}
+
+internal fun computeSilentAudioIndex(slices: List<ExportSlice>, shapes: List<SliceShape>): Map<Int, Int> {
+    val result = LinkedHashMap<Int, Int>()
+    for ((i, slice) in slices.withIndex()) {
+        if (needsSilentAudio(slice, shapes.getOrNull(i))) {
+            result[i] = slices.size + result.size
+        }
+    }
+    return result
+}
+
+/**
+ * 将 `[0.25, 4.0]` 倍速拆成合法的 `[0.5, 2.0]` `atempo` 级联滤镜列表。
+ * 例如 `0.25 -> ["atempo=0.5", "atempo=0.5"]`，`4.0 -> ["atempo=2.0", "atempo=2.0"]`。
+ */
+internal fun atempoFiltersFor(speed: Float): List<String> {
+    val target = sanitizeSpeed(speed).toDouble()
+    if (kotlin.math.abs(target - 1.0) < 0.0005) return emptyList()
+    val filters = ArrayList<String>(2)
+    var remaining = target
+    while (remaining > 2.0 + 1e-6) {
+        filters += "atempo=2.0"
+        remaining /= 2.0
+    }
+    while (remaining < 0.5 - 1e-6) {
+        filters += "atempo=0.5"
+        remaining /= 0.5
+    }
+    if (kotlin.math.abs(remaining - 1.0) >= 0.0005 || filters.isEmpty()) {
+        filters += "atempo=${formatDecimalArg(remaining)}"
+    }
+    return filters
+}
+
+internal fun formatDecimalArg(value: Double): String {
+    val raw = String.format(java.util.Locale.US, "%.4f", value).trimEnd('0')
+    return if (raw.endsWith('.')) "${raw}0" else raw
 }
 
 /**
  * 生成 FFmpeg 参数。**纯函数**，不碰磁盘也不起进程 —— 于是「每个输入该带哪些参数」
  * 这件事能在 JVM 上钉住，而不是靠跑一遍半小时的导出去验。
- *
- * ## 输入侧 `-ss` 而不是 filter 里的 `trim`
- *
- * `-ss` 放在 `-i` 之前是**解复用器级**的快进：ffmpeg 直接跳到目标位置附近的关键帧，
- * 然后靠默认开启的 `accurate_seek` 解码到精确那一帧。而 `trim=` 在滤镜里，
- * 意味着**从第 0 秒开始解码**——一场 3 小时的录制从第 2 小时剪，先解 2 小时。
- *
- * ## 每一路都要走完整的归一化链
- *
- * `concat` 滤镜对输入的尺寸、帧率、SAR、像素格式、采样率**全部**敏感，任何一项
- * 不一致都会直接失败。所以即便是同一场录制切出来的两段，也要各自过一遍 scale/pad。
- *
- * ## 没有音轨的输入要补一个 `anullsrc`
- *
- * `concat=v=1:a=1` 要求每一路都有音频流。图片、纯视频文件都没有 —— 不补的话
- * 报的是 `Stream specifier ':a' ... matches no streams`，听起来像滤镜语法错。
  */
 internal fun buildFilterGraph(
     plan: ExportPlan.Ready,
@@ -98,14 +151,38 @@ internal fun buildFilterGraph(
     val fpsArg = formatFpsArg(canvas.fps)
 
     for ((i, slice) in plan.slices.withIndex()) {
-        filters += "[$i:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
+        val speed = if (slice.isStill) 1f else sanitizeSpeed(slice.speed)
+        val durArg = secondsOf(slice.durationMillis)
+        val videoPts = if (kotlin.math.abs(speed - 1f) > 0.0005f) {
+            "setpts=(PTS-STARTPTS)/${formatDecimalArg(speed.toDouble())}"
+        } else {
+            "setpts=PTS-STARTPTS"
+        }
+        filters += "[$i:v]$videoPts," +
+            "scale=$w:$h:force_original_aspect_ratio=decrease," +
             "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
-            "format=yuv420p,setpts=PTS-STARTPTS[v$i]"
+            "format=yuv420p,trim=duration=$durArg,setpts=PTS-STARTPTS[v$i]"
 
-        val audioInput = if (silentAudioIndex.containsKey(i)) silentAudioIndex.getValue(i) else i
-        filters += "[$audioInput:a]aresample=48000," +
-            "aformat=sample_fmts=fltp:channel_layouts=stereo," +
-            "apad,atrim=0:${secondsOf(slice.durationMillis)},asetpts=PTS-STARTPTS[a$i]"
+        if (silentAudioIndex.containsKey(i)) {
+            val audioInput = silentAudioIndex.getValue(i)
+            filters += "[$audioInput:a]aresample=48000," +
+                "aformat=sample_fmts=fltp:channel_layouts=stereo," +
+                "asetpts=PTS-STARTPTS,apad,atrim=duration=$durArg,asetpts=PTS-STARTPTS[a$i]"
+        } else {
+            val vol = sanitizeVolume(slice.volume)
+            val audioChain = ArrayList<String>(8)
+            audioChain += "asetpts=PTS-STARTPTS"
+            audioChain += "aresample=48000:async=1:first_pts=0"
+            audioChain += "aformat=sample_fmts=fltp:channel_layouts=stereo"
+            audioChain += atempoFiltersFor(speed)
+            if (kotlin.math.abs(vol - 1f) > 0.001f) {
+                audioChain += "volume=${formatDecimalArg(vol.toDouble())}"
+            }
+            audioChain += "apad"
+            audioChain += "atrim=duration=$durArg"
+            audioChain += "asetpts=PTS-STARTPTS"
+            filters += "[$i:a]${audioChain.joinToString(",")}[a$i]"
+        }
 
         concatInputs.append("[v$i][a$i]")
     }
@@ -122,6 +199,7 @@ internal fun buildExportArgs(
     filterScriptFile: File? = null,
     subtitleFile: File? = null,
     subtitleMode: String = "none",
+    overlayInputArgs: List<String> = emptyList(),
 ): List<String> {
     require(plan.slices.isNotEmpty()) { "空计划不该走到导出" }
 
@@ -131,28 +209,38 @@ internal fun buildExportArgs(
     // 1. 逐切片声明输入
     for (slice in plan.slices) {
         if (slice.isStill) {
-            // image2 的选项必须写在 -i 之前
-            args += listOf(
-                "-loop", "1",
-                "-framerate", fpsArg,
-                "-t", secondsOf(slice.durationMillis),
-                "-i", slice.file.absolutePath,
-            )
+            if (slice.file.extension.equals("gif", ignoreCase = true)) {
+                // gif 解复用器不支持 -loop/-framerate，必须走 -stream_loop -1 -ignore_loop 0
+                args += listOf(
+                    "-stream_loop", "-1",
+                    "-ignore_loop", "0",
+                    "-t", secondsOf(slice.durationMillis),
+                    "-i", slice.file.absolutePath,
+                )
+            } else {
+                // image2 显式禁掉 pattern_type，避免含 % 的文件名被误判为序列模板
+                args += listOf(
+                    "-f", "image2",
+                    "-pattern_type", "none",
+                    "-loop", "1",
+                    "-framerate", fpsArg,
+                    "-t", secondsOf(slice.durationMillis),
+                    "-i", slice.file.absolutePath,
+                )
+            }
         } else {
             args += listOf(
                 "-ss", secondsOf(slice.inMillis),
-                "-t", secondsOf(slice.durationMillis),
+                "-t", secondsOf(slice.sourceDurationMillis),
                 "-i", slice.file.absolutePath,
             )
         }
     }
 
-    // 2. 无音轨的切片各自补一个静音源，保证 concat 的音频路数对得上
-    val silentAudioIndex = HashMap<Int, Int>()
+    // 2. 无音轨/静音切片各自补一个静音源，保证 concat 的音频路数对得上
+    val silentAudioIndex = computeSilentAudioIndex(plan.slices, shapes)
     for ((i, slice) in plan.slices.withIndex()) {
-        val hasAudio = shapes.getOrNull(i)?.hasAudio ?: false
-        if (!hasAudio || slice.isStill) {
-            silentAudioIndex[i] = plan.slices.size + silentAudioIndex.size
+        if (silentAudioIndex.containsKey(i)) {
             args += listOf(
                 "-f", "lavfi",
                 "-t", secondsOf(slice.durationMillis),
@@ -165,6 +253,7 @@ internal fun buildExportArgs(
     val burn = subtitleFile != null && subtitleMode == "burn"
     val subtitleInputIndex = plan.slices.size + silentAudioIndex.size
     if (soft) args += listOf("-i", subtitleFile!!.absolutePath)
+    if (overlayInputArgs.isNotEmpty()) args += overlayInputArgs
 
     // 3. 归一化链 + concat（支持走脚本文件规避 Windows 32KB 命令行上限）
     if (filterScriptFile != null) {
@@ -218,6 +307,9 @@ object FilmExporter {
     private const val TAG = "FilmExporter"
     private const val TEMP_SUFFIX = ".tmp"
     private const val FILTER_SCRIPT_SUFFIX = ".filters.txt"
+    internal const val CLIP_RECOVERY_MARKER = ".keep-for-recovery"
+    private const val CLIP_TEMP_MAX_AGE = 24 * 60 * 60 * 1000L
+    private val clipJobName = Regex("clip-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
     suspend fun export(
         plan: ExportPlan.Ready,
@@ -227,52 +319,175 @@ object FilmExporter {
         onProgress: (Float) -> Unit = {},
         subtitleMode: String = "soft",
         burnDanmakuFile: File? = null,
+        burnDanmakuOverlay: DanmakuOverlaySpec? = null,
         subtitleStyle: SubtitleStyleConfig? = null,
-    ): FilmOutcome {
-        if (plan.slices.isEmpty()) return FilmOutcome.Failed("这份剪辑没有可导出的画面")
+        burnDanmaku: Boolean = false,
+        onStage: (String) -> Unit = {},
+        explicitSubtitles: List<com.liverec.desktop.translate.SubtitleCue>? = null,
+    ): FilmOutcome = withContext(Dispatchers.IO) {
+        if (plan.slices.isEmpty()) return@withContext FilmOutcome.Failed("这份剪辑没有可导出的画面")
 
-        output.parentFile?.mkdirs()
-        val tmp = File(output.parentFile, output.name + TEMP_SUFFIX)
-        val filterFile = File(output.parentFile, output.name + FILTER_SCRIPT_SUFFIX)
-        val subtitleFile = File.createTempFile("liverec-film-subtitles-", ".srt")
+        val outputDir = output.absoluteFile.parentFile
+        outputDir?.mkdirs()
+        if (outputDir != null) {
+            checkDiskSpace(outputDir, plan.estimatedBytes)?.let { reason ->
+                return@withContext FilmOutcome.Failed(reason)
+            }
+        }
+
+        val tmp = File(outputDir, output.name + TEMP_SUFFIX)
+        val filterFile = File(outputDir, output.name + FILTER_SCRIPT_SUFFIX)
+        var subtitleFile: File? = null
         var styledAssFile: File? = null
+        var generatedDanmakuFile: File? = null
+        var loadedEmotes: com.liverec.desktop.danmaku.LoadedSkiaEmotes? = null
+        var overlayRenderer: DanmakuOverlayRenderer? = null
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
         filterFile.delete()
 
         try {
-            val shapes = plan.slices.map { probeSlice(it, ffmpegBin) }
+            currentCoroutineContext().ensureActive()
+            onStage("探测片段规格")
+            val probeCache = HashMap<String, SliceShape>()
+            val shapes = ArrayList<SliceShape>(plan.slices.size)
+            for (slice in plan.slices) {
+                currentCoroutineContext().ensureActive()
+                val key = "${if (slice.isStill) "S" else "V"}:${slice.file.absolutePath}"
+                val shape = probeCache[key] ?: probeSliceCancellable(slice, ffmpegBin).also { probeCache[key] = it }
+                shapes += shape
+            }
+
+            currentCoroutineContext().ensureActive()
             val canvas = canvasOf(shapes)
-            val silentAudioIndex = HashMap<Int, Int>()
-            for ((i, slice) in plan.slices.withIndex()) {
-                val hasAudio = shapes.getOrNull(i)?.hasAudio ?: false
-                if (!hasAudio || slice.isStill) {
-                    silentAudioIndex[i] = plan.slices.size + silentAudioIndex.size
+            val silentAudioIndex = computeSilentAudioIndex(plan.slices, shapes)
+
+            val cues = when {
+                subtitleMode == "none" -> emptyList()
+                explicitSubtitles != null -> explicitSubtitles
+                else -> com.liverec.desktop.translate.mapSliceSubtitles(plan.slices, ffmpegBin = ffmpegBin)
+            }
+
+            if (burnDanmakuFile != null || burnDanmakuOverlay != null || burnDanmaku || (subtitleMode == "burn" && cues.isNotEmpty())) {
+                onStage("准备弹幕/字幕烧录轨")
+            }
+
+            // 优先从结构化弹幕走 Skia 透明叠层（支持 B站 行内小表情/房间大表情），多项目剪辑同样先投影切片弹幕
+            val resolvedOverlaySpec: DanmakuOverlaySpec? = burnDanmakuOverlay ?: if (burnDanmaku && burnDanmakuFile == null) {
+                val projected = projectSliceDanmakuItems(
+                    slices = plan.slices,
+                    durationOf = { part -> MediaProbe.probe(part, ffmpegBin).durationMillis },
+                    includeNormal = true,
+                    includeSuperChat = true,
+                )
+                if (projected.isNotEmpty()) DanmakuOverlaySpec(projected, includeNormal = true, includeSuperChat = true) else null
+            } else null
+
+            if (resolvedOverlaySpec != null && resolvedOverlaySpec.hasAnyEmotes() && plan.filmMillis > 0L) {
+                loadedEmotes = EmoteImages.preloadSkia(resolvedOverlaySpec.items)
+            }
+
+            val useSkiaDanmakuOverlay = resolvedOverlaySpec != null &&
+                loadedEmotes != null &&
+                loadedEmotes.images.isNotEmpty() &&
+                plan.filmMillis > 0L
+
+            if (useSkiaDanmakuOverlay) {
+                overlayRenderer = DanmakuOverlayRenderer(
+                    videoWidth = canvas.width,
+                    videoHeight = canvas.height,
+                    items = resolvedOverlaySpec!!.items,
+                    emoteImages = loadedEmotes!!.images,
+                    includeNormal = resolvedOverlaySpec.includeNormal,
+                    includeSuperChat = resolvedOverlaySpec.includeSuperChat,
+                ).also {
+                    AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${it.emoteStatsReport(loadedEmotes.images.size)}")
                 }
             }
-            val cues = if (subtitleMode != "none") com.liverec.desktop.translate.mapSliceSubtitles(plan.slices) else emptyList()
-            val activeSubtitle = subtitleFile.takeIf { cues.isNotEmpty() }
-            if (activeSubtitle != null) subtitleFile.writeText(com.liverec.desktop.translate.formatSrt(cues), Charsets.UTF_8)
-            var filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
-            if (burnDanmakuFile != null) {
-                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
-                    ";[vbase]${FFmpegEngine.assFilterFor(burnDanmakuFile)}[vout]"
+
+            val effectiveDanmakuFile: File? = when {
+                useSkiaDanmakuOverlay -> null
+                burnDanmakuFile != null -> burnDanmakuFile
+                resolvedOverlaySpec != null -> {
+                    val tmpDanmaku = File.createTempFile("liverec-film-danmaku-", ".ass").also {
+                        generatedDanmakuFile = it
+                    }
+                    tmpDanmaku.writeText(
+                        DanmakuExport.toCombinedAss(
+                            items = resolvedOverlaySpec.items,
+                            width = canvas.width,
+                            height = canvas.height,
+                            title = output.nameWithoutExtension,
+                            includeNormal = resolvedOverlaySpec.includeNormal,
+                            includeSuperChat = resolvedOverlaySpec.includeSuperChat,
+                        ),
+                        Charsets.UTF_8,
+                    )
+                    tmpDanmaku
+                }
+                burnDanmaku -> {
+                    val tmpDanmaku = File.createTempFile("liverec-film-danmaku-", ".ass").also {
+                        generatedDanmakuFile = it
+                    }
+                    val produced = exportSyncedDanmakuAss(
+                        slices = plan.slices,
+                        width = canvas.width,
+                        height = canvas.height,
+                        outFile = tmpDanmaku,
+                        ffmpegBin = ffmpegBin,
+                    )
+                    if (produced != null) {
+                        produced
+                    } else {
+                        tmpDanmaku.delete()
+                        generatedDanmakuFile = null
+                        null
+                    }
+                }
+                else -> null
             }
-            if (activeSubtitle != null && subtitleMode == "burn") {
-                val burnFilter = if (subtitleStyle != null) {
-                    val assFile = File.createTempFile("liverec-film-subtitles-styled-", ".ass")
+
+            val softSubtitle = cues.isNotEmpty() && subtitleMode == "soft"
+            val overlayInputIndex = plan.slices.size + silentAudioIndex.size + (if (softSubtitle) 1 else 0)
+
+            var filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
+            if (useSkiaDanmakuOverlay) {
+                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
+                    ";[vbase][$overlayInputIndex:v]overlay=0:0:format=auto:alpha=premultiplied:eof_action=pass[vout]"
+            } else if (effectiveDanmakuFile != null) {
+                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
+                    ";[vbase]${FFmpegEngine.assFilterFor(effectiveDanmakuFile)}[vout]"
+            }
+
+            val activeSubtitle: File? = when {
+                cues.isEmpty() -> null
+                subtitleMode == "soft" -> File.createTempFile("liverec-film-subtitles-", ".srt").also { file ->
+                    subtitleFile = file
+                    file.writeText(com.liverec.desktop.translate.formatSrt(cues), Charsets.UTF_8)
+                }
+                subtitleMode == "burn" && subtitleStyle != null -> {
+                    val assFile = File.createTempFile("liverec-film-subtitles-styled-", ".ass").also {
+                        styledAssFile = it
+                    }
                     assFile.writeText(
                         com.liverec.desktop.translate.formatStyledSubtitleAss(cues, canvas.width, canvas.height, subtitleStyle),
                         Charsets.UTF_8,
                     )
-                    styledAssFile = assFile
-                    FFmpegEngine.assFilterFor(assFile)
-                } else {
-                    "subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile)}"
+                    filterGraph += ";[vout]${FFmpegEngine.assFilterFor(assFile)}[vsub]"
+                    assFile
                 }
-                filterGraph += ";[vout]$burnFilter[vsub]"
+                subtitleMode == "burn" -> {
+                    val srtFile = File.createTempFile("liverec-film-subtitles-", ".srt").also {
+                        subtitleFile = it
+                    }
+                    srtFile.writeText(com.liverec.desktop.translate.formatSrt(cues), Charsets.UTF_8)
+                    filterGraph += ";[vout]subtitles=${FFmpegEngine.escapeFilterPath(srtFile)}[vsub]"
+                    srtFile
+                }
+                else -> null
             }
+
             filterFile.writeText(filterGraph, Charsets.UTF_8)
 
             val primary = when (hardwareAcceleration.lowercase()) {
@@ -287,96 +502,197 @@ object FilmExporter {
             AppLog.i(
                 TAG,
                 "开始导出成片：${plan.slices.size} 段，画布 ${canvas.width}x${canvas.height}@${formatFpsArg(canvas.fps)}fps，" +
-                    "首选编码器 ${primary.displayName}",
+                    "首选编码器 ${primary.displayName}${if (useSkiaDanmakuOverlay) "（含 Skia 弹幕表情叠层）" else ""}",
             )
 
             val timeout = timeoutFor(plan.filmMillis)
-            for (encoder in encodersToTry) {
-                val args = buildExportArgs(plan, shapes, canvas, encoder, tmp, filterFile, activeSubtitle, subtitleMode)
-                val okOrTimeout = withTimeoutOrNull(timeout) {
-                    FFmpegEngine.execute(
-                        args = args,
-                        ffmpegBin = ffmpegBin,
-                        totalDurationMillis = plan.filmMillis,
-                        onProgress = { p -> onProgress(p.percentage) },
-                    )
+            val runtimeNotes = plan.notes.toMutableList()
+            var fellBackFrom: GpuEncoder? = null
+            var lastErrorSummary: String? = null
+
+            for ((attemptIndex, encoder) in encodersToTry.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                if (attemptIndex > 0) {
+                    onProgress(0f)
+                    onStage("${fellBackFrom?.displayName ?: "硬件编码"} 不可用，切换 ${encoder.displayName} 重试")
+                } else {
+                    onStage("使用 ${encoder.displayName} 编码导出")
+                }
+                val activeRenderer = overlayRenderer
+                val overlaySession = activeRenderer?.let {
+                    DanmakuOverlayStreamSession(it, plan.filmMillis, canvas.fps)
+                }
+                var abortRetryOnStuckWorker = false
+                val okOrTimeout = try {
+                    coroutineScope {
+                        var attemptDone = false
+                        val cancelWatch = overlaySession?.let { s ->
+                            launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                                try {
+                                    awaitCancellation()
+                                } finally {
+                                    if (!attemptDone) s.requestStop()
+                                }
+                            }
+                        }
+                        try {
+                            val args = buildExportArgs(
+                                plan = plan,
+                                shapes = shapes,
+                                canvas = canvas,
+                                encoder = encoder,
+                                output = tmp,
+                                filterScriptFile = filterFile,
+                                subtitleFile = activeSubtitle,
+                                subtitleMode = subtitleMode,
+                                overlayInputArgs = overlaySession?.inputArgs.orEmpty(),
+                            )
+                            withTimeoutOrNull(timeout) {
+                                FFmpegEngine.execute(
+                                    args = args,
+                                    ffmpegBin = ffmpegBin,
+                                    totalDurationMillis = plan.filmMillis,
+                                    onProgress = { p -> onProgress(p.percentage) },
+                                    onStderrTail = { tail -> lastErrorSummary = summarizeFfmpegError(tail) },
+                                )
+                            }
+                        } finally {
+                            attemptDone = true
+                            cancelWatch?.cancel()
+                        }
+                    }
+                } finally {
+                    if (overlaySession != null && !overlaySession.closeAndAwait(5_000L)) {
+                        AppLog.w(TAG, "切片弹幕叠层推流线程超时未退出，中止重试以保护 Skia 资源")
+                        abortRetryOnStuckWorker = true
+                        overlayRenderer = null
+                        overlaySession.deferRendererCleanup { activeRenderer.close() }
+                    }
                 }
                 if (okOrTimeout == null) {
                     tmp.delete()
                     AppLog.w(TAG, "编码器 ${encoder.displayName} 导出超时（${timeout / 60_000} 分钟），停止重试")
-                    return FilmOutcome.Failed("导出超时：任务运行超过 ${timeout / 60_000} 分钟")
+                    return@withContext FilmOutcome.Failed("导出超时：任务运行超过 ${timeout / 60_000} 分钟")
                 }
 
-                if (okOrTimeout && tmp.exists() && tmp.length() > 0L) {
-                    promote(tmp, output)?.let { return it }
-                    if (cues.isNotEmpty()) {
-                        try {
-                            com.liverec.desktop.core.AtomicFiles.writeTextAtomic(File(output.parentFile, output.nameWithoutExtension + ".srt"), com.liverec.desktop.translate.formatSrt(cues))
-                        } catch (e: Exception) {
-                            return FilmOutcome.Done(output, output.length(), plan.filmMillis, plan.notes + "视频已导出，外挂字幕写入失败：${e.message}")
-                        }
-                    }
-                    AppLog.i(TAG, "成片导出完成：${output.name}（${RecordingStorageSize.of(output.length())}）")
-                    return FilmOutcome.Done(output, output.length(), plan.filmMillis, plan.notes)
+                val streamErr = overlaySession?.streamFailure
+                val exportOk = if (okOrTimeout && streamErr != null) {
+                    AppLog.w(TAG, "切片弹幕叠层推流存在异常，拒绝产出缺弹幕成片：${streamErr.message}")
+                    false
+                } else {
+                    okOrTimeout
                 }
-                AppLog.w(TAG, "编码器 ${encoder.displayName} 导出失败，尝试降级")
+
+                if (exportOk && tmp.exists() && tmp.length() > 0L) {
+                    currentCoroutineContext().ensureActive()
+                    return@withContext withContext(kotlinx.coroutines.NonCancellable) {
+                        promote(tmp, output)?.let { return@withContext it }
+                        fellBackFrom?.let { failedHw ->
+                            runtimeNotes += "${failedHw.displayName} 编码失败，已自动切回 CPU 编码"
+                        }
+                        // 硬压制模式已将字幕烧进视频像素，绝不额外写同名 .srt（否则播放器会自动外挂导致双层重影）
+                        if (cues.isNotEmpty() && subtitleMode != "burn") {
+                            try {
+                                AtomicFiles.writeTextAtomic(
+                                    File(outputDir, output.nameWithoutExtension + ".srt"),
+                                    com.liverec.desktop.translate.formatSrt(cues),
+                                )
+                            } catch (e: Exception) {
+                                runtimeNotes += "视频已导出，外挂字幕写入失败：${e.message}"
+                                return@withContext FilmOutcome.Done(output, output.length(), plan.filmMillis, runtimeNotes)
+                            }
+                        }
+                        AppLog.i(TAG, "成片导出完成：${output.name}（${RecordingStorageSize.of(output.length())}）")
+                        FilmOutcome.Done(output, output.length(), plan.filmMillis, runtimeNotes)
+                    }
+                }
+                if (encoder != GpuEncoder.CPU) {
+                    fellBackFrom = encoder
+                }
+                val detailLog = lastErrorSummary?.let { "：$it" }.orEmpty()
+                AppLog.w(TAG, "编码器 ${encoder.displayName} 导出失败$detailLog${if (abortRetryOnStuckWorker) "，停止重试" else "，尝试降级"}")
                 tmp.delete()
+                if (abortRetryOnStuckWorker) break
             }
-            return FilmOutcome.Failed("导出失败：所有编码通道都没能产出可用的文件")
+            val detail = lastErrorSummary?.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+            return@withContext FilmOutcome.Failed("导出失败：所有编码通道都没能产出可用的文件$detail")
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.e(TAG, "导出成片异常：${e.message}", e)
-            return FilmOutcome.Failed(e.message ?: "未知异常")
+            return@withContext FilmOutcome.Failed(e.message ?: "未知异常")
         } finally {
+            overlayRenderer?.close()
+            loadedEmotes?.close()
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这一句收尾
             if (tmp.exists()) tmp.delete()
             if (filterFile.exists()) filterFile.delete()
-            subtitleFile.delete()
+            subtitleFile?.delete()
             styledAssFile?.delete()
+            generatedDanmakuFile?.delete()
         }
+    }
+
+    /** 开工前检查目标分区可用空间，避免重编码 99% 时才因磁盘满失败。 */
+    internal fun checkDiskSpace(dir: File, estimatedBytes: Long): String? {
+        if (estimatedBytes <= 0L) return null
+        val usable = dir.usableSpace
+        if (usable <= 0L) return null
+        if (usable < estimatedBytes) {
+            return "目标磁盘可用空间不足（预计需要 ${RecordingStorageSize.of(estimatedBytes)}，当前仅剩 ${RecordingStorageSize.of(usable)}）"
+        }
+        return null
+    }
+
+    /** 从 FFmpeg 尾部 stderr 提炼最具指向性的错误摘要供日志与 UI 展示。 */
+    internal fun summarizeFfmpegError(tail: List<String>): String? {
+        if (tail.isEmpty()) return null
+        val specific = tail.asReversed().firstOrNull { line ->
+            val lower = line.lowercase()
+            line.isNotBlank() &&
+                !lower.startsWith("conversion failed") &&
+                !lower.startsWith("error opening output") &&
+                !lower.startsWith("last message repeated")
+        } ?: tail.lastOrNull { it.isNotBlank() }
+        return specific?.trim()?.take(140)
     }
 
     /**
      * 把临时文件顶上正式位置。
      *
-     * **绝不先删已有的成片**。以前这里是 `renameTo` 失败就无条件
-     * `output.delete()`，于是命名碰巧撞上另一份正在写的成片时，把人家的删了。
-     * 现在目标已存在就直接报错——调用方会重试一个新名字。
+     * **绝不覆盖已有的成片**，统一走 `AtomicFiles.promoteTemp(..., replaceExisting = false)`，
+     * 避免 Windows NTFS 下 `ATOMIC_MOVE` 静默覆盖同名文件。
      */
     private fun promote(tmp: File, output: File): FilmOutcome.Failed? {
         if (output.exists()) return FilmOutcome.Failed("同名成片已存在，请重试")
-        if (tmp.renameTo(output)) return null
-        // Windows 上 renameTo 在跨卷或某些状态下会失败。ATOMIC_MOVE 不支持时退回普通 move
-        return try {
-            java.nio.file.Files.move(
-                tmp.toPath(),
-                output.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
-            null
-        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
-            runCatching {
-                java.nio.file.Files.move(tmp.toPath(), output.toPath())
-                null
-            }.getOrElse { FilmOutcome.Failed("导出完成了，但没能写入 ${output.name}") }
-        } catch (e: Exception) {
+        if (AtomicFiles.promoteTemp(tmp, output, replaceExisting = false)) return null
+        return if (output.exists()) {
+            FilmOutcome.Failed("同名成片已存在，请重试")
+        } else {
             FilmOutcome.Failed("导出完成了，但没能写入 ${output.name}")
         }
     }
 
-    private fun probeSlice(slice: ExportSlice, ffmpegBin: String): SliceShape {
+    private suspend fun probeSliceCancellable(slice: ExportSlice, ffmpegBin: String): SliceShape {
         if (slice.isStill) {
-            // 图片没有容器可探测；它会在 filter 里被 scale+pad 到画布尺寸
-            return SliceShape(0, 0, 30.0, hasVideo = true, hasAudio = false)
+            val dims = MediaProbe.probeImageDimensions(slice.file, ffmpegBin)
+            return SliceShape(
+                width = dims?.first ?: 0,
+                height = dims?.second ?: 0,
+                fps = 30.0,
+                hasVideo = true,
+                hasAudio = false,
+                isStill = true,
+            )
         }
-        val info: MediaInfo = MediaProbe.probe(slice.file, ffmpegBin)
+        val info: MediaInfo = MediaProbe.probeCancellable(slice.file, ffmpegBin)
         return SliceShape(
             width = info.width,
             height = info.height,
             fps = info.fps,
             hasVideo = info.hasVideo,
             hasAudio = info.hasAudio,
+            isStill = false,
         )
     }
 
@@ -397,7 +713,7 @@ object FilmExporter {
      * `finally` 里再删一次，但被杀的那一次谁都跑不到。留下的残骸接近成品大小，
      * 而它**不在成片库里**（`listFilms` 只认 `.mp4` 结尾），也永远不会被复用。
      *
-     * 只认 `.mp4.tmp` 这个完整后缀，别的一律不碰。
+     * 同时回收私有切片临时树中的过期任务，保留活跃任务和待恢复的归档。
      *
      * @return 释放的字节数
      */
@@ -423,11 +739,44 @@ object FilmExporter {
                         AppLog.w(TAG, "成片残留删不掉：${file.absolutePath}")
                     }
                 }
-            freed
+            freed + sweepClipTemps(filmsDir)
         } catch (e: Exception) {
             AppLog.e(TAG, "清理成片残留失败：${e.message}", e)
             0L
         }
+    }
+
+    internal fun sweepClipTemps(
+        exportRoot: File,
+        nowMillis: Long = System.currentTimeMillis(),
+        isJobActive: (String) -> Boolean = EditingExportController::isJobActive,
+    ): Long {
+        val root = File(exportRoot, ".clip-tmp")
+        fun plainDir(dir: File): Boolean = runCatching {
+            val attrs = Files.readAttributes(dir.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            attrs.isDirectory && !attrs.isOther && !attrs.isSymbolicLink && dir.canonicalFile == File(dir.parentFile.canonicalFile, dir.name)
+        }.getOrDefault(false)
+        if (!plainDir(root)) return 0L
+        val prefix = root.canonicalPath + File.separator
+        val cutoff = nowMillis - CLIP_TEMP_MAX_AGE
+        var freed = 0L
+        root.listFiles()?.forEach { dir ->
+            if (!clipJobName.matches(dir.name) || !plainDir(dir) || isJobActive(dir.name)) return@forEach
+            if (dir.lastModified() !in 1L..cutoff ||
+                !Files.notExists(File(dir, CLIP_RECOVERY_MARKER).toPath(), LinkOption.NOFOLLOW_LINKS)) return@forEach
+            val entries = dir.listFiles() ?: return@forEach
+            if (entries.any { it.lastModified() > cutoff }) return@forEach
+            val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(dir)) ?: return@forEach
+            val bytes = lease.use {
+                if (isJobActive(dir.name) || !Files.notExists(File(dir, CLIP_RECOVERY_MARKER).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    return@forEach
+                }
+                RecordingCleaner.safeDeleteDirectory(dir, prefix)
+            }
+            if (bytes >= 0L) freed += bytes else AppLog.w(TAG, "未能清完过期切片目录：${dir.absolutePath}")
+        }
+        root.delete() // 非空时不删除
+        return freed
     }
 }
 

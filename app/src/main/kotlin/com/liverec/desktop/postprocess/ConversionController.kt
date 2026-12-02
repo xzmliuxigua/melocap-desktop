@@ -4,6 +4,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.ConcurrencyGate
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.effectiveSwitch
+import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.recorder.RecordingCleaner
@@ -16,6 +17,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,41 +126,69 @@ object ConversionController {
 
     fun enqueue(sessionDir: File, mode: ConvertMode, overrides: RoomOverrides = RoomOverrides()): String {
         val id = UUID.randomUUID().toString()
-        val meta = SessionMetaStore.read(sessionDir)
-        val label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name
+        // 排队也是占用，先和实际删除竞争租约，再读取场次信息或向队列公开任务。
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.CONVERSION, listOf(sessionDir))
+        val job = try {
+            val reason = when {
+                lease == null -> "录播目录正在执行删除或其他文件操作，请稍后重试"
+                !sessionDir.isDirectory -> "录播目录不存在"
+                else -> null
+            }
+            val meta = if (reason == null) SessionMetaStore.read(sessionDir) else null
+            val task = ConvertTask(
+                id = id,
+                sessionDir = sessionDir,
+                mode = mode,
+                label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name,
+                overrides = overrides,
+            )
+            if (lease == null || reason != null) {
+                lease?.close()
+                _tasks.update { it + task.copy(phase = ConvertPhase.FAILED, message = reason) }
+                return id
+            }
 
-        val task = ConvertTask(
-            id = id,
-            sessionDir = sessionDir,
-            mode = mode,
-            label = label,
-            overrides = overrides,
-        )
-
-        _tasks.update { it + task }
-
-        val sessionKey = normalizeDirPath(task.sessionDir)
-        val mutex = sessionMutexes.computeIfAbsent(sessionKey) { Mutex() }
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            gate.withSlot {
-                mutex.withLock {
-                    com.liverec.desktop.translate.SubtitleService.queue.awaitIdle(task.sessionDir)
-                    com.liverec.desktop.translate.SubtitleMediaLocks.forDir(task.sessionDir).withLock {
-                        runTask(task, sessionKey)
+            val sessionKey = normalizeDirPath(task.sessionDir)
+            val mutex = sessionMutexes.computeIfAbsent(sessionKey) { Mutex() }
+            val handle = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    gate.withSlot {
+                        mutex.withLock {
+                            // 等待字幕队列排空，再与后续新增的字幕任务共用同一场次互斥锁。
+                            com.liverec.desktop.translate.SubtitleService.queue.awaitIdle(task.sessionDir)
+                            com.liverec.desktop.translate.SubtitleMediaLocks.forDir(task.sessionDir).withLock {
+                                runTask(task, sessionKey, lease)
+                            }
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "转换任务失败：${e.message}", e)
+                    mutate(id) { it.copy(phase = ConvertPhase.FAILED, message = e.message ?: "未知异常") }
                 }
             }
-        }
 
-        synchronized(lock) {
-            runningJobs[id] = job
-            job.start()
+            synchronized(lock) {
+                runningJobs[id] = handle
+                _tasks.update { it + task }
+                handle.invokeOnCompletion { cause ->
+                    // 也覆盖 LAZY 尚未启动、等待名额/字幕锁时的取消。close 可重复调用。
+                    lease.close()
+                    mutate(id) { existing ->
+                        if (existing.phase != ConvertPhase.QUEUED && existing.phase != ConvertPhase.RUNNING) existing
+                        else if (cause is CancellationException) existing.copy(phase = ConvertPhase.CANCELLED, message = "已取消")
+                        else existing.copy(phase = ConvertPhase.FAILED, message = cause?.message ?: "转换已终止")
+                    }
+                    synchronized(lock) { runningJobs.remove(id) }
+                }
+            }
+            handle
+        } catch (e: Throwable) {
+            lease?.close()
+            throw e
         }
-
-        job.invokeOnCompletion {
-            synchronized(lock) { runningJobs.remove(id) }
-        }
-
+        job.start()
         return id
     }
 
@@ -186,7 +217,8 @@ object ConversionController {
         _tasks.update { it.filter { t -> t.phase == ConvertPhase.RUNNING || t.phase == ConvertPhase.QUEUED } }
     }
 
-    private suspend fun runTask(task: ConvertTask, sessionKey: String) {
+    private suspend fun runTask(task: ConvertTask, sessionKey: String, lease: MediaPathLeases.Lease) {
+        currentCoroutineContext().ensureActive()
         val activeRecDirs = RecordingController.activeSessionPaths()
             .mapTo(mutableSetOf()) { normalizeDirPath(File(it)) }
         if (sessionKey in activeRecDirs) {
@@ -202,79 +234,74 @@ object ConversionController {
         val ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) } ?: FFmpegEngine.resolveFfmpegPath()
         val hwAcc = config?.hardwareAcceleration ?: "auto"
 
-        try {
-            val resultFile = when (task.mode) {
-                ConvertMode.TRANSMUX -> RemuxWorker.remuxToMp4(
-                    sessionDir = task.sessionDir,
-                    ffmpegBin = ffmpegBin,
-                    onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
-                )
-                ConvertMode.MKV_SUBTITLE -> RemuxWorker.remuxToMkvWithSubtitles(
-                    sessionDir = task.sessionDir,
-                    ffmpegBin = ffmpegBin,
-                    onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
-                )
-                ConvertMode.BURN_DANMAKU -> DanmakuBurnWorker.burnDanmaku(
-                    sessionDir = task.sessionDir,
-                    ffmpegBin = ffmpegBin,
-                    hwPreference = hwAcc,
-                    onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
-                )
-            }
+        val resultFile = when (task.mode) {
+            ConvertMode.TRANSMUX -> RemuxWorker.remuxToMp4(
+                sessionDir = task.sessionDir,
+                ffmpegBin = ffmpegBin,
+                onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
+            )
+            ConvertMode.MKV_SUBTITLE -> RemuxWorker.remuxToMkvWithSubtitles(
+                sessionDir = task.sessionDir,
+                ffmpegBin = ffmpegBin,
+                onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
+            )
+            ConvertMode.BURN_DANMAKU -> DanmakuBurnWorker.burnDanmaku(
+                sessionDir = task.sessionDir,
+                ffmpegBin = ffmpegBin,
+                hwPreference = hwAcc,
+                onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
+            )
+        }
+        if (resultFile == null || !resultFile.isFile || resultFile.length() <= 0L) {
+            mutate(task.id) { it.copy(phase = ConvertPhase.FAILED, message = "转换未成功生成目标文件") }
+            return
+        }
 
-            if (resultFile != null && resultFile.exists() && resultFile.length() > 0L) {
-                mutate(task.id) {
-                    it.copy(
-                        phase = ConvertPhase.COMPLETED,
-                        progress = 1f,
-                        message = "已完成",
-                        outputFile = resultFile,
-                    )
-                }
-                AppLog.i(TAG, "转换任务完成：${task.label} -> ${resultFile.name}")
-
-                // 若开启了“转封装后删除 FLV 原文件”，先用 ffprobe 验证成品流与时长完好再清理
-                if (
-                    task.mode == ConvertMode.TRANSMUX &&
-                    effectiveSwitch(task.overrides.deleteSourceAfterConvert, config?.deleteSourceAfterConvert == true)
-                ) {
-                    val expectedDurationMillis = SessionMetaStore.read(task.sessionDir)?.durationMillis ?: 0L
-                    val probed = MediaProbe.probe(resultFile, ffmpegBin)
-                    val safeToDelete = shouldDeleteSourceSegments(
-                        metaDurationMillis = expectedDurationMillis,
-                        outputExists = resultFile.exists(),
-                        outputBytes = resultFile.length(),
-                        outputHasStream = probed.hasVideo || probed.hasAudio,
-                        outputDurationMillis = probed.durationMillis,
-                    )
-                    if (safeToDelete) {
-                        val segments = RecordingStorage.segments(task.sessionDir)
-                        var deletedBytes = 0L
-                        segments.forEach { seg ->
-                            val len = seg.length()
-                            if (seg.delete()) deletedBytes += len
-                        }
-                        if (deletedBytes > 0) {
-                            AppLog.i(TAG, "已清理 FLV 源分段文件，释放 ${RecordingStorage.formatSize(deletedBytes)}")
-                        }
-                    } else {
-                        AppLog.w(
-                            TAG,
-                            "转封装产物校验未通过（hasStream=${probed.hasVideo || probed.hasAudio}, " +
-                                "outDuration=${probed.durationMillis}ms, metaDuration=${expectedDurationMillis}ms），" +
-                                "保留 FLV 源文件",
-                        )
-                    }
+        // 产物验证以前继续持有共享租约，避免验证期间清理掉成品或源。
+        if (task.mode == ConvertMode.TRANSMUX &&
+            effectiveSwitch(task.overrides.deleteSourceAfterConvert, config?.deleteSourceAfterConvert == true)
+        ) {
+            val expectedDurationMillis = SessionMetaStore.read(task.sessionDir)?.durationMillis ?: 0L
+            val probed = MediaProbe.probeCancellable(resultFile, ffmpegBin)
+            val safeToDelete = shouldDeleteSourceSegments(
+                metaDurationMillis = expectedDurationMillis,
+                outputExists = resultFile.exists(),
+                outputBytes = resultFile.length(),
+                outputHasStream = probed.hasVideo || probed.hasAudio,
+                outputDurationMillis = probed.durationMillis,
+            )
+            if (safeToDelete) {
+                val segments = RecordingStorage.segments(task.sessionDir)
+                currentCoroutineContext().ensureActive()
+                // 先放自己的共享租约，随后尝试独占全批；其它任务并发入队即保留全部分段。
+                lease.close()
+                val deletedBytes = deleteIdleSourceSegments(task.sessionDir, segments)
+                if (deletedBytes == null) {
+                    AppLog.i(TAG, "${task.label} 的录制源正在被其他任务占用，已保留全部 FLV 分段")
+                } else if (deletedBytes > 0) {
+                    AppLog.i(TAG, "已清理 FLV 源分段文件，释放 ${RecordingStorage.formatSize(deletedBytes)}")
                 }
             } else {
-                mutate(task.id) { it.copy(phase = ConvertPhase.FAILED, message = "转换未成功生成目标文件") }
+                AppLog.w(
+                    TAG,
+                    "转封装产物校验未通过（hasStream=${probed.hasVideo || probed.hasAudio}, " +
+                        "outDuration=${probed.durationMillis}ms, metaDuration=${expectedDurationMillis}ms），" +
+                        "保留 FLV 源文件",
+                )
             }
-        } catch (e: CancellationException) {
-            mutate(task.id) { it.copy(phase = ConvertPhase.CANCELLED, message = "已取消") }
-            throw e
-        } catch (e: Exception) {
-            AppLog.e(TAG, "转换任务失败：${e.message}", e)
-            mutate(task.id) { it.copy(phase = ConvertPhase.FAILED, message = e.message ?: "未知异常") }
+        }
+        currentCoroutineContext().ensureActive()
+        mutate(task.id) {
+            it.copy(phase = ConvertPhase.COMPLETED, progress = 1f, message = "已完成", outputFile = resultFile)
+        }
+        AppLog.i(TAG, "转换任务完成：${task.label} -> ${resultFile.name}")
+    }
+
+    /** 如果任何分段（包括还没打开的后段）被占用，则一段也不删。 */
+    internal fun deleteIdleSourceSegments(sessionDir: File, segments: List<File>): Long? {
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, segments + sessionDir) ?: return null
+        return lease.use {
+            segments.sumOf { file -> val size = file.length(); if (file.delete()) size else 0L }
         }
     }
 

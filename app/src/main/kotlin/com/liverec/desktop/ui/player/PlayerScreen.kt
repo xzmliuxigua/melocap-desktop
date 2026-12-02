@@ -1,12 +1,15 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,9 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FastForward
@@ -38,13 +38,10 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -79,11 +78,12 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppLog
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.WindowCaptionButtons
+import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.SuperChatLogic
@@ -96,6 +96,7 @@ import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.PLAYBACK_SPEED_PRESETS
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackController
+import com.liverec.desktop.player.PlaybackMarkerTarget
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
 import com.liverec.desktop.player.PlaybackNudgeStep
@@ -111,16 +112,18 @@ import com.liverec.desktop.player.formatAbRepeatButtonLabel
 import com.liverec.desktop.player.formatBookmarkChapters
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.player.formatSpeedLabel
-import com.liverec.desktop.export.ExportLibrary
+import com.liverec.desktop.editing.EditingExportController
+import com.liverec.desktop.editing.ExportPhase
+import com.liverec.desktop.editing.QuickClipExportRequest
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.translate.BuiltInSubtitleRuntime
+import com.liverec.desktop.translate.BuiltInSubtitleState
+import com.liverec.desktop.translate.BuiltInSubtitleStatus
+import com.liverec.desktop.translate.SubtitleStorageUsage
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -130,10 +133,8 @@ import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
 
-private val quickClipExportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
 internal fun cancelQuickClipExports() {
-    quickClipExportScope.coroutineContext[kotlinx.coroutines.Job]?.cancelChildren()
+    EditingExportController.cancelQuickClips()
 }
 
 /**
@@ -152,7 +153,7 @@ internal fun cancelQuickClipExports() {
  *
  * 1. **键盘快捷键**：空格/方向键/字母键，比鼠标点按钮快得多；
  * 2. **真全屏**：直接操作 `WindowState.placement`，不是假全屏；
- * 3. **控制栏自动隐藏**：鼠标 2.5 秒不动就淡出，画面完全无遮挡。
+ * 3. **控制栏自动隐藏**：可见时占独立空间；播放时鼠标 2.5 秒不动，隐藏后归还画面空间。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -164,6 +165,7 @@ fun PlayerScreen(
     startAtMillis: Long = 0L,
     initialClipping: Boolean = false,
     windowState: WindowState? = null,
+    initialMarker: PlaybackMarkerTarget? = null,
     onBack: () -> Unit,
 ) {
     val config by MonitorHost.config.collectAsState()
@@ -171,7 +173,9 @@ fun PlayerScreen(
         FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
     }
 
-    val controller = remember(ffmpegPath, files) { PlaybackController(ffmpegPath, files) }
+    val controller = remember(ffmpegPath, files, sessionDir, startAtMillis, initialMarker) {
+        PlaybackController(ffmpegPath, files, sessionDir = sessionDir)
+    }
     val state by controller.state.collectAsState()
 
     // ---- 本地播放偏好（不落盘，一次会话内有效）----
@@ -181,7 +185,7 @@ fun PlayerScreen(
     var night by remember { mutableStateOf(PlaybackNightFilter.OFF) }
     var warm by remember { mutableStateOf(PlaybackWarmFilter.OFF) }
     var resizeMode by remember { mutableStateOf(PlaybackResizeMode.FIT) }
-    var danmakuOn by remember { mutableStateOf(config.autoLoadDanmaku) }
+    var danmakuOn by remember(sessionDir) { mutableStateOf(config.autoLoadDanmaku) }
     var danmakuOpacity by remember { mutableStateOf(DanmakuOpacity.OPACITY_100) }
     var danmakuArea by remember { mutableStateOf(DanmakuArea.FULL) }
     var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
@@ -196,12 +200,18 @@ fun PlayerScreen(
     var subtitleAdjusting by remember { mutableStateOf(false) }
     var draftSubtitleStyle by remember { mutableStateOf<SubtitleStyleConfig?>(null) }
     var subtitleRevision by remember { mutableStateOf(0) }
-    var subtitleCues by remember(files) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
+    var subtitleCues by remember(files, sessionDir) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
     val subtitleJobs by com.liverec.desktop.translate.SubtitleService.jobs.collectAsState()
     val subtitleCompletion = subtitleJobs.filterValues { !it.busy }
-    LaunchedEffect(files, subtitleRevision, subtitleCompletion, ffmpegPath) {
+    LaunchedEffect(files, sessionDir, subtitleRevision, subtitleCompletion, ffmpegPath) {
         subtitleCues = withContext(Dispatchers.IO) {
-            try { com.liverec.desktop.translate.loadPlaylistCues(files, ffmpegPath) }
+            try {
+                if (sessionDir == null) {
+                    com.liverec.desktop.translate.loadStandalonePlaylistCues(files, ffmpegPath)
+                } else {
+                    com.liverec.desktop.translate.loadPlaylistCues(files, ffmpegPath)
+                }
+            }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { AppLog.w("PlayerScreen", "字幕读取失败：${e.message}"); emptyList() }
         }
@@ -230,44 +240,93 @@ fun PlayerScreen(
     var clipBurn by remember { mutableStateOf(false) }
     var clipBurnSuperChat by remember { mutableStateOf(false) }
     var clipBurnSubtitles by remember { mutableStateOf(false) }
+    var clipAutoRecognizeSubtitles by remember { mutableStateOf(false) }
+    var reopenClipConfirmAfterStyle by remember { mutableStateOf(false) }
+    var activeQuickClipJobId by remember { mutableStateOf<String?>(null) }
+    val subtitleEngineState by produceState(
+        initialValue = BuiltInSubtitleState(
+            status = if (config.subtitleModuleEnabled) BuiltInSubtitleStatus.RUNTIME_MISSING else BuiltInSubtitleStatus.DISABLED,
+            engineMode = config.subtitleEngineMode,
+            message = "检测内置字幕引擎中…",
+            storage = SubtitleStorageUsage(BuiltInSubtitleRuntime.root(), 0L, 0L, 0L, emptyList(), emptyList()),
+        ),
+        key1 = config,
+        key2 = subtitleOpen,
+        key3 = isClipping || clipConfirm,
+    ) {
+        if (isClipping || clipConfirm || subtitleOpen) {
+            value = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.inspect(config) }
+        }
+    }
+    val exportJobs by EditingExportController.jobs.collectAsState()
+    val activeQuickClipJob = remember(exportJobs, activeQuickClipJobId) {
+        activeQuickClipJobId?.let { targetId -> exportJobs.firstOrNull { it.id == targetId } }
+    }
+    LaunchedEffect(activeQuickClipJob?.id, activeQuickClipJob?.phase) {
+        val job = activeQuickClipJob ?: return@LaunchedEffect
+        if (job.phase != ExportPhase.RUNNING) {
+            val doneMsg = job.message?.takeIf { it.isNotBlank() } ?: when (job.phase) {
+                ExportPhase.COMPLETED -> "切片已导出至「导出作品」"
+                ExportPhase.CANCELLED -> "已取消切片导出"
+                else -> "切片导出失败"
+            }
+            showHud(doneMsg, false)
+            activeQuickClipJobId = null
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
 
+    val clipPickerKey = remember(sessionDir, files) {
+        val dirKey = sessionDir?.let { d -> runCatching { d.canonicalPath }.getOrElse { d.absolutePath } }.orEmpty()
+        val filesKey = files.joinToString(";") { f ->
+            runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+        }
+        "$dirKey|$filesKey"
+    }
     val clipPicker = rememberClipPicker(
-        key = sessionDir?.absolutePath ?: title,
-        onDone = { clipConfirm = true },
+        key = clipPickerKey,
+        onDone = { if (!subtitleAdjusting) clipConfirm = true },
     )
 
     // ---- 弹幕 ----
-    var danmaku by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
-    // 表情图：url -> 位图。空表表示这批弹幕没有表情，或者一张都没取到。
-    var emoteBitmaps by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(sessionDir, config.filterDuplicateDanmaku) {
-        val dir = sessionDir ?: return@LaunchedEffect
-        danmaku = withContext(Dispatchers.IO) {
+    var rawDanmaku by remember(sessionDir) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    val danmaku = remember(rawDanmaku, config.filterDuplicateDanmaku) {
+        if (config.filterDuplicateDanmaku) {
+            com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawDanmaku)
+        } else {
+            rawDanmaku
+        }
+    }
+    // 表情图：url -> 位图。先毫秒级推本地缓存，再增量补齐网络下载，避免单个慢链拖死整场。
+    var emoteBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    LaunchedEffect(sessionDir) {
+        val dir = sessionDir
+        if (dir == null) {
+            rawDanmaku = emptyList()
+            emoteBitmaps = emptyMap()
+            danmakuOn = false
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                if (DanmakuStore.hasDanmaku(dir)) {
-                    val raw = DanmakuStore.read(dir)
-                    if (config.filterDuplicateDanmaku) {
-                        com.liverec.desktop.danmaku.collapseDuplicateDanmaku(raw)
-                    } else {
-                        raw
-                    }
-                } else emptyList()
+                if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
             }.getOrElse { e ->
                 AppLog.w("PlayerScreen", "读弹幕失败：${e.message}")
                 emptyList()
             }
         }
-        if (danmaku.isEmpty()) danmakuOn = false
+        rawDanmaku = loaded
+        if (loaded.isEmpty()) danmakuOn = false
 
-        // 表情图要在弹幕读完之后单独取：B站 的小表情和房间大表情都只给一个 URL，
-        // 图不在磁盘上就得先下载。取不到的那些会退回画文字（`[大笑]`），不影响播放。
-        emoteBitmaps = withContext(Dispatchers.IO) {
-            runCatching {
-                EmoteImages.preload(danmaku).mapValues { it.value.toComposeImageBitmap() }
-            }.getOrElse { e ->
+        if (loaded.any { it.emotes.isNotEmpty() }) {
+            try {
+                EmoteImages.preloadProgressive(loaded) { snapshot ->
+                    emoteBitmaps = snapshot
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 AppLog.w("PlayerScreen", "加载弹幕表情失败：${e.message}")
-                emptyMap()
             }
         }
     }
@@ -298,7 +357,7 @@ fun PlayerScreen(
 
     // ---- 打开 / 关闭 ----
     DisposableEffect(controller) {
-        controller.open(startAtMillis)
+        controller.open(startAtMillis, initialMarker)
         onDispose {
             if (fullscreen) {
                 windowState?.let {
@@ -399,15 +458,11 @@ fun PlayerScreen(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    LaunchedEffect(settingsOpen, mediaInfoOpen, subtitleAdjusting, clipConfirm, highlightsOpen, subtitleOpen) {
-        if (!settingsOpen && !mediaInfoOpen && !subtitleAdjusting && !clipConfirm && !highlightsOpen && !subtitleOpen) {
+    LaunchedEffect(settingsOpen, mediaInfoOpen, subtitleAdjusting, clipConfirm, highlightsOpen, subtitleOpen, bookmarkMenuOpen) {
+        if (!settingsOpen && !mediaInfoOpen && !subtitleAdjusting && !clipConfirm && !highlightsOpen && !subtitleOpen && !bookmarkMenuOpen) {
             runCatching { focusRequester.requestFocus() }
         }
     }
-
-    // 控制栏可见时把弹幕整体下压，避免压在标题上（密度条在底部，不影响顶部留白）
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val danmakuInset = if (controlsVisible) with(density) { 66.dp.toPx() } else 0f
 
     Row(Modifier.fillMaxSize()) {
     Box(
@@ -477,6 +532,10 @@ fun PlayerScreen(
                             subtitleAdjusting -> {
                                 draftSubtitleStyle = null
                                 subtitleAdjusting = false
+                                if (reopenClipConfirmAfterStyle) {
+                                    reopenClipConfirmAfterStyle = false
+                                    clipConfirm = true
+                                }
                             }
                             highlightsOpen -> highlightsOpen = false
                             settingsOpen -> settingsOpen = false
@@ -493,435 +552,455 @@ fun PlayerScreen(
                 }
             },
     ) {
-        PlayerVideoLayer(
-            frameFlow = controller.frame,
-            media = state.media,
-            positionMillis = state.positionMillis,
-            danmaku = danmaku,
-            emoteBitmaps = emoteBitmaps,
-            danmakuEnabled = danmakuOn,
-            danmakuOpacity = danmakuOpacity,
-            danmakuArea = danmakuArea,
-            mirror = mirror,
-            rotation = rotation,
-            zoom = zoom,
-            nightFilter = night,
-            warmFilter = warm,
-            resizeMode = resizeMode,
-            modifier = Modifier.fillMaxSize(),
-            danmakuTopInset = danmakuInset,
-        )
-
-        if (danmakuOn && danmaku.any { it.kind == DanmakuKind.SUPER_CHAT }) {
-            val scExtraBottom = if (controlsVisible) {
-                with(density) { (if (isClipping) 180 else 96).dp.toPx() }
-            } else 0f
-            SuperChatOverlay(
-                items = danmaku,
-                videoWidth = state.media.width,
-                videoHeight = state.media.height,
+        val activeSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
+        val videoContent: @Composable BoxScope.() -> Unit = {
+            PlayerVideoLayer(
+                frameFlow = controller.frame,
+                media = state.media,
                 positionMillis = state.positionMillis,
-                resizeMode = resizeMode,
+                danmaku = danmaku,
+                emoteBitmaps = emoteBitmaps,
+                danmakuEnabled = danmakuOn,
+                danmakuOpacity = danmakuOpacity,
+                danmakuArea = danmakuArea,
+                mirror = mirror,
                 rotation = rotation,
                 zoom = zoom,
-                extraBottomInsetPx = scExtraBottom,
+                nightFilter = night,
+                warmFilter = warm,
+                resizeMode = resizeMode,
                 modifier = Modifier.fillMaxSize(),
             )
-        }
 
-        val activeSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
-        val showStaticSubtitle = config.subtitleEnabled && !subtitleAdjusting && subtitleCues.isNotEmpty()
-        if (showStaticSubtitle) {
-            com.liverec.desktop.ui.components.SubtitleOverlay(
-                cues = subtitleCues,
-                positionMillis = state.positionMillis,
-                bottomInset = if (controlsVisible) 104 else 16,
-                style = activeSubtitleStyle,
-                videoWidth = state.media.width,
-                videoHeight = state.media.height,
-                resizeMode = resizeMode,
-                rotation = rotation,
-                zoom = zoom,
-            )
-        }
+            if (danmakuOn && danmaku.any { it.kind == DanmakuKind.SUPER_CHAT }) {
+                SuperChatOverlay(
+                    items = danmaku,
+                    videoWidth = state.media.width,
+                    videoHeight = state.media.height,
+                    positionMillis = state.positionMillis,
+                    resizeMode = resizeMode,
+                    rotation = rotation,
+                    zoom = zoom,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
-        // 点击切换播放/暂停，按住 >= 350ms 进入长按极速倍速，松手恢复原倍速
-        val latestIsPlaying by rememberUpdatedState(state.isPlaying)
-        val latestSpeed by rememberUpdatedState(state.speed)
-        val latestBoost by rememberUpdatedState(boostSpeed)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(controller) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        val releasedFast = withTimeoutOrNull(350L) {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                if (ev.changes.all { !it.pressed }) return@withTimeoutOrNull true
-                            }
-                            @Suppress("UNREACHABLE_CODE")
-                            false
-                        }
-                        if (releasedFast == true) {
-                            controller.togglePlay()
-                            controlsVisible = true
-                            pointerActivityTick++
-                        } else if (latestIsPlaying) {
-                            preBoostSpeed = latestSpeed
-                            boostActive = true
-                            controller.setSpeed(latestBoost.multiplier)
-                            try {
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    if (ev.changes.all { !it.pressed }) break
-                                }
-                            } finally {
-                                if (boostActive) {
-                                    boostActive = false
-                                    controller.setSpeed(preBoostSpeed)
-                                }
-                            }
-                        }
-                    }
-                },
-        )
+            val showStaticSubtitle = config.subtitleEnabled && !subtitleAdjusting && subtitleCues.isNotEmpty()
+            if (showStaticSubtitle) {
+                com.liverec.desktop.ui.components.SubtitleOverlay(
+                    cues = subtitleCues,
+                    positionMillis = state.positionMillis,
+                    bottomInset = 16,
+                    style = activeSubtitleStyle,
+                    videoWidth = state.media.width,
+                    videoHeight = state.media.height,
+                    resizeMode = resizeMode,
+                    rotation = rotation,
+                    zoom = zoom,
+                )
+            }
 
-        if (subtitleAdjusting) {
-            com.liverec.desktop.ui.components.SubtitleOverlay(
-                cues = subtitleCues,
-                positionMillis = state.positionMillis,
-                bottomInset = 0,
-                style = activeSubtitleStyle,
-                videoWidth = state.media.width,
-                videoHeight = state.media.height,
-                resizeMode = resizeMode,
-                rotation = rotation,
-                zoom = zoom,
-                adjusting = true,
-                onPositionChange = { xPct, yPct ->
-                    draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
-                        .copy(posXPercent = xPct, posYPercent = yPct)
-                        .sanitized()
-                },
-            )
-        }
-
-        if (boostActive) {
+            // 点击切换播放/暂停，按住 >= 350ms 进入长按极速倍速，松手恢复原倍速
+            val latestIsPlaying by rememberUpdatedState(state.isPlaying)
+            val latestSpeed by rememberUpdatedState(state.speed)
+            val latestBoost by rememberUpdatedState(boostSpeed)
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 64.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = "⏩ ${boostSpeed.label} 极速播放中",
-                    color = EditorColors.Accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    .fillMaxSize()
+                    .pointerInput(controller) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            val releasedFast = withTimeoutOrNull(350L) {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    if (ev.changes.all { !it.pressed }) return@withTimeoutOrNull true
+                                }
+                                @Suppress("UNREACHABLE_CODE")
+                                false
+                            }
+                            if (releasedFast == true) {
+                                controller.togglePlay()
+                                controlsVisible = true
+                                pointerActivityTick++
+                            } else if (latestIsPlaying) {
+                                preBoostSpeed = latestSpeed
+                                boostActive = true
+                                controller.setSpeed(latestBoost.multiplier)
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.all { !it.pressed }) break
+                                    }
+                                } finally {
+                                    if (boostActive) {
+                                        boostActive = false
+                                        controller.setSpeed(preBoostSpeed)
+                                    }
+                                }
+                            }
+                        }
+                    },
+            )
+
+            if (subtitleAdjusting) {
+                com.liverec.desktop.ui.components.SubtitleOverlay(
+                    cues = subtitleCues,
+                    positionMillis = state.positionMillis,
+                    bottomInset = 0,
+                    style = activeSubtitleStyle,
+                    videoWidth = state.media.width,
+                    videoHeight = state.media.height,
+                    resizeMode = resizeMode,
+                    rotation = rotation,
+                    zoom = zoom,
+                    adjusting = true,
+                    onPositionChange = { xPct, yPct ->
+                        draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
+                            .copy(posXPercent = xPct, posYPercent = yPct)
+                            .sanitized()
+                    },
                 )
             }
-        }
 
-        // 暂停/准备中的中央大图标
-        if (!state.isPlaying && state.canControl) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (boostActive) {
                 Box(
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(32.dp))
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable { controller.togglePlay() },
-                    contentAlignment = Alignment.Center,
+                        .align(Alignment.TopCenter)
+                        .padding(top = 64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = if (state.phase == PlaybackPhase.ENDED) Icons.Default.Replay else Icons.Default.PlayArrow,
-                        contentDescription = "播放",
-                        tint = Color.White,
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
-            }
-        }
-
-        // 加载中
-        if (state.phase == PlaybackPhase.PREPARING) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.material3.CircularProgressIndicator(
+                    Text(
+                        text = "⏩ ${boostSpeed.label} 极速播放中",
                         color = EditorColors.Accent,
-                        modifier = Modifier.size(36.dp),
-                        strokeWidth = 3.dp,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("正在解码…", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                }
+            }
+
+            // 暂停/准备中的中央大图标
+            if (!state.isPlaying && state.canControl) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable { controller.togglePlay() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = if (state.phase == PlaybackPhase.ENDED) Icons.Default.Replay else Icons.Default.PlayArrow,
+                            contentDescription = "播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+            }
+
+            // 加载中
+            if (state.phase == PlaybackPhase.PREPARING) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = EditorColors.Accent,
+                            modifier = Modifier.size(36.dp),
+                            strokeWidth = 3.dp,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("正在解码…", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                    }
+                }
+            }
+
+            // 出错
+            state.error?.let { err ->
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(err, color = StatusColors.Error, fontSize = 13.sp)
                 }
             }
         }
 
-        // 出错
-        state.error?.let { err ->
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(err, color = StatusColors.Error, fontSize = 13.sp)
-            }
-        }
-
-        // ---- 顶部栏 ----
-        if (controlsVisible) {
-            PlayerScrim(
-                modifier = Modifier.fillMaxWidth().height(96.dp).align(Alignment.TopCenter),
-                top = true,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    PlayerIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        onClick = exitPlayer,
-                        contentDescription = "返回",
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        val meta = buildString {
-                            subtitle?.let { append(it) }
-                            if (state.segmentCount > 1) {
-                                if (isNotEmpty()) append(" · ")
-                                append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
-                            }
-                            if (state.media.width > 0) {
-                                if (isNotEmpty()) append(" · ")
-                                append("${state.media.width}×${state.media.height}")
-                            }
-                        }
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                color = Color.White.copy(alpha = 0.55f),
-                                fontSize = 10.sp,
+        val topBar: @Composable () -> Unit = {
+            // ---- 标题与窗口控制区 ----
+            if (controlsVisible) {
+                val topCapsuleShape = RoundedCornerShape(16.dp)
+                val topCapsuleContent: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(topCapsuleShape)
+                                .background(Color(0xCC12141C))
+                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PlayerIconButton(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                onClick = exitPlayer,
+                                contentDescription = "返回",
                             )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                val meta = buildString {
+                                    subtitle?.let { append(it) }
+                                    if (state.segmentCount > 1) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
+                                    }
+                                    if (state.media.width > 0) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("${state.media.width}×${state.media.height}")
+                                    }
+                                }
+                                if (meta.isNotEmpty()) {
+                                    Text(
+                                        text = meta,
+                                        color = Color.White.copy(alpha = 0.58f),
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            PlayerPillButton(text = "字幕", onClick = { subtitleOpen = true }, active = config.subtitleEnabled)
+                            if (subtitleCues.isNotEmpty() || config.subtitleEnabled) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                PlayerPillButton(
+                                    text = "字幕样式",
+                                    onClick = {
+                                        draftSubtitleStyle = config.subtitleStyle
+                                        subtitleAdjusting = true
+                                    },
+                                    active = subtitleAdjusting,
+                                )
+                            }
+                            if (subtitleCues.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                PlayerPillButton(
+                                    text = if (config.subtitleEnabled) "隐藏字幕" else "显示字幕",
+                                    onClick = {
+                                        MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
+                                    },
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
+                            if (danmaku.isNotEmpty()) {
+                                PlayerIconButton(
+                                    icon = Icons.Default.ClosedCaption,
+                                    onClick = { danmakuOn = !danmakuOn },
+                                    active = danmakuOn,
+                                    contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            PlayerIconButton(
+                                icon = Icons.Default.Info,
+                                onClick = { mediaInfoOpen = true },
+                                active = mediaInfoOpen,
+                                contentDescription = "视频属性与诊断（I）",
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            PlayerIconButton(
+                                icon = Icons.Default.Settings,
+                                onClick = { settingsOpen = true },
+                                contentDescription = "播放设置",
+                            )
+                            if (!fullscreen && LocalWindowChromeActions.current != null) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                WindowCaptionButtons(onDarkSurface = true)
+                            }
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    PlayerPillButton(text = "字幕", onClick = { subtitleOpen = true }, active = config.subtitleEnabled)
-                    if (subtitleCues.isNotEmpty() || config.subtitleEnabled) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        PlayerPillButton(
-                            text = "字幕样式",
-                            onClick = {
-                                draftSubtitleStyle = config.subtitleStyle
-                                subtitleAdjusting = true
-                            },
-                            active = subtitleAdjusting,
-                        )
+                }
+                if (!fullscreen) {
+                    WindowDragHandleArea(
+                        modifier = Modifier.fillMaxWidth(),
+                        onDoubleClick = windowState?.let { ws ->
+                            {
+                                ws.placement = if (ws.placement == WindowPlacement.Maximized) {
+                                    WindowPlacement.Floating
+                                } else {
+                                    WindowPlacement.Maximized
+                                }
+                            }
+                        },
+                    ) {
+                        topCapsuleContent()
                     }
-                    if (subtitleCues.isNotEmpty()) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        PlayerPillButton(
-                            text = if (config.subtitleEnabled) "隐藏字幕" else "显示字幕",
-                            onClick = {
-                                MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
-                            },
-                        )
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        topCapsuleContent()
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
-                    if (danmaku.isNotEmpty()) {
-                        PlayerIconButton(
-                            icon = Icons.Default.ClosedCaption,
-                            onClick = { danmakuOn = !danmakuOn },
-                            active = danmakuOn,
-                            contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                    }
-                    PlayerIconButton(
-                        icon = Icons.Default.Info,
-                        onClick = { mediaInfoOpen = true },
-                        active = mediaInfoOpen,
-                        contentDescription = "视频属性与诊断（I）",
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    PlayerIconButton(
-                        icon = Icons.Default.Settings,
-                        onClick = { settingsOpen = true },
-                        contentDescription = "播放设置",
-                    )
                 }
             }
         }
 
-        // ---- 底部控制栏 ----
-        if (controlsVisible) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f)),
-                        ),
-                    )
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                // 弹幕密度条：放在进度条**上方**，两者同宽同坐标系，点哪儿跳哪儿。
-                if (densityOpen && danmaku.isNotEmpty()) {
-                    DanmakuDensityStrip(
-                        timestamps = remember(danmaku) { danmaku.map { it.atMillis } },
-                        totalMillis = state.durationMillis,
-                        height = 40.dp,
-                        playheadMillis = state.positionMillis,
-                        onSeek = { controller.seekTo(it) },
-                        onDarkSurface = true,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                }
-
-                PlayerSeekBar(
-                    positionMillis = state.positionMillis,
-                    durationMillis = state.durationMillis,
-                    abRepeat = state.abRepeat,
-                    bookmarks = state.bookmarks,
-                    onSeek = { controller.seekTo(it) },
-                )
-
-                if (isClipping) {
-                    ClipMarkBar(
-                        picker = clipPicker,
-                        positionMillis = state.positionMillis,
-                        totalMillis = state.durationMillis,
-                        onSeek = { controller.seekTo(it) },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+        val bottomBar: @Composable () -> Unit = {
+            // ---- 进度、切片与播放控制区 ----
+            if (controlsVisible) {
+                val bottomCapsuleShape = RoundedCornerShape(18.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
-                    PlayerIconButton(
-                        icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        onClick = { controller.togglePlay() },
-                        contentDescription = "播放/暂停",
-                    )
-                    PlayerIconButton(
-                        icon = Icons.Default.FastRewind,
-                        onClick = { controller.nudge(-nudgeStep.millis) },
-                        contentDescription = nudgeStep.minusText,
-                    )
-                    PlayerIconButton(
-                        icon = Icons.Default.FastForward,
-                        onClick = { controller.nudge(nudgeStep.millis) },
-                        contentDescription = nudgeStep.plusText,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(bottomCapsuleShape)
+                            .background(Color(0xD612141C))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), bottomCapsuleShape)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                    // 弹幕密度条：放在进度条**上方**，两者同宽同坐标系，点哪儿跳哪儿。
+                    if (densityOpen && danmaku.isNotEmpty()) {
+                        DanmakuDensityStrip(
+                            timestamps = remember(danmaku) { danmaku.map { it.atMillis } },
+                            totalMillis = state.durationMillis,
+                            height = 40.dp,
+                            playheadMillis = state.positionMillis,
+                            onSeek = { controller.seekTo(it) },
+                            onDarkSurface = true,
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
 
-                    PlayerClock(
+                    PlayerSeekBar(
                         positionMillis = state.positionMillis,
                         durationMillis = state.durationMillis,
-                        remaining = timeDisplay == PlaybackTimeDisplayMode.REMAINING,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        abRepeat = state.abRepeat,
+                        bookmarks = state.bookmarks,
+                        onSeek = { controller.seekTo(it) },
                     )
 
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    // 弹幕密度下拉图。没弹幕时不出现，否则点了也是一片空白。
-                    if (danmaku.isNotEmpty()) {
-                        PlayerIconButton(
-                            icon = Icons.Default.BarChart,
-                            onClick = { densityOpen = !densityOpen },
-                            contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度",
-                            active = densityOpen,
+                    if (isClipping && !subtitleAdjusting) {
+                        ClipMarkBar(
+                            picker = clipPicker,
+                            positionMillis = state.positionMillis,
+                            totalMillis = state.durationMillis,
+                            onSeek = { controller.seekTo(it) },
                         )
                     }
 
-                    // 倍速
-                    Box {
-                        PlayerPillButton(
-                            text = formatSpeedLabel(state.speed),
-                            onClick = { speedMenuOpen = true },
-                            active = state.speed != 1f,
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PlayerIconButton(
+                            icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            onClick = { controller.togglePlay() },
+                            contentDescription = "播放/暂停",
                         )
-                        DropdownMenu(expanded = speedMenuOpen, onDismissRequest = { speedMenuOpen = false }) {
-                            PLAYBACK_SPEED_PRESETS.forEach { rate ->
-                                DropdownMenuItem(
-                                    text = { Text(formatSpeedLabel(rate), fontSize = 12.sp) },
-                                    onClick = {
-                                        controller.setSpeed(rate)
-                                        speedMenuOpen = false
-                                    },
-                                )
+                        PlayerIconButton(
+                            icon = Icons.Default.FastRewind,
+                            onClick = { controller.nudge(-nudgeStep.millis) },
+                            contentDescription = nudgeStep.minusText,
+                        )
+                        PlayerIconButton(
+                            icon = Icons.Default.FastForward,
+                            onClick = { controller.nudge(nudgeStep.millis) },
+                            contentDescription = nudgeStep.plusText,
+                        )
+
+                        PlayerClock(
+                            positionMillis = state.positionMillis,
+                            durationMillis = state.durationMillis,
+                            remaining = timeDisplay == PlaybackTimeDisplayMode.REMAINING,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        // 弹幕密度下拉图。没弹幕时不出现，否则点了也是一片空白。
+                        if (danmaku.isNotEmpty()) {
+                            PlayerIconButton(
+                                icon = Icons.Default.BarChart,
+                                onClick = { densityOpen = !densityOpen },
+                                contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度",
+                                active = densityOpen,
+                            )
+                        }
+
+                        // 倍速
+                        Box {
+                            PlayerPillButton(
+                                text = formatSpeedLabel(state.speed),
+                                onClick = { speedMenuOpen = true },
+                                active = state.speed != 1f,
+                            )
+                            DropdownMenu(
+                                expanded = speedMenuOpen,
+                                onDismissRequest = { speedMenuOpen = false },
+                                shape = RoundedCornerShape(12.dp),
+                                containerColor = Color(0xF21B1E28),
+                                tonalElevation = 0.dp,
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                PLAYBACK_SPEED_PRESETS.forEach { rate ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                formatSpeedLabel(rate),
+                                                fontSize = 12.sp,
+                                                color = if (state.speed == rate) EditorColors.Accent else Color.White.copy(alpha = 0.9f),
+                                            )
+                                        },
+                                        onClick = {
+                                            controller.setSpeed(rate)
+                                            speedMenuOpen = false
+                                        },
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    // A-B 循环
-                    PlayerPillButton(
-                        text = formatAbRepeatButtonLabel(state.abRepeat),
-                        onClick = { controller.markAbRepeatStep() },
-                        active = state.abRepeat.isActive || state.abRepeat.isSettingEnd,
-                    )
-
-                    // 书签
-                    Box {
-                        PlayerIconButton(
-                            icon = if (state.bookmarks.isEmpty()) Icons.Default.BookmarkBorder else Icons.Default.Bookmark,
-                            onClick = { bookmarkMenuOpen = !bookmarkMenuOpen },
-                            active = state.bookmarks.isNotEmpty() || bookmarkMenuOpen,
-                            contentDescription = "书签管理（按 B 快速打点）",
+                        // A-B 循环
+                        PlayerPillButton(
+                            text = formatAbRepeatButtonLabel(state.abRepeat),
+                            onClick = { controller.markAbRepeatStep() },
+                            active = state.abRepeat.isActive || state.abRepeat.isSettingEnd,
                         )
-                        DropdownMenu(
-                            expanded = bookmarkMenuOpen,
-                            onDismissRequest = { bookmarkMenuOpen = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "在此处添加书签 (${formatPlayerClock(state.positionMillis)})",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                },
-                                onClick = {
-                                    controller.addBookmarkHere()
-                                    bookmarkMenuOpen = false
-                                },
+
+                        // 标签与书签
+                        Box {
+                            PlayerBookmarkTriggerButton(
+                                count = state.bookmarks.size,
+                                menuExpanded = bookmarkMenuOpen,
+                                onClick = { bookmarkMenuOpen = !bookmarkMenuOpen },
                             )
-                            HorizontalDivider()
-                            if (state.bookmarks.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("还没有书签（按 B 打点）", fontSize = 12.sp) },
-                                    onClick = { bookmarkMenuOpen = false },
-                                )
-                            } else {
-                                DropdownMenuItem(
-                                    text = { Text("上一个书签（[）", fontSize = 12.sp) },
-                                    leadingIcon = { androidx.compose.material3.Icon(Icons.Default.SkipPrevious, null, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        controller.jumpToBookmark(forward = false)
-                                        bookmarkMenuOpen = false
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("下一个书签（]）", fontSize = 12.sp) },
-                                    leadingIcon = { androidx.compose.material3.Icon(Icons.Default.SkipNext, null, modifier = Modifier.size(16.dp)) },
-                                    onClick = {
-                                        controller.jumpToBookmark(forward = true)
-                                        bookmarkMenuOpen = false
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("导出章节文本（复制）", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                                    onClick = {
+                            DropdownMenu(
+                                expanded = bookmarkMenuOpen,
+                                onDismissRequest = { bookmarkMenuOpen = false },
+                                shape = RoundedCornerShape(12.dp),
+                                containerColor = EditorColors.OverlaySurface,
+                                tonalElevation = 0.dp,
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
+                            ) {
+                                PlayerBookmarkMenuContent(
+                                    bookmarks = state.bookmarks,
+                                    positionMillis = state.positionMillis,
+                                    onAddHere = { controller.addBookmarkHere() },
+                                    onJumpPrevious = { controller.jumpToBookmark(forward = false) },
+                                    onJumpNext = { controller.jumpToBookmark(forward = true) },
+                                    onExportChapters = {
                                         val chapters = formatBookmarkChapters(state.bookmarks)
                                         runCatching {
                                             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(chapters), null)
@@ -929,79 +1008,72 @@ fun PlayerScreen(
                                         }.onFailure {
                                             showHud("复制剪贴板失败：${it.message}", false)
                                         }
-                                        bookmarkMenuOpen = false
                                     },
+                                    onSeek = { controller.seekTo(it) },
+                                    onRename = { id, newLabel -> controller.renameBookmark(id, newLabel) },
+                                    onRemove = { id -> controller.removeBookmarkAt(id) },
+                                    onCloseMenu = { bookmarkMenuOpen = false },
                                 )
-                                HorizontalDivider()
-                                state.bookmarks.forEach { bm ->
-                                    DropdownMenuItem(
-                                        text = { Text("${formatPlayerClock(bm.positionMs)}  ${bm.label}", fontSize = 12.sp) },
-                                        onClick = {
-                                            controller.seekTo(bm.positionMs)
-                                            bookmarkMenuOpen = false
-                                        },
-                                        trailingIcon = {
-                                            PlayerIconButton(
-                                                icon = Icons.Default.Close,
-                                                onClick = { controller.removeBookmarkAt(bm.id) },
-                                                contentDescription = "删除书签",
-                                            )
-                                        },
-                                    )
-                                }
                             }
                         }
+
+                        // 循环模式
+                        PlayerIconButton(
+                            icon = if (state.repeatMode == PlaybackRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                            onClick = {
+                                val next = when (state.repeatMode) {
+                                    PlaybackRepeatMode.OFF -> PlaybackRepeatMode.ALL
+                                    PlaybackRepeatMode.ALL -> PlaybackRepeatMode.ONE
+                                    PlaybackRepeatMode.ONE -> PlaybackRepeatMode.OFF
+                                }
+                                controller.setRepeatMode(next)
+                                showHud("循环：${next.label}", false)
+                            },
+                            active = state.repeatMode != PlaybackRepeatMode.OFF,
+                            contentDescription = "循环模式",
+                        )
+
+                        // 音量
+                        PlayerIconButton(
+                            icon = if (state.muted || state.volume <= 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            onClick = { controller.toggleMute() },
+                            contentDescription = "静音",
+                        )
+
+                        // 切片模式
+                        PlayerIconButton(
+                            icon = Icons.Default.ContentCut,
+                            onClick = {
+                                isClipping = !isClipping
+                                showHud(if (isClipping) "已开启切片标记模式" else "已退出切片模式", false)
+                            },
+                            active = isClipping,
+                            contentDescription = if (isClipping) "退出切片模式" else "进入切片模式",
+                        )
+
+                        // 全屏
+                        PlayerIconButton(
+                            icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            onClick = { applyFullscreen(!fullscreen) },
+                            contentDescription = "全屏",
+                        )
                     }
-
-                    // 循环模式
-                    PlayerIconButton(
-                        icon = if (state.repeatMode == PlaybackRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        onClick = {
-                            val next = when (state.repeatMode) {
-                                PlaybackRepeatMode.OFF -> PlaybackRepeatMode.ALL
-                                PlaybackRepeatMode.ALL -> PlaybackRepeatMode.ONE
-                                PlaybackRepeatMode.ONE -> PlaybackRepeatMode.OFF
-                            }
-                            controller.setRepeatMode(next)
-                            showHud("循环：${next.label}", false)
-                        },
-                        active = state.repeatMode != PlaybackRepeatMode.OFF,
-                        contentDescription = "循环模式",
-                    )
-
-                    // 音量
-                    PlayerIconButton(
-                        icon = if (state.muted || state.volume <= 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        onClick = { controller.toggleMute() },
-                        contentDescription = "静音",
-                    )
-
-                    // 切片模式
-                    PlayerIconButton(
-                        icon = Icons.Default.ContentCut,
-                        onClick = {
-                            isClipping = !isClipping
-                            showHud(if (isClipping) "已开启切片标记模式" else "已退出切片模式", false)
-                        },
-                        active = isClipping,
-                        contentDescription = if (isClipping) "退出切片模式" else "进入切片模式",
-                    )
-
-                    // 全屏
-                    PlayerIconButton(
-                        icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                        onClick = { applyFullscreen(!fullscreen) },
-                        contentDescription = "全屏",
-                    )
+                    }
                 }
             }
         }
+
+        PlayerViewportLayout(topBar = topBar, bottomBar = bottomBar, content = videoContent)
 
         // ---- 切片确认导出弹窗 ----
         if (clipConfirm) {
             val hasNormalDanmaku = remember(danmaku) { danmaku.any { it.kind != DanmakuKind.SUPER_CHAT } }
             val hasSuperChat = remember(danmaku) { danmaku.any { it.kind == DanmakuKind.SUPER_CHAT } }
-            val hasSubtitles = subtitleCues.isNotEmpty()
+            val hasSubtitles = remember(subtitleCues, clipPicker.ranges) {
+                clipPicker.ranges.any { range ->
+                    com.liverec.desktop.translate.sliceCues(subtitleCues, range.startMillis, range.endMillis).isNotEmpty()
+                }
+            }
             ClipConfirmDialog(
                 label = title,
                 ranges = clipPicker.ranges,
@@ -1014,147 +1086,102 @@ fun PlayerScreen(
                 burnSubtitles = clipBurnSubtitles,
                 hasSubtitles = hasSubtitles,
                 onBurnSubtitlesChange = { clipBurnSubtitles = it },
+                autoRecognizeSubtitles = clipAutoRecognizeSubtitles,
+                canAutoRecognizeSubtitles = subtitleEngineState.ready,
+                subtitleEngineHint = subtitleEngineState.message,
+                onAutoRecognizeSubtitlesChange = { clipAutoRecognizeSubtitles = it },
+                subtitleStyle = config.subtitleStyle,
+                isRecordingSession = sessionDir != null,
+                onAdjustSubtitleStyle = {
+                    controller.pause()
+                    clipConfirm = false
+                    reopenClipConfirmAfterStyle = true
+                    draftSubtitleStyle = config.subtitleStyle
+                    subtitleAdjusting = true
+                },
+                onOpenSubtitleConfig = { subtitleOpen = true },
                 onRemove = { idx -> clipPicker.onRemoveAt(idx) },
                 onDismiss = { clipConfirm = false },
                 onStart = {
                     clipConfirm = false
-                    val dir = sessionDir
-                    if (dir != null) {
+                    if (sessionDir == null && files.isEmpty()) {
+                        showHud("未找到可供截取的视频文件", false)
+                    } else {
                         val rangesSnapshot = clipPicker.ranges.toList()
                         val burnNormalSnapshot = clipBurn && hasNormalDanmaku
                         val burnScSnapshot = clipBurnSuperChat && hasSuperChat
                         val burnSubSnapshot = clipBurnSubtitles && hasSubtitles
-                        val danmakuSnapshot = danmaku
-                        val subtitleCuesSnapshot = subtitleCues
-                        val fallbackFiles = files.toList()
-                        val titleSnapshot = title
-                        val videoW = state.media.width.takeIf { it > 0 } ?: 1920
-                        val videoH = state.media.height.takeIf { it > 0 } ?: 1080
-                        val subtitleStyleSnapshot = config.subtitleStyle
-                        val exportDeferred = quickClipExportScope.async {
-                            val targetVideo = RecordingStorage.bestVideoIn(dir) ?: fallbackFiles.firstOrNull()
-                                ?: return@async "未找到可供截取的视频源文件"
-                            val clipFiles = fallbackFiles.map { file ->
-                                file to com.liverec.desktop.player.MediaProbe.probe(file, ffmpegPath).durationMillis
-                            }
-                            val needTranscode = burnNormalSnapshot || burnScSnapshot || burnSubSnapshot || clipFiles.size > 1
-                            var successCount = 0
-                            var archivedCount = 0
-                            rangesSnapshot.forEach { range ->
-                                val nextIndex = RecordingStorage.nextClipIndexIn(dir)
-                                val outputFile = RecordingStorage.clipIn(dir, nextIndex)
-                                val startSec = range.startMillis / 1000L
-                                val durSec = ((range.endMillis - range.startMillis) / 1000L).coerceAtLeast(1L)
-
-                                val tempDanmaku = if (burnNormalSnapshot || burnScSnapshot) {
-                                    val startMs = range.startMillis
-                                    val endMs = range.endMillis
-                                    val filtered = danmakuSnapshot.mapNotNull { item ->
-                                        if (item.kind == DanmakuKind.SUPER_CHAT) {
-                                            if (!burnScSnapshot) null
-                                            else {
-                                                val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
-                                                if (effEnd <= startMs || item.atMillis >= endMs) null
-                                                else {
-                                                    val cs = maxOf(item.atMillis, startMs) - startMs
-                                                    val ce = minOf(effEnd, endMs) - startMs
-                                                    item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1000L))
-                                                }
-                                            }
-                                        } else {
-                                            if (burnNormalSnapshot && item.atMillis >= startMs && item.atMillis < endMs) {
-                                                item.copy(atMillis = item.atMillis - startMs)
-                                            } else null
-                                        }
-                                    }
-                                    File.createTempFile("liverec-clip-danmaku-", ".ass").apply {
-                                        writeText(
-                                            DanmakuExport.toCombinedAss(
-                                                items = filtered,
-                                                width = videoW,
-                                                height = videoH,
-                                                title = titleSnapshot,
-                                                includeNormal = burnNormalSnapshot,
-                                                includeSuperChat = burnScSnapshot,
-                                            ),
-                                            Charsets.UTF_8,
-                                        )
-                                    }
-                                } else null
-
-                                val ok = try {
-                                    if (needTranscode) {
-                                        val slices = com.liverec.desktop.translate.quickClipSlices(clipFiles, range.startMillis, range.endMillis)
-                                        val duration = slices.sumOf { it.durationMillis }
-                                        val plan = com.liverec.desktop.editing.ExportPlan.Ready(slices, emptyList(), duration, 0)
-                                        val subMode = when {
-                                            burnSubSnapshot -> "burn"
-                                            hasSubtitles -> "soft"
-                                            else -> "none"
-                                        }
-                                        com.liverec.desktop.editing.FilmExporter.export(
-                                            plan = plan,
-                                            output = outputFile,
-                                            ffmpegBin = ffmpegPath,
-                                            hardwareAcceleration = config.hardwareAcceleration,
-                                            subtitleMode = subMode,
-                                            burnDanmakuFile = tempDanmaku,
-                                            subtitleStyle = if (burnSubSnapshot) subtitleStyleSnapshot else null,
-                                        ) is com.liverec.desktop.editing.FilmOutcome.Done
-                                    } else {
-                                        val cutOk = FFmpegEngine.cutClip(
-                                            inputFile = targetVideo,
-                                            outputFile = outputFile,
-                                            startSeconds = startSec,
-                                            durationSeconds = durSec,
-                                            burnDanmakuFile = null,
-                                            ffmpegBin = ffmpegPath,
-                                        )
-                                        if (cutOk && hasSubtitles) {
-                                            val clippedCues = com.liverec.desktop.translate.sliceCues(
-                                                subtitleCuesSnapshot,
-                                                range.startMillis,
-                                                range.endMillis,
-                                            )
-                                            if (clippedCues.isNotEmpty()) {
-                                                com.liverec.desktop.core.AtomicFiles.writeTextAtomic(
-                                                    File(outputFile.parentFile, outputFile.nameWithoutExtension + ".srt"),
-                                                    com.liverec.desktop.translate.formatSrt(clippedCues),
-                                                )
-                                            }
-                                        }
-                                        cutOk
-                                    }
-                                } finally {
-                                    tempDanmaku?.delete()
-                                }
-
-                                if (ok) {
-                                    successCount++
-                                    if (ExportLibrary.archiveClip(
-                                            clipFile = outputFile,
-                                            sessionDir = dir,
-                                            offsetInVideoMillis = range.startMillis,
-                                            fallbackAnchorName = titleSnapshot,
-                                        ) != null
-                                    ) archivedCount++
-                                }
-                            }
-                            when {
-                                successCount == 0 -> "切片导出失败，详情见日志"
-                                archivedCount == successCount -> "已导出 $successCount 个切片至「导出作品」"
-                                else -> "已导出 $successCount 个切片（$archivedCount 个已归档）"
-                            }
-                        }
-                        coroutineScope.launch {
-                            showHud("正在导出 ${rangesSnapshot.size} 个切片...", true)
-                            showHud(exportDeferred.await(), false)
-                        }
-                    } else {
-                        showHud("当前非录播会话目录，无法导出切片", false)
+                        val autoRecognizeSnapshot = !hasSubtitles && clipAutoRecognizeSubtitles && subtitleEngineState.ready
+                        val jobId = EditingExportController.startQuickClip(
+                            QuickClipExportRequest(
+                                title = title,
+                                sessionDir = sessionDir,
+                                files = controller.files.toList(),
+                                ranges = rangesSnapshot,
+                                danmaku = danmaku,
+                                existingSubtitles = subtitleCues,
+                                burnDanmaku = burnNormalSnapshot,
+                                burnSuperChat = burnScSnapshot,
+                                burnSubtitles = burnSubSnapshot,
+                                autoRecognizeSubtitles = autoRecognizeSnapshot,
+                                subtitleStyle = config.subtitleStyle.sanitized(),
+                                videoWidth = state.media.width.takeIf { it > 0 } ?: 1920,
+                                videoHeight = state.media.height.takeIf { it > 0 } ?: 1080,
+                                configSnapshot = config,
+                                ffmpegPath = ffmpegPath,
+                            ),
+                        )
+                        activeQuickClipJobId = jobId
+                        showHud("已加入「转码队列」后台导出，退出播放器不中断", false)
                     }
                 },
             )
+        }
+
+        // ---- 正在导出的切片实时进度胶囊（同步展示在「转码队列」，退出播放器继续运行）----
+        if (activeQuickClipJob != null && activeQuickClipJob.phase == ExportPhase.RUNNING) {
+            val pct = (activeQuickClipJob.progress.coerceIn(0f, 1f) * 100).toInt()
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (controlsVisible) 66.dp else 18.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xD912141C))
+                    .border(0.8.dp, EditorColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${activeQuickClipJob.message ?: "正在导出切片…"}  $pct%",
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    style = com.liverec.desktop.ui.theme.TabularNumberStyle,
+                )
+                Text(
+                    text = "查看队列",
+                    color = EditorColors.Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            exitPlayer()
+                            com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.CONVERSION)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                Text(
+                    text = "取消",
+                    color = StatusColors.Error,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { EditingExportController.cancel(activeQuickClipJob.id) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
 
         // ---- HUD ----
@@ -1182,11 +1209,19 @@ fun PlayerScreen(
                     MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
                     draftSubtitleStyle = null
                     subtitleAdjusting = false
-                    showHud("字幕样式已保存", false)
+                    if (reopenClipConfirmAfterStyle) {
+                        reopenClipConfirmAfterStyle = false
+                        clipConfirm = true
+                    }
+                    showHud("字幕样式与位置已保存", false)
                 },
                 onCancel = {
                     draftSubtitleStyle = null
                     subtitleAdjusting = false
+                    if (reopenClipConfirmAfterStyle) {
+                        reopenClipConfirmAfterStyle = false
+                        clipConfirm = true
+                    }
                 },
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
@@ -1289,6 +1324,23 @@ fun PlayerScreen(
 }
 
 @Composable
+internal fun PlayerViewportLayout(
+    topBar: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        topBar()
+        // 先量出两条控制栏（含展开的密度图或切片工具），再把剩余空间交给画面和叠层。
+        Box(
+            modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
+            content = content,
+        )
+        bottomBar()
+    }
+}
+
+@Composable
 private fun PlayerVideoLayer(
     frameFlow: kotlinx.coroutines.flow.StateFlow<ImageBitmap?>,
     media: MediaInfo,
@@ -1305,7 +1357,6 @@ private fun PlayerVideoLayer(
     warmFilter: PlaybackWarmFilter,
     resizeMode: PlaybackResizeMode,
     modifier: Modifier = Modifier,
-    danmakuTopInset: Float = 0f,
 ) {
     val frame by frameFlow.collectAsState()
     PlayerSurface(
@@ -1324,7 +1375,6 @@ private fun PlayerVideoLayer(
         warmFilter = warmFilter,
         resizeMode = resizeMode,
         modifier = modifier,
-        danmakuTopInset = danmakuTopInset,
     )
 }
 
@@ -1333,4 +1383,40 @@ internal fun PlayerAiHighlightsAction(onClick: () -> Unit) {
     val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
     PlayerPillButton(text = availability.actionLabel,
         onClick = { if (availability.enabled) onClick() }, enabled = availability.enabled)
+}
+
+/**
+ * 截取切片区间 `[startMs, endMs)` 内的弹幕并重映射时间轴到以 0 起算。
+ * 普通弹幕额外回溯 `TRAVEL_MILLIS`，保留切入瞬间已在屏幕上滚动但尚未离开画面的弹幕。
+ */
+internal fun sliceDanmakuForClip(
+    danmaku: List<DanmakuItem>,
+    startMs: Long,
+    endMs: Long,
+    includeNormal: Boolean,
+    includeSuperChat: Boolean,
+): List<DanmakuItem> {
+    val leadWindowStart = startMs - com.liverec.desktop.danmaku.DanmakuLayout.TRAVEL_MILLIS
+    return danmaku.mapNotNull { item ->
+        if (item.kind == DanmakuKind.SUPER_CHAT) {
+            if (!includeSuperChat) {
+                null
+            } else {
+                val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
+                if (effEnd <= startMs || item.atMillis >= endMs) {
+                    null
+                } else {
+                    val cs = maxOf(item.atMillis, startMs) - startMs
+                    val ce = minOf(effEnd, endMs) - startMs
+                    item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1L))
+                }
+            }
+        } else {
+            if (includeNormal && item.atMillis > leadWindowStart && item.atMillis < endMs) {
+                item.copy(atMillis = item.atMillis - startMs)
+            } else {
+                null
+            }
+        }
+    }
 }

@@ -54,7 +54,9 @@ class DanmakuTrackTest {
         val mid = track.segmentAt(0, 1)
         assertTrue("中间那段应该是表情图，实际是 $mid", mid is Segment.Emote)
         assertEquals("http://x/a.png", (mid as Segment.Emote).url)
-        assertEquals(60f, mid.width, 0.01f)
+        val expectedHeight = 40f * DanmakuTrack.INLINE_EMOTE_HEIGHT_SCALE
+        assertEquals(expectedHeight, mid.height, 0.01f)
+        assertEquals(expectedHeight * 1.5f, mid.width, 0.01f)
 
         assertEquals("后", (track.segmentAt(0, 2) as Segment.Text).text)
     }

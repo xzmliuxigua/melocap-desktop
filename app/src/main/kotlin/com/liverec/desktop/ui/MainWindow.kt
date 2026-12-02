@@ -2,6 +2,8 @@ package com.liverec.desktop.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -12,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,12 +25,25 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -35,19 +51,42 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppVersion
+import com.liverec.desktop.data.ConfigTransfer
+import com.liverec.desktop.data.ImportedConfig
+import com.liverec.desktop.data.MergeOutcome
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.ui.shouldShowOnboarding
+import com.liverec.desktop.playbackRequestForTarget
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.translate.SubtitleService
+import com.liverec.desktop.ui.components.AddStreamerDialog
+import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DesktopDropOverlay
+import com.liverec.desktop.ui.components.DesktopFeedbackTone
+import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.InstallWindowDropTarget
+import com.liverec.desktop.ui.components.LocalModalBlurTracker
+import com.liverec.desktop.ui.components.LocalThemeTransitionController
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.LocalWindowDragScope
+import com.liverec.desktop.ui.components.ModalBlurTracker
 import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.components.ThemeTransitionHost
+import com.liverec.desktop.ui.components.WindowChromeActions
+import com.liverec.desktop.ui.components.WindowDragHandleArea
+import com.liverec.desktop.ui.components.WindowEdgeResizeHandles
+import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.isDrillForwardTransition
 import com.liverec.desktop.ui.player.PlaybackRequest
@@ -58,7 +97,12 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 enum class NavItem(
     val title: String,
@@ -79,6 +123,8 @@ var onNavRequested: ((NavItem) -> Unit)? = null
 fun MainWindow(
     windowState: WindowState? = null,
     initialPlayback: PlaybackRequest? = null,
+    windowScope: WindowScope? = null,
+    onCloseWindow: (() -> Unit)? = null,
 ) {
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
     var usageOpen by remember { mutableStateOf(false) }
@@ -126,7 +172,7 @@ fun MainWindow(
     val rootDir = remember(config.recordingRootPath) { RecordingStorage.root() }
     val diskSpace by produceState(initialValue = 0L to 0L, rootDir) {
         while (true) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            value = withContext(Dispatchers.IO) {
                 rootDir.usableSpace to rootDir.totalSpace
             }
             delay(10_000L)
@@ -137,128 +183,304 @@ fun MainWindow(
     val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
 
     val isDark = config.themeMode != "light"
-
-    LiveRecDesktopTheme(isDark = isDark) {
-        // 剪辑工作台整窗铺满：窗口最小 980dp，减掉 200dp 侧栏后按 40/32/28 分三栏，
-        // 预览只剩两百多，撑不起剪映那样的开阔感。剪映本身也没有全局侧栏。
-        if (selectedNav == NavItem.EDITING) {
-            val projectId = editingProjectId
-            if (projectId != null) {
-                ClipEditorScreen(
-                    projectId = projectId,
-                    onBack = { editingProjectId = null },
-                )
-                return@LiveRecDesktopTheme
-            }
-        }
-
-        if (!onboardingDismissed && shouldShowOnboarding(onboardingSeenAt)) {
-            OnboardingScreen(
-                onDone = {
-                    onboardingDismissed = true
-                    MonitorHost.store.markOnboardingSeen(System.currentTimeMillis())
-                },
-            )
-            return@LiveRecDesktopTheme
-        }
-
-        // 播放器是**叠在上面的一层**，不是整窗替换。
-        // 早先写成「playback != null 就渲染 PlayerScreen 并 return」，会把整个主工作区从
-        // composition 里抽掉 —— 媒体库里点进某个房间再打开视频，退出时
-        // 房间选中态与列表滚动位置全部丢失，只剩一个顶层。
-        Box(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(AppleColors.WindowBackground),
-        ) {
-            // macOS 纯白磨砂侧边栏 (无红黄绿信号灯)
-            MacSidebar(
-                selected = selectedNav,
-                onSelect = {
-                    selectedNav = it
-                    usageOpen = false
-                },
-                liveBadge = liveCount,
-                recordingBadge = recordingCount,
-                convertingBadge = convertingCount,
-                isMonitoring = isMonitoring,
-                totalKbps = totalKbps,
-                diskFreeBytes = diskFreeBytes,
-                diskTotalBytes = diskTotalBytes,
-                diskRootPath = rootDir.absolutePath,
-                isLowDisk = isLowDisk,
-                isDark = isDark,
-                modifier = Modifier
-                    .width(204.dp)
-                    .fillMaxHeight(),
-            )
-
-            // 侧栏与主工作区之间仅保留单条垂直发丝分割线（去掉四边闭合框）
-            Box(
-                modifier = Modifier
-                    .width(0.8.dp)
-                    .fillMaxHeight()
-                    .background(AppleColors.HairlineBorder),
-            )
-
-            // 主工作区内容页面（平滑页面过渡 + 使用指南空间推进）
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(AppleColors.WindowBackground),
-            ) {
-                // 平滑页间过渡：主工作区采用短时淡入微抬，使用说明保留推拉钻取层级感
-                AnimatedContent(
-                    targetState = usageOpen to selectedNav,
-                    transitionSpec = {
-                        if (initialState.first != targetState.first) {
-                            AppMotion.drillTransitionSpec(
-                                isForward = isDrillForwardTransition(initialState.first, targetState.first),
-                            )
-                        } else {
-                            AppMotion.pageTransitionSpec()
-                        }
-                    },
-                    label = "main_nav_transition",
-                ) { (isUsage, nav) ->
-                    if (isUsage) {
-                        UsageScreen(onBack = { usageOpen = false })
+    val modalBlurTracker = remember { ModalBlurTracker() }
+    val chromeActions = remember(windowState, windowState?.placement, onCloseWindow) {
+        if (windowScope == null || windowState == null) {
+            null
+        } else {
+            WindowChromeActions(
+                isMaximized = windowState.placement == WindowPlacement.Maximized,
+                onMinimize = { windowState.isMinimized = true },
+                onToggleMaximize = {
+                    windowState.placement = if (windowState.placement == WindowPlacement.Maximized) {
+                        WindowPlacement.Floating
                     } else {
-                        when (nav) {
-                            NavItem.MONITOR -> MonitorScreen()
-                            NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
-                            NavItem.EDITING -> {
-                                EditingScreen(
-                                    onOpenEditor = { editingProjectId = it },
-                                    onRequestPlay = { playback = it },
-                                )
+                        WindowPlacement.Maximized
+                    }
+                },
+                onClose = { onCloseWindow?.invoke() },
+            )
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    var isDraggingExternal by remember { mutableStateOf(false) }
+    var droppedRoomPrefill by remember { mutableStateOf<String?>(null) }
+    var droppedConfigImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
+    var dropFeedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    var editorDropHandler by remember { mutableStateOf<((List<java.io.File>) -> Unit)?>(null) }
+    val isEditorActive = selectedNav == NavItem.EDITING && editingProjectId != null
+
+    InstallWindowDropTarget(
+        window = windowScope?.window,
+        onDragActiveChanged = { isDraggingExternal = it },
+        onDropPayload = { payload ->
+            if (isEditorActive) {
+                val handler = editorDropHandler
+                if (handler != null && payload.files.isNotEmpty()) {
+                    handler(payload.files)
+                } else {
+                    dropFeedback = FeedbackMessage(DesktopFeedbackTone.Info, "请拖入本地视频或图片文件到当前素材库")
+                }
+            } else {
+                val jsonFile = payload.files.firstOrNull { it.isFile && it.extension.equals("json", ignoreCase = true) }
+                val playbackTarget = payload.files.firstOrNull {
+                    it.isDirectory || (it.isFile && it.extension.lowercase() in setOf("mp4", "flv", "mkv", "mov", "ts"))
+                }
+                when {
+                    jsonFile != null -> {
+                        scope.launch {
+                            val imported = withContext(Dispatchers.IO) {
+                                runCatching { ConfigTransfer.parse(jsonFile.readText(Charsets.UTF_8)) }.getOrNull()
                             }
-                            NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                            NavItem.CONVERSION -> ConversionScreen()
-                            NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
-                            NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
+                            if (imported != null) {
+                                val outcome = ConfigTransfer.merge(MonitorHost.streamers.value, imported.streamers)
+                                droppedConfigImport = imported to outcome
+                            } else {
+                                dropFeedback = FeedbackMessage(DesktopFeedbackTone.Warning, "未能识别该 JSON 配置文件")
+                            }
                         }
+                    }
+                    playbackTarget != null -> scope.launch {
+                        val request = withContext(Dispatchers.IO) { playbackRequestForTarget(playbackTarget, "拖入播放") }
+                        if (request != null) playback = request
+                        else dropFeedback = FeedbackMessage(DesktopFeedbackTone.Warning, "未找到可播放的录播文件")
+                    }
+                    !payload.text.isNullOrBlank() -> {
+                        selectedNav = NavItem.MONITOR
+                        usageOpen = false
+                        droppedRoomPrefill = payload.text
+                    }
+                    else -> {
+                        dropFeedback = FeedbackMessage(DesktopFeedbackTone.Info, "仅支持拖入直播间链接、.json 配置文件或本地视频")
                     }
                 }
             }
-        }
+        },
+    )
 
-        // 播放器叠在主工作区之上。它自己是不透明的全屏黑底，
-        // 底下的页面还在 composition 里 —— 返回时房间选中态与滚动位置原样还在。
-        playback?.let { current ->
-            PlayerScreen(
-                files = current.files,
-                sessionDir = current.sessionDir,
-                title = current.title,
-                subtitle = current.subtitle,
-                startAtMillis = current.startAtMillis,
-                initialClipping = current.isClipping,
-                windowState = windowState,
-                onBack = { playback = null },
-            )
-        }
+    LiveRecDesktopTheme(isDark = isDark) {
+        CompositionLocalProvider(
+            LocalModalBlurTracker provides modalBlurTracker,
+            LocalWindowDragScope provides windowScope,
+            LocalWindowChromeActions provides chromeActions,
+        ) {
+            val isFloatingWindow = windowScope != null && windowState?.placement == WindowPlacement.Floating
+            val frameModifier = if (isFloatingWindow) {
+                Modifier.fillMaxSize().border(0.8.dp, AppleColors.HairlineBorderLight.copy(alpha = 0.72f))
+            } else {
+                Modifier.fillMaxSize()
+            }
+
+            ThemeTransitionHost(
+                currentThemeMode = config.themeMode,
+                onCommitTheme = { nextMode ->
+                    MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                },
+                modifier = frameModifier,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                if (selectedNav == NavItem.EDITING && editingProjectId != null) {
+                    ClipEditorScreen(
+                        projectId = editingProjectId!!,
+                        onBack = { editingProjectId = null },
+                        onNavigateToExports = {
+                            editingProjectId = null
+                            selectedNav = NavItem.EXPORT
+                        },
+                        onRegisterDropHandler = { handler -> editorDropHandler = handler },
+                    )
+                } else if (!onboardingDismissed && shouldShowOnboarding(onboardingSeenAt)) {
+                    OnboardingScreen(
+                        onDone = {
+                            onboardingDismissed = true
+                            MonitorHost.store.markOnboardingSeen(System.currentTimeMillis())
+                        },
+                    )
+                } else {
+                    // 播放器是**叠在上面的一层**，不是整窗替换，保留底层页面状态。
+                    val backdropBlurred = modalBlurTracker.activeCount > 0 || isDraggingExternal
+                    val blurRadius by animateDpAsState(
+                        targetValue = if (backdropBlurred) 9.dp else 0.dp,
+                        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
+                        label = "backdrop_blur_dp",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AppleColors.WindowBackground)
+                            .then(
+                                if (blurRadius > 0.dp) {
+                                    Modifier.blur(blurRadius, BlurredEdgeTreatment.Unbounded)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        MacSidebar(
+                            selected = selectedNav,
+                            onSelect = {
+                                selectedNav = it
+                                usageOpen = false
+                            },
+                            liveBadge = liveCount,
+                            recordingBadge = recordingCount,
+                            convertingBadge = convertingCount,
+                            isMonitoring = isMonitoring,
+                            totalKbps = totalKbps,
+                            diskFreeBytes = diskFreeBytes,
+                            diskTotalBytes = diskTotalBytes,
+                            diskRootPath = rootDir.absolutePath,
+                            isLowDisk = isLowDisk,
+                            isDark = isDark,
+                            modifier = Modifier
+                                .width(204.dp)
+                                .fillMaxHeight(),
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .width(0.8.dp)
+                                .fillMaxHeight()
+                                .background(AppleColors.HairlineBorder),
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(AppleColors.WindowBackground)
+                                .desktopCanvasAtmosphere(),
+                        ) {
+                            AnimatedContent(
+                                targetState = usageOpen to selectedNav,
+                                transitionSpec = {
+                                    if (initialState.first != targetState.first) {
+                                        AppMotion.drillTransitionSpec(
+                                            isForward = isDrillForwardTransition(initialState.first, targetState.first),
+                                        )
+                                    } else {
+                                        AppMotion.pageTransitionSpec(
+                                            direction = targetState.second.ordinal.compareTo(initialState.second.ordinal),
+                                        )
+                                    }
+                                },
+                                label = "main_nav_transition",
+                            ) { (isUsage, nav) ->
+                                if (isUsage) {
+                                    UsageScreen(onBack = { usageOpen = false })
+                                } else {
+                                    when (nav) {
+                                        NavItem.MONITOR -> MonitorScreen()
+                                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                                        NavItem.EDITING -> {
+                                            EditingScreen(
+                                                onOpenEditor = { editingProjectId = it },
+                                            )
+                                        }
+                                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                                        NavItem.CONVERSION -> ConversionScreen()
+                                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                                        NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    playback?.let { current ->
+                        var playerEntered by remember(current) { mutableStateOf(false) }
+                        LaunchedEffect(current) { playerEntered = true }
+                        val playerAlpha by animateFloatAsState(
+                            targetValue = if (playerEntered) 1f else 0f,
+                            animationSpec = tween(AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
+                            label = "player_enter_alpha",
+                        )
+                        val playerScale by animateFloatAsState(
+                            targetValue = if (playerEntered) 1f else 0.985f,
+                            animationSpec = AppMotion.ModalScaleSpring,
+                            label = "player_enter_scale",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = playerAlpha
+                                    scaleX = playerScale
+                                    scaleY = playerScale
+                                },
+                        ) {
+                            PlayerScreen(
+                                files = current.files,
+                                sessionDir = current.sessionDir,
+                                title = current.title,
+                                subtitle = current.subtitle,
+                                startAtMillis = current.startAtMillis,
+                                initialMarker = current.initialMarker,
+                                initialClipping = current.isClipping,
+                                windowState = windowState,
+                                onBack = { playback = null },
+                            )
+                        }
+                    }
+                }
+
+                droppedRoomPrefill?.let { prefill ->
+                    AddStreamerDialog(
+                        onDismissRequest = { droppedRoomPrefill = null },
+                        initialRoomInput = prefill,
+                    )
+                }
+
+                droppedConfigImport?.let { (imported, outcome) ->
+                    ConfigImportConfirmDialog(
+                        imported = imported,
+                        preview = outcome,
+                        onConfirm = {
+                            val mergedOutcome = ConfigTransfer.merge(MonitorHost.streamers.value, imported.streamers)
+                            MonitorHost.store.updateStreamers { mergedOutcome.streamers }
+                            if (imported.config != null) {
+                                MonitorHost.store.updateConfig { local ->
+                                    ConfigTransfer.applyImportedConfig(local, imported)
+                                }
+                            }
+                            droppedConfigImport = null
+                            dropFeedback = FeedbackMessage(
+                                DesktopFeedbackTone.Success,
+                                "已通过拖入导入配置：新增 ${mergedOutcome.added} 位主播，跳过 ${mergedOutcome.duplicates} 位",
+                            )
+                        },
+                        onDismiss = { droppedConfigImport = null },
+                    )
+                }
+
+                DesktopDropOverlay(
+                    visible = isDraggingExternal,
+                    title = if (isEditorActive) "松手导入到当前素材库" else "松手导入到西瓜录制",
+                    subtitle = if (isEditorActive) {
+                        "支持一次拖入多个视频或图片文件，自动归类到当前剪辑草稿"
+                    } else {
+                        "松开鼠标后将自动识别类型并打开对应操作"
+                    },
+                    hints = if (isEditorActive) {
+                        listOf("视频 MP4/FLV/MKV/MOV/TS", "图片 PNG/JPG/WEBP/GIF", "自动同步同名字幕")
+                    } else {
+                        listOf("直播间分享/链接", ".json 跨端配置", "本地视频直接播放")
+                    },
+                )
+
+                AppFeedbackToastHost(
+                    feedback = dropFeedback,
+                    onDismiss = { dropFeedback = null },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+
+                WindowEdgeResizeHandles(
+                    window = windowScope?.window,
+                    enabled = isFloatingWindow && playback == null,
+                )
+                }
+            }
         }
     }
 }
@@ -284,85 +506,153 @@ internal fun MacSidebar(
         color = AppleColors.SidebarBackground,
         tonalElevation = 0.dp,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(vertical = 14.dp, horizontal = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+        val sidebarChromeActions = LocalWindowChromeActions.current
+        val sidebarScrollState = rememberScrollState()
+        WindowDragHandleArea(
+            modifier = Modifier.fillMaxSize(),
+            onDoubleClick = sidebarChromeActions?.onToggleMaximize,
         ) {
             Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 14.dp, horizontal = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                // 顶部品牌 Logo 与标题 (Apple 源列表顶部留白，不画多余横线)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(sidebarScrollState, enabled = sidebarScrollState.maxValue > 0),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    com.liverec.desktop.ui.components.WatermelonLogo(
-                        size = 30.dp,
-                        drawBackground = true,
-                    )
-
-                    Column {
-                        Text(
-                            text = "西瓜录制",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AppleColors.LabelPrimary,
-                            letterSpacing = 0.2.sp,
+                    // 顶部品牌 Logo 与标题（全侧栏空白区支持拖拽移动窗口）
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    ) {
+                        com.liverec.desktop.ui.components.WatermelonLogo(
+                            size = 30.dp,
+                            drawBackground = true,
                         )
-                        Text(
-                            text = "MeloCap 工作台",
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelTertiary,
-                        )
-                    }
-                }
 
-                // 侧边导航选项
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    NavItem.entries.forEach { item ->
-                        if (item == NavItem.MONITOR || item == NavItem.SETTINGS) {
+                        Column {
                             Text(
-                                if (item == NavItem.MONITOR) "工作空间" else "偏好设置",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
+                                text = "西瓜录制",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppleColors.LabelPrimary,
+                                letterSpacing = 0.2.sp,
+                            )
+                            Text(
+                                text = "MeloCap 工作台",
+                                fontSize = 11.sp,
                                 color = AppleColors.LabelTertiary,
-                                modifier = Modifier.padding(
-                                    start = 10.dp,
-                                    top = if (item == NavItem.SETTINGS) 10.dp else 0.dp,
-                                    bottom = 4.dp,
-                                ),
                             )
                         }
-                        val isSelected = selected == item
-                        val badge = when (item) {
-                            NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge" else null
-                            NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge" else null
-                            else -> null
-                        }
+                    }
 
-                        val badgeColor = when (item) {
-                            NavItem.MONITOR -> AppleColors.SystemRed
-                            NavItem.CONVERSION -> AppleColors.Accent
-                            else -> AppleColors.Accent
-                        }
+                // 侧边导航选项（共享滑动绿框胶囊：上下切换连续顺滑过渡，不闪烁跳变）
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    val itemBounds = remember { mutableStateMapOf<NavItem, Pair<Float, Float>>() }
+                    val indicatorY = remember { Animatable(0f) }
+                    val indicatorHeight = remember { Animatable(0f) }
+                    var lastSelected by remember { mutableStateOf<NavItem?>(null) }
+                    val targetBounds = itemBounds[selected]
+                    val density = LocalDensity.current
 
-                        MacSidebarItem(
-                            item = item,
-                            selected = isSelected,
-                            badge = badge,
-                            badgeColor = badgeColor,
-                            onClick = { onSelect(item) },
-                        )
+                    LaunchedEffect(selected, targetBounds) {
+                        val bounds = targetBounds ?: return@LaunchedEffect
+                        val (targetY, targetH) = bounds
+                        val prev = lastSelected
+                        lastSelected = selected
+                        if (prev == null || prev == selected || indicatorHeight.value <= 0.5f) {
+                            indicatorY.snapTo(targetY)
+                            indicatorHeight.snapTo(targetH)
+                        } else {
+                            coroutineScope {
+                                launch { indicatorY.animateTo(targetY, AppMotion.NavIndicatorSpring) }
+                                launch { indicatorHeight.animateTo(targetH, AppMotion.NavIndicatorSpring) }
+                            }
+                        }
+                    }
+
+                    if (targetBounds != null && indicatorHeight.value > 0.5f) {
+                        val pillShape = RoundedCornerShape(9.dp)
+                        val borderColor = AppleColors.Accent.copy(alpha = if (isDark) 0.56f else 0.42f)
+                        val travelDeltaDp = with(density) {
+                            abs(targetBounds.first - indicatorY.value).toDp().value
+                        }
+                        val barHeight = 14.dp + (travelDeltaDp * 0.14f).coerceAtMost(8f).dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(with(density) { indicatorHeight.value.toDp() })
+                                .graphicsLayer { translationY = indicatorY.value }
+                                .clip(pillShape)
+                                .background(AppleColors.AccentSoft)
+                                .border(1.dp, borderColor, pillShape),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = 7.dp)
+                                    .width(3.dp)
+                                    .height(barHeight)
+                                    .clip(CircleShape)
+                                    .background(AppleColors.Accent),
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        NavItem.entries.forEach { item ->
+                            if (item == NavItem.MONITOR || item == NavItem.SETTINGS) {
+                                Text(
+                                    if (item == NavItem.MONITOR) "工作空间" else "偏好设置",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppleColors.LabelTertiary,
+                                    modifier = Modifier.padding(
+                                        start = 10.dp,
+                                        top = if (item == NavItem.SETTINGS) 11.dp else 0.dp,
+                                        bottom = 4.dp,
+                                    ),
+                                )
+                            }
+                            val isSelected = selected == item
+                            val badge = when (item) {
+                                NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge" else null
+                                NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge" else null
+                                else -> null
+                            }
+
+                            val badgeColor = when (item) {
+                                NavItem.MONITOR -> AppleColors.SystemRed
+                                NavItem.CONVERSION -> AppleColors.Accent
+                                else -> AppleColors.Accent
+                            }
+
+                            MacSidebarItem(
+                                item = item,
+                                selected = isSelected,
+                                badge = badge,
+                                badgeColor = badgeColor,
+                                onClick = { onSelect(item) },
+                                useSharedIndicator = true,
+                                modifier = Modifier.onPlaced { coords ->
+                                    val bounds = coords.positionInParent().y to coords.size.height.toFloat()
+                                    if (itemBounds[item] != bounds) {
+                                        itemBounds[item] = bounds
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-            // 底部一体化运行态与磁盘遥测卡片
+            // 底部一体化运行态与磁盘遥测仪表卡（顶光微立体材质）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -383,24 +673,30 @@ internal fun MacSidebar(
                     label = "disk_used_fraction",
                 )
                 val telemetryShape = RoundedCornerShape(14.dp)
-                com.liverec.desktop.ui.components.AppTooltip(text = diskTooltip) {
+                AppTooltip(text = diskTooltip) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(telemetryShape)
-                            .background(AppleColors.CardBackground)
-                            .border(
-                                0.8.dp,
-                                if (isLowDisk) AppleColors.SystemRed.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
-                                telemetryShape,
-                            )
-                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                            .appleCardSurface(telemetryShape)
+                            .let { mod ->
+                                if (isLowDisk) mod.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.55f), telemetryShape) else mod
+                            }
+                            .padding(horizontal = 11.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val pillBg = when {
+                            recordingBadge > 0 -> StatusColors.RecordingBg
+                            isMonitoring -> AppleColors.AccentSoft
+                            else -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(pillBg)
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
                             if (recordingBadge > 0) {
                                 PulsingDot(
@@ -413,7 +709,7 @@ internal fun MacSidebar(
                                     text = "$recordingBadge 路录制中" + (if (speedText.isNotEmpty()) " · $speedText" else ""),
                                     fontSize = 11.sp,
                                     style = TabularNumberStyle,
-                                    color = AppleColors.SystemRed,
+                                    color = AppleColors.DangerText,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -427,13 +723,11 @@ internal fun MacSidebar(
                                 Text(
                                     text = if (isMonitoring) "监控调度中" else "监控已暂停",
                                     fontSize = 11.sp,
-                                    color = if (isMonitoring) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                                    color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
                         }
-
-                        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.65f), thickness = 0.6.dp)
 
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
@@ -444,21 +738,26 @@ internal fun MacSidebar(
                                 Text(
                                     text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
                                     fontSize = 11.sp,
-                                    color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelTertiary,
+                                    color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelTertiary,
                                     fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
                                 )
                                 Text(
                                     text = Format.formatBytes(diskFreeBytes),
                                     fontSize = 11.sp,
                                     style = TabularNumberStyle,
-                                    color = if (isLowDisk) AppleColors.SystemRed else AppleColors.LabelSecondary,
-                                    fontWeight = FontWeight.Medium,
+                                    color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelPrimary,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
+                            }
+                            val gaugeBrush = if (isLowDisk) {
+                                Brush.horizontalGradient(listOf(AppleColors.SystemOrange, AppleColors.SystemRed))
+                            } else {
+                                Brush.horizontalGradient(listOf(AppleColors.Accent, AppleColors.SystemTeal))
                             }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(4.dp)
+                                    .height(5.dp)
                                     .clip(CircleShape)
                                     .background(AppleColors.SurfaceElevated),
                             ) {
@@ -467,7 +766,7 @@ internal fun MacSidebar(
                                         .fillMaxWidth(smoothUsedFraction)
                                         .fillMaxHeight()
                                         .clip(CircleShape)
-                                        .background(if (isLowDisk) AppleColors.SystemRed else AppleColors.Accent),
+                                        .background(gaugeBrush),
                                 )
                             }
                         }
@@ -488,6 +787,8 @@ internal fun MacSidebar(
                     com.liverec.desktop.ui.components.AppTooltip(
                         text = if (isDark) "切换到浅色主题" else "切换到深色主题",
                     ) {
+                        val themeController = LocalThemeTransitionController.current
+                        var toggleCenterInRoot by remember { mutableStateOf<Offset?>(null) }
                         val themeInteraction = remember { MutableInteractionSource() }
                         val themeHovered by themeInteraction.collectIsHoveredAsState()
                         val themeBg by animateColorAsState(
@@ -499,8 +800,16 @@ internal fun MacSidebar(
                             animationSpec = tween(AppMotion.QuickDurationMs),
                             label = "theme_toggle_bg",
                         )
+                        val iconRotation by animateFloatAsState(
+                            targetValue = if (isDark) 0f else 180f,
+                            animationSpec = AppMotion.NavIndicatorSpring,
+                            label = "theme_icon_spin",
+                        )
                         Row(
                             modifier = Modifier
+                                .onGloballyPositioned { coords ->
+                                    toggleCenterInRoot = coords.boundsInRoot().center
+                                }
                                 .desktopPressScale(themeInteraction, targetScale = 0.96f)
                                 .clip(CircleShape)
                                 .background(themeBg)
@@ -508,7 +817,11 @@ internal fun MacSidebar(
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = themeInteraction, indication = null) {
                                     val nextMode = if (isDark) "light" else "dark"
-                                    MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                                    if (themeController != null) {
+                                        themeController.requestThemeChange(nextMode, toggleCenterInRoot)
+                                    } else {
+                                        MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                                    }
                                 }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -517,8 +830,10 @@ internal fun MacSidebar(
                             Icon(
                                 imageVector = if (isDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
                                 contentDescription = null,
-                                tint = AppleColors.LabelSecondary,
-                                modifier = Modifier.size(12.dp),
+                                tint = if (isDark) AppleColors.LabelSecondary else AppleColors.SystemOrange,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .graphicsLayer { rotationZ = iconRotation },
                             )
                             Text(
                                 text = if (isDark) "深色" else "浅色",
@@ -531,6 +846,7 @@ internal fun MacSidebar(
                 }
             }
         }
+        }
     }
 }
 
@@ -541,27 +857,51 @@ internal fun MacSidebarItem(
     badge: String?,
     badgeColor: Color,
     onClick: () -> Unit,
+    useSharedIndicator: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val isPressed by interaction.collectIsPressedAsState()
     var focused by remember { mutableStateOf(false) }
-    // Apple Sequoia Source List 选中态（悬停不显示灰底块，直接即时提亮图标与文字以保持清爽响应）
-    val background = if (selected) AppleColors.AccentSoft else AppleColors.SidebarBackground
-    val ink = when {
-        selected -> AppleColors.Accent
-        hovered -> AppleColors.LabelPrimary
-        else -> AppleColors.LabelSecondary
+    val isKeyboardMode = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val showKeyboardFocusRing = useSharedIndicator && focused && !selected && !isPressed && !hovered && isKeyboardMode
+    val selectedProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        label = "sidebar_selected_ink",
+    )
+    // 悬停即时提亮保持零帧延迟，仅对选中主色做柔顺过渡；使用共享滑块时底部透出胶囊框
+    val background = when {
+        useSharedIndicator -> Color.Transparent
+        selected -> AppleColors.AccentSoft
+        else -> AppleColors.SidebarBackground
     }
+    val restingInk = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary
+    val ink = lerp(restingInk, AppleColors.Accent, selectedProgress)
+    val badgeInk = lerp(AppleColors.LabelPrimary, AppleColors.Accent, selectedProgress)
     val itemShape = RoundedCornerShape(9.dp)
+    val selectedBorder = when {
+        useSharedIndicator -> if (showKeyboardFocusRing) AppleColors.LabelTertiary.copy(alpha = 0.42f) else Color.Transparent
+        focused -> StatusColors.SurfaceBorderFocused
+        selected -> AppleColors.Accent.copy(alpha = if (AppleColors.isDark) 0.28f else 0.18f)
+        else -> Color.Transparent
+    }
+    val borderWidth = when {
+        useSharedIndicator -> if (showKeyboardFocusRing) 1.dp else 0.dp
+        focused -> 1.5.dp
+        selected -> 0.7.dp
+        else -> 0.dp
+    }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .desktopPressScale(interaction, targetScale = 0.985f)
             .clip(itemShape)
             .background(background)
             .border(
-                width = if (focused) 1.5.dp else 0.dp,
-                color = if (focused) StatusColors.SurfaceBorderFocused else Color.Transparent,
+                width = borderWidth,
+                color = selectedBorder,
                 shape = itemShape,
             )
             .pointerHoverIcon(PointerIcon.Hand)
@@ -573,10 +913,25 @@ internal fun MacSidebarItem(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .let { rowModifier ->
+                if (useSharedIndicator) {
+                    rowModifier.padding(start = 18.dp, end = 10.dp, top = 8.5.dp, bottom = 8.5.dp)
+                } else {
+                    rowModifier.padding(horizontal = 10.dp, vertical = 8.5.dp)
+                }
+            },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        if (selected && !useSharedIndicator) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(CircleShape)
+                    .background(AppleColors.Accent),
+            )
+        }
         AppTooltip(item.title) {
             Icon(item.icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
         }
@@ -594,7 +949,7 @@ internal fun MacSidebarItem(
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
-                color = if (selected) AppleColors.Accent else AppleColors.LabelPrimary,
+                color = badgeInk,
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(badgeColor.copy(alpha = 0.14f))

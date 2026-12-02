@@ -1,0 +1,620 @@
+package com.liverec.desktop.postprocess
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.DanmakuTrack
+import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.Segment
+import com.liverec.desktop.danmaku.SuperChatLogic
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Canvas
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.FilterMipmap
+import org.jetbrains.skia.FilterMode
+import org.jetbrains.skia.FontMgr
+import org.jetbrains.skia.FontSlant
+import org.jetbrains.skia.FontStyle
+import org.jetbrains.skia.FontWeight
+import org.jetbrains.skia.FontWidth
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.MipmapMode
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.PaintMode
+import org.jetbrains.skia.PaintStrokeJoin
+import org.jetbrains.skia.RRect
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
+import org.jetbrains.skia.paragraph.FontCollection
+import org.jetbrains.skia.paragraph.Paragraph
+import org.jetbrains.skia.paragraph.ParagraphBuilder
+import org.jetbrains.skia.paragraph.ParagraphStyle
+import org.jetbrains.skia.paragraph.TextStyle
+import java.io.BufferedOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.Locale
+import kotlin.concurrent.thread
+import kotlin.math.ceil
+import kotlin.math.min
+
+/**
+ * 需要硬压制进画面的弹幕配置快照。
+ * 由调用方传入过滤与时间轴对齐后的弹幕列表，交由导出管线决定走 Skia 透明叠层（含表情图）或纯文本 ASS。
+ */
+data class DanmakuOverlaySpec(
+    val items: List<DanmakuItem>,
+    val includeNormal: Boolean = true,
+    val includeSuperChat: Boolean = false,
+) {
+    fun hasAnyEmotes(): Boolean =
+        includeNormal && items.any { it.kind != DanmakuKind.SUPER_CHAT && it.emotes.isNotEmpty() }
+}
+
+/**
+ * 基于 Skia 离屏光栅化的弹幕 + 表情包 + 醒目留言（SC）透明叠层渲染器。
+ *
+ * ## 对齐移动端 `DanmakuCanvasOverlay` 并适配桌面 FFmpeg 管线
+ * - 复用同一份 [DanmakuTrack] 切段与排轨规则，支持行内小表情、装扮表情、房间大表情与 `(xN)` 折叠后缀；
+ * - 使用 Skia `ParagraphBuilder` 自动完成中/日/韩/符号系统字体回退，杜绝单字体 `drawString` 的豆腐块；
+ * - 滑动窗口级单条弹幕位图缓存：一条弹幕停留 8 秒（30fps 下 240 帧），仅首次入屏时排版描边贴图 1 次，
+ *   后续帧直接 `drawImage` 搬运，离屏立即释放原生句柄，兼顾高吞吐与低内存；
+ * - 无可见弹幕与 SC 的空帧直接复用共享全零块写出，零绘图、零大块 GC 分配。
+ */
+internal class DanmakuOverlayRenderer(
+    val videoWidth: Int,
+    val videoHeight: Int,
+    items: List<DanmakuItem>,
+    private val emoteImages: Map<String, SkiaImage>,
+    val includeNormal: Boolean = true,
+    val includeSuperChat: Boolean = false,
+) : AutoCloseable {
+
+    private val safeVideoWidth = videoWidth.coerceAtLeast(2)
+    private val safeVideoHeight = videoHeight.coerceAtLeast(2)
+    private val fontSize = DanmakuLayout.fontSizeFor(safeVideoHeight).toFloat()
+    private val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
+    private val topMargin = fontSize
+    private val outline = fontSize * DanmakuLayout.OUTLINE_SPACING
+    private val spritePad = ceil(outline * 2f + 2f)
+    private val laneCount = DanmakuLayout.laneCountFor(safeVideoHeight.toFloat(), laneHeight)
+
+    private val fontCollection: FontCollection = FontCollection().apply {
+        setDefaultFontManager(FontMgr.default)
+    }
+    private val preferredFontFamilies = arrayOf(
+        "DengXian",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "Segoe UI Emoji",
+        "SansSerif",
+    )
+    private val mediumFontStyle = FontStyle(FontWeight.MEDIUM, FontWidth.NORMAL, FontSlant.UPRIGHT)
+    private val boldFontStyle = FontStyle.BOLD
+    private val normalFontStyle = FontStyle.NORMAL
+
+    private val strokePaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = outline * 2f
+        strokeJoin = PaintStrokeJoin.ROUND
+        color = 0xD9000000.toInt()
+    }
+    private val fillPaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.FILL
+    }
+    private val imagePaint = Paint().apply {
+        isAntiAlias = true
+    }
+    private val scBgPaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.FILL
+    }
+
+    private val textWidthCache = HashMap<String, Float>()
+    private val sampleLineHeight: Float = measureParagraph("汉", fontSize, mediumFontStyle).second.coerceAtLeast(fontSize)
+
+    internal val track: DanmakuTrack? = if (includeNormal) {
+        val scrolling = items.filter { it.kind != DanmakuKind.SUPER_CHAT }
+        DanmakuTrack.build(
+            source = scrolling,
+            laneCount = laneCount,
+            viewWidthPx = safeVideoWidth.toFloat(),
+            textSizePx = fontSize,
+            measure = ::measureDanmakuTextWidth,
+            emoteAspects = EmoteImages.aspectsOfSkia(emoteImages),
+            laneHeightPx = laneHeight,
+        )
+    } else {
+        null
+    }
+
+    private val scItems: List<DanmakuItem> = if (includeSuperChat) {
+        items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }.sortedBy { it.atMillis }
+    } else {
+        emptyList()
+    }
+
+    val overlayWidth: Int = evenCeil(safeVideoWidth, safeVideoWidth)
+
+    /**
+     * 无 SC 时只需覆盖顶部滚动弹幕条带高度，减少 15%~20% 透明帧传输带宽；
+     * 含 SC 时覆盖全画幅以绘制左下角悬浮卡片。
+     */
+    val overlayHeight: Int = if (includeSuperChat && scItems.isNotEmpty()) {
+        evenCeil(safeVideoHeight, safeVideoHeight)
+    } else {
+        val band = ceil(topMargin + laneCount * laneHeight + sampleLineHeight + spritePad * 2f).toInt()
+        evenCeil(band.coerceIn(2, safeVideoHeight), safeVideoHeight)
+    }
+
+    val frameBytes: Int = overlayWidth * overlayHeight * 4
+
+    private val rowBytes: Int = overlayWidth * 4
+    private val stripRows: Int = (STREAM_CHUNK_BYTES / rowBytes).coerceAtLeast(1).coerceAtMost(overlayHeight)
+    private val frameImageInfo = ImageInfo(overlayWidth, overlayHeight, ColorType.BGRA_8888, ColorAlphaType.PREMUL)
+    private val fullStripInfo = ImageInfo(overlayWidth, stripRows, ColorType.BGRA_8888, ColorAlphaType.PREMUL)
+    private val tailStripRows: Int = overlayHeight % stripRows
+    private val tailStripInfo: ImageInfo? = if (tailStripRows > 0) {
+        ImageInfo(overlayWidth, tailStripRows, ColorType.BGRA_8888, ColorAlphaType.PREMUL)
+    } else {
+        null
+    }
+    private val frameBitmap = Bitmap().also { bmp ->
+        check(bmp.allocPixels(frameImageInfo)) {
+            "Skia 帧缓冲分配失败：${overlayWidth}x${overlayHeight}"
+        }
+    }
+    private val frameCanvas = Canvas(frameBitmap)
+
+    private data class CachedSprite(
+        val image: SkiaImage,
+        val padPx: Float,
+    )
+
+    private val activeSprites = LinkedHashMap<Int, CachedSprite>()
+    private val zeroChunk = ByteArray(STREAM_CHUNK_BYTES)
+    private var closed = false
+
+    fun emoteStatsReport(aspectCount: Int): String =
+        track?.emoteStats?.report(aspectCount) ?: "未启用滚动弹幕"
+
+    /** 重置滑动窗口缓存（用于编码器降级重试从首帧重播）。 */
+    fun resetForReplay() {
+        clearSprites()
+    }
+
+    /**
+     * 渲染 [nowMillis] 时刻的透明叠层帧。
+     * @return `true` 表示本帧有可见内容已绘制到内部位图；`false` 表示整帧完全透明（调用方可直接输出全零字节）。
+     */
+    fun renderFrame(nowMillis: Long): Boolean {
+        check(!closed) { "DanmakuOverlayRenderer already closed" }
+
+        val activeSc = if (includeSuperChat && scItems.isNotEmpty()) {
+            SuperChatLogic.activeSuperChats(scItems, nowMillis, maxCount = 3)
+        } else {
+            emptyList()
+        }
+
+        val currentTrack = track
+        var hasVisibleDanmaku = false
+        if (currentTrack != null) {
+            val from = nowMillis - DanmakuLayout.TRAVEL_MILLIS
+            currentTrack.forEachVisible(from, nowMillis) {
+                hasVisibleDanmaku = true
+            }
+        }
+
+        if (!hasVisibleDanmaku && activeSc.isEmpty()) {
+            if (activeSprites.isNotEmpty()) evictExpiredSprites(nowMillis)
+            return false
+        }
+
+        frameCanvas.clear(0)
+
+        if (currentTrack != null && hasVisibleDanmaku) {
+            evictExpiredSprites(nowMillis)
+            val from = nowMillis - DanmakuLayout.TRAVEL_MILLIS
+            currentTrack.forEachVisible(from, nowMillis) { i ->
+                val x = currentTrack.xAt(i, nowMillis, 0f, safeVideoWidth.toFloat())
+                val y = topMargin + currentTrack.laneAt(i) * laneHeight
+                val sprite = activeSprites.getOrPut(i) { renderSprite(currentTrack, i) }
+                frameCanvas.drawImage(sprite.image, x - sprite.padPx, y - sprite.padPx, imagePaint)
+            }
+        }
+
+        if (activeSc.isNotEmpty()) {
+            drawSuperChatCards(frameCanvas, activeSc)
+        }
+
+        return true
+    }
+
+    /** 仅用于单测校验离屏渲染像素结果。 */
+    internal fun snapshotPixels(nowMillis: Long): ByteArray {
+        val hasContent = renderFrame(nowMillis)
+        if (!hasContent) return ByteArray(frameBytes)
+        return frameBitmap.readPixels(frameImageInfo, rowBytes, 0, 0)
+            ?: throw IllegalStateException("Skia 帧缓冲回读失败")
+    }
+
+    /** 将 [nowMillis] 时刻的 BGRA 帧写入输出流（按 ~256KB 条带分块回读写出，避开 G1 大对象分配）。 */
+    fun writeFrameTo(output: OutputStream, nowMillis: Long) {
+        val hasContent = renderFrame(nowMillis)
+        if (!hasContent) {
+            var remaining = frameBytes
+            while (remaining > 0) {
+                val n = min(remaining, zeroChunk.size)
+                output.write(zeroChunk, 0, n)
+                remaining -= n
+            }
+            return
+        }
+        var y = 0
+        while (y < overlayHeight) {
+            val rows = min(stripRows, overlayHeight - y)
+            val info = if (rows == stripRows) fullStripInfo else tailStripInfo!!
+            val chunk = frameBitmap.readPixels(info, rowBytes, 0, y)
+                ?: throw IllegalStateException("Skia 帧缓冲回读失败（y=$y, rows=$rows）")
+            output.write(chunk)
+            y += rows
+        }
+    }
+
+    private fun renderSprite(track: DanmakuTrack, index: Int): CachedSprite {
+        val itemWidth = track.widthAt(index).coerceAtLeast(1f)
+        val bandHeight = track.laneSpanAt(index) * laneHeight
+        val itemHeight = maxOf(bandHeight, sampleLineHeight, track.heightAt(index))
+        val spriteW = ceil(itemWidth + spritePad * 2f).toInt().coerceAtLeast(1)
+        val spriteH = ceil(itemHeight + spritePad * 2f).toInt().coerceAtLeast(1)
+        val argb = DanmakuExport.rgbFor(track.items[index].kind) or OPAQUE
+        val textYOffset = DanmakuTrack.centeredOffsetInBand(bandHeight, sampleLineHeight)
+
+        val surface = Surface.makeRaster(
+            ImageInfo(spriteW, spriteH, ColorType.BGRA_8888, ColorAlphaType.PREMUL),
+        )
+        try {
+            val canvas = surface.canvas
+            canvas.clear(0)
+            val segCount = track.segmentCountAt(index)
+            for (s in 0 until segCount) {
+                val segX = spritePad + track.segmentXAt(index, s, 0f)
+                when (val seg = track.segmentAt(index, s)) {
+                    is Segment.Text -> drawOutlinedText(canvas, seg.text, segX, spritePad + textYOffset, argb)
+                    is Segment.Emote -> {
+                        val emote = emoteImages[seg.url]
+                        if (emote != null && emote.width > 0 && emote.height > 0) {
+                            val emoteYOffset = DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                            val src = Rect.makeWH(emote.width.toFloat(), emote.height.toFloat())
+                            val dst = Rect.makeXYWH(segX, spritePad + emoteYOffset, seg.width, seg.height)
+                            val sampling = if (emote.width > seg.width * 2f || emote.height > seg.height * 2f) {
+                                DOWNSCALE_SAMPLING
+                            } else {
+                                SamplingMode.MITCHELL
+                            }
+                            canvas.drawImageRect(emote, src, dst, sampling, imagePaint, true)
+                        } else {
+                            drawOutlinedText(canvas, seg.fallbackText, segX, spritePad + textYOffset, argb)
+                        }
+                    }
+                }
+            }
+            return CachedSprite(surface.makeImageSnapshot(), spritePad)
+        } finally {
+            surface.close()
+        }
+    }
+
+    private fun drawOutlinedText(canvas: Canvas, text: String, x: Float, y: Float, fillArgb: Int) {
+        if (text.isEmpty()) return
+        buildParagraph(text, fontSize, mediumFontStyle, strokePaint).use { p ->
+            p.paint(canvas, x, y)
+        }
+        fillPaint.color = fillArgb
+        buildParagraph(text, fontSize, mediumFontStyle, fillPaint).use { p ->
+            p.paint(canvas, x, y)
+        }
+    }
+
+    private fun drawSuperChatCards(canvas: Canvas, active: List<DanmakuItem>) {
+        val scale = (minOf(safeVideoWidth, safeVideoHeight) / 720f).coerceIn(0.6f, 2.5f)
+        val cardWidth = (240f * scale).coerceAtMost(safeVideoWidth * 0.9f)
+        val xLeft = safeVideoWidth * 0.025f
+        val yBottomStart = safeVideoHeight * 0.96f
+        val cardGap = 6f * scale
+        val headerH = 22f * scale
+        val bodyPadX = 8f * scale
+        val bodyPadY = 6f * scale
+        val corner = 7f * scale
+        val cardFontSize = (11.5f * scale).coerceAtLeast(10f)
+        val lineHeight = cardFontSize * 1.32f
+
+        var cursorBottom = yBottomStart
+        for (sc in active.asReversed()) {
+            val maxBodyW = (cardWidth - bodyPadX * 2f).coerceAtLeast(24f)
+            val wrapped = SuperChatLogic.wrapText(sc.text, maxBodyW, maxLines = 2) { s ->
+                measureParagraph(s, cardFontSize, normalFontStyle).first
+            }
+            val lines = if (wrapped.isEmpty()) listOf(sc.text.take(24)) else wrapped
+            val bodyH = lines.size * lineHeight + bodyPadY * 2f
+            val totalH = headerH + bodyH
+            val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
+            val headerBottom = cardTop + headerH
+
+            val (headerArgb, bodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
+
+            // 卡片圆角底色（正文区颜色）
+            scBgPaint.color = bodyArgb
+            canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner), scBgPaint)
+
+            // 顶部标题栏（仅裁出上半区圆角）
+            canvas.save()
+            canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
+            scBgPaint.color = headerArgb
+            canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
+            canvas.restore()
+
+            // 用户名 + 价格
+            val priceText = SuperChatLogic.formatPrice(sc.price)
+            val priceW = measureParagraph(priceText, cardFontSize, boldFontStyle).first
+            val maxUserW = (cardWidth - bodyPadX * 2f - priceW - 8f * scale).coerceAtLeast(24f)
+            val userText = SuperChatLogic.ellipsizeText(sc.user.ifBlank { "观众" }, maxUserW) { s ->
+                measureParagraph(s, cardFontSize, boldFontStyle).first
+            }
+            val headerTextY = cardTop + ((headerH - cardFontSize * 1.2f) * 0.5f).coerceAtLeast(1f)
+            fillPaint.color = 0xFFFFFFFF.toInt()
+            buildParagraph(userText, cardFontSize, boldFontStyle, fillPaint).use { it.paint(canvas, xLeft + bodyPadX, headerTextY) }
+            buildParagraph(priceText, cardFontSize, boldFontStyle, fillPaint).use {
+                it.paint(canvas, xLeft + cardWidth - bodyPadX - priceW, headerTextY)
+            }
+
+            // 正文多行
+            fillPaint.color = 0xFFF6F6F6.toInt()
+            var lineY = headerBottom + bodyPadY * 0.85f
+            for (line in lines) {
+                buildParagraph(line, cardFontSize, normalFontStyle, fillPaint).use {
+                    it.paint(canvas, xLeft + bodyPadX, lineY)
+                }
+                lineY += lineHeight
+            }
+
+            cursorBottom = cardTop - cardGap
+        }
+    }
+
+    private fun measureDanmakuTextWidth(text: String): Float {
+        if (text.isEmpty()) return 0f
+        return textWidthCache.getOrPut(text) {
+            measureParagraph(text, fontSize, mediumFontStyle).first
+        }
+    }
+
+    private fun measureParagraph(text: String, sizePx: Float, fontStyle: FontStyle): Pair<Float, Float> {
+        if (text.isEmpty()) return 0f to sizePx
+        fillPaint.color = 0xFFFFFFFF.toInt()
+        return buildParagraph(text, sizePx, fontStyle, fillPaint).use { p ->
+            p.maxIntrinsicWidth to p.height
+        }
+    }
+
+    private fun buildParagraph(
+        text: String,
+        sizePx: Float,
+        fontStyle: FontStyle,
+        foreground: Paint,
+    ): Paragraph {
+        val paraStyle = ParagraphStyle()
+        val textStyle = TextStyle()
+        textStyle.setFontFamilies(preferredFontFamilies)
+        textStyle.setFontSize(sizePx)
+        textStyle.setFontStyle(fontStyle)
+        textStyle.setForeground(foreground)
+        val builder = ParagraphBuilder(paraStyle, fontCollection)
+        try {
+            builder.pushStyle(textStyle)
+            builder.addText(text)
+            builder.popStyle()
+            return builder.build().apply { layout(Float.POSITIVE_INFINITY) }
+        } finally {
+            builder.close()
+            textStyle.close()
+            paraStyle.close()
+        }
+    }
+
+    private fun evictExpiredSprites(nowMillis: Long) {
+        val currentTrack = track ?: return
+        val iter = activeSprites.entries.iterator()
+        while (iter.hasNext()) {
+            val (idx, sprite) = iter.next()
+            val start = currentTrack.timeAt(idx)
+            if (nowMillis > start + DanmakuLayout.TRAVEL_MILLIS || nowMillis < start - 1_000L) {
+                runCatching { sprite.image.close() }
+                iter.remove()
+            }
+        }
+    }
+
+    private fun clearSprites() {
+        activeSprites.values.forEach { runCatching { it.image.close() } }
+        activeSprites.clear()
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        clearSprites()
+        runCatching { frameCanvas.close() }
+        runCatching { frameBitmap.close() }
+        runCatching { strokePaint.close() }
+        runCatching { fillPaint.close() }
+        runCatching { imagePaint.close() }
+        runCatching { scBgPaint.close() }
+        runCatching { fontCollection.close() }
+    }
+
+    companion object {
+        private const val OPAQUE = 0xFF shl 24
+        private const val STREAM_CHUNK_BYTES = 256 * 1024
+        private val DOWNSCALE_SAMPLING: SamplingMode = FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR)
+
+        internal fun evenCeil(value: Int, maxValue: Int): Int {
+            val clamped = value.coerceIn(2, maxValue.coerceAtLeast(2))
+            val rounded = if (clamped % 2 == 0) clamped else (clamped + 1).coerceAtMost(maxValue)
+            return if (rounded % 2 == 0) rounded else (rounded - 1).coerceAtLeast(2)
+        }
+
+        internal fun overlayFpsFor(videoFps: Double): Double =
+            videoFps.takeIf { it in 1.0..120.0 }?.coerceAtMost(30.0) ?: 30.0
+
+        internal fun formatOverlayFps(fps: Double): String =
+            if (fps % 1.0 == 0.0) fps.toInt().toString()
+            else String.format(Locale.US, "%.3f", fps)
+    }
+}
+
+/**
+ * 单次 FFmpeg 压制尝试的回环 TCP 透明帧推流会话。
+ *
+ * 复用 `FfmpegVideoSource` 已验证的 Windows 回环 TCP 架构：
+ * - 先绑定 `127.0.0.1:0` 后再启动 FFmpeg，避免端口冲突；
+ * - 取消或 FFmpeg 提前结束时 [close] 立即关闭 socket 与 serverSocket，无条件解除阻塞，不留孤儿线程。
+ */
+internal class DanmakuOverlayStreamSession(
+    private val renderer: DanmakuOverlayRenderer,
+    durationMillis: Long,
+    videoFps: Double,
+) : AutoCloseable {
+
+    val overlayFps: Double = DanmakuOverlayRenderer.overlayFpsFor(videoFps)
+    private val totalFrames: Long =
+        ceil(durationMillis.coerceAtLeast(1L) * overlayFps / 1000.0).toLong().coerceAtLeast(1L) + 2L
+
+    private val server: ServerSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).apply {
+        soTimeout = 30_000
+    }
+    val port: Int = server.localPort
+
+    @Volatile
+    private var closed = false
+
+    @Volatile
+    private var clientSocket: Socket? = null
+
+    @Volatile
+    var streamFailure: Throwable? = null
+        private set
+
+    @Volatile
+    private var deferredCloseAction: (() -> Unit)? = null
+
+    private val worker: Thread
+
+    init {
+        renderer.resetForReplay()
+        worker = thread(isDaemon = true, name = "ffmpeg-danmaku-overlay-$port") {
+            runLoop()
+        }
+    }
+
+    /** 供 FFmpeg 拼接在 `-i` 列表中的原始 BGRA 透明流输入参数。 */
+    val inputArgs: List<String> = listOf(
+        "-f", "rawvideo",
+        "-pix_fmt", "bgra",
+        "-video_size", "${renderer.overlayWidth}x${renderer.overlayHeight}",
+        "-framerate", DanmakuOverlayRenderer.formatOverlayFps(overlayFps),
+        "-i", "tcp://127.0.0.1:$port",
+    )
+
+    /** 构造 FFmpeg `overlay` 滤镜片段（显式指定 Skia 预乘 alpha 与 EOF 透传）。 */
+    fun overlayFilter(baseLabel: String, overlayInputIndex: Int, outLabel: String): String =
+        "$baseLabel[$overlayInputIndex:v]overlay=0:0:format=auto:alpha=premultiplied:eof_action=pass$outLabel"
+
+    private fun runLoop() {
+        var accepted: Socket? = null
+        try {
+            accepted = server.accept()
+            if (closed) return
+            clientSocket = accepted
+            accepted.tcpNoDelay = true
+            runCatching { accepted.sendBufferSize = 4 * 1024 * 1024 }
+            val out = BufferedOutputStream(accepted.getOutputStream(), 1024 * 1024)
+            for (frameIdx in 0L until totalFrames) {
+                if (closed) break
+                val nowMillis = Math.round(frameIdx * 1000.0 / overlayFps)
+                renderer.writeFrameTo(out, nowMillis)
+            }
+            if (!closed) {
+                out.flush()
+            }
+        } catch (e: SocketTimeoutException) {
+            if (!closed) {
+                streamFailure = e
+                AppLog.w(TAG, "等待 FFmpeg 连接弹幕叠层端口 $port 超时")
+            }
+        } catch (e: IOException) {
+            // FFmpeg 正常先到达主视频末尾（Broken pipe / Connection reset）或任务被取消属于预期路径
+            if (!closed) {
+                AppLog.i(TAG, "弹幕叠层推流结束（端口 $port）：${e.message}")
+            }
+        } catch (t: Throwable) {
+            if (!closed) {
+                streamFailure = t
+                AppLog.w(TAG, "弹幕叠层推流异常（端口 $port）：${t.message}", t)
+            }
+        } finally {
+            runCatching { accepted?.close() }
+            runCatching { server.close() }
+            deferredCloseAction?.let { action ->
+                deferredCloseAction = null
+                runCatching { action() }
+            }
+        }
+    }
+
+    /** 非阻塞通知推流终止并立即关停 socket，确保协程取消时瞬间解除阻塞。 */
+    fun requestStop() {
+        if (closed) return
+        closed = true
+        runCatching { clientSocket?.close() }
+        runCatching { server.close() }
+    }
+
+    /** 关停推流并等待后台工作线程退出；仅当返回 `true` 时调用方可安全复用或销毁 [renderer]。 */
+    fun closeAndAwait(timeoutMs: Long = 5_000L): Boolean {
+        requestStop()
+        runCatching { worker.join(timeoutMs.coerceAtLeast(1L)) }
+        return !worker.isAlive
+    }
+
+    /**
+     * 若工作线程因极端卡顿仍未退出，把 [action]（释放 Skia 资源）转交给推流线程自身退出时执行，
+     * 杜绝调用方提前 `close()` 导致并发 UAF。
+     */
+    fun deferRendererCleanup(action: () -> Unit) {
+        deferredCloseAction = action
+        if (!worker.isAlive) {
+            deferredCloseAction = null
+            runCatching { action() }
+        }
+    }
+
+    override fun close() {
+        closeAndAwait(2_000L)
+    }
+
+    private companion object {
+        const val TAG = "DanmakuOverlayStream"
+    }
+}

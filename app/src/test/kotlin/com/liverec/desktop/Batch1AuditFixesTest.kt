@@ -205,18 +205,18 @@ class Batch1AuditFixesTest {
     }
 
     @Test
-    fun `SEGMENT_NEVER and dynamic maxSegmentBytes cap behave properly across models and badges`() {
+    fun `SEGMENT_NEVER and duration-only segmentation disable byte-size cap across models and badges`() {
         assertEquals(SEGMENT_NEVER, MonitorConfig(segmentMinutes = SEGMENT_NEVER).sanitized().segmentMinutes)
         assertEquals(SEGMENT_NEVER, Streamer("1", PlatformId.BILIBILI, "1", "1", segmentMinutes = SEGMENT_NEVER).sanitized().segmentMinutes)
         assertEquals(Long.MAX_VALUE, resolveSegmentMillis(SEGMENT_NEVER))
         assertEquals("不切割", formatSegmentMinutesLabel(SEGMENT_NEVER))
         assertEquals("跟随全局默认", formatSegmentMinutesLabel(SEGMENT_INHERIT))
 
-        val twoGiB = FlvRecorder.DEFAULT_MAX_SEGMENT_BYTES
-        assertEquals(twoGiB, resolveMaxSegmentBytes(SEGMENT_NEVER))
-        assertEquals(twoGiB, resolveMaxSegmentBytes(5))
-        assertTrue(resolveMaxSegmentBytes(60) > twoGiB)
-        assertTrue(resolveMaxSegmentBytes(120) >= 120L * 128L * 1024L * 1024L)
+        assertEquals(Long.MAX_VALUE, FlvRecorder.DEFAULT_MAX_SEGMENT_BYTES)
+        assertEquals(Long.MAX_VALUE, resolveMaxSegmentBytes(SEGMENT_NEVER))
+        assertEquals(Long.MAX_VALUE, resolveMaxSegmentBytes(5))
+        assertEquals(Long.MAX_VALUE, resolveMaxSegmentBytes(60))
+        assertEquals(Long.MAX_VALUE, resolveMaxSegmentBytes(120))
 
         val badges = streamerBadgesOf(
             Streamer("1", PlatformId.BILIBILI, "1", "1", segmentMinutes = SEGMENT_NEVER),

@@ -20,24 +20,31 @@ object AtomicFiles {
 
     private const val MAX_UNIQUE_ATTEMPTS = 10_000
 
+    /** [strict] 要求父目录仍存在、同步成功且原子替换可用；任何失败都不降级。 */
     fun writeTextAtomic(
         target: File,
         text: String,
         charset: Charset = Charsets.UTF_8,
         sync: Boolean = false,
+        strict: Boolean = false,
     ) {
         val parent = target.absoluteFile.parentFile
-        parent?.mkdirs()
+        if (!strict) parent?.mkdirs()
         val temp = File.createTempFile(".${target.name}.", ".tmp", parent)
         try {
+            val bytes = if (strict) {
+                val encoded = charset.newEncoder().encode(java.nio.CharBuffer.wrap(text))
+                ByteArray(encoded.remaining()).also { encoded.get(it) }
+            } else text.toByteArray(charset)
             FileOutputStream(temp).use { fos ->
-                fos.write(text.toByteArray(charset))
+                fos.write(bytes)
                 fos.flush()
-                if (sync) {
-                    runCatching { fos.fd.sync() }
-                }
+                if (strict) fos.fd.sync()
+                else if (sync) runCatching { fos.fd.sync() }
             }
-            if (!promoteTemp(temp, target, replaceExisting = true)) {
+            if (strict) {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } else if (!promoteTemp(temp, target, replaceExisting = true)) {
                 throw java.io.IOException("无法原子替换文件：${target.absolutePath}")
             }
         } finally {

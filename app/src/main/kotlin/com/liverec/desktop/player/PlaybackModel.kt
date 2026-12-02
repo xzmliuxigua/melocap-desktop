@@ -1,5 +1,6 @@
 package com.liverec.desktop.player
 
+import com.liverec.desktop.data.MarkerSource
 import java.util.UUID
 import kotlin.math.abs
 
@@ -243,6 +244,9 @@ fun formatAbRepeatButtonLabel(state: PlaybackAbRepeat): String = when {
     else -> "A-B"
 }
 
+/** 媒体库传入原录制时间；须在播放器确认实际可用媒体后完成定位。 */
+data class PlaybackMarkerTarget(val id: String, val sourceMillis: Long)
+
 /**
  * 时间轴上的一个书签。
  *
@@ -254,7 +258,17 @@ data class PlaybackBookmark(
     val positionMs: Long,
     val label: String = formatPlayerClock(positionMs),
     val createdAt: Long = System.currentTimeMillis(),
+    val source: MarkerSource = MarkerSource.PLAYBACK,
 )
+
+private val BOOKMARK_DEFAULT_REGEX = Regex("""^标记\s*#?(\d+)$""")
+
+fun nextBookmarkLabel(list: List<PlaybackBookmark>): String {
+    val maxIdx = list.mapNotNull { bm ->
+        BOOKMARK_DEFAULT_REGEX.matchEntire(bm.label.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }.maxOrNull() ?: 0
+    return "标记 #${maxOf(maxIdx + 1, list.size + 1)}"
+}
 
 /** 加书签：1 秒内重复打点直接忽略，避免手抖连点。 */
 fun addBookmark(
@@ -262,16 +276,51 @@ fun addBookmark(
     positionMs: Long,
     label: String? = null,
     minIntervalMs: Long = 1000L,
+    source: MarkerSource = MarkerSource.PLAYBACK,
 ): List<PlaybackBookmark> {
     val effectivePos = positionMs.coerceAtLeast(0L)
     if (list.any { abs(it.positionMs - effectivePos) < minIntervalMs }) return list
-    val effectiveLabel = label?.takeIf { it.isNotBlank() } ?: formatPlayerClock(effectivePos)
-    return (list + PlaybackBookmark(positionMs = effectivePos, label = effectiveLabel))
-        .sortedBy { it.positionMs }
+    val effectiveLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: formatPlayerClock(effectivePos)
+    return (list + PlaybackBookmark(positionMs = effectivePos, label = effectiveLabel, source = source))
+        .sortedWith(compareBy<PlaybackBookmark> { it.positionMs }.thenBy { it.createdAt })
+}
+
+fun renameBookmark(list: List<PlaybackBookmark>, id: String, newLabel: String): List<PlaybackBookmark> {
+    val trimmed = newLabel.trim()
+    if (trimmed.isEmpty()) return list
+    var changed = false
+    val updated = list.map { bm ->
+        if (bm.id == id && bm.label != trimmed) {
+            changed = true
+            bm.copy(label = trimmed)
+        } else bm
+    }
+    return if (changed) updated else list
 }
 
 fun removeBookmark(list: List<PlaybackBookmark>, id: String): List<PlaybackBookmark> =
     list.filterNot { it.id == id }
+
+fun findNearestBookmarkInPixels(
+    bookmarks: List<PlaybackBookmark>,
+    hoverX: Float,
+    durationMillis: Long,
+    widthPx: Float,
+    hitRadiusPx: Float,
+): PlaybackBookmark? {
+    if (bookmarks.isEmpty() || durationMillis <= 0L || widthPx <= 0f || hitRadiusPx <= 0f) return null
+    var best: PlaybackBookmark? = null
+    var bestDistance = Float.MAX_VALUE
+    for (bm in bookmarks) {
+        val bmX = widthPx * (bm.positionMs.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
+        val distance = abs(bmX - hoverX)
+        if (distance <= hitRadiusPx && distance < bestDistance) {
+            bestDistance = distance
+            best = bm
+        }
+    }
+    return best
+}
 
 /** 跳到上/下一个书签；[forward] 为 true 时找严格大于 pos+500ms 的最近一条。 */
 fun jumpBookmark(list: List<PlaybackBookmark>, currentMs: Long, forward: Boolean): Long? {

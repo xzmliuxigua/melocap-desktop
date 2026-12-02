@@ -1,15 +1,22 @@
 package com.liverec.desktop.editing
 
+import com.liverec.desktop.data.SessionMeta
+import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.recorder.SegmentSpan
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import javax.imageio.ImageIO
 
 class Batch4EditingFixesTest {
 
@@ -167,5 +174,121 @@ class Batch4EditingFixesTest {
         val insertedEdge = insertAtTime(listOf(video), 50L, ClipSegment.Still(id = "ins2", source = imgSrc, durationMillis = 1_500L))
         assertEquals(2, insertedEdge.segments.size)
         assertEquals(0, insertedEdge.insertedIndex)
+    }
+
+    @Test
+    fun `EditingStorage projects 缓存单例且 ClipProjectStore create 写失败回滚目录`() {
+        val tempRoot = Files.createTempDirectory("editing-singleton-test").toFile()
+        try {
+            val recRoot = File(tempRoot, "LiveRecRecordings")
+            val storeA = EditingStorage.projects(recRoot)
+            val storeB = EditingStorage.projects(recRoot)
+            assertSame("同一录制根目录必须共享同一个 ClipProjectStore 实例", storeA, storeB)
+
+            // 两个独立构造的 ClipProjectStore 指向同一目录时也必须共享 WriteGate
+            val projectsDir = File(tempRoot, "shared-projects").apply { mkdirs() }
+            val s1 = ClipProjectStore(projectsDir)
+            val s2 = ClipProjectStore(projectsDir)
+            assertTrue(s1.write("p1", ClipProject(name = "init")))
+            val staleVersion = s1.reserveWrite("p1")!!
+            assertTrue(s2.delete("p1"))
+            assertEquals(
+                ClipProjectStore.WriteResult.SKIPPED_STALE,
+                s1.writeReserved("p1", ClipProject(name = "zombie"), staleVersion),
+            )
+            assertFalse("跨实例删草稿后滞后写入不得复活目录", s1.dirOf("p1").exists())
+
+            // 用非空目录占住 project.json 位置模拟写失败，确认 create 失败时不残留半成品（先验证常规目录写入正常）
+            val readOnlyParent = File(tempRoot, "file-as-root").apply { writeText("not-a-dir") }
+            val badStore = ClipProjectStore(readOnlyParent)
+            assertNull("根目录不可建目录时 create 应返回 null", badStore.create("bad", 1_700_000_000_000L))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ClipMaterialResolver 拦截猫耳FM纯音频 FLV 场次`() {
+        val root = Files.createTempDirectory("missevan-audio-flv").toFile()
+        try {
+            val sessionDir = File(root, "missevan_123/20261129_120000").apply { mkdirs() }
+            File(sessionDir, "seg_000.flv").writeText("audio-stub")
+            SessionMetaStore.write(
+                sessionDir,
+                SessionMeta(
+                    platform = PlatformId.MISSEVAN,
+                    roomId = "123",
+                    startedAtMillis = 1_000L,
+                    segments = listOf(SegmentSpan("seg_000.flv", 0L, 5_000L)),
+                ),
+            )
+            val resolver = ClipMaterialResolver(root, File(root, "project")) { "not-an-ffmpeg" }
+            val material = resolver.resolve(ClipSource.session("missevan_123/20261129_120000"))
+            assertNotNull(material)
+            assertFalse("猫耳FM纯音频 FLV 必须标记 hasVideo=false", material!!.hasVideo)
+
+            val project = ClipProject(
+                name = "audio-only",
+                segments = listOf(ClipSegment.Video(source = ClipSource.session("missevan_123/20261129_120000"), range = ClipRange(0L, 3_000L))),
+            )
+            val plan = planExport(project) { material }
+            assertTrue("纯音频 FLV 必须在导出计划阶段被拦截", plan is ExportPlan.Blocked)
+            assertTrue((plan as ExportPlan.Blocked).problems.single().contains("没有画面"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `EditingExportController cancelAndJoin 收敛状态且 ClipProjectStore 删除失败保留 project_json`(): Unit = runBlocking {
+        val tempRoot = Files.createTempDirectory("export-cancel-delete-test").toFile()
+        try {
+            val filmsDir = File(tempRoot, "films").apply { mkdirs() }
+            val input = File(tempRoot, "still.png")
+            assertTrue(ImageIO.write(BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB), "png", input))
+            val plan = ExportPlan.Ready(
+                slices = listOf(ExportSlice(input, 0L, 1_000L, 0L, isStill = true)),
+                notes = emptyList(),
+                filmMillis = 1_000L,
+                estimatedBytes = 0L,
+            )
+            val jobId = EditingExportController.start(
+                projectId = "cancel-race-proj",
+                projectName = "测试取消",
+                plan = plan,
+                filmsDir = filmsDir,
+            )
+            assertNotNull(jobId)
+            val joined = EditingExportController.cancelAndJoin(jobId!!, timeoutMillis = 5_000L)
+            assertTrue("cancelAndJoin 应在超时内等待任务收尾", joined)
+            assertNull("结束后不应仍处于 RUNNING 阻塞再次导出", EditingExportController.jobFor("cancel-race-proj"))
+            val snap = EditingExportController.jobs.value.firstOrNull { it.id == jobId }
+            assertNotNull(snap)
+            assertTrue("任务最终状态不得停留在 RUNNING，实际：${snap!!.phase}", snap.phase != ExportPhase.RUNNING)
+            EditingExportController.dismiss(jobId)
+
+            // 验证 ClipProjectStore.delete 在媒体文件被占用时保留 project.json（Windows 文件锁阻止删除）
+            val projectsDir = File(tempRoot, "projects").apply { mkdirs() }
+            val store = ClipProjectStore(projectsDir)
+            assertTrue(store.write("locked_proj", ClipProject(name = "锁定草稿")))
+            val mediaFile = File(mediaDirOf(store.dirOf("locked_proj")).apply { mkdirs() }, "busy.mp4").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            java.io.RandomAccessFile(mediaFile, "rw").use { raf ->
+                val lock = runCatching { raf.channel.lock() }.getOrNull()
+                try {
+                    val deleted = store.delete("locked_proj")
+                    if (!deleted) {
+                        assertNotNull("媒体删除失败时必须保留 project.json，防止残留不可见孤儿目录", store.read("locked_proj"))
+                    }
+                } finally {
+                    runCatching { lock?.release() }
+                }
+            }
+            assertTrue("释放占用后应能完整删除整个草稿目录", store.delete("locked_proj"))
+            assertFalse(store.dirOf("locked_proj").exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

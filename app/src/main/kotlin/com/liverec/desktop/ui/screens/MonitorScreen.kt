@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.outlined.Download
@@ -86,12 +87,13 @@ import com.sun.jna.Function
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import com.sun.jna.ptr.IntByReference
+import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 
 internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
-    Start("立即录制"), Stop("停止录制"), Pause("设为「仅检测提醒（不自动录）」"),
+    Start("立即录制"), Stop("停止录制"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
 }
 
@@ -103,13 +105,59 @@ fun MonitorScreen() {
     val sessions by RecordingController.sessions.collectAsState()
     val directory by RoomDirectory.entries.collectAsState()
     val config by MonitorHost.config.collectAsState()
+    val coroutineScope = rememberCoroutineScope()
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showManualRecordDialog by remember { mutableStateOf(false) }
     var showSnifferDialog by remember { mutableStateOf(false) }
+    var snifferInitialTab by remember { mutableStateOf(SnifferDialogTab.WEB_PAGE) }
     var editingStreamer by remember { mutableStateOf<Streamer?>(null) }
     var streamerToDelete by remember { mutableStateOf<Streamer?>(null) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+
+    fun <T : Any> showMarkerResult(
+        request: kotlinx.coroutines.Deferred<T?>?,
+        action: String,
+        success: (T) -> FeedbackMessage,
+    ) {
+        if (request == null) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "录制已停止接收标签，未能${action}标签")
+            return
+        }
+        coroutineScope.launch {
+            try {
+                val result = request.await()
+                feedback = result?.let(success) ?: FeedbackMessage(DesktopFeedbackTone.Warning, "标签已不存在，未能${action}")
+            } catch (_: java.io.IOException) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "标签${action}失败，请检查录制目录和标签文件")
+            }
+        }
+    }
+
+    fun handleAddMarker(session: RecordingSession) {
+        if (session.sessionDir == null) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "录制正在初始化，请稍候打点")
+            return
+        }
+        showMarkerResult(RecordingController.submitAddLiveMarker(session), "添加") { result ->
+            FeedbackMessage(
+                DesktopFeedbackTone.Success,
+                "已标记 ${Format.formatClock(result.marker.positionMillis)}（共 ${result.totalCount} 个标签）",
+            )
+        }
+    }
+
+    fun handleRenameMarker(session: RecordingSession, markerId: String, newLabel: String) {
+        showMarkerResult(RecordingController.submitRenameLiveMarker(session, markerId, newLabel), "更新") { updated ->
+            FeedbackMessage(DesktopFeedbackTone.Success, "已更新标签「${updated.label}」")
+        }
+    }
+
+    fun handleRemoveMarker(session: RecordingSession, markerId: String) {
+        showMarkerResult(RecordingController.submitRemoveLiveMarker(session, markerId), "删除") { removed ->
+            FeedbackMessage(DesktopFeedbackTone.Info, "已删除 ${Format.formatClock(removed.positionMillis)} 的标签")
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         MonitorWorkbench(
@@ -130,7 +178,10 @@ fun MonitorScreen() {
                 }
             },
             onManualRecord = { showManualRecordDialog = true },
-            onSniffer = { showSnifferDialog = true },
+            onSniffer = {
+                snifferInitialTab = SnifferDialogTab.WEB_PAGE
+                showSnifferDialog = true
+            },
             onToggleScheduling = { if (isMonitoring) MonitorHost.stop() else MonitorHost.start() },
             onRoomAction = { streamer, action ->
                 when (action) {
@@ -157,6 +208,8 @@ fun MonitorScreen() {
                         overrides = RoomOverrides.of(streamer),
                     )
                     MonitorRoomAction.Stop, MonitorRoomAction.Pause -> MonitorHost.pauseAutoRecord(streamer.id)
+                    // 卡片菜单通过绑定的 RecordingSession 直接提交，不按房间回查另一场录制。
+                    MonitorRoomAction.Mark -> Unit
                     MonitorRoomAction.Resume -> MonitorHost.resumeAutoRecord(streamer.id)
                     MonitorRoomAction.Edit -> editingStreamer = streamer
                     MonitorRoomAction.Remove -> streamerToDelete = streamer
@@ -164,6 +217,9 @@ fun MonitorScreen() {
             },
             onOpenSettings = { onNavRequested?.invoke(NavItem.SETTINGS) },
             wideThreshold = 820.dp,
+            onAddMarker = ::handleAddMarker,
+            onRenameMarker = ::handleRenameMarker,
+            onRemoveMarker = ::handleRemoveMarker,
         )
 
         if (showAddDialog) AddStreamerDialog(onDismissRequest = { showAddDialog = false })
@@ -171,30 +227,52 @@ fun MonitorScreen() {
             ManualRecordDialog(
                 onDismissRequest = { showManualRecordDialog = false },
                 onStarted = { feedback = FeedbackMessage(DesktopFeedbackTone.Info, it) },
+                onOpenChannelsSniffer = {
+                    showManualRecordDialog = false
+                    snifferInitialTab = SnifferDialogTab.LIVE_SNIFFER
+                    showSnifferDialog = true
+                },
             )
         }
-        if (showSnifferDialog) ResourceSnifferDialog(onDismissRequest = { showSnifferDialog = false })
+        if (showSnifferDialog) {
+            ResourceSnifferDialog(
+                initialTab = snifferInitialTab,
+                onDismissRequest = { showSnifferDialog = false },
+                onStartChannelsRecord = { streamUrl, customName ->
+                    val roomId = com.liverec.desktop.platform.channels.ChannelsPlatform.urlToRoomId(streamUrl)
+                    val label = customName?.takeIf { it.isNotBlank() } ?: "视频号直播"
+                    val started = RecordingController.start(
+                        platform = PlatformId.CHANNELS,
+                        roomInput = roomId,
+                        key = "${PlatformId.CHANNELS.key}:$roomId",
+                        streamerId = null,
+                        displayName = label,
+                        automatic = false,
+                        quality = com.liverec.desktop.platform.QUALITY_AUTO,
+                    )
+                    feedback = if (started) {
+                        FeedbackMessage(DesktopFeedbackTone.Success, "已开始录制「$label」（已自动恢复系统代理）")
+                    } else {
+                        FeedbackMessage(DesktopFeedbackTone.Warning, "该视频号直播流已在录制中")
+                    }
+                },
+            )
+        }
 
         editingStreamer?.let { streamer ->
             EditStreamerDialog(streamer = streamer, onDismissRequest = { editingStreamer = null })
         }
         streamerToDelete?.let { streamer ->
-            AlertDialog(
+            DesktopConfirmDialog(
                 onDismissRequest = { streamerToDelete = null },
-                title = { Text("确认移除主播", fontWeight = FontWeight.Bold) },
-                text = { Text("确定要从监控列表中移除「${streamer.label}」吗？", color = AppleColors.LabelSecondary) },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            MonitorHost.removeStreamer(streamer.id)
-                            streamerToDelete = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = StatusColors.Error),
-                        shape = AppDimens.RadiusControl,
-                    ) { Text("删除") }
+                title = "确认移除主播",
+                message = "确定要从监控列表中移除「${streamer.label}」吗？",
+                confirmText = "删除",
+                danger = true,
+                onConfirm = {
+                    MonitorHost.removeStreamer(streamer.id)
+                    streamerToDelete = null
                 },
-                dismissButton = { TextButton(onClick = { streamerToDelete = null }) { Text("取消") } },
-                containerColor = AppleColors.CardBackground,
             )
         }
         AppFeedbackToastHost(
@@ -257,6 +335,9 @@ internal fun MonitorWorkbench(
     onRoomAction: (Streamer, MonitorRoomAction) -> Unit,
     onOpenSettings: () -> Unit,
     wideThreshold: androidx.compose.ui.unit.Dp = 1000.dp,
+    onAddMarker: (RecordingSession) -> Unit = {},
+    onRenameMarker: (RecordingSession, String, String) -> Unit = { _, _, _ -> },
+    onRemoveMarker: (RecordingSession, String) -> Unit = { _, _ -> },
 ) {
     var statusFilter by remember { mutableStateOf(monitorStatusFilters.first()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -277,9 +358,6 @@ internal fun MonitorWorkbench(
     val visibleRows = remember(rows, statusFilter) {
         val scope = if (statusFilter.liveOnly) rows.filter { it.isLive } else rows
         filterMonitorRows(scope, query = "", platform = null, status = statusFilter.status)
-    }
-    val recordingRows = remember(visibleRows) {
-        visibleRows.filter { it.activeRecording }
     }
     fun sessionFor(row: MonitorRowModel): RecordingSession? =
         sessionsByKey[row.streamer.sessionKey] ?: sessionsByKey[row.streamer.legacyMonitorSessionKey]
@@ -302,9 +380,7 @@ internal fun MonitorWorkbench(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= wideThreshold
-        val showSpotlight = recordingRows.isNotEmpty() && maxHeight >= 660.dp
-        val spotlightOffset = if (showSpotlight) 1 else 0
-        LaunchedEffect(restoreFocusTo, restoreIndex, spotlightOffset) {
+        LaunchedEffect(restoreFocusTo, restoreIndex) {
             if (restoreFocusTo == null) return@LaunchedEffect
             if (restoreIndex < 0) {
                 // The room could have been removed or filtered out by a phase update while the dialog was open.
@@ -312,7 +388,7 @@ internal fun MonitorWorkbench(
                 attentionFocus.requestFocus()
                 restoreFocusTo = null
             } else if (gridState.layoutInfo.visibleItemsInfo.none { it.key == restoreRoomId }) {
-                gridState.scrollToItem(spotlightOffset + restoreIndex)
+                gridState.scrollToItem(restoreIndex)
             }
         }
         Column(Modifier.fillMaxSize()) {
@@ -320,20 +396,39 @@ internal fun MonitorWorkbench(
                 title = "主播监控",
                 subtitle = "${streamers.size} 位主播 · ${if (isMonitoring) "自动调度中" else "调度已暂停"}",
                 actions = {
-                    DesktopGhostButton(onClick = onBatchCheck) {
-                        Icon(Icons.Outlined.Radar, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("批量检测", fontSize = 12.sp, maxLines = 1)
-                    }
-                    DesktopGhostButton(onClick = onManualRecord) {
-                        Icon(Icons.Outlined.RadioButtonChecked, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("手动录制", fontSize = 12.sp, maxLines = 1)
-                    }
-                    DesktopGhostButton(onClick = onSniffer) {
-                        Icon(Icons.Outlined.Download, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                        Spacer(Modifier.width(4.dp))
-                        Text("嗅探下载", fontSize = 12.sp, maxLines = 1)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AppleColors.SurfaceElevated.copy(alpha = 0.55f))
+                            .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        DesktopGhostButton(
+                            onClick = onBatchCheck,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.Outlined.Radar, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
+                            Spacer(Modifier.width(4.dp))
+                            Text("批量检测", fontSize = 12.sp, maxLines = 1)
+                        }
+                        DesktopGhostButton(
+                            onClick = onManualRecord,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.Outlined.RadioButtonChecked, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
+                            Spacer(Modifier.width(4.dp))
+                            Text("手动录制", fontSize = 12.sp, maxLines = 1)
+                        }
+                        DesktopGhostButton(
+                            onClick = onSniffer,
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        ) {
+                            Icon(Icons.Outlined.Download, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
+                            Spacer(Modifier.width(4.dp))
+                            Text("嗅探下载", fontSize = 12.sp, maxLines = 1)
+                        }
                     }
                     DesktopTonalButton(
                         onClick = onToggleScheduling,
@@ -389,9 +484,7 @@ internal fun MonitorWorkbench(
                                 if (emptyConfig) "添加需要检测开播或自动录制的直播间。" else "试试点击左下角状态栏切换查看全部主播。",
                             ),
                             modifier = Modifier.weight(1f).fillMaxWidth()
-                                .clip(AppDimens.RadiusCard)
-                                .background(AppleColors.CardBackground)
-                                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard),
+                                .appleCardSurface(AppDimens.RadiusCard),
                             action = if (emptyConfig) null else {
                                 {
                                     MonitorButton("清除筛选", {
@@ -411,67 +504,6 @@ internal fun MonitorWorkbench(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                if (showSpotlight) {
-                                    item(key = "monitor-spotlight-header", span = { GridItemSpan(maxLineSpan) }) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = "正在录制焦点（${recordingRows.size}）",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = AppleColors.LabelSecondary,
-                                                )
-                                                Text(
-                                                    text = "点击卡片在右侧查看参数与快捷操作",
-                                                    fontSize = 11.sp,
-                                                    color = AppleColors.LabelTertiary,
-                                                )
-                                            }
-                                            recordingRows.chunked(colCount).forEach { chunk ->
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                ) {
-                                                    chunk.forEach { recRow ->
-                                                        val recStreamer = recRow.streamer
-                                                        val recLabel = roomLabelsOf(
-                                                            recStreamer.platform.key,
-                                                            recStreamer.roomId,
-                                                            recStreamer.recordName,
-                                                            directory,
-                                                        ).main
-                                                        RecordingSpotlightCard(
-                                                            row = recRow,
-                                                            label = recLabel,
-                                                            entry = directory[recStreamer.sessionKey],
-                                                            session = sessionFor(recRow),
-                                                            allowMotion = allowRecordingPulse,
-                                                            selected = wide && showInspector && recStreamer.id == selectedRow?.streamer?.id,
-                                                            onDetails = {
-                                                                if (wide) {
-                                                                    selectedId = recStreamer.id
-                                                                    showInspector = true
-                                                                } else {
-                                                                    overlay = MonitorOverlay.Room(recStreamer.id)
-                                                                }
-                                                            },
-                                                            onStop = { onRoomAction(recStreamer, MonitorRoomAction.Stop) },
-                                                            modifier = Modifier.weight(1f),
-                                                        )
-                                                    }
-                                                    if (chunk.size == 1 && colCount == 2) {
-                                                        Spacer(Modifier.weight(1f))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
                                 items(visibleRows, key = { it.streamer.id }) { row ->
                                     val streamer = row.streamer
                                     val cardLabel = roomLabelsOf(
@@ -480,25 +512,44 @@ internal fun MonitorWorkbench(
                                         streamer.recordName,
                                         directory,
                                     ).main
-                                    PlatformPassCard(
-                                        row = row,
-                                        label = cardLabel,
-                                        entry = directory[streamer.sessionKey],
-                                        session = sessionFor(row),
-                                        allowMotion = allowRecordingPulse,
-                                        selected = wide && showInspector && streamer.id == selectedRow?.streamer?.id,
-                                        restoreFocus = restoreRoomId == streamer.id,
-                                        onFocusRestored = { restoreFocusTo = null },
-                                        onDetails = {
-                                            if (wide) {
-                                                selectedId = streamer.id
-                                                showInspector = true
-                                            } else {
-                                                overlay = MonitorOverlay.Room(streamer.id)
+                                    val activeSession = sessionFor(row)
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        PlatformPassCard(
+                                            row = row,
+                                            label = cardLabel,
+                                            entry = directory[streamer.sessionKey],
+                                            session = activeSession,
+                                            allowMotion = allowRecordingPulse,
+                                            selected = wide && showInspector && streamer.id == selectedRow?.streamer?.id,
+                                            restoreFocus = restoreRoomId == streamer.id,
+                                            onFocusRestored = { restoreFocusTo = null },
+                                            onDetails = {
+                                                if (wide) {
+                                                    selectedId = streamer.id
+                                                    showInspector = true
+                                                } else {
+                                                    overlay = MonitorOverlay.Room(streamer.id)
+                                                }
+                                            },
+                                            onAction = { action ->
+                                                if (action == MonitorRoomAction.Mark && activeSession != null) onAddMarker(activeSession)
+                                                else if (action != MonitorRoomAction.Mark) onRoomAction(streamer, action)
+                                            },
+                                        )
+                                        if (activeSession != null && activeSession.phase == Phase.RECORDING) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 9.dp, end = 12.dp),
+                                            ) {
+                                                LiveCardMarkPill(
+                                                    markerCount = activeSession.markers.size,
+                                                    onClick = { onAddMarker(activeSession) },
+                                                    modifier = Modifier.testTag("monitor-mark:${streamer.id}"),
+                                                )
                                             }
-                                        },
-                                        onAction = { onRoomAction(streamer, it) },
-                                    )
+                                        }
+                                    }
                                 }
                             }
                             AppVerticalScrollbar(gridState, modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight())
@@ -529,10 +580,14 @@ internal fun MonitorWorkbench(
 
                 AnimatedVisibility(
                     visible = wide && showInspector,
-                    enter = expandHorizontally(expandFrom = Alignment.End, animationSpec = AppMotion.ExpandSpring) +
-                        fadeIn(tween(AppMotion.PageEnterMs)),
-                    exit = shrinkHorizontally(shrinkTowards = Alignment.End, animationSpec = AppMotion.ExpandSpring) +
-                        fadeOut(tween(AppMotion.PageExitMs)),
+                    enter = expandHorizontally(
+                        expandFrom = Alignment.End,
+                        animationSpec = tween(AppMotion.DrillEnterMs, easing = AppMotion.EaseDrawer),
+                    ) + fadeIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid)),
+                    exit = shrinkHorizontally(
+                        shrinkTowards = Alignment.End,
+                        animationSpec = tween(AppMotion.DrillExitMs, easing = AppMotion.EaseDrawer),
+                    ) + fadeOut(tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid)),
                 ) {
                     Row(Modifier.fillMaxHeight()) {
                         Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
@@ -541,13 +596,17 @@ internal fun MonitorWorkbench(
                             targetState = selectedRow?.streamer?.id,
                             transitionSpec = {
                                 (slideInHorizontally(
-                                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
-                                    initialOffsetX = { (it * 0.14f).toInt().coerceAtLeast(18) },
-                                ) + fadeIn(tween(180, easing = FastOutSlowInEasing))) togetherWith
+                                    animationSpec = tween(AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
+                                    initialOffsetX = { (it * 0.12f).toInt().coerceAtLeast(18) },
+                                ) + fadeIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid)) +
+                                    androidx.compose.animation.scaleIn(
+                                        tween(AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
+                                        initialScale = 0.988f,
+                                    )) togetherWith
                                     (slideOutHorizontally(
-                                        animationSpec = tween(105, easing = LinearOutSlowInEasing),
+                                        animationSpec = tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid),
                                         targetOffsetX = { -(it * 0.08f).toInt().coerceAtLeast(12) },
-                                    ) + fadeOut(tween(95, easing = LinearOutSlowInEasing)))
+                                    ) + fadeOut(tween(AppMotion.TabExitMs, easing = AppMotion.EaseOutFluid)))
                             },
                             label = "monitor_inspector_switch",
                         ) { targetStreamerId ->
@@ -562,6 +621,10 @@ internal fun MonitorWorkbench(
                                     modifier = panelModifier,
                                     isMonitoring = isMonitoring,
                                     onToggleScheduling = onToggleScheduling,
+                                    activeSessions = activeSessions,
+                                    onAddMarker = onAddMarker,
+                                    onRenameMarker = onRenameMarker,
+                                    onRemoveMarker = onRemoveMarker,
                                 )
                             } else {
                                 MonitorRoomDetail(
@@ -571,6 +634,9 @@ internal fun MonitorWorkbench(
                                     { onRoomAction(inspectorRow.streamer, it) },
                                     onClose = { selectedId = null },
                                     modifier = panelModifier,
+                                    onAddMarker = onAddMarker,
+                                    onRenameMarker = onRenameMarker,
+                                    onRemoveMarker = onRemoveMarker,
                                 )
                             }
                         }
@@ -580,12 +646,24 @@ internal fun MonitorWorkbench(
         }
         when (overlay) {
             MonitorOverlay.Attention -> MonitorDetailDialog("运行概况", ::dismissOverlay) {
-                MonitorContextPanel(rows, attention, config, onRoomAction, onOpenSettings, Modifier.fillMaxWidth().weight(1f))
+                MonitorContextPanel(
+                    rows, attention, config, onRoomAction, onOpenSettings,
+                    Modifier.fillMaxWidth().weight(1f),
+                    activeSessions = activeSessions,
+                    onAddMarker = onAddMarker,
+                    onRenameMarker = onRenameMarker,
+                    onRemoveMarker = onRemoveMarker,
+                )
             }
             is MonitorOverlay.Room -> if (overlayRow != null) {
                 MonitorDetailDialog("主播详情", ::dismissOverlay) {
-                    MonitorRoomDetail(overlayRow, directory, sessionFor(overlayRow), { onRoomAction(overlayRow.streamer, it) },
-                        onClose = null, modifier = Modifier.fillMaxWidth().weight(1f))
+                    MonitorRoomDetail(
+                        overlayRow, directory, sessionFor(overlayRow), { onRoomAction(overlayRow.streamer, it) },
+                        onClose = null, modifier = Modifier.fillMaxWidth().weight(1f),
+                        onAddMarker = onAddMarker,
+                        onRenameMarker = onRenameMarker,
+                        onRemoveMarker = onRemoveMarker,
+                    )
                 }
             }
             null -> Unit
@@ -612,8 +690,9 @@ private fun MonitorBottomStatusDock(
     val recFilter = monitorStatusFilters.firstOrNull { it.status == MonitorUiStatus.Recording } ?: allFilter
     val dockShape = RoundedCornerShape(12.dp)
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
+    WindowDragHandleArea(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .horizontalScroll(rememberScrollState())
@@ -712,6 +791,7 @@ private fun MonitorBottomStatusDock(
                 )
             }
         }
+        }
     }
 }
 
@@ -753,12 +833,65 @@ private fun MonitorDockSegment(
     )
 }
 
-internal fun monitorActions(row: MonitorRowModel): List<MonitorRoomAction> = listOf(
+internal fun monitorActions(row: MonitorRowModel): List<MonitorRoomAction> = listOfNotNull(
     MonitorRoomAction.Open, MonitorRoomAction.Copy, MonitorRoomAction.Check,
+    if (row.activeRecording) MonitorRoomAction.Mark else null,
     if (row.activeRecording) MonitorRoomAction.Stop else MonitorRoomAction.Start,
     if (row.streamer.autoRecord) MonitorRoomAction.Pause else MonitorRoomAction.Resume,
     MonitorRoomAction.Edit, MonitorRoomAction.Remove,
 )
+
+@Composable
+private fun LiveCardMarkPill(
+    markerCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(8.dp)
+    val bg by animateColorAsState(
+        targetValue = if (hovered) AppleColors.AccentSoft else AppleColors.CardBackground.copy(alpha = 0.92f),
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "card_mark_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (hovered) AppleColors.Accent else AppleColors.Accent.copy(alpha = 0.48f),
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "card_mark_border",
+    )
+    AppTooltip("一键打点标记当前录制进度") {
+        Row(
+            modifier = modifier
+                .height(24.dp)
+                .desktopPressScale(interaction, targetScale = 0.94f)
+                .clip(pillShape)
+                .background(bg)
+                .border(0.8.dp, border, pillShape)
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.BookmarkAdd,
+                contentDescription = "打点",
+                tint = AppleColors.Accent,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = if (markerCount > 0) "打点 · $markerCount" else "打点",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+                color = AppleColors.Accent,
+                maxLines = 1,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun MonitorButton(
@@ -803,7 +936,16 @@ internal fun monitorTelemetry(session: RecordingSession?): MonitorTelemetry {
 
 @Composable
 internal fun MonitorMetric(value: String) {
-    Text(value, fontSize = 12.sp, color = AppleColors.LabelPrimary, style = TabularNumberStyle)
+    // 固定 16sp 行高且不折行：窄卡里的遥测行不会被撑高或折成两行
+    Text(
+        value,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        color = AppleColors.LabelPrimary,
+        style = TabularNumberStyle,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 data class StreamerBadge(

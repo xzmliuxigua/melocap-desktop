@@ -2,22 +2,28 @@ package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.QrCode
-import com.liverec.desktop.core.QrMatrix
 import com.liverec.desktop.platform.bilibili.*
+import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -106,78 +112,103 @@ fun BilibiliQrDialog(
         }
     }
 
-    AlertDialog(
+    val canRetry = when (val current = state) {
+        is QrLoginUiState.Failed -> current.retryable
+        is QrLoginUiState.Showing -> current.status == QrStatus.Expired
+        QrLoginUiState.Loading -> false
+    }
+
+    DesktopModalDialog(
         onDismissRequest = onDismissRequest,
-        title = { Text("哔哩哔哩 扫码登录") },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (val current = state) {
-                    QrLoginUiState.Loading -> {
-                        Box(
-                            modifier = Modifier.size(QR_SIZE),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator()
-                        }
-                        Text("正在生成登录二维码…", style = MaterialTheme.typography.bodyMedium)
-                    }
-
-                    is QrLoginUiState.Showing -> {
-                        QrCanvas(current.ticket.url)
-                        Text(
-                            text = qrStatusText(current.status),
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                        Text(
-                            text = "操作步骤：\n1. 打开手机「哔哩哔哩」App\n2. 点击右上角「扫一扫」\n3. 对准屏幕扫描并确认登录",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Start,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        )
-                    }
-
-                    is QrLoginUiState.Failed -> {
-                        Box(
-                            modifier = Modifier.size(QR_SIZE),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = current.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val canRetry = when (val current = state) {
-                is QrLoginUiState.Failed -> current.retryable
-                is QrLoginUiState.Showing -> current.status == QrStatus.Expired
-                QrLoginUiState.Loading -> false
-            }
-            if (canRetry) {
-                Button(onClick = { attempt += 1 }) {
+        title = "哔哩哔哩 扫码登录",
+        subtitle = "仅本地读取 SESSDATA 用于解锁原画质与弹幕抓流",
+        width = 400.dp,
+        confirmButton = if (canRetry) {
+            {
+                DesktopPrimaryButton(onClick = { attempt += 1 }) {
                     Text("换一张")
                 }
             }
+        } else {
+            null
         },
         dismissButton = {
-            TextButton(onClick = onDismissRequest) {
+            DesktopSecondaryButton(onClick = onDismissRequest) {
                 Text("关闭")
             }
         },
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val qrCardShape = RoundedCornerShape(16.dp)
+            when (val current = state) {
+                QrLoginUiState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .size(QR_SIZE)
+                            .clip(qrCardShape)
+                            .background(AppleColors.SurfaceElevated)
+                            .border(0.8.dp, AppleColors.HairlineBorder, qrCardShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = AppleColors.Accent, strokeWidth = 2.2.dp)
+                    }
+                    Text("正在生成登录二维码…", fontSize = 13.sp, color = AppleColors.LabelSecondary)
+                }
+
+                is QrLoginUiState.Showing -> {
+                    Box(
+                        modifier = Modifier
+                            .shadow(6.dp, qrCardShape, ambientColor = Color.Black.copy(alpha = 0.08f))
+                            .clip(qrCardShape)
+                            .background(Color.White)
+                            .border(0.8.dp, AppleColors.HairlineBorder, qrCardShape)
+                            .padding(8.dp),
+                    ) {
+                        QrCanvas(current.ticket.url)
+                    }
+                    Text(
+                        text = qrStatusText(current.status),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleColors.LabelPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "1. 打开手机「哔哩哔哩」App\n2. 点击右上角「扫一扫」\n3. 对准屏幕扫描并确认登录",
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        color = AppleColors.LabelSecondary,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                }
+
+                is QrLoginUiState.Failed -> {
+                    Box(
+                        modifier = Modifier
+                            .size(QR_SIZE)
+                            .clip(qrCardShape)
+                            .background(AppleColors.SurfaceElevated)
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = current.message,
+                            fontSize = 12.5.sp,
+                            color = AppleColors.DangerText,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

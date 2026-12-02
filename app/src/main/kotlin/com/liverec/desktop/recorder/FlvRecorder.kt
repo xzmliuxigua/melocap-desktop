@@ -33,7 +33,7 @@ import kotlin.math.min
  * 核心机制：
  * 1. 全局输出时间轴单调递增，跨重连把服务端的计时接续在上一段末尾。
  * 2. 单分段文件时间轴归零（fileTs = outTs - segmentStartOutTs）。
- * 3. 分段对齐：分段到达大小或时长后置位 pendingRotate，等待下一个关键帧（IDR）才切段，并重写缓存的 Sequence Headers。
+ * 3. 分段对齐：分段到达设定时长后置位 pendingRotate，等待下一个关键帧（IDR）才切段，并重写缓存的 Sequence Headers（不按文件大小强制切段）。
  * 4. 防僵死与防跳变看门狗：流时间戳停滞超过 60s 主动断流重连；相邻 tag 时间戳前跳或回退超 15s 按断流重新计基准。
  * 5. 支持 FLV 直拉与 TS/HLS 经 FFmpeg 零重编码实时解复用为 FLV 管道。
  */
@@ -42,7 +42,7 @@ class FlvRecorder(
     private val resolve: suspend () -> StreamInfo,
     private val client: OkHttpClient = Http.client,
     private val segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
-    private val maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
+    @Suppress("UNUSED_PARAMETER") maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
     private val stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
     private val ffmpegBinProvider: () -> String = {
         com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
@@ -72,6 +72,12 @@ class FlvRecorder(
     /** 拷一份已完成分段的「文件名 → 时长」，按完成顺序。 */
     fun segmentDurations(): List<Pair<String, Long>> = synchronized(finishedSpans) { finishedSpans.toList() }
 
+    /** 自首个实际写入的媒体帧起的标签时间轴位置。录制、弹幕与字幕各自的时基不变。 */
+    fun currentTimelineMillis(): Long = _stats.value.markerPositionMillis
+
+    internal var onFinishing: (() -> Unit)? = null
+    private var firstMarkerFrameOutTs: Long? = null
+
     @Volatile
     private var stopped = false
 
@@ -85,6 +91,7 @@ class FlvRecorder(
     private var segmentSeq = 0
     private var segmentHasFrames = false
 
+    @Volatile
     private var maxOutputTs = -1L
     private var connectionOffset = 0L
     private var segmentStartOutTs = 0L
@@ -152,7 +159,11 @@ class FlvRecorder(
                 delay(wait)
             }
         } finally {
-            closeSegment()
+            try {
+                onFinishing?.invoke()
+            } finally {
+                closeSegment()
+            }
             val outputMillis = maxOutputTs.coerceAtLeast(0L)
             _stats.update {
                 it.copy(
@@ -385,9 +396,7 @@ class FlvRecorder(
 
         val active = segment ?: return 0L
         val written = writeTagTo(active, normalizedTag)
-        if (!pendingRotate &&
-            (active.durationMillis() >= segmentMillis || active.bytes >= maxSegmentBytes)
-        ) {
+        if (!pendingRotate && active.durationMillis() >= segmentMillis) {
             pendingRotate = true
         }
         return written
@@ -408,12 +417,17 @@ class FlvRecorder(
         }
         seg.writeTag(tag, outTs - segmentStartOutTs)
 
+        val markerPosition = if ((tag.isVideo || tag.isAudio) && !tag.isVideoConfig && !tag.isAudioConfig && tag.data.isNotEmpty()) {
+            val origin = firstMarkerFrameOutTs ?: outTs.also { firstMarkerFrameOutTs = it }
+            outTs - origin
+        } else currentTimelineMillis()
         val written = tag.data.size + 15L
         _stats.update {
             it.copy(
                 bytesTotal = it.bytesTotal + written,
                 currentSegmentBytes = seg.bytes,
                 outputDurationMillis = outTs,
+                markerPositionMillis = markerPosition,
             )
         }
         return written
@@ -478,7 +492,7 @@ class FlvRecorder(
     companion object {
         private const val TAG = "FlvRecorder"
         const val DEFAULT_SEGMENT_MILLIS = 30L * 60 * 1000
-        const val DEFAULT_MAX_SEGMENT_BYTES = 2L * 1024 * 1024 * 1024
+        const val DEFAULT_MAX_SEGMENT_BYTES = Long.MAX_VALUE
 
         private const val HEALTHY_BYTES = 256 * 1024L
         private const val MAX_CONSECUTIVE_FAILURES = 8
@@ -505,4 +519,5 @@ data class RecorderStats(
     val currentSegmentBytes: Long = 0L,
     val kbps: Int = 0,
     val lastError: String? = null,
+    val markerPositionMillis: Long = 0L,
 )

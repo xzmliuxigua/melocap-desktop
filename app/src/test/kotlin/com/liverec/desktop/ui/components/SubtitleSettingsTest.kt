@@ -235,8 +235,9 @@ class SubtitleSettingsTest {
                 try {
                     render(engScene)
                     assertTrue(nodes(engScene).any { text(it) == "商业 API (6)" })
-                    click(engScene, "开源 / 免密 (7)")
+                    click(engScene, "开源 / 免密 (8)")
                     val openTexts = nodes(engScene).map(::text)
+                    assertTrue(openTexts.any { it.contains("Hy-MT3") })
                     assertTrue(openTexts.any { it.contains("Sakura") })
                     assertTrue(openTexts.any { it.contains("微软") })
                 } finally {

@@ -9,8 +9,11 @@ import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.INHERIT_SWITCH
+import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SEGMENT_INHERIT
+import com.liverec.desktop.data.SessionMarker
+import com.liverec.desktop.data.SessionMarkerStore
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.Streamer
@@ -29,6 +32,7 @@ import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.platform.StreamInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +43,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 enum class Phase { IDLE, PREPARING, RECORDING, STOPPING }
@@ -63,9 +68,16 @@ data class RecordingSession(
     val message: String? = null,
     val startedAtMillis: Long = 0L,
     val stats: RecorderStats = RecorderStats(),
+    val markers: List<SessionMarker> = emptyList(),
+    val recordingId: String = UUID.randomUUID().toString(),
 ) {
     val label: String get() = displayName?.takeIf { it.isNotBlank() } ?: roomId ?: roomInput
 }
+
+data class LiveMarkerResult(
+    val marker: SessionMarker,
+    val totalCount: Int,
+)
 
 /**
  * 房间级的录制覆盖项。
@@ -168,6 +180,84 @@ object RecordingController {
     fun activeSessionPaths(): Set<String> =
         _sessions.value.mapNotNull { it.sessionDir?.absolutePath }.toSet()
 
+    /** 获取某路活跃录制的标签时间轴位置（毫秒）。 */
+    fun currentTimelineMillis(key: String): Long = synchronized(lock) {
+        recorders[key]?.currentTimelineMillis() ?: session(key)?.stats?.markerPositionMillis ?: 0L
+    }
+
+    private data class LiveMarkerCapture(
+        val session: RecordingSession,
+        val dir: File,
+        val positionMillis: Long,
+        val createdAtMillis: Long,
+    )
+
+    /** 在点击回调中立即捕获这一场的身份、目录和播放位置，并与停录封口顺序化。 */
+    private fun <T> submitLiveMarker(
+        expected: RecordingSession,
+        capturedPositionMillis: Long? = null,
+        block: (LiveMarkerCapture) -> T,
+    ): Deferred<T>? = synchronized(lock) {
+        if (shuttingDown) return@synchronized null
+        val current = session(expected.key)?.takeIf {
+            it.recordingId == expected.recordingId && it.sessionDir == expected.sessionDir && it.phase == Phase.RECORDING
+        } ?: return@synchronized null
+        val dir = current.sessionDir ?: return@synchronized null
+        val position = capturedPositionMillis ?: recorders[current.key]?.currentTimelineMillis()
+            ?: current.stats.markerPositionMillis
+        val capture = LiveMarkerCapture(current, dir, position.coerceAtLeast(0L), System.currentTimeMillis())
+        SessionMarkerStore.submit(dir) { block(capture) }
+    }
+
+    fun submitAddLiveMarker(
+        session: RecordingSession,
+        label: String? = null,
+        capturedPositionMillis: Long? = null,
+    ): Deferred<LiveMarkerResult>? = submitLiveMarker(session, capturedPositionMillis) { captured ->
+        val outcome = SessionMarkerStore.add(
+            sessionDir = captured.dir,
+            positionMillis = captured.positionMillis,
+            label = label,
+            source = MarkerSource.LIVE,
+            createdAtMillis = captured.createdAtMillis,
+        )
+        mutate(captured.session) { it.copy(markers = outcome.markers) }
+        AppLog.i(TAG, "直播打点 [${captured.session.label}] ${outcome.marker.label} @ ${outcome.marker.positionMillis}ms（共 ${outcome.markers.size} 个）")
+        LiveMarkerResult(marker = outcome.marker, totalCount = outcome.markers.size)
+    }
+
+    fun submitRenameLiveMarker(
+        session: RecordingSession,
+        markerId: String,
+        newLabel: String,
+    ): Deferred<SessionMarker?>? = submitLiveMarker(session) { captured ->
+        val result = SessionMarkerStore.rename(captured.dir, markerId, newLabel)
+        val updated = result.target ?: return@submitLiveMarker null
+        mutate(captured.session) { it.copy(markers = result.markers) }
+        AppLog.i(TAG, "更新直播打点 [${captured.session.label}] -> ${updated.label}")
+        updated
+    }
+
+    fun submitRemoveLiveMarker(
+        session: RecordingSession,
+        markerId: String,
+    ): Deferred<SessionMarker?>? = submitLiveMarker(session) { captured ->
+        val result = SessionMarkerStore.remove(captured.dir, markerId)
+        val removed = result.target ?: return@submitLiveMarker null
+        mutate(captured.session) { it.copy(markers = result.markers) }
+        AppLog.i(TAG, "删除直播打点 [${captured.session.label}] ${removed.label}")
+        removed
+    }
+
+    suspend fun addLiveMarker(key: String, label: String? = null, capturedPositionMillis: Long? = null): LiveMarkerResult? =
+        session(key)?.let { submitAddLiveMarker(it, label, capturedPositionMillis) }?.await()
+
+    suspend fun renameLiveMarker(key: String, markerId: String, newLabel: String): SessionMarker? =
+        session(key)?.let { submitRenameLiveMarker(it, markerId, newLabel) }?.await()
+
+    suspend fun removeLiveMarker(key: String, markerId: String): SessionMarker? =
+        session(key)?.let { submitRemoveLiveMarker(it, markerId) }?.await()
+
     fun start(
         platform: PlatformId,
         roomInput: String,
@@ -180,6 +270,7 @@ object RecordingController {
         perRoomRecordDanmaku: Int = DANMAKU_INHERIT,
         overrides: RoomOverrides = RoomOverrides(),
     ): Boolean {
+        val recordingId = UUID.randomUUID().toString()
         val job = synchronized(lock) {
             if (shuttingDown) {
                 AppLog.i(TAG, "应用正在退出，拒绝启动新录制：$key")
@@ -201,11 +292,12 @@ object RecordingController {
                     startedAtMillis = System.currentTimeMillis(),
                     message = "正在解析房间号…",
                     requestedQuality = quality,
+                    recordingId = recordingId,
                 )
             }
             scope.launch {
                 runSession(
-                    key, platform, roomInput,
+                    key, recordingId, platform, roomInput,
                     streamerId, displayName, automatic, quality,
                     perRoomSegmentMinutes, perRoomRecordDanmaku, overrides,
                 )
@@ -213,11 +305,13 @@ object RecordingController {
         }
 
         job.invokeOnCompletion {
-            val finishedDir = _sessions.value.firstOrNull { it.key == key }?.sessionDir
-            synchronized(lock) {
-                if (jobs[key] === job) jobs.remove(key)
+            val finishedDir = synchronized(lock) {
+                if (jobs[key] !== job) return@invokeOnCompletion
+                val dir = session(key)?.takeIf { it.recordingId == recordingId }?.sessionDir
+                jobs.remove(key)
+                _sessions.update { current -> current.filterNot { it.recordingId == recordingId } }
+                dir
             }
-            _sessions.update { current -> current.filterNot { it.key == key } }
             if (finishedDir != null && !shuttingDown) {
                 runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
             }
@@ -227,11 +321,19 @@ object RecordingController {
 
     /** 标记应用进入退出阶段，阻止停录收尾时触发新的自动转码与新录制。 */
     fun beginShutdown() {
-        shuttingDown = true
+        synchronized(lock) { shuttingDown = true }
     }
 
     internal fun resetShutdownForTest() {
         shuttingDown = false
+    }
+
+    internal fun upsertSessionForTest(session: RecordingSession) {
+        _sessions.update { current -> current.filterNot { it.key == session.key } + session }
+    }
+
+    internal fun removeSessionForTest(key: String) {
+        _sessions.update { current -> current.filterNot { it.key == key } }
     }
 
     suspend fun recordUntilDone(
@@ -259,12 +361,12 @@ object RecordingController {
     }
 
     fun stop(key: String) {
-        val job = synchronized(lock) { jobs[key] } ?: return
-        _sessions.update { current ->
-            current.map { if (it.key == key) it.copy(phase = Phase.STOPPING, message = "正在收尾…") else it }
+        val (job, recorder) = synchronized(lock) {
+            val currentJob = jobs[key] ?: return
+            session(key)?.let { sealLiveMarkers(it.key, it.recordingId) }
+            currentJob to recorders[key]
         }
         AppLog.i(TAG, "收到停止请求：$key")
-        val recorder = synchronized(lock) { recorders[key] }
         if (recorder == null) {
             job.cancel()
         } else {
@@ -297,6 +399,7 @@ object RecordingController {
 
     private suspend fun runSession(
         key: String,
+        recordingId: String,
         platform: PlatformId,
         roomInput: String,
         streamerId: String?,
@@ -327,7 +430,7 @@ object RecordingController {
             val roomId = live.normalizeRoomId(roomInput)
                 ?: throw IllegalArgumentException("认不出这个房间号：$roomInput")
             meta = meta.copy(roomId = roomId)
-            mutate(key) { it.copy(roomId = roomId, message = "正在检查开播状态…") }
+            mutate(key, recordingId) { it.copy(roomId = roomId, message = "正在检查开播状态…") }
 
             val directoryKey = RoomDirectory.keyOf(platform, roomId)
             persistKey = directoryKey
@@ -336,7 +439,7 @@ object RecordingController {
                 is LiveState.Living -> Unit
                 LiveState.Offline -> {
                     AppLog.i(TAG, "房间 $roomId 开录前复查说未开播（${platform.displayName}），本场不录")
-                    mutate(key) { it.copy(phase = Phase.IDLE, message = "房间 $roomId 当前未开播") }
+                    mutate(key, recordingId) { it.copy(phase = Phase.IDLE, message = "房间 $roomId 当前未开播") }
                     return
                 }
                 is LiveState.Unavailable -> throw IllegalStateException(status.reason)
@@ -363,7 +466,7 @@ object RecordingController {
                 )
             }
 
-            mutate(key) { it.copy(message = "正在取流…", anchorName = anchorName ?: it.anchorName) }
+            mutate(key, recordingId) { it.copy(message = "正在取流…", anchorName = anchorName ?: it.anchorName) }
             val dir = RecordingStorage.newSessionDir(platform, roomId, streamerName = anchorName)
             sessionDir = dir
             AppLog.i(TAG, "会话目录 ${dir.absolutePath}")
@@ -385,11 +488,20 @@ object RecordingController {
             if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
                 val options = com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
                 recorder.onSegmentClosed = { file, offset ->
-                    com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
+                    val liveConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()
+                    if (liveConfig == null || (liveConfig.subtitleModuleEnabled && liveConfig.autoSubtitle)) {
+                        com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
+                    }
                 }
             }
-            synchronized(lock) { recorders[key] = recorder }
+            recorder.onFinishing = { sealLiveMarkers(key, recordingId) }
             recorderRef = recorder
+            synchronized(lock) {
+                val current = session(key) ?: return
+                if (current.recordingId != recordingId || current.phase != Phase.PREPARING) return
+                recorders[key] = recorder
+                mutate(key, recordingId) { it.copy(phase = Phase.RECORDING, sessionDir = dir, message = null) }
+            }
 
             mirror = scope.launch {
                 recorder.stats.collect { stats ->
@@ -406,7 +518,7 @@ object RecordingController {
                             )
                         }
                     }
-                    mutate(key) {
+                    mutate(key, recordingId) {
                         it.copy(
                             stats = stats,
                             title = info?.roomTitle ?: it.title,
@@ -424,95 +536,95 @@ object RecordingController {
                 AppLog.i(TAG, "房间 $roomId 关闭了弹幕采集，本场只录视频")
             }
 
-            mutate(key) {
-                it.copy(
-                    phase = Phase.RECORDING,
-                    sessionDir = dir,
-                    message = null,
-                )
-            }
-
             recorder.run()
             cleanEnd = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppLog.e(TAG, "录制失败：${e.message}", e)
-            mutate(key) { it.copy(message = e.message ?: e.javaClass.simpleName) }
+            mutate(key, recordingId) { it.copy(message = e.message ?: e.javaClass.simpleName) }
         } finally {
+            sealLiveMarkers(key, recordingId)
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                mirror?.cancel()
-                danmaku?.cancel()
-                if (danmaku != null) {
-                    // 等弹幕采集器 flush 并关闭 `danmaku.jsonl` 后再读出生成 ASS/XML
-                    kotlinx.coroutines.withTimeoutOrNull(3_000L) { danmaku.join() }
-                }
-                synchronized(lock) { recorders.remove(key) }
-                sessionDir?.let { dir ->
-                    val segments = RecordingStorage.segments(dir)
-                    val finalMeta = meta.copy(
-                        endedAtMillis = System.currentTimeMillis(),
-                        segmentCount = segments.size,
-                        totalBytes = segments.sumOf { it.length() },
-                        firstTagAtMillis = recorderRef?.stats?.value?.firstTagAtMillis ?: 0L,
-                        videoDurationMillis = recorderRef?.stats?.value?.outputDurationMillis ?: 0L,
-                        roomTitle = RoomDirectory.titleToPersist(
-                            sessionKey = persistKey.orEmpty(),
-                            fromStream = lastInfo.get()?.roomTitle,
-                            previous = meta.roomTitle,
-                        ),
-                        anchorName = RoomDirectory.anchorToPersist(
-                            sessionKey = persistKey.orEmpty(),
-                            fromStream = lastInfo.get()?.anchorName,
-                            previous = meta.anchorName,
-                        ),
-                        qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
-                        cleanEnd = cleanEnd,
-                        segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
-                    )
-                    SessionMetaStore.write(dir, finalMeta)
-                    com.liverec.desktop.translate.SubtitleService.finishSession(dir)
-
-                    // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
-                    runCatching {
-                        if (DanmakuStore.hasDanmaku(dir)) {
-                            val rawItems = DanmakuStore.read(dir)
-                            if (rawItems.isNotEmpty()) {
-                                val items = if (filterDuplicateDanmakuProvider()) {
-                                    com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
-                                } else {
-                                    rawItems
-                                }
-                                val assText = DanmakuExport.toAss(
-                                    items = items,
-                                    width = 1920,
-                                    height = 1080,
-                                    title = finalMeta.roomTitle ?: finalMeta.label,
-                                )
-                                AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
-
-                                val xmlText = DanmakuExport.toXml(
-                                    items = items,
-                                    startedAtMillis = finalMeta.firstTagAtMillis,
-                                )
-                                AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
-                                AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
-                            }
-                        }
-                    }.onFailure { e ->
-                        AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
+                try {
+                    mirror?.cancel()
+                    danmaku?.cancel()
+                    if (danmaku != null) {
+                        // 等弹幕采集器 flush 并关闭 `danmaku.jsonl` 后再读出生成 ASS/XML
+                        kotlinx.coroutines.withTimeoutOrNull(3_000L) { danmaku.join() }
                     }
-
-                    val lost = finalMeta.lostMillis
-                    if (lost > HEAVY_LOSS_MILLIS) {
-                        AppLog.w(
-                            TAG,
-                            "本场少录 ${lost / 1000}s：墙钟走了 " +
-                                "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
-                                "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
+                    synchronized(lock) {
+                        if (recorders[key] === recorderRef) recorders.remove(key)
+                    }
+                    sessionDir?.let { dir ->
+                        val segments = RecordingStorage.segments(dir)
+                        val finalMeta = meta.copy(
+                            endedAtMillis = System.currentTimeMillis(),
+                            segmentCount = segments.size,
+                            totalBytes = segments.sumOf { it.length() },
+                            firstTagAtMillis = recorderRef?.stats?.value?.firstTagAtMillis ?: 0L,
+                            videoDurationMillis = recorderRef?.stats?.value?.outputDurationMillis ?: 0L,
+                            roomTitle = RoomDirectory.titleToPersist(
+                                sessionKey = persistKey.orEmpty(),
+                                fromStream = lastInfo.get()?.roomTitle,
+                                previous = meta.roomTitle,
+                            ),
+                            anchorName = RoomDirectory.anchorToPersist(
+                                sessionKey = persistKey.orEmpty(),
+                                fromStream = lastInfo.get()?.anchorName,
+                                previous = meta.anchorName,
+                            ),
+                            qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
+                            cleanEnd = cleanEnd,
+                            segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                         )
-                        runCatching { onLostContent(lost) }
+                        SessionMetaStore.write(dir, finalMeta)
+                        com.liverec.desktop.translate.SubtitleService.finishSession(dir)
+
+                        // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
+                        runCatching {
+                            if (DanmakuStore.hasDanmaku(dir)) {
+                                val rawItems = DanmakuStore.read(dir)
+                                if (rawItems.isNotEmpty()) {
+                                    val items = if (filterDuplicateDanmakuProvider()) {
+                                        com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
+                                    } else {
+                                        rawItems
+                                    }
+                                    val assText = DanmakuExport.toAss(
+                                        items = items,
+                                        width = 1920,
+                                        height = 1080,
+                                        title = finalMeta.roomTitle ?: finalMeta.label,
+                                    )
+                                    AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
+
+                                    val xmlText = DanmakuExport.toXml(
+                                        items = items,
+                                        startedAtMillis = finalMeta.firstTagAtMillis,
+                                    )
+                                    AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
+                                    AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
+                                }
+                            }
+                        }.onFailure { e ->
+                            AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
+                        }
+
+                        val lost = finalMeta.lostMillis
+                        if (lost > HEAVY_LOSS_MILLIS) {
+                            AppLog.w(
+                                TAG,
+                                "本场少录 ${lost / 1000}s：墙钟走了 " +
+                                    "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
+                                    "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
+                            )
+                            runCatching { onLostContent(lost) }
+                        }
                     }
+                } finally {
+                    // 已封口的尾标签在房间释放前排空，但慢盘不能挡住录制元数据或轨道收尾。
+                    sessionDir?.let { SessionMarkerStore.flush(it) }
                 }
             }
         }
@@ -539,9 +651,19 @@ object RecordingController {
         )
     }
 
-    private fun mutate(key: String, transform: (RecordingSession) -> RecordingSession) {
+    internal fun sealLiveMarkers(key: String, recordingId: String) = synchronized(lock) {
+        mutate(key, recordingId) {
+            if (it.phase == Phase.IDLE || it.phase == Phase.STOPPING) it
+            else it.copy(phase = Phase.STOPPING, message = it.message ?: "正在收尾…")
+        }
+    }
+
+    private fun mutate(session: RecordingSession, transform: (RecordingSession) -> RecordingSession) =
+        mutate(session.key, session.recordingId, transform)
+
+    private fun mutate(key: String, recordingId: String, transform: (RecordingSession) -> RecordingSession) {
         _sessions.update { current ->
-            val index = current.indexOfFirst { it.key == key }
+            val index = current.indexOfFirst { it.key == key && it.recordingId == recordingId }
             if (index < 0) current
             else current.toMutableList().apply { this[index] = transform(this[index]) }
         }

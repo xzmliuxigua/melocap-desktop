@@ -26,12 +26,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
@@ -41,6 +44,8 @@ import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecorderStats
 import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.forEachTypographyAppearance
+import com.liverec.desktop.ui.typographyCaptureName
 import com.liverec.desktop.ui.screens.MonitorWorkbench
 import com.liverec.desktop.ui.screens.MonitorRowModel
 import com.liverec.desktop.ui.screens.MonitorUiStatus
@@ -243,6 +248,13 @@ class PlatformPassCardTest {
                             .size.height
                     }.distinct()
                     assertEquals("All pass cards must share identical fixed height regardless of status", 1, cardHeights.size)
+                    val showcaseNodes = scene.semanticsNodes()
+                    val p1Card = showcaseNodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-row:p1" }
+                    val p1Mark = showcaseNodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-mark:p1" }
+                    assertTrue(
+                        "Recording mark pill must anchor at top-right of card (markX=${p1Mark.positionInRoot.x}, cardX=${p1Card.positionInRoot.x}, width=${p1Card.size.width})",
+                        p1Mark.positionInRoot.x > p1Card.positionInRoot.x + p1Card.size.width * 0.6f,
+                    )
                     scene.capture(if (dark) "pass-card-showcase-dark.png" else "pass-card-showcase-light.png")
                 }
 
@@ -425,6 +437,336 @@ class PlatformPassCardTest {
             }
         } finally {
             SwingUtilities.invokeAndWait { scene.close() }
+        }
+    }
+
+    @Test
+    fun `pass card text column starts clear of avatar bleed and hides watermark during recording`() {
+        val syntheticAvatar = createSyntheticPortraitBitmap()
+        val douyin = Streamer(
+            id = "c-douyin",
+            platform = PlatformId.DOUYIN,
+            roomInput = "web:2412345678901234",
+            roomId = "web:2412345678901234",
+            displayName = "无能的名（三角洲行动）",
+            autoRecord = false,
+        )
+        val biliRec = Streamer(
+            id = "c-bili",
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            roomId = "21919321",
+            displayName = "HiiroVTuber",
+        )
+        val channels = Streamer(
+            id = "c-channels",
+            platform = PlatformId.CHANNELS,
+            roomInput = "aHR0cHM6Ly9leGFtcGxlLmNvbS9saXZl",
+            roomId = "aHR0cHM6Ly9leGFtcGxlLmNvbS9saXZl",
+            displayName = "视频号主播",
+        )
+
+        val rows = listOf(
+            MonitorRowModel(
+                douyin,
+                RoomStatus(douyin.id, MonitorPhase.WATCH_ONLY, note = "已开播（设了只监控，不会自动录）"),
+                MonitorUiStatus.WatchOnly,
+                false,
+                douyin.displayName,
+            ),
+            MonitorRowModel(biliRec, RoomStatus(biliRec.id, MonitorPhase.WAITING, note = "未开播"), MonitorUiStatus.Recording, true, biliRec.displayName),
+            MonitorRowModel(channels, RoomStatus(channels.id, MonitorPhase.WAITING, note = "未开播"), MonitorUiStatus.Offline, false, channels.displayName),
+        )
+        val biliSession = RecordingSession(
+            key = biliRec.sessionKey,
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            phase = Phase.RECORDING,
+            qualityLabel = "原画",
+            stats = RecorderStats(outputDurationMillis = 5_058_000L, kbps = 8400, bytesTotal = 4_200_000_000L),
+        )
+        val entries = listOf(
+            RoomDirectory.Entry("正在直播间超长标题测试排版对齐", douyin.displayName, fetchedAtMillis = System.currentTimeMillis()),
+            RoomDirectory.Entry("来了！！！等会新衣服！！！！", "HiiroVTuber", fetchedAtMillis = System.currentTimeMillis()),
+            RoomDirectory.Entry("视频号 / 自定义流", "视频号主播", fetchedAtMillis = System.currentTimeMillis()),
+        )
+
+        for (dark in listOf(false, true)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(472, 580), 1f) {
+                    LiveRecDesktopTheme(dark) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            PlatformPassCard(
+                                row = rows[0],
+                                label = douyin.displayName,
+                                entry = entries[0],
+                                session = null,
+                                allowMotion = false,
+                                selected = false,
+                                restoreFocus = false,
+                                onFocusRestored = {},
+                                onDetails = {},
+                                onAction = {},
+                                allowDiskAvatarLookup = false,
+                                previewBitmap = syntheticAvatar,
+                            )
+                            PlatformPassCard(
+                                row = rows[1],
+                                label = biliRec.displayName,
+                                entry = entries[1],
+                                session = biliSession,
+                                allowMotion = false,
+                                selected = true,
+                                restoreFocus = false,
+                                onFocusRestored = {},
+                                onDetails = {},
+                                onAction = {},
+                                allowDiskAvatarLookup = false,
+                                previewBitmap = syntheticAvatar,
+                            )
+                            PlatformPassCard(
+                                row = rows[2],
+                                label = channels.displayName,
+                                entry = entries[2],
+                                session = null,
+                                allowMotion = false,
+                                selected = false,
+                                restoreFocus = false,
+                                onFocusRestored = {},
+                                onDetails = {},
+                                onAction = {},
+                                allowDiskAvatarLookup = false,
+                                previewBitmap = null,
+                            )
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val nodes = scene.semanticsNodes()
+                    fun findTag(tag: String) = nodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+
+                    for (id in listOf(douyin.id, biliRec.id, channels.id)) {
+                        val cardNode = findTag("monitor-row:$id")
+                        val detailsNode = findTag("monitor-details:$id")
+                        val detailsOffsetInCard = detailsNode.positionInRoot.x - cardNode.positionInRoot.x
+                        assertTrue(
+                            "Details text for $id must start in right half (>= 44% of ${cardNode.size.width}, was $detailsOffsetInCard)",
+                            detailsOffsetInCard >= cardNode.size.width * 0.44f,
+                        )
+                        assertTrue(
+                            "Details column for $id must fit vertically inside card (${detailsNode.positionInRoot.y + detailsNode.size.height} <= ${cardNode.positionInRoot.y + cardNode.size.height})",
+                            detailsNode.positionInRoot.y + detailsNode.size.height <= cardNode.positionInRoot.y + cardNode.size.height,
+                        )
+                    }
+
+                    val allTexts = nodes.flatMap {
+                        it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                    }
+                    assertFalse("Split avatar half must stay unobstructed without LIVE overlay", allTexts.contains("LIVE"))
+                    assertTrue("WatchOnly card must show 仅监听 pill", allTexts.contains("仅监听"))
+                    assertTrue(
+                        "WatchOnly card must omit redundant small caption",
+                        allTexts.none { "设了只监控" in it || "不会自动录" in it },
+                    )
+                    assertTrue("Non-recording Douyin card must retain DOUYIN watermark", allTexts.contains("DOUYIN"))
+                    assertTrue("Non-recording Channels card must retain Channels watermark", allTexts.contains("Channels"))
+                    assertFalse("Recording card must hide bilibili watermark cleanly", allTexts.contains("bilibili"))
+
+                    // Verify Douyin long roomId stays within the right half without watermark collision
+                    val douyinCard = findTag("monitor-row:${douyin.id}")
+                    val douyinDetails = findTag("monitor-details:${douyin.id}")
+                    val douyinOffsetInCard = douyinDetails.positionInRoot.x - douyinCard.positionInRoot.x
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    val topRowNode = nodes.first { node ->
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == douyin.roomId } &&
+                            node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null
+                    }
+                    topRowNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+                    val roomLayout = layouts.first { it.layoutInput.text.text == douyin.roomId }
+                    assertTrue(
+                        "Long roomId width (${roomLayout.size.width}) must fit cleanly inside right half (${douyinCard.size.width - douyinOffsetInCard})",
+                        roomLayout.size.width.toFloat() <= douyinCard.size.width - douyinOffsetInCard,
+                    )
+
+                    // Verify recording pulse, telemetry, and historical note still render inside the recording card bounds
+                    val biliCard = findTag("monitor-row:${biliRec.id}")
+                    val pulseNode = findTag("monitor-pulse:${biliRec.id}")
+                    assertTrue(
+                        "Recording pulse must stay inside card bottom",
+                        pulseNode.positionInRoot.y + pulseNode.size.height <= biliCard.positionInRoot.y + biliCard.size.height,
+                    )
+                    assertTrue(allTexts.contains("录制中"))
+                    assertTrue(allTexts.contains("01:24:18"))
+                    assertTrue(allTexts.contains("8400 kbps"))
+                    assertTrue(allTexts.any { "未开播" in it && "上次检测" in it })
+
+                    scene.capture(if (dark) "pass-card-split-dark.png" else "pass-card-split-light.png")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `narrow two-column recording card keeps both action labels fully rendered`() {
+        val streamer = Streamer(
+            id = "narrow-rec",
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            roomId = "21919321",
+            displayName = "HiiroVTuber",
+        )
+        val row = MonitorRowModel(streamer, RoomStatus(streamer.id, MonitorPhase.RECORDING), MonitorUiStatus.Recording, true, streamer.displayName)
+        val session = RecordingSession(
+            key = streamer.sessionKey,
+            platform = PlatformId.BILIBILI,
+            roomInput = streamer.roomId,
+            phase = Phase.RECORDING,
+            qualityLabel = "原画",
+            stats = RecorderStats(outputDurationMillis = 5_058_000L, kbps = 8400, bytesTotal = 4_200_000_000L),
+        )
+        val entry = RoomDirectory.Entry("来了 · 深夜歌回点歌台", "HiiroVTuber", fetchedAtMillis = System.currentTimeMillis())
+        val avatar = createSyntheticPortraitBitmap()
+
+        // 312×206 画布扣掉 16dp 内边距后卡片正好 280dp × 174dp：窗口约 1078–1136dp 时双列卡宽就落在 269–298dp
+        forEachTypographyAppearance(312, 206, { dark ->
+            LiveRecDesktopTheme(dark) {
+                Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(16.dp)) {
+                    PlatformPassCard(
+                        row = row,
+                        label = streamer.displayName,
+                        entry = entry,
+                        session = session,
+                        allowMotion = false,
+                        selected = false,
+                        restoreFocus = false,
+                        onFocusRestored = {},
+                        onDetails = {},
+                        onAction = {},
+                        allowDiskAvatarLookup = false,
+                        previewBitmap = avatar,
+                    )
+                }
+            }
+        }) { scene, dark, scale ->
+            val card = scene.semanticsNodes().single {
+                it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-row:${streamer.id}"
+            }
+            assertEquals("Fixture must be a 280dp narrow card", 280f * scale, card.size.width.toFloat(), 1f)
+            for (label in listOf("在浏览器中打开", "停止录制")) {
+                val layout = scene.layout(label)
+                // 不用 hasVisualOverflow：语义通道返回的 TextLayoutResult 会按父级最大宽度重建 MultiParagraph
+                // （实测 multiParagraph.width=162、size.width=84），收缩包裹的按钮文字 didOverflowWidth 恒为 true。
+                // isLineEllipsized 在 Skia 上也不可靠（见下一条用例），真正兜底的是整段排在首行 + 高度方向未溢出（含 didExceedMaxLines）
+                assertTrue(
+                    "$label must render completely in a 280dp card (scale=$scale, size=${layout.size}, " +
+                        "lineRight=${layout.getLineRight(0)}, lineEnd=${layout.getLineEnd(0)}, overflowHeight=${layout.didOverflowHeight})",
+                    layout.getLineRight(0) <= layout.size.width + 1f &&
+                        !layout.isLineEllipsized(0) &&
+                        // 按钮文字 maxLines=1 且允许软换行：被挤窄时首行只剩「停止」也能满足前两条，
+                        // 所以还要确认整段文字都排在首行、没有被截掉
+                        layout.getLineEnd(0) == label.length &&
+                        !layout.didOverflowHeight,
+                )
+            }
+            scene.capture(typographyCaptureName("pass-card-narrow", dark, scale))
+        }
+    }
+
+    @Test
+    fun `recording card room id stops left of the mark pill as the marker count grows`() {
+        val roomId = "aHR0cHM6Ly9leGFtcGxlLmNvbS9saXZl"
+        val streamer = Streamer(
+            id = "mark-yield",
+            platform = PlatformId.CHANNELS,
+            roomInput = roomId,
+            roomId = roomId,
+            displayName = "视频号主播",
+        )
+        // 胶囊三档宽度（打点 / 打点 · N / 打点 · NN）各验一次，重点是「打点 · 12」
+        for (count in listOf(0, 5, 12)) {
+            val session = RecordingSession(
+                key = streamer.sessionKey,
+                platform = PlatformId.CHANNELS,
+                roomInput = roomId,
+                streamerId = streamer.id,
+                // 给出名称后右侧检视栏显示主播名而不是房间号，房间号文字只会出现在卡片里
+                displayName = streamer.displayName,
+                phase = Phase.RECORDING,
+                qualityLabel = "原画",
+                stats = RecorderStats(outputDurationMillis = 2_825_000L, kbps = 6800, bytesTotal = 2_100_000_000L),
+                markers = List(count) { i ->
+                    SessionMarker(
+                        id = "mark-$i",
+                        positionMillis = (i + 1) * 60_000L,
+                        label = "标记 #${i + 1}",
+                        createdAtMillis = 1_700_000_000_000L + i,
+                    )
+                },
+            )
+            val pillText = if (count > 0) "打点 · $count" else "打点"
+            for (dark in listOf(false, true)) {
+                SwingUtilities.invokeAndWait {
+                    TypographyScene(IntSize(1280, 820), 1f) {
+                        LiveRecDesktopTheme(dark) {
+                            Column(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                                MonitorWorkbench(
+                                    streamers = listOf(streamer),
+                                    statuses = mapOf(streamer.id to RoomStatus(streamer.id, MonitorPhase.RECORDING)),
+                                    activeSessions = listOf(session),
+                                    directory = emptyMap(),
+                                    config = MonitorConfig(),
+                                    isMonitoring = true,
+                                    allowRecordingPulse = false,
+                                    onAdd = {},
+                                    onBatchCheck = {},
+                                    onManualRecord = {},
+                                    onSniffer = {},
+                                    onToggleScheduling = {},
+                                    onRoomAction = { _, _ -> },
+                                    onOpenSettings = {},
+                                )
+                            }
+                        }
+                    }.use { scene ->
+                        scene.render()
+                        val nodes = scene.semanticsNodes()
+                        fun findTag(tag: String) = nodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                        val card = findTag("monitor-row:${streamer.id}")
+                        val mark = findTag("monitor-mark:${streamer.id}")
+                        assertTrue(
+                            "Mark pill must read $pillText",
+                            mark.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == pillText },
+                        )
+                        val roomNode = nodes.first { node ->
+                            node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == roomId } &&
+                                node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null &&
+                                card.boundsInRoot.contains(node.boundsInRoot.center)
+                        }
+                        val layouts = mutableListOf<TextLayoutResult>()
+                        roomNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+                        val roomLayout = layouts.first { it.layoutInput.text.text == roomId }
+                        // 本机 Skia 实测：房间号已被截断（didExceedMaxLines=true，首行只排到第 17/14/12 个字符）时
+                        // isLineEllipsized(0) 仍返回 false，加长 roomId 也不会变；改用「完整宽度超出槽位 + 首行确实截断」作前置条件
+                        val fullWidth = roomLayout.multiParagraph.intrinsics.maxIntrinsicWidth
+                        assertTrue(
+                            "Long room id must be truncated in its slot so the yield is exercised " +
+                                "($count markers, fullWidth=$fullWidth, slot=${roomLayout.size.width}, lineEnd=${roomLayout.getLineEnd(0)})",
+                            fullWidth > roomLayout.size.width && roomLayout.getLineEnd(0) < roomId.length,
+                        )
+                        val limit = mark.positionInRoot.x - 2f
+                        val boundsRight = roomNode.positionInRoot.x + roomNode.size.width
+                        val glyphRight = roomNode.positionInRoot.x + roomLayout.getLineRight(0)
+                        assertTrue(
+                            "Room id must stop left of $pillText (boundsRight=$boundsRight, glyphRight=$glyphRight, limit=$limit)",
+                            boundsRight < limit && glyphRight < limit,
+                        )
+                        scene.capture("pass-card-mark-yield-$count-${if (dark) "dark" else "light"}.png")
+                    }
+                }
+            }
         }
     }
 }

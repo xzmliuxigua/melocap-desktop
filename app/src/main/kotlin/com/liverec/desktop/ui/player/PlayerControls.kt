@@ -1,54 +1,152 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.player.PlaybackAbRepeat
 import com.liverec.desktop.player.PlaybackBookmark
+import com.liverec.desktop.player.findNearestBookmarkInPixels
 import com.liverec.desktop.player.formatPlayerClock
+import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlin.math.roundToInt
+
+data class SeekBarHoverState(
+    val positionMillis: Long,
+    val anchorX: Float,
+    val bookmark: PlaybackBookmark? = null,
+)
+
+internal fun resolveSeekBarHover(
+    hoverX: Float?,
+    barWidthPx: Float,
+    durationMillis: Long,
+    bookmarks: List<PlaybackBookmark>,
+    hitRadiusPx: Float,
+): SeekBarHoverState? {
+    if (hoverX == null || barWidthPx <= 0f || durationMillis <= 0L) return null
+    val clampedX = hoverX.coerceIn(0f, barWidthPx)
+    val nearest = findNearestBookmarkInPixels(
+        bookmarks = bookmarks,
+        hoverX = clampedX,
+        durationMillis = durationMillis,
+        widthPx = barWidthPx,
+        hitRadiusPx = hitRadiusPx,
+    )
+    if (nearest != null) {
+        val bmX = barWidthPx * (nearest.positionMs.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
+        return SeekBarHoverState(
+            positionMillis = nearest.positionMs,
+            anchorX = bmX,
+            bookmark = nearest,
+        )
+    }
+    val pos = ((clampedX / barWidthPx) * durationMillis).toLong().coerceIn(0L, durationMillis)
+    return SeekBarHoverState(
+        positionMillis = pos,
+        anchorX = clampedX,
+        bookmark = null,
+    )
+}
 
 /**
  * 播放器时间轴。
@@ -70,6 +168,39 @@ fun PlayerSeekBar(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragPreview by remember { mutableStateOf(0L) }
+    var hoverX by remember { mutableStateOf<Float?>(null) }
+    var barWidthPx by remember { mutableFloatStateOf(0f) }
+    val hoverInteraction = remember { MutableInteractionSource() }
+    val hovered by hoverInteraction.collectIsHoveredAsState()
+    val active = hovered || dragging
+    val animatedTrackDp by animateDpAsState(
+        targetValue = if (active) 6.5.dp else 4.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "seekbar_track",
+    )
+    val animatedThumbDp by animateDpAsState(
+        targetValue = if (active) 7.dp else 5.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "seekbar_thumb",
+    )
+
+    val hitRadiusPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val hoverInfo = remember(hoverX, barWidthPx, durationMillis, bookmarks, hitRadiusPx) {
+        resolveSeekBarHover(
+            hoverX = hoverX,
+            barWidthPx = barWidthPx,
+            durationMillis = durationMillis,
+            bookmarks = bookmarks,
+            hitRadiusPx = hitRadiusPx,
+        )
+    }
+    val dragPreviewX = if (dragging && durationMillis > 0L && barWidthPx > 0f) {
+        barWidthPx * (dragPreview.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
+    } else null
+    val dragHoverInfo = remember(dragging, dragPreviewX, barWidthPx, durationMillis, bookmarks, hitRadiusPx) {
+        if (!dragging || dragPreviewX == null) null
+        else resolveSeekBarHover(dragPreviewX, barWidthPx, durationMillis, bookmarks, hitRadiusPx)
+    }
 
     val shown = if (dragging) dragPreview else positionMillis
     val ratio = if (durationMillis > 0) (shown.toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
@@ -78,10 +209,37 @@ fun PlayerSeekBar(
         modifier = modifier
             .fillMaxWidth()
             .height(28.dp)
-            .pointerInput(durationMillis) {
+            .onSizeChanged { barWidthPx = it.width.toFloat() }
+            .hoverable(hoverInteraction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Enter, PointerEventType.Move -> {
+                                hoverX = event.changes.firstOrNull()?.position?.x
+                            }
+                            PointerEventType.Exit -> {
+                                hoverX = null
+                            }
+                        }
+                    }
+                }
+            }
+            .pointerInput(durationMillis, bookmarks, hitRadiusPx) {
                 detectTapGestures { offset ->
                     if (durationMillis > 0 && size.width > 0) {
-                        onSeek((offset.x / size.width * durationMillis).toLong())
+                        val hit = resolveSeekBarHover(
+                            hoverX = offset.x,
+                            barWidthPx = size.width.toFloat(),
+                            durationMillis = durationMillis,
+                            bookmarks = bookmarks,
+                            hitRadiusPx = hitRadiusPx,
+                        )
+                        val target = hit?.bookmark?.positionMs
+                            ?: (offset.x / size.width * durationMillis).toLong().coerceIn(0L, durationMillis)
+                        onSeek(target)
                     }
                 }
             }
@@ -107,14 +265,18 @@ fun PlayerSeekBar(
                 }
             },
     ) {
+        val accentColor = EditorColors.Accent
+        val liveMarkerColor = StatusColors.Queued
+        val playbackMarkerColor = EditorColors.SnapGuide
+        val hoveredBookmarkId = (if (dragging) dragHoverInfo else hoverInfo)?.bookmark?.id
         Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-            val trackHeight = 4.dp.toPx()
+            val trackHeight = animatedTrackDp.toPx()
             val cy = size.height / 2f
             val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
             // 底轨
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.18f),
+                color = Color.White.copy(alpha = if (active) 0.24f else 0.18f),
                 topLeft = Offset(0f, cy - trackHeight / 2f),
                 size = Size(size.width, trackHeight),
                 cornerRadius = radius,
@@ -132,30 +294,459 @@ fun PlayerSeekBar(
                 )
             }
 
-            // 已播进度
-            drawRoundRect(
-                color = EditorColors.Accent,
-                topLeft = Offset(0f, cy - trackHeight / 2f),
-                size = Size(size.width * ratio, trackHeight),
-                cornerRadius = radius,
-            )
+            // 已播渐变进度
+            if (ratio > 0f) {
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(listOf(accentColor, Color(0xFF6EE7B7))),
+                    topLeft = Offset(0f, cy - trackHeight / 2f),
+                    size = Size(size.width * ratio, trackHeight),
+                    cornerRadius = radius,
+                )
+            }
 
-            // 书签刻度
-            bookmarks.forEach { bm ->
-                if (durationMillis > 0) {
+            // 直播打点与播放书签刻度（竖签 + 顶部高亮标记头）
+            if (durationMillis > 0) {
+                bookmarks.forEach { bm ->
                     val x = size.width * (bm.positionMs.toFloat() / durationMillis).coerceIn(0f, 1f)
+                    val isHoveredMarker = bm.id == hoveredBookmarkId
+                    val markerColor = if (bm.source == MarkerSource.LIVE) liveMarkerColor else playbackMarkerColor
+                    val stemTop = cy - trackHeight / 2f - 5.dp.toPx()
+                    val stemBottom = cy + trackHeight / 2f + 2.dp.toPx()
+                    drawLine(
+                        color = markerColor.copy(alpha = if (isHoveredMarker) 1f else 0.90f),
+                        start = Offset(x, stemTop),
+                        end = Offset(x, stemBottom),
+                        strokeWidth = (if (isHoveredMarker) 2.4.dp else 1.8.dp).toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                    val headCenter = Offset(x, cy - trackHeight / 2f - 6.5.dp.toPx())
+                    if (isHoveredMarker) {
+                        drawCircle(
+                            color = markerColor.copy(alpha = 0.34f),
+                            radius = 7.dp.toPx(),
+                            center = headCenter,
+                        )
+                    }
                     drawCircle(
-                        color = StatusColors.Live,
-                        radius = 2.5.dp.toPx(),
-                        center = Offset(x, cy - trackHeight / 2f - 5.dp.toPx()),
+                        color = markerColor,
+                        radius = (if (isHoveredMarker) 4.2.dp else 3.2.dp).toPx(),
+                        center = headCenter,
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = (if (isHoveredMarker) 1.5.dp else 1.1.dp).toPx(),
+                        center = headCenter,
                     )
                 }
             }
 
-            // 拖柄
+            // 拖柄（悬浮/拖拽时微放大并泛柔和光晕）
             val thumbX = size.width * ratio
-            drawCircle(color = Color.White, radius = 6.dp.toPx(), center = Offset(thumbX, cy))
-            drawCircle(color = EditorColors.Accent, radius = 4.dp.toPx(), center = Offset(thumbX, cy))
+            val thumbPx = animatedThumbDp.toPx()
+            if (active) {
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.28f),
+                    radius = thumbPx + 4.dp.toPx(),
+                    center = Offset(thumbX, cy),
+                )
+            }
+            drawCircle(color = Color.White, radius = thumbPx, center = Offset(thumbX, cy))
+            drawCircle(color = accentColor, radius = (thumbPx - 2.dp.toPx()).coerceAtLeast(2.dp.toPx()), center = Offset(thumbX, cy))
+        }
+
+        val activeTooltip = if (dragging) {
+            SeekBarHoverState(
+                positionMillis = dragPreview,
+                anchorX = dragPreviewX ?: 0f,
+                bookmark = dragHoverInfo?.bookmark,
+            )
+        } else {
+            hoverInfo
+        }
+        if (activeTooltip != null && durationMillis > 0L && barWidthPx > 0f) {
+            SeekBarHoverPopup(hover = activeTooltip)
+        }
+    }
+}
+
+@Composable
+private fun SeekBarHoverPopup(hover: SeekBarHoverState) {
+    val gapPx = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val provider = remember(hover.anchorX, gapPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val targetX = anchorBounds.left + hover.anchorX.roundToInt() - popupContentSize.width / 2
+                val minX = anchorBounds.left
+                val maxX = (anchorBounds.right - popupContentSize.width).coerceAtLeast(minX)
+                val x = targetX.coerceIn(minX, maxX)
+                val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(8)
+                return IntOffset(x, y)
+            }
+        }
+    }
+    val bm = hover.bookmark
+    val markerColor = if (bm?.source == MarkerSource.LIVE) StatusColors.Queued else EditorColors.SnapGuide
+    Popup(
+        popupPositionProvider = provider,
+        properties = PopupProperties(focusable = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = EditorColors.OverlaySurface,
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = if (bm != null) markerColor.copy(alpha = 0.55f) else EditorColors.Divider,
+            ),
+            shadowElevation = 6.dp,
+            modifier = Modifier.testTag("seekbar-hover-popup"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (bm != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(markerColor),
+                    )
+                }
+                Text(
+                    text = formatPlayerClock(hover.positionMillis),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TabularNumberStyle,
+                    color = if (bm != null) markerColor else EditorColors.TextPrimary,
+                )
+                if (bm != null) {
+                    Text(
+                        text = bm.label,
+                        fontFamily = DesktopFontFamily,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = EditorColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 播放器书签与直播打点标签管理面板内容（支持新增、跳转、改名、删除与导出章节）。
+ */
+@Composable
+fun PlayerBookmarkMenuContent(
+    bookmarks: List<PlaybackBookmark>,
+    positionMillis: Long,
+    onAddHere: () -> Unit,
+    onJumpPrevious: () -> Unit,
+    onJumpNext: () -> Unit,
+    onExportChapters: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onRename: (id: String, newLabel: String) -> Unit,
+    onRemove: (id: String) -> Unit,
+    onCloseMenu: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .widthIn(min = 276.dp, max = 340.dp)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "标签与书签 (${bookmarks.size})",
+                fontFamily = DesktopFontFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+                color = EditorColors.TextPrimary,
+            )
+            Text(
+                text = "快捷键 B",
+                fontFamily = DesktopFontFamily,
+                fontSize = 10.5.sp,
+                color = EditorColors.TextSecondary,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(EditorColors.AccentSoft)
+                .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable {
+                    onAddHere()
+                    onCloseMenu()
+                }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .testTag("player-bookmark-add"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = EditorColors.Accent, modifier = Modifier.size(15.dp))
+            Text(
+                text = "在此处打点 (${formatPlayerClock(positionMillis)})",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+                color = EditorColors.TextPrimary,
+            )
+        }
+
+        if (bookmarks.isEmpty()) {
+            Text(
+                text = "还没有打点标签（按 B 随时标记当前时刻）",
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                color = EditorColors.TextSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BookmarkQuickActionPill(
+                    icon = Icons.Default.SkipPrevious,
+                    label = "上一个 [",
+                    onClick = { onJumpPrevious(); onCloseMenu() },
+                    modifier = Modifier.weight(1f),
+                )
+                BookmarkQuickActionPill(
+                    icon = Icons.Default.SkipNext,
+                    label = "下一个 ]",
+                    onClick = { onJumpNext(); onCloseMenu() },
+                    modifier = Modifier.weight(1f),
+                )
+                BookmarkQuickActionPill(
+                    icon = Icons.Default.ContentCopy,
+                    label = "导出章节",
+                    accent = true,
+                    onClick = { onExportChapters(); onCloseMenu() },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            HorizontalDivider(color = EditorColors.Divider)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                bookmarks.forEach { bm ->
+                    PlayerBookmarkRow(
+                        bookmark = bm,
+                        onSeek = {
+                            onSeek(bm.positionMs)
+                            onCloseMenu()
+                        },
+                        onRename = { newLabel -> onRename(bm.id, newLabel) },
+                        onRemove = { onRemove(bm.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookmarkQuickActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accent: Boolean = false,
+) {
+    val shape = RoundedCornerShape(7.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (accent) EditorColors.AccentSoft else EditorColors.Raised)
+            .border(0.6.dp, if (accent) EditorColors.Accent.copy(alpha = 0.45f) else EditorColors.Divider, shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (accent) EditorColors.Accent else EditorColors.TextSecondary,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = label,
+            fontFamily = DesktopFontFamily,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (accent) EditorColors.Accent else EditorColors.TextPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PlayerBookmarkRow(
+    bookmark: PlaybackBookmark,
+    onSeek: () -> Unit,
+    onRename: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    var editing by remember(bookmark.id) { mutableStateOf(false) }
+    var draft by remember(bookmark.id, bookmark.label) { mutableStateOf(bookmark.label) }
+    val focusRequester = remember(bookmark.id) { FocusRequester() }
+    LaunchedEffect(editing) {
+        if (editing) runCatching { focusRequester.requestFocus() }
+    }
+
+    val isLive = bookmark.source == MarkerSource.LIVE
+    val tagColor = if (isLive) StatusColors.Queued else EditorColors.SnapGuide
+    val shape = RoundedCornerShape(8.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(EditorColors.Raised.copy(alpha = 0.72f))
+            .border(0.6.dp, EditorColors.Divider, shape)
+            .then(
+                if (!editing) {
+                    Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onSeek)
+                } else Modifier,
+            )
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("player-bookmark-row:${bookmark.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = formatPlayerClock(bookmark.positionMs),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TabularNumberStyle,
+            color = tagColor,
+        )
+        Text(
+            text = if (isLive) "直播" else "书签",
+            fontFamily = DesktopFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = tagColor,
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(tagColor.copy(alpha = 0.16f))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+        )
+        if (editing) {
+            fun commit() {
+                val trimmed = draft.trim()
+                if (trimmed.isNotEmpty() && trimmed != bookmark.label) {
+                    onRename(trimmed)
+                } else {
+                    draft = bookmark.label
+                }
+                editing = false
+            }
+            BasicTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                textStyle = TextStyle(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 11.5.sp,
+                    color = EditorColors.TextPrimary,
+                ),
+                cursorBrush = SolidColor(EditorColors.Accent),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(EditorColors.InputBackground)
+                    .border(0.8.dp, EditorColors.Accent.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown) {
+                            when (event.key) {
+                                Key.Enter -> { commit(); true }
+                                Key.Escape -> { draft = bookmark.label; editing = false; true }
+                                else -> false
+                            }
+                        } else false
+                    },
+            )
+            PlayerIconButton(
+                icon = Icons.Default.Check,
+                onClick = { commit() },
+                contentDescription = "保存标签名",
+                modifier = Modifier.size(24.dp),
+            )
+            PlayerIconButton(
+                icon = Icons.Default.Close,
+                onClick = {
+                    draft = bookmark.label
+                    editing = false
+                },
+                contentDescription = "取消编辑",
+                modifier = Modifier.size(24.dp),
+            )
+        } else {
+            Text(
+                text = bookmark.label,
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                color = EditorColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            PlayerIconButton(
+                icon = Icons.Default.Edit,
+                onClick = {
+                    draft = bookmark.label
+                    editing = true
+                },
+                contentDescription = "重命名标签",
+                modifier = Modifier.size(24.dp),
+            )
+            PlayerIconButton(
+                icon = Icons.Default.Close,
+                onClick = onRemove,
+                contentDescription = "删除书签",
+                modifier = Modifier.size(24.dp),
+            )
         }
     }
 }
@@ -175,22 +766,42 @@ fun PlayerIconButton(
     enabled: Boolean = true,
     contentDescription: String? = null,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val tint = when {
         !enabled -> Color.White.copy(alpha = 0.28f)
         active -> EditorColors.Accent
+        hovered -> Color.White
         else -> Color.White.copy(alpha = 0.88f)
     }
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> EditorColors.Accent.copy(alpha = if (hovered) 0.24f else 0.16f)
+            hovered && enabled -> Color.White.copy(alpha = 0.12f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "player_icon_bg",
+    )
     var focused by remember { mutableStateOf(false) }
     AppTooltip(text = contentDescription.orEmpty()) {
         Box(
             modifier = modifier
                 .size(30.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(if (active) EditorColors.Accent.copy(alpha = 0.16f) else Color.Transparent)
-                .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, RoundedCornerShape(7.dp))
+                .desktopPressScale(interaction, enabled = enabled, targetScale = 0.94f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(bg)
+                .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, RoundedCornerShape(8.dp))
                 .onFocusChanged { focused = it.isFocused }
+                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                 .semantics { selected = active }
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -199,6 +810,88 @@ fun PlayerIconButton(
                 tint = tint,
                 modifier = Modifier.size(18.dp),
             )
+        }
+    }
+}
+
+/**
+ * 播放器底栏书签与标签触发按钮：无标签时显示简洁图标按钮，有标签时附加高对比度等宽数量徽标。
+ */
+@Composable
+fun PlayerBookmarkTriggerButton(
+    count: Int,
+    menuExpanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (count <= 0) {
+        PlayerIconButton(
+            icon = Icons.Default.BookmarkBorder,
+            onClick = onClick,
+            modifier = modifier.testTag("player-bookmark-button"),
+            active = menuExpanded,
+            contentDescription = "标签与书签（按 B 快速打点）",
+        )
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(
+        targetValue = EditorColors.Accent.copy(alpha = if (hovered || menuExpanded) 0.24f else 0.16f),
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "player_bookmark_trigger_bg",
+    )
+    val shape = RoundedCornerShape(8.dp)
+    val description = "标签与书签（共 $count 个，按 B 快速打点）"
+    AppTooltip(text = description) {
+        Row(
+            modifier = modifier
+                .height(30.dp)
+                .desktopPressScale(interaction, enabled = true, targetScale = 0.95f)
+                .clip(shape)
+                .background(bg)
+                .border(
+                    width = if (focused) 1.5.dp else 0.6.dp,
+                    color = if (focused) EditorColors.Accent else EditorColors.Accent.copy(alpha = 0.45f),
+                    shape = shape,
+                )
+                .onFocusChanged { focused = it.isFocused }
+                .pointerHoverIcon(PointerIcon.Hand)
+                .semantics { selected = true }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 7.dp)
+                .testTag("player-bookmark-button"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bookmark,
+                contentDescription = description,
+                tint = EditorColors.Accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(EditorColors.Accent)
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .testTag("player-bookmark-badge"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = count.toString(),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TabularNumberStyle,
+                    color = EditorColors.OnAccent,
+                )
+            }
         }
     }
 }
@@ -212,18 +905,41 @@ fun PlayerPillButton(
     active: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val bg = if (active) EditorColors.Accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f)
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> EditorColors.Accent.copy(alpha = if (hovered) 0.28f else 0.22f)
+            hovered && enabled -> Color.White.copy(alpha = 0.15f)
+            else -> Color.White.copy(alpha = 0.08f)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "player_pill_bg",
+    )
     val fg = when {
         !enabled -> Color.White.copy(alpha = 0.28f)
         active -> EditorColors.TextPrimary
-        else -> Color.White.copy(alpha = 0.85f)
+        else -> Color.White.copy(alpha = 0.88f)
     }
+    val pillShape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(7.dp))
+            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
+            .clip(pillShape)
             .background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
+            .border(
+                width = 0.6.dp,
+                color = if (active) EditorColors.Accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                shape = pillShape,
+            )
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {

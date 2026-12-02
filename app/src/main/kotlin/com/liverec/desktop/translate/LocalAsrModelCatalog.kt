@@ -384,7 +384,7 @@ object LocalAsrModelCatalog {
 
     fun detectArchitecture(dir: File): Pair<LocalAsrArch, Map<String, File>>? {
         if (!dir.isDirectory) return null
-        val allFiles = dir.listFiles() ?: return null
+        val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
         val hasParaformer = allFiles.any { it.name.contains("paraformer", ignoreCase = true) } ||
             dir.name.contains("paraformer", ignoreCase = true)
         val order = if (hasParaformer) {
@@ -421,7 +421,7 @@ object LocalAsrModelCatalog {
 
     fun checkFilesForArch(dir: File, arch: LocalAsrArch): Map<String, File>? {
         if (!dir.isDirectory) return null
-        val allFiles = dir.listFiles() ?: return null
+        val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
 
         when (arch) {
             LocalAsrArch.SENSE_VOICE, LocalAsrArch.PARAFORMER -> {

@@ -78,18 +78,29 @@ fun resizeSegment(
 ): ClipSegment =
     when (segment) {
         is ClipSegment.Video -> {
-            val maxBound = maxOutMillis.coerceAtLeast(segment.inMillis + MIN_VIDEO_MILLIS)
+            val speed = sanitizeSpeed(segment.speed)
+            val minSourceMillis = if (speed == 1f) {
+                MIN_VIDEO_MILLIS
+            } else {
+                kotlin.math.ceil(MIN_VIDEO_MILLIS.toDouble() * speed.toDouble()).toLong().coerceAtLeast(1L)
+            }
+            val sourceDelta = if (speed == 1f) {
+                deltaMillis
+            } else {
+                kotlin.math.round(deltaMillis.toDouble() * speed.toDouble()).toLong()
+            }
+            val maxBound = maxOutMillis.coerceAtLeast(segment.inMillis + minSourceMillis)
             when (edge) {
                 TrimEdge.RIGHT -> {
-                    val end = (segment.outMillis + deltaMillis)
-                        .coerceIn(segment.inMillis + MIN_VIDEO_MILLIS, maxBound)
-                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(segment.inMillis, end))
+                    val end = (segment.outMillis + sourceDelta)
+                        .coerceIn(segment.inMillis + minSourceMillis, maxBound)
+                    segment.copy(range = ClipRange(segment.inMillis, end))
                 }
                 TrimEdge.LEFT -> {
-                    val maxStart = (segment.outMillis - MIN_VIDEO_MILLIS).coerceAtLeast(0L)
-                    val start = (segment.inMillis + deltaMillis).coerceIn(0L, maxStart)
-                    val end = maxOf(segment.outMillis, start + MIN_VIDEO_MILLIS)
-                    ClipSegment.Video(id = segment.id, source = segment.source, range = ClipRange(start, end))
+                    val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
+                    val start = (segment.inMillis + sourceDelta).coerceIn(0L, maxStart)
+                    val end = maxOf(segment.outMillis, start + minSourceMillis)
+                    segment.copy(range = ClipRange(start, end))
                 }
             }
         }

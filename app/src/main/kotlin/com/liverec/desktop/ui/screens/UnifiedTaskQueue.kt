@@ -81,7 +81,7 @@ internal fun mapExtraUnifiedTasks(
             id = job.id,
             kind = UnifiedTaskKind.EXPORT,
             title = job.projectName.ifBlank { "剪辑成片" },
-            subtitle = "项目 ID：${job.projectId}",
+            subtitle = job.subtitle?.takeIf { it.isNotBlank() } ?: "项目 ID：${job.projectId}",
             folder = job.output?.parentFile,
             outputFile = job.output,
             state = uiState,

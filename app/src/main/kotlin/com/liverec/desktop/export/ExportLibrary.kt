@@ -1,15 +1,57 @@
 package com.liverec.desktop.export
 
 import com.liverec.desktop.core.AppLog
-import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.io.Closeable
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.UUID
+
+/** 进程内媒体路径租约。目录与其子路径冲突，互不相关的文件不用等待对方的 I/O。 */
+internal object MediaPathLeases {
+    enum class Kind { EXPORT, SUBTITLE, EXCLUSIVE, CONVERSION }
+
+    private val held = mutableSetOf<Lease>()
+    class Lease internal constructor(internal val kind: Kind, internal val paths: Set<Path>) : Closeable {
+        override fun close() { synchronized(held) { held.remove(this) } }
+    }
+
+    fun key(file: File): Path = file.canonicalFile.toPath()
+    private fun overlaps(a: Path, b: Path) = a.startsWith(b) || b.startsWith(a)
+
+    fun tryAcquire(kind: Kind, files: Collection<File>): Lease? {
+        val paths = files.mapTo(mutableSetOf(), ::key)
+        return synchronized(held) {
+            val conflict = held.any { other ->
+                (kind == Kind.EXCLUSIVE || other.kind == Kind.EXCLUSIVE) &&
+                    paths.any { path -> other.paths.any { overlaps(path, it) } }
+            }
+            if (conflict) null else Lease(kind, paths).also { held.add(it) }
+        }
+    }
+
+    fun busy(kind: Kind, file: File): Boolean {
+        val path = key(file)
+        return synchronized(held) { held.any { it.kind == kind && it.paths.any { p -> overlaps(p, path) } } }
+    }
+
+    fun paths(kind: Kind): Set<String> = synchronized(held) {
+        held.filter { it.kind == kind }.flatMapTo(mutableSetOf()) { lease -> lease.paths.map { it.toString() } }
+    }
+}
 
 /**
  * 导出作品库。
@@ -25,6 +67,14 @@ object ExportLibrary {
 
     private const val TAG = "ExportLibrary"
     private const val DIR_NAME = "LiveRecExport"
+
+    private val _revision = MutableStateFlow(0L)
+    /** 每次归档或删除作品后递增，供「导出作品」页自动刷新列表。 */
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    internal fun notifyChanged() {
+        _revision.update { it + 1L }
+    }
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File {
         val abs = recordingsRoot.absoluteFile
@@ -104,6 +154,13 @@ object ExportLibrary {
         }.getOrNull()
     }
 
+    internal fun hasExplicitTimestamp(file: File, zone: TimeZone = TimeZone.getDefault()): Boolean {
+        val parts = file.nameWithoutExtension.split('_')
+        val leading = if (parts.size >= 2) parseTimestamp(parts[0], parts[1], zone) else null
+        if (leading != null) return true
+        return parts.size >= 3 && parseTimestamp(parts[parts.size - 2], parts[parts.size - 1], zone) != null
+    }
+
     /** 格式化成文件名里的时间前缀。 */
     fun stampOf(millis: Long, zone: TimeZone = TimeZone.getDefault()): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).apply { this.timeZone = zone }.format(Date(millis))
@@ -121,31 +178,87 @@ object ExportLibrary {
         zone: TimeZone = TimeZone.getDefault(),
     ): File? {
         if (!source.isFile || source.length() <= 0L) return null
-        runCatching { rootDir.mkdirs() }.onFailure {
-            AppLog.w(TAG, "导出目录建不出来：${it.message}", it)
-            return null
-        }
-
         val safeName = sanitize(anchorName.ifBlank { "未知主播" })
         val stamp = stampOf(sourceStartedAtMillis, zone)
 
         return runCatching {
-            val target = AtomicFiles.moveUnique(source, rootDir, "${stamp}_$safeName", ".mp4")
+            val captions = subtitleFileFor(source).takeUnless { Files.notExists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
+            val target = moveClipUnique(source, captions, rootDir, "${stamp}_$safeName")
                 ?: error("同名冲突过多，无法归档")
-            val captions = File(source.parentFile, source.nameWithoutExtension + ".srt")
-            if (captions.isFile) {
-                val targetCaptions = File(target.parentFile, target.nameWithoutExtension + ".srt")
-                try {
-                    java.nio.file.Files.move(captions.toPath(), targetCaptions.toPath())
-                } catch (e: Exception) {
-                    AppLog.w(TAG, "视频已归档，字幕保留在原目录：${captions.name}（${e.message}）", e)
-                }
-            }
             AppLog.i(TAG, "切片归档：${source.name} -> ${target.name}")
+            notifyChanged()
             target
         }.getOrElse { e ->
             AppLog.w(TAG, "切片归档失败：${source.absolutePath}（${e.message}）", e)
             null
+        }
+    }
+
+    private const val MAX_UNIQUE_ATTEMPTS = 10_000
+
+    /**
+     * 无覆盖原子移入导出目录：保证 `.mp4`（以及若存在伴生 `.srt`）同时避开已有同名 `.mp4` 与 `.srt`。
+     */
+    internal fun moveClipUnique(
+        source: File,
+        captions: File?,
+        rootDir: File,
+        baseName: String,
+        commit: (File, File) -> Unit = { from, to -> Files.move(from.toPath(), to.toPath()); Unit },
+    ): File? {
+        check(source.isFile) { "待归档视频不存在：${source.absolutePath}" }
+        check(captions == null || captions.isFile) { "伴生字幕不可读：${captions?.absolutePath}" }
+        check(rootDir.isDirectory || rootDir.mkdirs() || rootDir.isDirectory) { "无法创建导出目录：${rootDir.absolutePath}" }
+        val sameStore = Files.getFileStore(source.toPath()) == Files.getFileStore(rootDir.toPath())
+        for (attempt in 1..MAX_UNIQUE_ATTEMPTS) {
+            val suffix = if (attempt == 1) "" else "_$attempt"
+            val candidateVideo = File(rootDir, "$baseName$suffix.mp4")
+            val candidateSrt = File(rootDir, "$baseName$suffix.srt")
+            if (stemOccupied(candidateVideo)) continue
+            val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(candidateVideo, candidateSrt)) ?: continue
+            try {
+                if (stemOccupied(candidateVideo)) continue
+                var srtPublished = false
+                try {
+                    // 保留字幕原件直到视频提交成功。两个最终路径都使用同卷、无覆盖的 rename。
+                    if (captions != null) {
+                        commitCopy(captions, candidateSrt, commit)
+                        srtPublished = true
+                    }
+                    if (sameStore) commit(source, candidateVideo) else commitCopy(source, candidateVideo, commit)
+                } catch (e: Exception) {
+                    if (srtPublished && !candidateSrt.delete()) {
+                        AppLog.w(TAG, "未发布视频；字幕原件保留，目标处还有副本：${candidateSrt.absolutePath}")
+                    }
+                    throw e
+                }
+                if (!sameStore && !source.delete()) AppLog.w(TAG, "归档成功，源视频副本未移除：${source.absolutePath}")
+                if (captions != null && !captions.delete()) AppLog.w(TAG, "归档成功，源字幕副本未移除：${captions.absolutePath}")
+                return candidateVideo
+            } catch (_: FileAlreadyExistsException) {
+                continue
+            } finally {
+                lease.close()
+            }
+        }
+        return null
+    }
+
+    private fun commitCopy(source: File, target: File, commit: (File, File) -> Unit) {
+        val root = File(target.parentFile, ".clip-tmp")
+        val stage = File(root, "clip-${UUID.randomUUID()}")
+        val lease = checkNotNull(MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXPORT, listOf(stage)))
+        lease.use {
+            check(stage.mkdirs()) { "无法创建归档临时目录：${stage.absolutePath}" }
+            val tmp = File(stage, "archive.part")
+            try {
+                Files.copy(source.toPath(), tmp.toPath())
+                commit(tmp, target)
+            } finally {
+                tmp.delete()
+                stage.delete()
+                root.delete() // 仅移除空目录
+            }
         }
     }
 
@@ -186,6 +299,65 @@ object ExportLibrary {
         )
     }
 
+    /**
+     * 归档独立视频或「导出作品」二次切片（`sessionDir == null`）。
+     *
+     * - 若源文件来自导出库（或文件名符合导出库时间戳命名），沿用 [parse] 的基准时刻加上片内偏移，并继承主播/作品标签；
+     * - 否则回退到文件修改时间（再兜底当前时刻）与非占位符标题（或源文件名 stem）；
+     * - 底层通过 [importClip] 无覆盖原子移入导出目录，绝不覆盖源文件或已有同名产物。
+     */
+    fun archiveStandaloneClip(
+        clipFile: File,
+        sourceFiles: List<File>,
+        offsetInVideoMillis: Long,
+        fallbackTitle: String? = null,
+        rootDir: File = root(),
+        zone: TimeZone = TimeZone.getDefault(),
+        nowMillis: Long = System.currentTimeMillis(),
+    ): File? {
+        if (!clipFile.isFile || clipFile.length() <= 0L) return null
+
+        val firstFile = sourceFiles.firstOrNull()
+        val cleanTitle = fallbackTitle?.trim()?.takeIf {
+            it.isNotBlank() && it != "导出作品" && it != "未命名成片"
+        }
+
+        val sourceStartedAtMillis: Long
+        val anchorName: String
+        if (firstFile != null) {
+            val inExportDir = runCatching {
+                firstFile.absoluteFile.parentFile?.canonicalFile == rootDir.canonicalFile
+            }.getOrDefault(false)
+            val hasStamp = hasExplicitTimestamp(firstFile, zone)
+            val parsed = parse(firstFile, zone)
+            val safeOffset = offsetInVideoMillis.coerceAtLeast(0L)
+
+            sourceStartedAtMillis = when {
+                hasStamp && parsed != null -> parsed.atMillis + safeOffset
+                inExportDir -> (firstFile.lastModified().takeIf { it > 0L } ?: nowMillis) + safeOffset
+                else -> firstFile.lastModified().takeIf { it > 0L } ?: nowMillis
+            }
+
+            anchorName = when {
+                (inExportDir || hasStamp) && !parsed?.label.isNullOrBlank() -> parsed!!.label
+                cleanTitle != null -> cleanTitle
+                !parsed?.label.isNullOrBlank() -> parsed!!.label
+                else -> firstFile.nameWithoutExtension
+            }
+        } else {
+            sourceStartedAtMillis = nowMillis
+            anchorName = cleanTitle ?: "切片"
+        }
+
+        return importClip(
+            source = clipFile,
+            sourceStartedAtMillis = sourceStartedAtMillis,
+            anchorName = anchorName,
+            rootDir = rootDir,
+            zone = zone,
+        )
+    }
+
     /** Windows 文件名里不能出现的字符换成下划线。 */
     internal fun sanitize(name: String): String =
         name.trim()
@@ -204,6 +376,13 @@ object ExportLibrary {
     fun subtitleFileFor(videoFile: File): File =
         File(videoFile.parentFile, "${videoFile.nameWithoutExtension}.srt")
 
+    /** 包括尚不存在的字幕路径，供读源、写字幕和实际删除共用。 */
+    internal fun mediaAndSubtitleFiles(video: File): List<File> = listOf(video, subtitleFileFor(video))
+
+    internal fun stemOccupied(video: File): Boolean =
+        Files.exists(video.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            Files.exists(subtitleFileFor(video).toPath(), LinkOption.NOFOLLOW_LINKS)
+
     fun hasSubtitle(item: Item): Boolean =
         subtitleFileFor(item.file).let { it.isFile && it.length() > 0L }
 
@@ -213,13 +392,37 @@ object ExportLibrary {
      */
     fun deleteItem(
         item: Item,
-        isSubtitleBusy: (File) -> Boolean = {
-            com.liverec.desktop.translate.SubtitleService.isBusyKey(it.canonicalPath)
+        isSubtitleBusy: (File) -> Boolean = { file ->
+            val key = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            com.liverec.desktop.translate.SubtitleService.isBusyKey(key)
         },
+    ): DeleteOutcome = deleteItem(
+        item = item,
+        isSubtitleBusy = isSubtitleBusy,
+        isExportBusy = { file -> com.liverec.desktop.editing.EditingExportController.isInputBusy(file) },
+    )
+
+    internal fun deleteItem(
+        item: Item,
+        isSubtitleBusy: (File) -> Boolean,
+        isExportBusy: (File) -> Boolean,
     ): DeleteOutcome {
         val video = item.file
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, mediaAndSubtitleFiles(video))
+            ?: return DeleteOutcome(false, 0L, "作品正在用于剪辑导出、字幕或其他文件操作，请稍后重试")
+        return lease.use { deleteUnderLease(video, isSubtitleBusy, isExportBusy) }
+    }
+
+    private fun deleteUnderLease(
+        video: File,
+        isSubtitleBusy: (File) -> Boolean,
+        isExportBusy: (File) -> Boolean,
+    ): DeleteOutcome {
         if (isSubtitleBusy(video)) {
             return DeleteOutcome(deleted = false, freedBytes = 0L, reason = "该作品正在生成字幕，请先取消字幕任务")
+        }
+        if (isExportBusy(video)) {
+            return DeleteOutcome(deleted = false, freedBytes = 0L, reason = "该作品正在用于剪辑或切片导出，请先等待完成或取消任务")
         }
         val parent = video.parentFile
         val base = video.nameWithoutExtension
@@ -247,6 +450,7 @@ object ExportLibrary {
             }
         }
         AppLog.i(TAG, "已删除导出作品：${video.name}（释放 ${RecordingStorage.formatSize(freed)}）")
+        notifyChanged()
         return DeleteOutcome(deleted = true, freedBytes = freed)
     }
 }

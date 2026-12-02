@@ -19,18 +19,26 @@ object EndpointUrlPolicy {
         providerName: String,
         stripSuffixes: List<String> = DEFAULT_STRIP_SUFFIXES,
     ): String {
-        var base = rawBaseUrl.trim().trimEnd('/')
-        for (suffix in stripSuffixes) {
-            if (base.endsWith(suffix)) {
-                base = base.removeSuffix(suffix).trimEnd('/')
-                break
-            }
+        val rawTrimmed = rawBaseUrl.trim()
+        val parsedInput = if (rawTrimmed.startsWith("http://", ignoreCase = true) ||
+            rawTrimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            rawTrimmed.toHttpUrlOrNull()
+        } else {
+            null
         }
         val normalizedPath = if (path.startsWith('/')) path else "/$path"
-        val candidate = base + normalizedPath
-
-        val parsed = if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
-            candidate.toHttpUrlOrNull()
+        val parsed = if (parsedInput != null) {
+            var encodedPath = parsedInput.encodedPath.trimEnd('/')
+            for (suffix in stripSuffixes) {
+                val cleanSuffix = suffix.trimEnd('/')
+                if (encodedPath.endsWith(cleanSuffix, ignoreCase = true)) {
+                    encodedPath = encodedPath.substring(0, encodedPath.length - cleanSuffix.length).trimEnd('/')
+                    break
+                }
+            }
+            val combinedPath = (encodedPath + normalizedPath).let { if (it.startsWith('/')) it else "/$it" }
+            parsedInput.newBuilder().encodedPath(combinedPath).build()
         } else {
             null
         }

@@ -1,10 +1,16 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
@@ -22,98 +28,32 @@ import kotlinx.coroutines.withContext
  * 不得在这里另写一份录制逻辑。它们的区别只在「谁来发起」：
  * 自动监控由 MonitorEngine 调度，手动录制由用户直接点。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManualRecordDialog(
     onDismissRequest: () -> Unit,
     onStarted: (String) -> Unit,
+    onOpenChannelsSniffer: (() -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     var selectedPlatform by remember { mutableStateOf(PlatformId.BILIBILI) }
     var roomInput by remember { mutableStateOf("") }
-    var platformExpanded by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isStarting by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = { if (!isStarting) onDismissRequest() },
-        containerColor = AppleColors.CardBackground,
-        title = { Text("手动录制") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    "输入房间号或直播链接即可开录，不需要先添加到监控列表。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                ExposedDropdownMenuBox(
-                    expanded = platformExpanded,
-                    onExpandedChange = { platformExpanded = !platformExpanded },
-                ) {
-                    OutlinedTextField(
-                        value = selectedPlatform.displayName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("直播平台") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = platformExpanded) },
-                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = platformExpanded,
-                        onDismissRequest = { platformExpanded = false },
-                    ) {
-                        PlatformId.entries.forEach { platform ->
-                            DropdownMenuItem(
-                                text = { Text(platform.displayName) },
-                                onClick = {
-                                    selectedPlatform = platform
-                                    platformExpanded = false
-                                    errorMessage = null
-                                },
-                            )
-                        }
-                    }
-                }
-
-                val roomPlaceholder = when (selectedPlatform) {
-                    PlatformId.BILIBILI -> "例如 21452505 或 https://live.bilibili.com/21452505"
-                    PlatformId.DOUYIN -> "例如 738123456 或 https://live.douyin.com/xxx"
-                    PlatformId.KUAISHOU -> "例如 5529681094 或 https://live.kuaishou.com/u/xxx"
-                    PlatformId.HUYA -> "例如 991111 或 https://www.huya.com/xxx"
-                    PlatformId.DOUYU -> "例如 123456 或 https://www.douyu.com/xxx"
-                    PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
-                    PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
-                    PlatformId.MISSEVAN -> "例如 363869647 或 https://fm.missevan.com/live/363869647"
-                }
-
-                OutlinedTextField(
-                    value = roomInput,
-                    onValueChange = {
-                        roomInput = it
-                        errorMessage = null
-                    },
-                    label = { Text("房间号 / 链接") },
-                    placeholder = { Text(roomPlaceholder) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                errorMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
+        title = "手动录制",
+        subtitle = "输入房间号或直播链接即可开录，不需要先添加到监控列表",
+        width = 450.dp,
+        showCloseButton = !isStarting,
+        dismissOnClickOutside = !isStarting,
         confirmButton = {
-            Button(
+            DesktopPrimaryButton(
                 onClick = {
                     val trimmed = roomInput.trim()
                     if (trimmed.isEmpty()) {
                         errorMessage = "请输入房间号或链接"
-                        return@Button
+                        return@DesktopPrimaryButton
                     }
                     isStarting = true
                     coroutineScope.launch {
@@ -150,14 +90,87 @@ fun ManualRecordDialog(
                     }
                 },
                 enabled = !isStarting,
-                shape = AppDimens.RadiusControl,
-                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
             ) {
                 Text(if (isStarting) "启动中…" else "开始录制")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismissRequest, enabled = !isStarting) { Text("取消") }
+            DesktopSecondaryButton(onClick = onDismissRequest, enabled = !isStarting) {
+                Text("取消")
+            }
         },
-    )
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "直播平台",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = AppleColors.LabelSecondary,
+            )
+            DesktopDropdown(
+                options = PlatformId.entries,
+                selected = selectedPlatform,
+                labelFor = { it.displayName },
+                onSelect = {
+                    selectedPlatform = it
+                    errorMessage = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        val roomPlaceholder = when (selectedPlatform) {
+            PlatformId.BILIBILI -> "例如 21452505 或 https://live.bilibili.com/21452505"
+            PlatformId.DOUYIN -> "例如 738123456 或 https://live.douyin.com/xxx"
+            PlatformId.KUAISHOU -> "例如 5529681094 或 https://live.kuaishou.com/u/xxx"
+            PlatformId.HUYA -> "例如 991111 或 https://www.huya.com/xxx"
+            PlatformId.DOUYU -> "例如 123456 或 https://www.douyu.com/xxx"
+            PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
+            PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
+            PlatformId.MISSEVAN -> "例如 363869647 或 https://fm.missevan.com/live/363869647"
+        }
+
+        DesktopTextField(
+            value = roomInput,
+            onValueChange = {
+                roomInput = it
+                errorMessage = null
+            },
+            label = "房间号 / 链接",
+            placeholder = roomPlaceholder,
+            singleLine = true,
+            isError = errorMessage != null,
+            supportingText = errorMessage,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (selectedPlatform == PlatformId.CHANNELS && onOpenChannelsSniffer != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AppDimens.RadiusControl)
+                    .background(AppleColors.AccentSoft)
+                    .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.32f), AppDimens.RadiusControl)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "不知道怎么拿视频号 FLV 直链？打开内置监听，在电脑微信进直播间即可自动抓流",
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = AppleColors.LabelPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                DesktopSecondaryButton(
+                    onClick = onOpenChannelsSniffer,
+                    enabled = !isStarting,
+                    modifier = Modifier.height(28.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Text("一键监听", fontSize = 11.sp)
+                }
+            }
+        }
+    }
 }

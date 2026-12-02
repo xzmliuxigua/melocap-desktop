@@ -60,29 +60,57 @@ fun AiModelSettings() {
     editing?.let { original ->
         var draft by remember(original.id) { mutableStateOf(original) }
         var key by remember(original.id) { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { editing = null }, title = { Text("模型配置") }, text = {
-            Column(Modifier.width(460.dp).heightIn(max = 530.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(draft.name, { draft = draft.copy(name = it) }, label = { Text("名称") }, singleLine = true)
+        DesktopModalDialog(
+            onDismissRequest = { editing = null },
+            title = "模型配置",
+            width = 480.dp,
+            confirmButton = {
+                DesktopPrimaryButton(
+                    onClick = {
+                        val saved = draft.sanitized()
+                        if (key.isNotBlank()) Credentials.setAiKeyFor(saved.id, key.trim())
+                        MonitorHost.store.updateConfig { c ->
+                            c.copy(aiProfiles = c.aiProfiles.filterNot { it.id == saved.id } + saved)
+                        }
+                        editing = null
+                    },
+                ) {
+                    Text("保存")
+                }
+            },
+            dismissButton = {
+                DesktopSecondaryButton(onClick = { editing = null }) { Text("取消") }
+            },
+        ) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                DesktopTextField(draft.name, { draft = draft.copy(name = it) }, label = "名称", singleLine = true)
                 DesktopDropdown(AiProtocol.entries, draft.protocol, { it.label }, { protocol ->
                     draft = draft.copy(protocol = protocol, baseUrl = protocol.defaultBaseUrl, model = protocol.defaultModel)
                 }, Modifier.fillMaxWidth())
-                OutlinedTextField(draft.baseUrl, { draft = draft.copy(baseUrl = it) }, label = { Text("接口地址") }, singleLine = true)
-                OutlinedTextField(draft.model, { draft = draft.copy(model = it) }, label = { Text("模型名称") }, singleLine = true)
-                OutlinedTextField(key, { key = it }, label = { Text("API Key（留空保留已有值）") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                DesktopTextField(draft.baseUrl, { draft = draft.copy(baseUrl = it) }, label = "接口地址", singleLine = true)
+                DesktopTextField(draft.model, { draft = draft.copy(model = it) }, label = "模型名称", singleLine = true)
+                DesktopTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    label = "API Key（留空保留已有值）",
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DesktopSwitch(draft.localNoKey, { draft = draft.copy(localNoKey = it) })
                     Text("无需密钥的本地接口")
                 }
-                if (draft.protocol == AiProtocol.CUSTOM) OutlinedTextField(draft.customHeaders,
-                    { draft = draft.copy(customHeaders = it) }, label = { Text("请求头（密钥用 {key}）") })
+                if (draft.protocol == AiProtocol.CUSTOM) {
+                    DesktopTextField(
+                        value = draft.customHeaders,
+                        onValueChange = { draft = draft.copy(customHeaders = it) },
+                        label = "请求头（密钥用 {key}）",
+                    )
+                }
             }
-        }, confirmButton = {
-            TextButton(onClick = {
-                val saved = draft.sanitized()
-                if (key.isNotBlank()) Credentials.setAiKeyFor(saved.id, key.trim())
-                MonitorHost.store.updateConfig { c -> c.copy(aiProfiles = c.aiProfiles.filterNot { it.id == saved.id } + saved) }
-                editing = null
-            }) { Text("保存") }
-        }, dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } })
+        }
     }
 }

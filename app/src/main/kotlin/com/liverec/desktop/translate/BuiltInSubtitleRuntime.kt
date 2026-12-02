@@ -71,6 +71,13 @@ object BuiltInSubtitleRuntime {
         "faster-whisper-xxl.exe",
     )
 
+    private val SHERPA_OFFLINE_ASR_EXE_NAMES = setOf(
+        "sherpa-onnx-offline.exe",
+        "sherpa-onnx.exe",
+        "sherpa-onnx-offline-cli.exe",
+        "sherpa-onnx-offline-asr.exe",
+    )
+
     private val MODEL_EXTENSIONS = setOf("bin", "gguf", "onnx", "pt", "pth")
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File {
@@ -132,22 +139,14 @@ object BuiltInSubtitleRuntime {
         }
 
         if (isCloud) {
-            val effectiveEngine = if (asrEngine != AsrEngine.SENSEVOICE_LOCAL) asrEngine else AsrEngine.WHISPER_API
-            val slot = EngineCatalog.resolveAsrSlot(modelCfg, effectiveEngine)
-            val spec = EngineCatalog.findCloudAsr(effectiveEngine)
-            val apiUrl = if (asrEngine != AsrEngine.SENSEVOICE_LOCAL) {
-                slot.endpoint.ifBlank { modelCfg.asrEndpoint.ifBlank { spec?.defaultEndpoint.orEmpty() } }
-            } else {
-                config.subtitleAsrApiUrl.trim().ifBlank { slot.endpoint.ifBlank { spec?.defaultEndpoint.orEmpty() } }
-            }
-            val modelName = if (asrEngine != AsrEngine.SENSEVOICE_LOCAL) {
-                slot.model.ifBlank { modelCfg.asrModel.ifBlank { spec?.defaultModel.orEmpty() } }
-            } else {
-                config.subtitleAsrModel.trim().ifBlank { slot.model.ifBlank { spec?.defaultModel.orEmpty() } }
-            }
+            val resolved = EngineCatalog.resolveEffectiveCloudAsr(config)
+            val effectiveEngine = resolved.engine
+            val spec = resolved.spec
+            val apiUrl = resolved.endpoint
+            val modelName = resolved.model
             val apiKey = asrKeyLookup(effectiveEngine).trim()
 
-            if (!config.subtitleAllowNetwork) {
+            if (!config.subtitleAllowNetwork && !isLoopbackOrPrivate(apiUrl)) {
                 return BuiltInSubtitleState(
                     status = BuiltInSubtitleStatus.CLOUD_CONFIG_MISSING,
                     engineMode = mode,
@@ -171,7 +170,7 @@ object BuiltInSubtitleRuntime {
                     storage = usage,
                 )
             }
-            if (effectiveEngine == AsrEngine.VOLCENGINE_ASR && slot.appId.ifBlank { modelCfg.asrAppId }.isBlank()) {
+            if (effectiveEngine == AsrEngine.VOLCENGINE_ASR && resolved.appId.isBlank()) {
                 return BuiltInSubtitleState(
                     status = BuiltInSubtitleStatus.CLOUD_CONFIG_MISSING,
                     engineMode = mode,
@@ -195,56 +194,234 @@ object BuiltInSubtitleRuntime {
             )
         }
 
-        val rt = usage.runtimes.firstOrNull()
+        val binding = resolveLocalBinding(rootDir, modelCfg, config.subtitleAsrModel, usage)
+        if (usage.runtimes.isEmpty()) {
+            val needMsg = if (binding.modelEntry != null) {
+                "（当前模型需要 ${binding.requiredRuntimeHint}）"
+            } else {
+                "（支持 sherpa-onnx-offline.exe 或 whisper-cli.exe）"
+            }
+            return BuiltInSubtitleState(
+                status = BuiltInSubtitleStatus.RUNTIME_MISSING,
+                engineMode = mode,
+                message = "未导入本地识别引擎$needMsg，请先导入离线引擎或切换云端 ASR",
+                storage = usage,
+                selectedModel = binding.modelEntry,
+            )
+        }
+
+        val modelEntry = binding.modelEntry
+        if (modelEntry == null) {
+            return BuiltInSubtitleState(
+                status = BuiltInSubtitleStatus.MODEL_MISSING,
+                engineMode = mode,
+                message = "未导入本地识别模型（推荐 ${binding.preset.shortName}，支持 .zip/.tar.gz 或模型文件/目录导入）",
+                storage = usage,
+                selectedRuntime = usage.runtimes.firstOrNull(),
+            )
+        }
+        val modelLabel = if (binding.probed.isReady) binding.preset.shortName else modelEntry.name
+        val rt = binding.compatibleRuntime
         if (rt == null) {
             return BuiltInSubtitleState(
                 status = BuiltInSubtitleStatus.RUNTIME_MISSING,
                 engineMode = mode,
-                message = "未导入本地识别引擎（支持 sherpa-onnx-offline.exe 或 whisper-cli.exe），请先导入或切换云端 ASR",
+                message = "当前模型（$modelLabel）需要 ${binding.requiredRuntimeHint} 离线引擎，已导入程序（${usage.runtimes.joinToString { it.name }}）不兼容",
                 storage = usage,
+                selectedModel = modelEntry,
             )
         }
-
-        val preset = LocalAsrModelCatalog.getPresetById(rootDir, modelCfg.asrLocalModelId)
-        val probed = LocalAsrModelCatalog.probe(rootDir, preset.id)
-        val fallbackModel = matchModel(usage.models, config.subtitleAsrModel)
-        if (!probed.isReady && fallbackModel == null) {
-            return BuiltInSubtitleState(
-                status = BuiltInSubtitleStatus.MODEL_MISSING,
-                engineMode = mode,
-                message = "未导入本地识别模型（推荐 ${preset.shortName}，支持 .zip/.tar.gz 或模型文件/目录导入）",
-                storage = usage,
-                selectedRuntime = rt,
-            )
-        }
-        val activeModelFile = probed.modelDir ?: probed.files.values.firstOrNull() ?: fallbackModel
-        val modelLabel = if (probed.isReady) preset.shortName else (fallbackModel?.name ?: preset.shortName)
         return BuiltInSubtitleState(
             status = BuiltInSubtitleStatus.READY,
             engineMode = mode,
             message = "内置本地语音识别已就绪（引擎：${rt.name} · 模型：$modelLabel）",
             storage = usage,
             selectedRuntime = rt,
-            selectedModel = activeModelFile,
+            selectedModel = modelEntry,
         )
+    }
+
+    internal data class ResolvedLocalBinding(
+        val preset: LocalAsrModelPreset,
+        val probed: LocalAsrProbeResult,
+        val modelEntry: File?,
+        val architecture: LocalAsrArch,
+        val archFiles: Map<String, File>,
+        val compatibleRuntime: File?,
+        val requiredRuntimeHint: String,
+    )
+
+    internal fun isSherpaRuntime(runtimeExe: File): Boolean =
+        runtimeExe.name.lowercase() in SHERPA_OFFLINE_ASR_EXE_NAMES
+
+    internal fun isWhisperRuntime(runtimeExe: File): Boolean =
+        runtimeExe.name.lowercase().let { lower ->
+            lower.endsWith(".exe") &&
+                !lower.contains("sherpa") &&
+                !lower.contains("server") &&
+                !lower.contains("bench") &&
+                !lower.contains("stream") &&
+                !lower.contains("quantize") &&
+                (lower.contains("whisper-cli") || lower == "whisper.exe" || lower == "main.exe" || lower.startsWith("faster-whisper"))
+        }
+
+    internal fun requiredRuntimeHint(
+        architecture: LocalAsrArch,
+        probedFiles: Map<String, File> = emptyMap(),
+        fallbackModelFile: File? = null,
+    ): String {
+        val isGgml = probedFiles.containsKey("whisper_ggml") ||
+            (probedFiles.isEmpty() && fallbackModelFile?.extension?.lowercase() in setOf("bin", "gguf"))
+        return if (isGgml) "whisper-cli.exe" else "sherpa-onnx-offline.exe"
+    }
+
+    internal fun selectCompatibleRuntime(
+        runtimes: List<File>,
+        architecture: LocalAsrArch,
+        probedFiles: Map<String, File> = emptyMap(),
+        fallbackModelFile: File? = null,
+    ): File? {
+        if (runtimes.isEmpty()) return null
+        val isGgml = probedFiles.containsKey("whisper_ggml") ||
+            (probedFiles.isEmpty() && fallbackModelFile?.extension?.lowercase() in setOf("bin", "gguf"))
+        if (isGgml) {
+            return runtimes.firstOrNull { isWhisperRuntime(it) }
+        }
+        val needsSherpa = probedFiles.isNotEmpty() ||
+            fallbackModelFile?.extension?.lowercase() == "onnx" ||
+            architecture != LocalAsrArch.WHISPER
+        if (needsSherpa) {
+            return runtimes.firstOrNull { isSherpaRuntime(it) }
+        }
+        return runtimes.firstOrNull { isSherpaRuntime(it) || isWhisperRuntime(it) }
+    }
+
+    internal fun resolveLocalBinding(
+        rootDir: File,
+        modelConfig: com.liverec.desktop.data.SubtitleModelConfig,
+        legacyAsrModel: String,
+        usage: SubtitleStorageUsage = inspectStorage(rootDir),
+    ): ResolvedLocalBinding {
+        val preset = LocalAsrModelCatalog.getPresetById(rootDir, modelConfig.asrLocalModelId)
+        val probed = LocalAsrModelCatalog.probe(rootDir, preset.id)
+        val fallback = if (probed.isReady) null else resolveFallbackModel(usage.models, legacyAsrModel)
+
+        val arch: LocalAsrArch
+        val archFiles: Map<String, File>
+        val modelEntry: File?
+        if (probed.isReady) {
+            arch = preset.architecture
+            archFiles = probed.files
+            modelEntry = probed.files["whisper_ggml"]
+                ?: probed.files["model_entry"]
+                ?: probed.modelDir
+                ?: probed.files.values.firstOrNull()
+        } else if (fallback != null) {
+            val detected = if (fallback.isDirectory) LocalAsrModelCatalog.detectArchitecture(fallback) else null
+            arch = detected?.first
+                ?: if (fallback.extension.lowercase() in setOf("bin", "gguf")) LocalAsrArch.WHISPER else preset.architecture
+            archFiles = detected?.second
+                ?: if (fallback.isFile && fallback.length() > 0L && fallback.extension.lowercase() in setOf("bin", "gguf")) {
+                    mapOf("whisper_ggml" to fallback)
+                } else {
+                    emptyMap()
+                }
+            modelEntry = archFiles["whisper_ggml"]
+                ?: fallback.takeIf { detected != null }
+        } else {
+            arch = preset.architecture
+            archFiles = emptyMap()
+            modelEntry = null
+        }
+
+        return ResolvedLocalBinding(
+            preset = preset,
+            probed = probed,
+            modelEntry = modelEntry,
+            architecture = arch,
+            archFiles = archFiles,
+            compatibleRuntime = selectCompatibleRuntime(usage.runtimes, arch, archFiles, modelEntry),
+            requiredRuntimeHint = requiredRuntimeHint(arch, archFiles, modelEntry),
+        )
+    }
+
+    private fun resolveFallbackModel(models: List<File>, configuredName: String): File? {
+        val validCandidates = models.filter { cand ->
+            when {
+                cand.isDirectory -> LocalAsrModelCatalog.detectArchitecture(cand) != null
+                cand.isFile -> cand.length() > 0L && cand.extension.lowercase() in setOf("bin", "gguf")
+                else -> false
+            }
+        }
+        return matchModel(validCandidates, configuredName)
     }
 
     fun importRuntime(source: File, rootDir: File = root()): File =
         copyIntoManagedDir(source, runtimeDir(rootDir))
 
+    fun importPresetModelDir(sourceDir: File, preset: LocalAsrModelPreset, rootDir: File = root()): File {
+        require(sourceDir.isDirectory) { "所选路径不是目录：${sourceDir.name}" }
+        val cleanId = preset.id.trim()
+        require(cleanId.isNotEmpty() && cleanId != "." && cleanId != ".." && !cleanId.contains('/') && !cleanId.contains('\\')) {
+            "无效的模型标识：${preset.id}"
+        }
+        val asrParent = File(modelsDir(rootDir), "asr")
+        val target = File(asrParent, cleanId)
+        val srcCanon = sourceDir.canonicalFile
+        val dstCanon = target.canonicalFile
+        if (srcCanon != dstCanon) {
+            val srcPath = srcCanon.toPath().normalize()
+            val dstPath = dstCanon.toPath().normalize()
+            require(!dstPath.startsWith(srcPath) && !srcPath.startsWith(dstPath)) {
+                "不能将目录复制到自身、子目录或父目录中：${sourceDir.name}"
+            }
+        }
+        val valid = LocalAsrModelCatalog.checkFilesForArch(sourceDir, preset.architecture) != null ||
+            (preset.architecture == LocalAsrArch.WHISPER &&
+                LocalAsrModelCatalog.detectArchitecture(sourceDir)?.first == LocalAsrArch.WHISPER)
+        require(valid) { "所选目录未包含完整的 ${preset.shortName} 权重文件，已保留原有模型" }
+        if (srcCanon == dstCanon) return target
+        return copyIntoManagedDir(sourceDir, asrParent, explicitTargetName = cleanId)
+    }
+
+    fun importPresetModelFile(sourceFile: File, preset: LocalAsrModelPreset, rootDir: File = root()): File {
+        require(sourceFile.isFile && sourceFile.length() > 0L) {
+            "所选模型文件为空或不可读：${sourceFile.name}，已保留原有模型"
+        }
+        val cleanId = preset.id.trim()
+        require(cleanId.isNotEmpty() && cleanId != "." && cleanId != ".." && !cleanId.contains('/') && !cleanId.contains('\\')) {
+            "无效的模型标识：${preset.id}"
+        }
+        val asrDir = File(modelsDir(rootDir), "asr").apply { mkdirs() }
+        val targetDir = File(asrDir, cleanId)
+        val stageDir = Files.createTempDirectory(asrDir.toPath(), ".stage-").toFile()
+        try {
+            val stagedFile = File(stageDir, sourceFile.name)
+            Files.copy(sourceFile.toPath(), stagedFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            copyIntoManagedDir(stageDir, asrDir, explicitTargetName = cleanId)
+            return File(targetDir, sourceFile.name)
+        } finally {
+            runCatching { stageDir.deleteRecursively() }
+        }
+    }
+
     fun importModel(source: File, rootDir: File = root()): File {
-        val arch = if (source.isDirectory) LocalAsrModelCatalog.detectArchitecture(source) else null
-        return if (arch != null) {
+        require(source.exists()) { "所选路径不存在：${source.name}" }
+        if (source.isDirectory) {
+            val arch = LocalAsrModelCatalog.detectArchitecture(source)
+                ?: throw IllegalArgumentException("所选目录未包含完整且非空的识别模型文件：${source.name}，已保留原有模型")
             val matching = LocalAsrModelCatalog.PRESETS.firstOrNull { it.architecture == arch.first }
             val dst = if (matching != null) {
                 File(modelsDir(rootDir), "asr/${matching.id}")
             } else {
                 File(modelsDir(rootDir), "asr/${source.name}")
             }
-            copyIntoManagedDir(source, dst.parentFile ?: modelsDir(rootDir), explicitTargetName = dst.name)
-        } else {
-            copyIntoManagedDir(source, modelsDir(rootDir))
+            return copyIntoManagedDir(source, dst.parentFile ?: modelsDir(rootDir), explicitTargetName = dst.name)
         }
+        require(source.isFile && source.length() > 0L) {
+            "所选模型文件为空（0 字节）：${source.name}，已保留原有模型"
+        }
+        return copyIntoManagedDir(source, modelsDir(rootDir))
     }
 
     fun clearCache(rootDir: File = root()): Long {
@@ -317,18 +494,43 @@ object BuiltInSubtitleRuntime {
         require(source.exists()) { "所选路径不存在：${source.name}" }
         val cleanName = (explicitTargetName ?: source.name).trim()
         require(cleanName.isNotEmpty() && cleanName != "." && cleanName != "..") { "无效的名称：$cleanName" }
-        destDir.mkdirs()
         val target = File(destDir, cleanName)
-        if (source.canonicalFile == target.canonicalFile) return target
-        if (target.exists()) {
-            target.deleteRecursively()
-        }
+        val srcCanon = source.canonicalFile
+        val dstCanon = target.canonicalFile
+        if (srcCanon == dstCanon) return target
         if (source.isDirectory) {
-            copyDirectoryRecursively(source, target)
-        } else {
-            Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            val srcPath = srcCanon.toPath().normalize()
+            val dstPath = dstCanon.toPath().normalize()
+            require(!dstPath.startsWith(srcPath) && !srcPath.startsWith(dstPath)) {
+                "不能将目录复制到自身、子目录或父目录中：${source.name}"
+            }
         }
-        return target
+        destDir.mkdirs()
+        val staging = File(destDir, ".staging-${java.util.UUID.randomUUID()}")
+        val backup = File(destDir, ".backup-${java.util.UUID.randomUUID()}")
+        var movedOldToBackup = false
+        try {
+            if (source.isDirectory) {
+                copyDirectoryRecursively(source, staging)
+            } else {
+                Files.copy(source.toPath(), staging.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            if (target.exists()) {
+                Files.move(target.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                movedOldToBackup = true
+            }
+            Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            if (movedOldToBackup) {
+                runCatching { backup.deleteRecursively() }
+            }
+            return target
+        } catch (e: Throwable) {
+            runCatching { staging.deleteRecursively() }
+            if (movedOldToBackup && !target.exists() && backup.exists()) {
+                runCatching { Files.move(backup.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            }
+            throw e
+        }
     }
 
     private fun copyDirectoryRecursively(src: File, dst: File) {
@@ -353,20 +555,21 @@ object BuiltInSubtitleRuntime {
         return !dir.exists()
     }
 
+    private fun isInternalTempName(name: String): Boolean =
+        name.startsWith(".staging-") || name.startsWith(".backup-") || name.startsWith(".stage-")
+
     private fun discoverRuntimes(dir: File): List<File> {
         if (!dir.isDirectory) return emptyList()
-        val candidates = mutableListOf<File>()
-        val children = dir.listFiles().orEmpty()
-        for (entry in children) {
-            if (entry.isFile && entry.extension.equals("exe", ignoreCase = true)) {
-                candidates += entry
-            } else if (entry.isDirectory) {
-                entry.listFiles()
-                    .orEmpty()
-                    .filter { it.isFile && it.extension.equals("exe", ignoreCase = true) }
-                    .forEach { candidates += it }
+        val candidates = dir.walkTopDown()
+            .maxDepth(4)
+            .onEnter { !isInternalTempName(it.name) }
+            .filter {
+                !isInternalTempName(it.name) &&
+                    it.isFile &&
+                    it.extension.equals("exe", ignoreCase = true) &&
+                    !it.name.startsWith("unins", ignoreCase = true)
             }
-        }
+            .toList()
         return candidates.sortedWith(
             compareBy<File>(
                 { f -> PREFERRED_RUNTIME_NAMES.indexOfFirst { it.equals(f.name, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it } },
@@ -380,11 +583,14 @@ object BuiltInSubtitleRuntime {
         val result = mutableListOf<File>()
         val children = dir.listFiles().orEmpty()
         for (entry in children) {
+            if (isInternalTempName(entry.name)) continue
             if (entry.isFile && entry.length() > 0L && entry.extension.lowercase() in MODEL_EXTENSIONS) {
                 result += entry
             } else if (entry.isDirectory) {
                 if (entry.name.equals("asr", ignoreCase = true)) {
-                    entry.listFiles().orEmpty().filter { it.isDirectory && hasModelFilesInside(it) }.forEach { result += it }
+                    entry.listFiles().orEmpty()
+                        .filter { !isInternalTempName(it.name) && it.isDirectory && hasModelFilesInside(it) }
+                        .forEach { result += it }
                 } else if (hasModelFilesInside(entry)) {
                     result += entry
                 }

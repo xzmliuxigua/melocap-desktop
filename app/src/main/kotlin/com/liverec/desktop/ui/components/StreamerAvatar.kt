@@ -54,12 +54,30 @@ fun StreamerAvatar(
     val effectiveUrl = avatarUrl?.takeIf { it.isNotBlank() }
         ?: sessionKey?.let { directory[it]?.avatarUrl?.takeIf { u -> u.isNotBlank() } }
 
-    var avatarBitmap by remember(sessionKey, effectiveUrl) {
+    val revisions by AvatarCache.revisions.collectAsState()
+    val revision = sessionKey?.let { revisions[it] ?: 0 } ?: 0
+
+    var avatarBitmap by remember(sessionKey) {
         mutableStateOf(sessionKey?.let(AvatarCache::cachedSync))
+    }
+
+    LaunchedEffect(sessionKey, revision) {
+        if (sessionKey != null) {
+            val loaded = AvatarCache.cachedSync(sessionKey)
+                ?: AvatarCache.loadCachedOrDisk(sessionKey)
+            if (loaded != null) {
+                avatarBitmap = loaded
+            }
+        }
     }
 
     LaunchedEffect(sessionKey, effectiveUrl) {
         if (sessionKey != null && !platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) {
+            val local = AvatarCache.cachedSync(sessionKey)
+                ?: AvatarCache.loadCachedOrDisk(sessionKey)
+            if (local != null) {
+                avatarBitmap = local
+            }
             val url = if (!effectiveUrl.isNullOrBlank()) {
                 effectiveUrl
             } else {
@@ -67,8 +85,15 @@ fun StreamerAvatar(
                     RoomDirectory.resolve(platformKey, roomId)?.avatarUrl
                 }
             }
-            avatarBitmap = withContext(Dispatchers.IO) {
-                AvatarCache.cachedSync(sessionKey) ?: AvatarCache.getOrFetch(sessionKey, url)
+            if (!url.isNullOrBlank()) {
+                if (local != null) {
+                    AvatarCache.scheduleRefreshIfStale(sessionKey, url)
+                } else {
+                    val fetched = AvatarCache.getOrFetch(sessionKey, url)
+                    if (fetched != null) {
+                        avatarBitmap = fetched
+                    }
+                }
             }
         }
     }

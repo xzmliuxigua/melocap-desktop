@@ -1,0 +1,589 @@
+package com.liverec.desktop.sniffer
+
+import java.net.URI
+import java.net.URLDecoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class SnifferResourceKind(
+    val label: String,
+    val folderName: String,
+) {
+    LIVE("直播流", "直播与视频"),
+    VIDEO("视频", "直播与视频"),
+    AUDIO("音频", "音频"),
+    IMAGE("图片", "图片"),
+    FILE("文件", "文件"),
+}
+
+enum class SnifferCaptureScope(
+    val label: String,
+    val summary: String,
+) {
+    ALL_MEDIA("全网资源", "浏览器、微信、小程序与音视频站均可嗅探（自动透传跳过网银/登录/聊天等敏感域名）"),
+    CHANNELS_ONLY("仅视频号直播", "仅识别视频号与常用直播 CDN，其他站点全部直通不解密"),
+}
+
+enum class SnifferSizeFilter(
+    val label: String,
+    val minBytes: Long,
+) {
+    ANY("全部大小", 0L),
+    KB_20("≥ 20 KB", 20 * 1024L),
+    KB_100("≥ 100 KB", 100 * 1024L),
+    MB_1("≥ 1 MB", 1024 * 1024L),
+}
+
+data class ResourceClassification(
+    val kind: SnifferResourceKind,
+    val formatBadge: String,
+    val extension: String,
+)
+
+/**
+ * 统一嗅探资源条目（覆盖直播流、普通视频、音频、图片与常规文件）。
+ *
+ * 注意：[cookieHeader] 仅存活于内存中用于防盗链下载，严禁落盘或打印日志；
+ * 重写 [toString] 显式脱敏，防止日志/异常堆栈意外打印 Cookie。
+ */
+data class CapturedResource(
+    val id: String,
+    val url: String,
+    val host: String,
+    val kind: SnifferResourceKind,
+    val formatBadge: String,
+    val extension: String,
+    val contentType: String?,
+    val contentLength: Long = -1L,
+    val suggestedFilename: String,
+    val referer: String? = null,
+    val userAgent: String? = null,
+    val cookieHeader: String? = null,
+    val capturedAtMillis: Long = System.currentTimeMillis(),
+    val companionAudioUrl: String? = null,
+    val companionAudioCookieHeader: String? = null,
+) {
+    val dedupKey: String
+        get() = when (kind) {
+            SnifferResourceKind.LIVE -> url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+            else -> url.substringBefore('#')
+        }
+
+    fun toLegacyStreamOrNull(): CapturedStream? {
+        val fmt = when {
+            kind != SnifferResourceKind.LIVE -> return null
+            formatBadge.contains("FLV", ignoreCase = true) -> CapturedStreamFormat.FLV
+            else -> CapturedStreamFormat.M3U8
+        }
+        return CapturedStream(
+            url = url,
+            host = host,
+            format = fmt,
+            contentType = contentType,
+            referer = referer,
+            userAgent = userAgent,
+            capturedAtMillis = capturedAtMillis,
+        )
+    }
+
+    override fun toString(): String =
+        "CapturedResource(id=$id, kind=$kind, formatBadge=$formatBadge, host=$host, " +
+            "contentLength=$contentLength, suggestedFilename=$suggestedFilename, " +
+            "cookieHeader=${if (cookieHeader != null) "<redacted>" else "null"}, " +
+            "hasCompanionAudio=${companionAudioUrl != null})"
+}
+
+/**
+ * 全类型网络资源识别、安全黑名单过滤、文件名推导与筛选器。
+ */
+object SnifferClassifier {
+
+    /** 任何模式下都绝不解密且不采集凭据的敏感/内网域名后缀。 */
+    private val hardDeniedSuffixes = listOf(
+        // 微信核心 IM / 登录 / 支付 / 企业微信
+        "login.weixin.qq.com",
+        "short.weixin.qq.com",
+        "long.weixin.qq.com",
+        "dns.weixin.qq.com",
+        "pay.weixin.qq.com",
+        "open.weixin.qq.com",
+        "work.weixin.qq.com",
+        "wx.qq.com",
+        "wx2.qq.com",
+        "tenpay.com",
+        "wechatpay.cn",
+        "qpay.qq.com",
+        "pay.qq.com",
+        "mail.qq.com",
+        "ptlogin2.qq.com",
+        "graph.qq.com",
+        // 支付与金融银行
+        "alipay.com",
+        "alipayobjects.com",
+        "icbc.com.cn",
+        "ccb.com",
+        "cmbchina.com",
+        "boc.cn",
+        "abchina.com",
+        "bankcomm.com",
+        "psbc.com",
+        "pingan.com",
+        "spdb.com.cn",
+        "citicbank.com",
+        "cebbank.com",
+        "cgbchina.com.cn",
+        "hxb.com.cn",
+        "cmbc.com.cn",
+        "cib.com.cn",
+        "unionpay.com",
+        "paypal.com",
+        "stripe.com",
+        "chase.com",
+        "bankofamerica.com",
+        "wellsfargo.com",
+        "citibank.com",
+        "hsbc.com",
+        // 账号认证、密码管理器、办公通讯与系统服务
+        "google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "github.com",
+        "githubusercontent.com",
+        "gitlab.com",
+        "apple.com",
+        "icloud.com",
+        "microsoft.com",
+        "microsoftonline.com",
+        "msauth.net",
+        "msftauth.net",
+        "windowsupdate.com",
+        "live.com",
+        "office.com",
+        "outlook.com",
+        "1password.com",
+        "bitwarden.com",
+        "lastpass.com",
+        "okta.com",
+        "auth0.com",
+        "openai.com",
+        "anthropic.com",
+        "feishu.cn",
+        "larksuite.com",
+        "dingtalk.com",
+        "telegram.org",
+        "whatsapp.com",
+        "discord.com",
+        "discordapp.com",
+        "slack.com",
+        "zoom.us",
+        "proton.me",
+        "protonmail.com",
+        "163.com",
+        "126.com",
+        // 本地局域网域名
+        "local",
+        "lan",
+        "internal",
+        "home.arpa",
+    )
+
+    private val sensitiveLabelPrefixes = listOf(
+        "login.",
+        "passport.",
+        "sso.",
+        "auth.",
+        "oauth.",
+        "pay.",
+        "ebank.",
+        "bank.",
+    )
+
+    private val channelsAllowedSuffixes = listOf(
+        "channels.weixin.qq.com",
+        "video.qq.com",
+        "live.qq.com",
+        "tlivecdn.com",
+        "myqcloud.com",
+        "qcloud.com",
+        "qcloudcdn.com",
+        "tencent-cloud.net",
+        "tcdnlive.com",
+        "tcdnhw.com",
+        "tc-live.com",
+        "cdntips.com",
+        "cdntips.net",
+        "ovscdns.com",
+        "ovscdns.net",
+        "wswebcdn.com",
+        "ourdvs.com",
+    )
+
+    private val channelsHostKeywords = listOf("liveplay", "tlive", "finder", "livecdn", "flv")
+
+    private val noiseExtensions = setOf(
+        "ts", "ico", "svg", "js", "mjs", "cjs", "css", "html", "htm",
+        "xhtml", "json", "xml", "map", "woff", "woff2", "ttf", "otf", "eot",
+    )
+
+    private const val MIN_DASH_M4S_BYTES = 256 * 1024L
+    private val bilibiliDashTrackRegex = Regex("""(?i)(?:^|[-_/])(300\d{2}|301\d{2}|1000\d{2}|302\d{2})\.m4s$""")
+    private val bilibiliAudioTrackRegex = Regex("""(?i)(?:^|[-_/])302\d{2}\.m4s$""")
+    private val dashChunkNoiseRegex = Regex("""(?i)(?:^|[-_/])(?:chunk|seg|segment|frag|part|init)[-_a-z0-9]*\.m4s$""")
+
+    private val videoExtToBadge = mapOf(
+        "mp4" to "MP4",
+        "webm" to "WEBM",
+        "mov" to "MOV",
+        "mkv" to "MKV",
+        "m4v" to "M4V",
+    )
+
+    private val audioExtToBadge = mapOf(
+        "mp3" to "MP3",
+        "m4a" to "M4A",
+        "aac" to "AAC",
+        "flac" to "FLAC",
+        "wav" to "WAV",
+        "ogg" to "OGG",
+        "opus" to "OPUS",
+    )
+
+    private val imageExtToBadge = mapOf(
+        "jpg" to "JPG",
+        "jpeg" to "JPG",
+        "png" to "PNG",
+        "webp" to "WEBP",
+        "gif" to "GIF",
+        "bmp" to "BMP",
+        "avif" to "AVIF",
+    )
+
+    private val fileExtToBadge = mapOf(
+        "pdf" to "PDF",
+        "zip" to "ZIP",
+        "rar" to "RAR",
+        "7z" to "7Z",
+        "tar" to "TAR",
+        "gz" to "GZ",
+        "doc" to "DOC",
+        "docx" to "DOCX",
+        "xls" to "XLS",
+        "xlsx" to "XLSX",
+        "ppt" to "PPT",
+        "pptx" to "PPTX",
+        "exe" to "EXE",
+        "msi" to "MSI",
+        "apk" to "APK",
+        "dmg" to "DMG",
+    )
+
+    private val genericNames = setOf(
+        "index", "playlist", "master", "stream", "live", "video", "audio",
+        "image", "img", "file", "download", "media", "play", "0", "1",
+    )
+
+    private val windowsReservedRegex = Regex("^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$")
+
+    fun normalizeHost(rawHost: String): String {
+        val trimmed = rawHost.trim().lowercase(Locale.ROOT)
+        val withoutPort = if (trimmed.startsWith("[")) {
+            trimmed.substringAfter('[').substringBefore(']')
+        } else {
+            trimmed.substringBefore(':')
+        }
+        return withoutPort.trimEnd('.')
+    }
+
+    /** 统一敏感/本地主机判定（供 MITM 决策、旧过滤器与明文 HTTP 过滤共用）。 */
+    fun isHardDeniedHost(rawHost: String): Boolean {
+        val host = normalizeHost(rawHost)
+        if (host.isEmpty() || host == "localhost" || LocalCaAuthority.isIpLiteral(host)) return true
+        if (hardDeniedSuffixes.any { matchesSuffix(host, it) }) return true
+        if (host.contains("short.weixin.qq.com") ||
+            host.contains("long.weixin.qq.com") ||
+            host.contains("login.weixin.qq.com")
+        ) {
+            return true
+        }
+        if (sensitiveLabelPrefixes.any { prefix -> host.startsWith(prefix) || host.contains(".$prefix") }) {
+            return true
+        }
+        return false
+    }
+
+    fun shouldMitmHost(
+        rawHost: String,
+        scope: SnifferCaptureScope = SnifferCaptureScope.ALL_MEDIA,
+    ): Boolean {
+        val host = normalizeHost(rawHost)
+        if (isHardDeniedHost(host)) return false
+        return when (scope) {
+            SnifferCaptureScope.ALL_MEDIA -> true
+            SnifferCaptureScope.CHANNELS_ONLY -> {
+                channelsAllowedSuffixes.any { matchesSuffix(host, it) } ||
+                    channelsHostKeywords.any { host.contains(it) }
+            }
+        }
+    }
+
+    fun classify(
+        url: String,
+        statusCode: Int,
+        contentType: String?,
+        contentDisposition: String? = null,
+        contentLength: Long = -1L,
+        scope: SnifferCaptureScope = SnifferCaptureScope.ALL_MEDIA,
+    ): ResourceClassification? {
+        // 仅接受有实体体的 200 / 206 响应，排除 204/205 等无响应体状态码
+        if (statusCode != 200 && statusCode != 206) return null
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val mime = contentType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
+        val pathPart = trimmed.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        val queryPart = trimmed.substringAfter('?', "").substringBefore('#').lowercase(Locale.ROOT)
+        val dispName = extractDispositionFilename(contentDisposition)
+        val ext = (extractExtension(dispName) ?: extractExtension(pathPart)).orEmpty()
+
+        // 1. 直播流优先识别（两种模式都捕获）
+        if (mime.contains("flv") || ext == "flv") {
+            return ResourceClassification(SnifferResourceKind.LIVE, "HTTP-FLV", "flv")
+        }
+        if (mime.contains("mpegurl") || ext == "m3u8") {
+            return ResourceClassification(SnifferResourceKind.LIVE, "HLS", "m3u8")
+        }
+        val looksBinary = mime.isEmpty() || mime.startsWith("video/") || mime.contains("octet-stream")
+        if (looksBinary && (queryPart.contains("fmt=flv") || queryPart.contains("format=flv"))) {
+            return ResourceClassification(SnifferResourceKind.LIVE, "HTTP-FLV", "flv")
+        }
+
+        if (scope == SnifferCaptureScope.CHANNELS_ONLY) {
+            return null
+        }
+
+        // 2. 排除明显网页静态资源与零散切片（带明确 attachment 头的除外）
+        val isAttachment = contentDisposition.orEmpty().lowercase(Locale.ROOT).contains("attachment")
+        if (!isAttachment && ext in noiseExtensions) return null
+        if (!isAttachment && (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json"))) {
+            return null
+        }
+
+        // 完整 DASH 轨道与零散切片都可能使用 .m4s 后缀。
+        if (!isAttachment && ext == "m4s") {
+            val isBilibiliFullTrack = bilibiliDashTrackRegex.containsMatchIn(pathPart) ||
+                pathPart.contains("/upgcxcode/")
+            if (!isBilibiliFullTrack && dashChunkNoiseRegex.containsMatchIn(pathPart)) return null
+            if (!isBilibiliFullTrack && contentLength in 0L until MIN_DASH_M4S_BYTES) return null
+            if (!isBilibiliFullTrack && (mime == "video/iso.segment" || mime == "audio/iso.segment")) {
+                return null
+            }
+
+            val isFullTrack = isBilibiliFullTrack ||
+                contentLength >= MIN_DASH_M4S_BYTES ||
+                mime.startsWith("video/") ||
+                mime.startsWith("audio/")
+            if (!isFullTrack) return null
+
+            return if (mime.startsWith("audio/") || bilibiliAudioTrackRegex.containsMatchIn(pathPart)) {
+                ResourceClassification(SnifferResourceKind.AUDIO, "M4A", "m4a")
+            } else {
+                ResourceClassification(SnifferResourceKind.VIDEO, "DASH", "m4s")
+            }
+        }
+
+        // 3. 普通视频（排除 mp2t 切片）
+        videoExtToBadge[ext]?.let { badge ->
+            return ResourceClassification(SnifferResourceKind.VIDEO, badge, ext)
+        }
+        if (mime.startsWith("video/") && !mime.contains("mp2t")) {
+            val inferred = mimeToExtension(mime) ?: "mp4"
+            return ResourceClassification(SnifferResourceKind.VIDEO, inferred.uppercase(Locale.ROOT), inferred)
+        }
+
+        // 4. 音频
+        audioExtToBadge[ext]?.let { badge ->
+            return ResourceClassification(SnifferResourceKind.AUDIO, badge, ext)
+        }
+        if (mime.startsWith("audio/")) {
+            val inferred = mimeToExtension(mime) ?: "mp3"
+            return ResourceClassification(SnifferResourceKind.AUDIO, inferred.uppercase(Locale.ROOT), inferred)
+        }
+
+        // 5. 图片（自动过滤 <1KB 极小埋点像素，跳过 svg / ico）
+        val isVectorOrIconMime = mime.contains("svg") || mime.contains("icon")
+        if (!isVectorOrIconMime) {
+            val imageMatch = imageExtToBadge[ext]?.let { badge ->
+                val cleanExt = if (ext == "jpeg") "jpg" else ext
+                ResourceClassification(SnifferResourceKind.IMAGE, badge, cleanExt)
+            } ?: if (mime.startsWith("image/")) {
+                val inferred = mimeToExtension(mime) ?: "jpg"
+                ResourceClassification(SnifferResourceKind.IMAGE, inferred.uppercase(Locale.ROOT), inferred)
+            } else null
+
+            if (imageMatch != null) {
+                if (contentLength in 0L until 1024L) return null
+                return imageMatch
+            }
+        }
+
+        // 6. 常规文件与显式附件下载
+        fileExtToBadge[ext]?.let { badge ->
+            return ResourceClassification(SnifferResourceKind.FILE, badge, ext)
+        }
+        when (mime) {
+            "application/pdf" -> return ResourceClassification(SnifferResourceKind.FILE, "PDF", "pdf")
+            "application/zip", "application/x-zip-compressed" ->
+                return ResourceClassification(SnifferResourceKind.FILE, "ZIP", "zip")
+            "application/x-rar-compressed", "application/vnd.rar" ->
+                return ResourceClassification(SnifferResourceKind.FILE, "RAR", "rar")
+            "application/x-7z-compressed" ->
+                return ResourceClassification(SnifferResourceKind.FILE, "7Z", "7z")
+            "application/gzip", "application/x-gzip" ->
+                return ResourceClassification(SnifferResourceKind.FILE, "GZ", "gz")
+        }
+        if (isAttachment) {
+            val fileExt = ext.ifBlank { mimeToExtension(mime) ?: "bin" }
+            val badge = fileExt.uppercase(Locale.ROOT).take(6)
+            return ResourceClassification(SnifferResourceKind.FILE, badge, fileExt)
+        }
+
+        return null
+    }
+
+    fun deriveFilename(
+        url: String,
+        contentDisposition: String?,
+        classification: ResourceClassification,
+        timestampMillis: Long = System.currentTimeMillis(),
+    ): String {
+        val targetExt = if (classification.kind == SnifferResourceKind.LIVE) "mp4" else classification.extension
+        val rawCandidate = extractDispositionFilename(contentDisposition)
+            ?: extractUrlPathFilename(url)
+        val cleaned = sanitizeFilename(rawCandidate.orEmpty())
+        val baseWithoutExt = cleaned.substringBeforeLast('.', cleaned).trim().trimEnd('.', ' ')
+        val isGeneric = baseWithoutExt.isBlank() ||
+            baseWithoutExt.lowercase(Locale.ROOT) in genericNames ||
+            baseWithoutExt.length <= 2
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).format(Date(timestampMillis))
+        val rawFinalBase = if (isGeneric) {
+            val prefix = when (classification.kind) {
+                SnifferResourceKind.LIVE -> "直播录制"
+                SnifferResourceKind.VIDEO -> "嗅探视频"
+                SnifferResourceKind.AUDIO -> "嗅探音频"
+                SnifferResourceKind.IMAGE -> "嗅探图片"
+                SnifferResourceKind.FILE -> "嗅探文件"
+            }
+            "${prefix}_$stamp"
+        } else {
+            baseWithoutExt.take(72)
+        }
+        val finalBase = guardSafeBaseName(rawFinalBase, fallback = "sniffer_$stamp")
+        return "$finalBase.$targetExt"
+    }
+
+    fun matchesFilter(
+        resource: CapturedResource,
+        selectedKind: SnifferResourceKind?,
+        sizeFilter: SnifferSizeFilter,
+        query: String,
+    ): Boolean {
+        if (selectedKind != null && resource.kind != selectedKind) return false
+        if (resource.kind != SnifferResourceKind.LIVE && sizeFilter.minBytes > 0L) {
+            if (resource.contentLength in 0L until sizeFilter.minBytes) return false
+        }
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isNotEmpty()) {
+            val hit = resource.suggestedFilename.lowercase(Locale.ROOT).contains(q) ||
+                resource.host.lowercase(Locale.ROOT).contains(q) ||
+                resource.url.lowercase(Locale.ROOT).contains(q) ||
+                resource.formatBadge.lowercase(Locale.ROOT).contains(q)
+            if (!hit) return false
+        }
+        return true
+    }
+
+    internal fun extractDispositionFilename(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val starMatch = Regex("""filename\*\s*=\s*(?:[^']*)'[^']*'([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+            .find(header)
+        if (starMatch != null) {
+            val encoded = starMatch.groupValues[1].trim().trim('"')
+            val decoded = percentDecodeUtf8(encoded)
+            if (decoded.isNotBlank()) return decoded
+        }
+        val plainMatch = Regex("""filename\s*=\s*"?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE)
+            .find(header)
+        return plainMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractUrlPathFilename(url: String): String? {
+        val rawPath = runCatching { URI(url).rawPath }.getOrNull()
+            ?: url.substringAfter("://", "").substringAfter('/', "").substringBefore('?')
+        val lastSeg = rawPath.substringAfterLast('/').trim()
+        if (lastSeg.isBlank()) return null
+        return percentDecodeUtf8(lastSeg)
+    }
+
+    /** URL 路径与 RFC 5987 百分比解码：保留字面 `+`，避免被表单解码规则误转为空格。 */
+    private fun percentDecodeUtf8(encoded: String): String =
+        runCatching { URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }.getOrDefault(encoded)
+
+    internal fun sanitizeFilename(raw: String): String {
+        return raw
+            .replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('.')
+            .take(96)
+            .trim()
+            .trimEnd('.', ' ')
+    }
+
+    /** 兜底防 Windows 保留设备名（CON/NUL/AUX/PRN/COM1-9/LPT1-9）及截断尾随点号/空格。 */
+    internal fun guardSafeBaseName(rawBase: String, fallback: String = "sniffer_item"): String {
+        val trimmed = sanitizeFilename(rawBase).ifBlank { fallback }
+        val firstSegment = trimmed.substringBefore('.').trim()
+        return if (windowsReservedRegex.matches(firstSegment)) "_$trimmed" else trimmed
+    }
+
+    private fun extractExtension(nameOrPath: String?): String? {
+        if (nameOrPath.isNullOrBlank()) return null
+        val lastSeg = nameOrPath.substringAfterLast('/')
+        val dot = lastSeg.lastIndexOf('.')
+        if (dot <= 0 || dot >= lastSeg.lastIndex) return null
+        val ext = lastSeg.substring(dot + 1).lowercase(Locale.ROOT)
+        return ext.takeIf { it.length in 1..6 && it.all { c -> c.isLetterOrDigit() } }
+    }
+
+    private fun mimeToExtension(mime: String): String? = when (mime) {
+        "video/mp4" -> "mp4"
+        "video/webm" -> "webm"
+        "video/quicktime" -> "mov"
+        "video/x-matroska" -> "mkv"
+        "audio/mpeg", "audio/mp3" -> "mp3"
+        "audio/mp4", "audio/x-m4a" -> "m4a"
+        "audio/aac" -> "aac"
+        "audio/flac", "audio/x-flac" -> "flac"
+        "audio/wav", "audio/x-wav" -> "wav"
+        "audio/ogg" -> "ogg"
+        "audio/opus" -> "opus"
+        "image/jpeg", "image/jpg" -> "jpg"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/bmp" -> "bmp"
+        "image/avif" -> "avif"
+        "application/pdf" -> "pdf"
+        "application/zip", "application/x-zip-compressed" -> "zip"
+        else -> null
+    }
+
+    private fun matchesSuffix(host: String, suffix: String): Boolean =
+        host == suffix || host.endsWith(".$suffix")
+}

@@ -3,6 +3,15 @@ package com.liverec.desktop.player
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.MarkerSource
+import com.liverec.desktop.data.SessionMarker
+import com.liverec.desktop.data.SessionMarkerStore
+import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.data.mapMarkerMediaToSourceMillis
+import com.liverec.desktop.data.mapMarkerSourceToMediaMillis
+import com.liverec.desktop.postprocess.MediaTimelineMap
+import com.liverec.desktop.postprocess.SessionMediaTimeline
+import com.liverec.desktop.translate.isWholeSessionVideo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +31,7 @@ import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 /**
@@ -72,6 +82,7 @@ data class PlayerState(
 class PlaybackController(
     private val ffmpegPath: String,
     private val playlist: List<File>,
+    private val sessionDir: File? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -195,19 +206,29 @@ class PlaybackController(
     /** 跨段累计的实际时长（毫秒）。EOF 修正用。 */
     private var measuredDuration: Long = 0L
 
-    val files: List<File> get() = playlist
+    private val sessionMarkersEnabled: Boolean = sessionDir != null && playlist.isNotEmpty() &&
+        (playlist.all { it.extension.equals("flv", ignoreCase = true) } ||
+            (playlist.size == 1 && isWholeSessionVideo(playlist.first())))
+
+    @Volatile
+    private var playableFiles: List<File> = playlist
+
+    @Volatile
+    private var markerCoverage = MarkerPlaybackCoverage(null, 0L)
+
+    val files: List<File> get() = playableFiles
 
     // ---------------------------------------------------------------- 打开
 
     /** 探测并准备播放。不会自动开播，调用方随后调 [play]。 */
-    fun open(startAtMillis: Long = 0L) {
+    fun open(startAtMillis: Long = 0L, initialMarker: PlaybackMarkerTarget? = null) {
         if (playlist.isEmpty()) {
             _state.update { it.copy(phase = PlaybackPhase.FAILED, error = "没有可播放的文件") }
             return
         }
         val seq = ++commandSeq
         paused = true
-        pendingSeekMillis = startAtMillis.coerceAtLeast(0L)
+        pendingSeekMillis = if (initialMarker == null) startAtMillis.coerceAtLeast(0L) else 0L
         _state.update {
             it.copy(
                 phase = PlaybackPhase.PREPARING,
@@ -219,18 +240,14 @@ class PlaybackController(
         scope.launch {
             commandMutex.withLock {
                 if (closed || seq != commandSeq) return@launch
-                val durations = LongArray(playlist.size)
-                var firstInfo = MediaInfo.EMPTY
-                var anyPlayable = false
-                for ((index, file) in playlist.withIndex()) {
+                val playable = ArrayList<Pair<File, MediaInfo>>(playlist.size)
+                for (file in playlist) {
                     if (closed || seq != commandSeq) return@launch
                     val info = MediaProbe.probe(file, ffmpegPath)
-                    if (index == 0) firstInfo = info
-                    if (info.hasVideo || info.hasAudio) anyPlayable = true
-                    durations[index] = info.durationMillis
+                    if (info.hasVideo || info.hasAudio) playable += file to info
                 }
                 if (closed || seq != commandSeq) return@launch
-                if (!anyPlayable) {
+                if (playable.isEmpty()) {
                     _state.update {
                         it.copy(
                             phase = PlaybackPhase.FAILED,
@@ -240,6 +257,9 @@ class PlaybackController(
                     return@launch
                 }
 
+                playableFiles = playable.map { it.first }
+                val firstInfo = playable.first().second
+                val durations = LongArray(playable.size) { playable[it].second.durationMillis.coerceAtLeast(0L) }
                 segmentDurations = durations
                 segmentStarts = LongArray(durations.size)
                 var acc = 0L
@@ -248,8 +268,12 @@ class PlaybackController(
                     acc += durations[i]
                 }
                 measuredDuration = acc
+                reloadSessionMarkers(durations)
+                if (closed || seq != commandSeq) return@launch
 
-                val target = if (acc > 0L) pendingSeekMillis.coerceIn(0L, acc) else pendingSeekMillis
+                val located = initialMarker?.let(::resolveMarkerStart)
+                val requested = located?.positionMillis ?: pendingSeekMillis
+                val target = if (acc > 0L) requested.coerceIn(0L, acc) else requested
                 val idx = resolveSegment(target)
                 val local = (target - segmentStarts.getOrElse(idx) { 0L }).coerceAtLeast(0L)
 
@@ -257,18 +281,26 @@ class PlaybackController(
                     it.copy(
                         media = firstInfo,
                         durationMillis = acc,
-                        segmentCount = playlist.size,
+                        segmentCount = playableFiles.size,
                         segmentIndex = idx,
                         positionMillis = target,
                     )
                 }
                 AppLog.i(
                     TAG,
-                    "打开播放列表：${playlist.size} 段，总长 ${formatPlayerClock(acc)}，" +
+                    "打开播放列表：${playableFiles.size} 段，总长 ${formatPlayerClock(acc)}，" +
                         "${firstInfo.width}x${firstInfo.height} @${"%.2f".format(Locale.ROOT, firstInfo.fps)}fps",
                 )
 
                 prepareSegmentLocked(idx, local, seq)
+                if (initialMarker != null && !closed && seq == commandSeq && _state.value.canControl) {
+                    val hud = when {
+                        located == null -> "无法定位标签：对应片段不在当前播放列表"
+                        located.label != null -> "已定位到标签「${located.label}」(${formatPlayerClock(target)})"
+                        else -> "已定位到标签时刻 (${formatPlayerClock(target)})"
+                    }
+                    _state.update { it.copy(hud = hud) }
+                }
             }
         }
     }
@@ -434,16 +466,196 @@ class PlaybackController(
     }
 
     fun addBookmarkHere() {
-        val pos = currentPositionMillis()
-        val next = addBookmark(_state.value.bookmarks, pos)
-        val added = next.size != _state.value.bookmarks.size
-        _state.update {
-            it.copy(bookmarks = next, hud = if (added) "已加书签 ${formatPlayerClock(pos)}" else "1 秒内已打过点")
+        addBookmarkAt(currentPositionMillis(), label = null)
+    }
+
+    fun addBookmarkHere(label: String?) {
+        addBookmarkAt(currentPositionMillis(), label = label)
+    }
+
+    fun addBookmarkAt(positionMs: Long, label: String? = null) {
+        if (closed) return
+        if (_state.value.phase == PlaybackPhase.PREPARING) {
+            _state.update { it.copy(hud = "媒体仍在加载，请稍后再打点") }
+            return
+        }
+        val pos = positionMs.coerceAtLeast(0L)
+        val chosenLabel = label?.trim()?.takeIf { it.isNotEmpty() }
+        val dir = sessionDir?.takeIf { sessionMarkersEnabled }
+        if (dir == null) {
+            _state.update { state ->
+                val next = addBookmark(state.bookmarks, pos, chosenLabel ?: nextBookmarkLabel(state.bookmarks))
+                if (next === state.bookmarks) state.copy(hud = "1 秒内已打过点")
+                else state.copy(bookmarks = next, hud = addedMarkerHud(pos, next.size))
+            }
+            return
+        }
+        val sourcePos = markerCoverage.sourceAt(pos)
+        if (sourcePos == null) {
+            _state.update { it.copy(hud = "无法保存标签：当前时刻不在录制时间轴内") }
+            return
+        }
+        persistMarkers(dir, "新增") {
+            // 按实际播放器时间防抖；磁盘里已删段的标签不占用播放器上的打点位置。
+            if (playbackBookmarks(SessionMarkerStore.read(dir)).any { kotlin.math.abs(it.positionMs - pos) < 1_000L }) {
+                _state.update { it.copy(hud = "1 秒内已打过点") }
+                return@persistMarkers
+            }
+            val saved = SessionMarkerStore.add(dir, sourcePos, chosenLabel, MarkerSource.PLAYBACK)
+            val bookmarks = playbackBookmarks(saved.markers)
+            _state.update { it.copy(bookmarks = bookmarks, hud = addedMarkerHud(pos, bookmarks.size)) }
+        }
+    }
+
+    fun renameBookmark(id: String, newLabel: String) {
+        if (closed) return
+        val trimmed = newLabel.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(hud = "标签名称不能为空") }
+            return
+        }
+        val dir = sessionDir?.takeIf { sessionMarkersEnabled }
+        if (dir == null) {
+            _state.update { state ->
+                val next = renameBookmark(state.bookmarks, id, trimmed)
+                if (next === state.bookmarks) state else state.copy(bookmarks = next, hud = "已更新标签「$trimmed」")
+            }
+            return
+        }
+        persistMarkers(dir, "重命名") {
+            val saved = SessionMarkerStore.rename(dir, id, trimmed)
+            val marker = saved.target
+            if (marker == null) {
+                _state.update { it.copy(hud = "重命名失败：标签已不存在") }
+            } else {
+                val bookmarks = playbackBookmarks(saved.markers)
+                _state.update { it.copy(bookmarks = bookmarks, hud = "已更新标签「${marker.label}」") }
+            }
         }
     }
 
     fun removeBookmarkAt(id: String) {
-        _state.update { it.copy(bookmarks = removeBookmark(it.bookmarks, id)) }
+        if (closed) return
+        val dir = sessionDir?.takeIf { sessionMarkersEnabled }
+        if (dir == null) {
+            _state.update { state ->
+                val removed = state.bookmarks.firstOrNull { it.id == id } ?: return@update state
+                state.copy(bookmarks = removeBookmark(state.bookmarks, id), hud = "已删除标签「${removed.label}」")
+            }
+            return
+        }
+        persistMarkers(dir, "删除") {
+            val saved = SessionMarkerStore.remove(dir, id)
+            val marker = saved.target
+            if (marker == null) {
+                _state.update { it.copy(hud = "删除失败：标签已不存在") }
+            } else {
+                val bookmarks = playbackBookmarks(saved.markers)
+                _state.update { it.copy(bookmarks = bookmarks, hud = "已删除标签「${marker.label}」") }
+            }
+        }
+    }
+
+    private fun addedMarkerHud(pos: Long, count: Int) = "已加标签 ${formatPlayerClock(pos)}（共 $count 个）"
+
+    private fun persistMarkers(dir: File, action: String, block: () -> Unit) {
+        // UI 与磁盘结果在同一个 FIFO 操作里按序发布；关闭播放器不会取消已提交操作。
+        val write = SessionMarkerStore.submit(dir, block)
+        write.invokeOnCompletion { failure ->
+            if (failure is IOException) {
+                AppLog.w(TAG, "${action}标签失败：${dir.name}", failure)
+                _state.update { it.copy(hud = "${action}标签失败：请检查录制目录和标签文件后重试") }
+            }
+        }
+    }
+
+    private suspend fun reloadSessionMarkers(durations: LongArray) {
+        val dir = sessionDir?.takeIf { sessionMarkersEnabled } ?: return
+        try {
+            // 等已提交的标签写入；刷新与后续变更也保持同一顺序，避免旧列表覆盖新结果。
+            SessionMarkerStore.submit(dir) { if (!closed) loadSessionMarkersSync(durations) }.await()
+        } catch (failure: IOException) {
+            AppLog.w(TAG, "刷新播放标签失败：${dir.name}", failure)
+        }
+    }
+
+    internal fun loadSessionMarkersSync(durations: LongArray? = null) {
+        val dir = sessionDir?.takeIf { sessionMarkersEnabled } ?: return
+        markerCoverage = resolveMarkerCoverage(dir, durations)
+        val bookmarks = playbackBookmarks(SessionMarkerStore.read(dir))
+        _state.update { it.copy(bookmarks = bookmarks) }
+    }
+
+    internal data class MarkerStart(val positionMillis: Long, val label: String? = null)
+
+    /** 新打开和播放器内的标签列表共用同一投影；不要以「附近的标签」冒充请求的 ID。 */
+    internal fun resolveMarkerStart(target: PlaybackMarkerTarget): MarkerStart? {
+        if (!sessionMarkersEnabled) return null
+        val bookmark = _state.value.bookmarks.firstOrNull { it.id == target.id }
+        return if (bookmark != null) MarkerStart(bookmark.positionMs, bookmark.label)
+        else markerCoverage.mediaAt(target.sourceMillis)?.let { MarkerStart(it) }
+    }
+
+    private fun playbackBookmarks(raw: List<SessionMarker>): List<PlaybackBookmark> {
+        val coverage = markerCoverage
+        return raw.mapNotNull { marker ->
+            val mediaAt = coverage.mediaAt(marker.positionMillis) ?: return@mapNotNull null
+            PlaybackBookmark(marker.id, mediaAt, marker.label, marker.createdAtMillis, marker.source)
+        }.sortedWith(compareBy<PlaybackBookmark> { it.positionMs }.thenBy { it.createdAt })
+    }
+
+    internal suspend fun awaitMarkerPersistenceForTest() {
+        sessionDir?.let { SessionMarkerStore.flush(it) }
+    }
+
+    private class MarkerPlaybackCoverage(
+        val timeline: MediaTimelineMap?,
+        val durationMillis: Long,
+    ) {
+        fun mediaAt(sourceMillis: Long): Long? {
+            val safeSource = sourceMillis.coerceAtLeast(0L)
+            val mapped = if (timeline == null) safeSource else {
+                // 通用映射允许封口时间；播放器需要实际可寻址的帧，按半开区间覆盖。
+                if (timeline.spans.none { span ->
+                    safeSource >= span.sourceStartMillis && safeSource < span.sourceEndMillis &&
+                        safeSource - span.sourceStartMillis < span.mediaDurationMillis
+                }) return null
+                mapMarkerSourceToMediaMillis(safeSource, timeline) ?: return null
+            }
+            return mapped.takeIf { durationMillis <= 0L || it < durationMillis }
+        }
+
+        fun sourceAt(mediaMillis: Long): Long? {
+            val source = mapMarkerMediaToSourceMillis(mediaMillis, timeline)
+            return source.takeIf { mediaAt(it) == mediaMillis }
+        }
+    }
+
+    private fun resolveMarkerCoverage(dir: File, durations: LongArray?): MarkerPlaybackCoverage {
+        val probedDuration = durations?.takeIf { it.all { d -> d > 0L } }?.sum() ?: 0L
+        val actual = playableFiles
+        if (actual.size == 1 && isWholeSessionVideo(actual.first())) {
+            return MarkerPlaybackCoverage(SessionMediaTimeline.read(actual.first()), probedDuration)
+        }
+        val fallback = MarkerPlaybackCoverage(null, probedDuration)
+        if (durations == null || durations.size != actual.size || probedDuration <= 0L) return fallback
+        val meta = SessionMetaStore.read(dir) ?: return fallback
+        val byName = meta.segments.associateBy { it.name }
+        if (!actual.all { file -> byName[file.name]?.let { it.durationMillis > 0L } == true }) return fallback
+
+        val source = SessionMediaTimeline.buildForSegments(meta, actual) { 0L }
+        var mediaStart = 0L
+        val spans = source.spans.mapIndexed { index, span ->
+            val length = durations[index]
+            val mediaEnd = mediaStart + length
+            span.copy(
+                sourceEndMillis = span.sourceStartMillis + minOf(span.sourceDurationMillis, length),
+                mediaStartMillis = mediaStart,
+                mediaEndMillis = mediaEnd,
+            ).also { mediaStart = mediaEnd }
+        }
+        // 连续保留前几段也有覆盖边界，不能以 hasGaps=false 丢掉这张图。
+        return MarkerPlaybackCoverage(MediaTimelineMap(spans), probedDuration)
     }
 
     fun jumpToBookmark(forward: Boolean) {
@@ -513,13 +725,13 @@ class PlaybackController(
         for (i in segmentStarts.indices) {
             if (globalMillis >= segmentStarts[i]) idx = i else break
         }
-        return idx.coerceIn(0, playlist.lastIndex)
+        return idx.coerceIn(0, playableFiles.lastIndex)
     }
 
     /** 启动第 [index] 段，从段内 [localMillis] 开始解码。需在 [commandMutex] 内调用。 */
     private fun prepareSegmentLocked(index: Int, localMillis: Long, expectedSeq: Int) {
         if (closed || expectedSeq != commandSeq) return
-        val file = playlist.getOrNull(index) ?: return
+        val file = playableFiles.getOrNull(index) ?: return
         val info = MediaProbe.probe(file, ffmpegPath)
         if (closed || expectedSeq != commandSeq) return
 
@@ -712,12 +924,13 @@ class PlaybackController(
             segmentStarts = newStarts
             AppLog.w(TAG, "第 ${segmentIndex + 1} 段实际时长 ${actualLocal}ms，修正容器报的 ${declaredLocal}ms")
             _state.update { it.copy(durationMillis = acc) }
+            if (!closed) reloadSessionMarkers(segmentDurations)
         }
 
-        val hasNext = segmentIndex < playlist.lastIndex
+        val hasNext = segmentIndex < playableFiles.lastIndex
         val repeat = _state.value.repeatMode
         when {
-            repeat == PlaybackRepeatMode.ONE && playlist.size > 1 -> {
+            repeat == PlaybackRepeatMode.ONE && playableFiles.size > 1 -> {
                 commandMutex.withLock {
                     if (!closed) {
                         paused = false
@@ -839,6 +1052,9 @@ class PlaybackController(
         val audioLocal = audioClockMillis()
         if (audioLocal != null) {
             return segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal
+        }
+        if (clockStartNanos == 0L) {
+            return _state.value.positionMillis
         }
         val now = if (pausedAtNanos > 0L) pausedAtNanos else System.nanoTime()
         val elapsed = now - clockStartNanos - clockPausedNanos

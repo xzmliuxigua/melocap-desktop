@@ -1,28 +1,32 @@
 package com.liverec.desktop.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.WindowCaptionButtons
+import com.liverec.desktop.ui.components.WindowDragHandleArea
+import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -67,94 +71,115 @@ internal fun shouldShowOnboarding(seenAtMillis: Long): Boolean = seenAtMillis <=
 
 @Composable
 internal fun OnboardingScreen(onDone: () -> Unit) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val chromeActions = LocalWindowChromeActions.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AppleColors.WindowBackground)
+            .desktopCanvasAtmosphere(),
     ) {
-        item {
-            Column(
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        if (chromeActions != null) {
+            WindowDragHandleArea(
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                onDoubleClick = chromeActions.onToggleMaximize,
             ) {
-                Text("欢迎使用西瓜录制", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    text = "开始之前有三件事要说清楚，大概花一分钟。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AppleColors.LabelSecondary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Box(Modifier.weight(1f))
+                    WindowCaptionButtons()
+                }
             }
         }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Column(
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("欢迎使用西瓜录制", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        text = "开始之前有三件事要说清楚，大概花一分钟。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
 
-        item {
-            OnboardingCard("一、免责声明", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
-                Text(DISCLAIMER_TEXT, style = MaterialTheme.typography.bodyMedium)
+            item {
+                OnboardingCard("一、免责声明", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                    Text(DISCLAIMER_TEXT, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "它不会绕过任何登录校验，也不会解密受保护的流。能录到的，都是任何人打开网页都能看到的。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
+
+            item {
+                OnboardingCard("二、关闭窗口 ≠ 退出程序", notice = true, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                    Text(
+                        text = "点窗口右上角的 × 只是最小化到 Windows 系统托盘，监控仍在后台跑。" +
+                            "要重新打开，双击托盘图标即可。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "但在托盘图标上右键选「退出程序」就是真的退出了 —— 正在录的那一场当场就断。" +
+                            "这个区别不会有任何确认框提醒你，所以单独说一遍。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusColors.Recording,
+                    )
+                }
+            }
+
+            item {
+                OnboardingCard("三、别让电脑睡着", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                    Text(
+                        text = "电脑进入睡眠会切断网络，录制随之中断。醒来后它不会自动补录，" +
+                            "你只会在事后发现某一场的文件少了半段。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "「设置 → 录制期间阻止系统睡眠」默认是开的，录制时不会睡。" +
+                            "但手动合盖 / 开始菜单里点睡眠仍然会睡 —— 那个开关拦不住。长时间挂机建议插着电。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
+
+            item {
                 Text(
-                    text = "它不会绕过任何登录校验，也不会解密受保护的流。能录到的，都是任何人打开网页都能看到的。",
+                    text = "其余细节（文件在哪、FLV 为什么点开是黑的、开播了没录上先查什么）都在「设置 → 使用方法」里。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
+                    color = AppleColors.LabelTertiary,
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                 )
             }
-        }
 
-        item {
-            OnboardingCard("二、关闭窗口 ≠ 退出程序", notice = true, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
-                Text(
-                    text = "点窗口右上角的 × 只是最小化到 Windows 系统托盘，监控仍在后台跑。" +
-                        "要重新打开，双击托盘图标即可。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "但在托盘图标上右键选「退出程序」就是真的退出了 —— 正在录的那一场当场就断。" +
-                        "这个区别不会有任何确认框提醒你，所以单独说一遍。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StatusColors.Recording,
+            item {
+                HorizontalDivider(
+                    color = AppleColors.HairlineBorder,
+                    thickness = 0.8.dp,
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                 )
             }
-        }
 
-        item {
-            OnboardingCard("三、别让电脑睡着", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
-                Text(
-                    text = "电脑进入睡眠会切断网络，录制随之中断。醒来后它不会自动补录，" +
-                        "你只会在事后发现某一场的文件少了半段。",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "「设置 → 录制期间阻止系统睡眠」默认是开的，录制时不会睡。" +
-                        "但手动合盖 / 开始菜单里点睡眠仍然会睡 —— 那个开关拦不住。长时间挂机建议插着电。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-        }
-
-        item {
-            Text(
-                text = "其余细节（文件在哪、FLV 为什么点开是黑的、开播了没录上先查什么）都在「设置 → 使用方法」里。",
-                style = MaterialTheme.typography.bodySmall,
-                color = AppleColors.LabelTertiary,
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-            )
-        }
-
-        item {
-            HorizontalDivider(
-                color = AppleColors.HairlineBorder,
-                thickness = 0.8.dp,
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-            )
-        }
-
-        item {
-            Button(
-                onClick = onDone,
-                shape = AppDimens.RadiusControl,
-                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().height(42.dp),
-            ) {
-                Text("我知道了，开始使用", color = Color.White, fontWeight = FontWeight.Bold)
+            item {
+                DesktopPrimaryButton(
+                    onClick = onDone,
+                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().height(42.dp),
+                ) {
+                    Text("我知道了，开始使用", fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -167,23 +192,21 @@ private fun OnboardingCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Card(
-        modifier = modifier,
-        shape = AppDimens.RadiusCard,
-        border = BorderStroke(
-            0.8.dp,
-            if (notice) StatusColors.Recording.copy(alpha = 0.35f) else AppleColors.HairlineBorder,
-        ),
-        colors = CardDefaults.cardColors(
-            containerColor = if (notice) StatusColors.RecordingBg else AppleColors.CardBackground,
-        ),
+    Column(
+        modifier = modifier
+            .appleCardSurface(AppDimens.RadiusCard)
+            .let { mod ->
+                if (notice) mod.border(0.9.dp, StatusColors.Recording.copy(alpha = 0.35f), AppDimens.RadiusCard) else mod
+            }
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            content()
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (notice) StatusColors.Recording else AppleColors.LabelPrimary,
+        )
+        content()
     }
 }

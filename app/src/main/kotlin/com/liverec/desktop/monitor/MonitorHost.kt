@@ -3,6 +3,7 @@ package com.liverec.desktop.monitor
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.SleepGuard
 import com.liverec.desktop.core.shouldPreventSleep
+import com.liverec.desktop.data.AvatarCache
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.PlaybackHistoryStore
@@ -47,6 +48,8 @@ object MonitorHost {
     private var _store: MonitorStore? = null
     val store: MonitorStore
         get() = _store ?: error("MonitorHost.init() 还没调用")
+
+    fun currentConfigOrNull(): MonitorConfig? = _store?.config?.value
 
     val streamers: StateFlow<List<Streamer>> get() = store.streamers
     val config: StateFlow<MonitorConfig> get() = store.config
@@ -93,6 +96,9 @@ object MonitorHost {
             if (_store != null) return
             MonitorStore().also { _store = it }
         }
+        scope.launch(Dispatchers.IO) {
+            AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
+        }
         ConversionController.ensureRegistered()
 
         // 配置 RecordingController 的分段与弹幕全局偏好
@@ -131,6 +137,7 @@ object MonitorHost {
         // 恢复房间目录缓存并从现有录制目录回填资料
         scope.launch(Dispatchers.IO) {
             RoomDirectory.restore(directoryStore.load())
+            AvatarCache.preloadFromDisk(RoomDirectory.entries.value.keys)
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
 

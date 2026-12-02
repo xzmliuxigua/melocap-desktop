@@ -89,15 +89,14 @@ class CanvasTypographyTest {
             scene.capture(typographyCaptureName("player-danmaku", dark, scale))
             // Player font sizes at these two frame heights: 360px -> 12px, 540px -> 16px.
             val fontPx = if (scale == 1f) 12f else 16f
-            // At half travel this fixture (4 full-width and 22 narrow characters) starts
-            // at a fractional x. Use the same raster phase as the player for thin glyphs.
-            val textLeft = (640f * scale - 16.1f * fontPx) / 2f
+            // At half travel this fixture is positioned using TextMeasurer's measured width.
+            // Match the player's horizontal raster phase for thin glyphs.
             val reference = referenceInk(640, 44, scale, lightInk = true) {
                 ReferenceLabel(
                     message,
                     TextStyle(fontFamily = DesktopFontFamily, fontSize = (fontPx / scale).sp, fontWeight = FontWeight.Medium, color = Color.White),
                     Color.Black,
-                    origin = Offset(textLeft, 0f),
+                    centerInWidth = 640f * scale,
                 )
             }
             assertSameInk("player danmaku at ${scale}x, dark=$dark", reference, scene.snapshot().ink(lightInk = true))
@@ -120,11 +119,23 @@ class CanvasTypographyTest {
 }
 
 @Composable
-private fun ReferenceLabel(text: String, style: TextStyle, background: Color, origin: Offset = Offset(6f, 3f)) {
+private fun ReferenceLabel(
+    text: String,
+    style: TextStyle,
+    background: Color,
+    origin: Offset = Offset(6f, 3f),
+    centerInWidth: Float? = null,
+) {
     val measurer = rememberTextMeasurer()
     Canvas(Modifier.fillMaxSize()) {
         drawRect(background)
-        drawText(measurer.measure(text, style), topLeft = origin)
+        val layout = measurer.measure(text, style)
+        val topLeft = if (centerInWidth != null) {
+            Offset((centerInWidth - layout.size.width) / 2f, 0f)
+        } else {
+            origin
+        }
+        drawText(layout, topLeft = topLeft)
     }
 }
 

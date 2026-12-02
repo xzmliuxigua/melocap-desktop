@@ -9,39 +9,45 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MovieFilter
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.style.TextOverflow
-import com.liverec.desktop.ui.components.DesktopPrimaryButton
-import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,40 +65,58 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
-import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.editing.ClipSourceKind
-import com.liverec.desktop.monitor.MonitorHost
-import com.liverec.desktop.recorder.RecordingStorage
-import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.EditingStorage
 import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.editing.ExportPlan
+import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
+import com.liverec.desktop.editing.MaterialPart
 import com.liverec.desktop.editing.TrimEdge
+import com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS
 import com.liverec.desktop.editing.UndoStack
 import com.liverec.desktop.editing.appendClipSegment
 import com.liverec.desktop.editing.canSplitAt
+import com.liverec.desktop.editing.cleanProjectName
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.deleteSegment
 import com.liverec.desktop.editing.importExternalMedia
@@ -102,78 +126,302 @@ import com.liverec.desktop.editing.projectDanmakuTimestamps
 import com.liverec.desktop.editing.reorderSegments
 import com.liverec.desktop.editing.resizeSegment
 import com.liverec.desktop.editing.resolvePlayheadSegment
+import com.liverec.desktop.editing.sanitizeSpeed
+import com.liverec.desktop.editing.sanitizeVolume
 import com.liverec.desktop.editing.splitSegment
+import com.liverec.desktop.editing.totalDurationMs
+import com.liverec.desktop.export.ExportLibrary
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
-import com.liverec.desktop.ui.editing.CoverFrameCache
+import com.liverec.desktop.ui.components.AppFeedbackToastHost
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopFeedbackTone
+import com.liverec.desktop.ui.components.DesktopGhostButton
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.LocalWindowDragScope
+import com.liverec.desktop.ui.components.WindowCaptionButtons
+import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.editing.EditorShortcut
 import com.liverec.desktop.ui.editing.FRAME_STEP_MILLIS
 import com.liverec.desktop.ui.editing.HorizontalSplitter
 import com.liverec.desktop.ui.editing.InspectorPanel
+import com.liverec.desktop.ui.editing.LARGE_STEP_MILLIS
+import com.liverec.desktop.ui.editing.MagnetSnap
+import com.liverec.desktop.ui.editing.MagnetTarget
+import com.liverec.desktop.ui.editing.MaterialImportProgress
+import com.liverec.desktop.ui.editing.MaterialItem
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialTab
-import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
+import com.liverec.desktop.ui.editing.SUPPORTED_IMAGE_EXTENSIONS
+import com.liverec.desktop.ui.editing.SUPPORTED_VIDEO_EXTENSIONS
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.TimelineView
-import com.liverec.desktop.ui.editing.clampStageFraction
-import com.liverec.desktop.ui.editing.shiftWeights
 import com.liverec.desktop.ui.editing.VerticalSplitter
 import com.liverec.desktop.ui.editing.addedMaterialIds
+import com.liverec.desktop.ui.editing.catalogTabOf
+import com.liverec.desktop.ui.editing.clampStageFraction
+import com.liverec.desktop.ui.editing.clampThreeColumnWeights
+import com.liverec.desktop.ui.editing.deleteUnusedProjectMedia
 import com.liverec.desktop.ui.editing.loadProjectMedia
 import com.liverec.desktop.ui.editing.loadRecordingMaterials
-import com.liverec.desktop.ui.editing.MaterialItem
+import com.liverec.desktop.ui.editing.minTimelineHeightDp
 import com.liverec.desktop.ui.editing.rememberCoverFrameCache
+import com.liverec.desktop.ui.editing.shiftWeights
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** 用于在页面离开或切出组合树时兜底落盘，避免阻塞 UI 线程或因作用域取消丢改动。 */
 private val editorSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-/** 时间线至少要有这么高（工具条 34 + 间隔 6 + 标尺 22 + 轨道 76 + 上下 padding 12）。 */
-private const val MIN_TIMELINE_HEIGHT_DP = 156f
+/** 将可能存在已删除中间分段的场次部件合并成若干连续有效区间，避免把空洞带入剪辑轨。 */
+internal fun contiguousMaterialRanges(
+    parts: List<MaterialPart>,
+    gapThresholdMillis: Long = 1_500L,
+): List<ClipRange> {
+    val valid = parts
+        .filter { it.endMillis > it.startMillis && it.endMillis < UNKNOWN_MATERIAL_MILLIS }
+        .sortedBy { it.startMillis }
+    if (valid.isEmpty()) return emptyList()
+    val ranges = ArrayList<ClipRange>()
+    var curStart = valid.first().startMillis.coerceAtLeast(0L)
+    var curEnd = valid.first().endMillis
+    for (i in 1 until valid.size) {
+        val next = valid[i]
+        if (next.startMillis - curEnd <= gapThresholdMillis) {
+            curEnd = maxOf(curEnd, next.endMillis)
+        } else {
+            if (curEnd > curStart) ranges += ClipRange(curStart, curEnd)
+            curStart = next.startMillis.coerceAtLeast(0L)
+            curEnd = next.endMillis
+        }
+    }
+    if (curEnd > curStart) ranges += ClipRange(curStart, curEnd)
+    return ranges
+}
+
+/** 根据指针落点时间计算外部素材在当前轨道中的插槽索引（0..segments.size）。 */
+internal fun computeExternalDropSlot(segments: List<ClipSegment>, dropTimeMs: Long): Int {
+    if (segments.isEmpty() || dropTimeMs <= 0L) return 0
+    var cursor = 0L
+    for ((index, seg) in segments.withIndex()) {
+        val mid = cursor + seg.durationMillis / 2L
+        if (dropTimeMs < mid) return index
+        cursor += seg.durationMillis
+    }
+    return segments.size
+}
+
+/** 外部素材拖入主轨的落点解析结果。 */
+internal data class ExternalDropPlacement(
+    val timeMs: Long,
+    val slotIndex: Int,
+    val snapped: Boolean,
+)
 
 /**
- * 剪辑工作台（剪映式布局）。
+ * 解析外部素材拖入主轨时的最终落点：
+ * - 开启磁吸且未按住 `Alt` 临时关闭时，将指针时刻向片段边界（`0L` 及各段边界）与当前 [playheadMs] 磁吸；
+ * - 关闭磁吸或按住 `Alt` 时，完全按原始 [rawTimeMs] 插入且不触发吸附。
+ */
+internal fun resolveExternalDropPlacement(
+    segments: List<ClipSegment>,
+    rawTimeMs: Long,
+    playheadMs: Long,
+    pxPerSecond: Float,
+    magnetEnabled: Boolean,
+    altBypass: Boolean = false,
+): ExternalDropPlacement {
+    val safeRawTimeMs = rawTimeMs.coerceAtLeast(0L)
+    if (!magnetEnabled || altBypass) {
+        return ExternalDropPlacement(
+            timeMs = safeRawTimeMs,
+            slotIndex = computeExternalDropSlot(segments, safeRawTimeMs),
+            snapped = false,
+        )
+    }
+
+    val targets = ArrayList<MagnetTarget>(segments.size + 2)
+    val seenMillis = HashSet<Long>(segments.size + 2)
+    var cursor = 0L
+    if (seenMillis.add(0L)) {
+        targets.add(MagnetTarget(0L, priority = 2))
+    }
+    for (seg in segments) {
+        cursor += seg.durationMillis.coerceAtLeast(0L)
+        if (seenMillis.add(cursor)) {
+            targets.add(MagnetTarget(cursor, priority = 2))
+        }
+    }
+    val safePlayheadMs = playheadMs.coerceAtLeast(0L)
+    if (seenMillis.add(safePlayheadMs)) {
+        targets.add(MagnetTarget(safePlayheadMs, priority = 2))
+    }
+
+    val snap = MagnetSnap.snapTargetsDetailed(
+        edgeMillis = safeRawTimeMs,
+        targets = targets,
+        pxPerSecond = pxPerSecond,
+    )
+    return ExternalDropPlacement(
+        timeMs = snap.millis,
+        slotIndex = computeExternalDropSlot(segments, snap.millis),
+        snapped = snap.snapped,
+    )
+}
+
+/**
+ * 基于裁剪起拖快照 [snapshotSegments] 与累计净偏移 [totalDeltaMs] 幂等计算第 [index] 段的裁剪结果，
+ * 避免撞边界夹断后回拉误裁以及慢放倍速下的累计舍入漂移。
+ */
+internal fun applyResizeFromOrigin(
+    snapshotSegments: List<ClipSegment>,
+    index: Int,
+    edge: TrimEdge,
+    totalDeltaMs: Long,
+    maxOutMillisOf: (ClipSegment.Video) -> Long,
+): List<ClipSegment>? {
+    val target = snapshotSegments.getOrNull(index) ?: return null
+    val maxOut = (target as? ClipSegment.Video)?.let(maxOutMillisOf) ?: Long.MAX_VALUE
+    val resized = resizeSegment(target, edge, totalDeltaMs, maxOutMillis = maxOut)
+    return snapshotSegments.toMutableList().apply {
+        set(index, resized)
+    }
+}
+
+/** 保持三栏总和为 1f 并各自满足当前窗口下的最小安全权重（委托 [com.liverec.desktop.ui.editing.clampThreeColumnWeights]）。 */
+internal fun clampThreeColumnWeights(
+    material: Float,
+    preview: Float,
+    inspector: Float,
+    minMaterial: Float,
+    minPreview: Float,
+    minInspector: Float,
+): Triple<Float, Float, Float> = com.liverec.desktop.ui.editing.clampThreeColumnWeights(
+    material = material,
+    preview = preview,
+    inspector = inspector,
+    minMaterial = minMaterial,
+    minPreview = minPreview,
+    minInspector = minInspector,
+)
+
+/**
+ * 工作台根节点快捷键分流器：
+ * - 非 `EXIT_TEXT_EDIT` 命令在预览阶段即刻消费；
+ * - 文本输入态下的 `Esc` (`EXIT_TEXT_EDIT`) 放行给聚焦输入框先自行处理（改名取消 / 搜索清空），
+ *   仅当子树均未消费时才在冒泡阶段触发兜底退出文本编辑。
+ */
+internal fun Modifier.editorRootKeyShortcuts(
+    enabled: Boolean,
+    textEditing: Boolean,
+    onShortcut: (EditorShortcut) -> Unit,
+): Modifier {
+    fun resolveKeyDown(event: KeyEvent): EditorShortcut? {
+        if (!enabled || event.type != KeyEventType.KeyDown) return null
+        return EditorShortcut.resolve(
+            key = event.key.toString(),
+            ctrl = event.isCtrlPressed,
+            shift = event.isShiftPressed,
+            textEditing = textEditing,
+            alt = event.isAltPressed,
+        )
+    }
+    return this
+        .onPreviewKeyEvent { event ->
+            val shortcut = resolveKeyDown(event) ?: return@onPreviewKeyEvent false
+            if (shortcut == EditorShortcut.EXIT_TEXT_EDIT) return@onPreviewKeyEvent false
+            onShortcut(shortcut)
+            true
+        }
+        .onKeyEvent { event ->
+            val shortcut = resolveKeyDown(event)
+            if (shortcut == EditorShortcut.EXIT_TEXT_EDIT) {
+                onShortcut(shortcut)
+                true
+            } else {
+                false
+            }
+        }
+}
+
+/** 用顶栏和横幅下面的实际约束分栏。空间不足时给两个面板有限高度，整体滚动。 */
+@Composable
+internal fun ClipEditorSplitLayout(
+    hasDanmaku: Boolean,
+    modifier: Modifier = Modifier,
+    stage: @Composable (Modifier) -> Unit,
+    timeline: @Composable (Modifier) -> Unit,
+) {
+    var preferredFraction by remember { mutableFloatStateOf(0.60f) }
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    val dividerHeight = 8.dp
+    val minStageHeight = 160.dp
+    val minTimelineHeight = minTimelineHeightDp(hasDanmaku).dp
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val netHeightPx = (constraints.maxHeight - with(density) { dividerHeight.roundToPx() }).toFloat()
+        val minTimelinePx = with(density) { minTimelineHeight.roundToPx().toFloat() }
+        val minStagePx = with(density) { minStageHeight.roundToPx().toFloat() }
+        val compact = netHeightPx < minStagePx + minTimelinePx
+        fun stageWeight(requested: Float) =
+            clampStageFraction(requested, netHeightPx, minTimelinePx).coerceAtLeast(minStagePx / netHeightPx)
+        val fraction = if (compact) null else stageWeight(preferredFraction)
+        Column(Modifier.fillMaxSize().then(if (compact) Modifier.verticalScroll(scroll) else Modifier)) {
+            stage(if (fraction == null) Modifier.height(minStageHeight) else Modifier.weight(fraction))
+            if (fraction == null) {
+                Spacer(Modifier.height(dividerHeight))
+            } else {
+                HorizontalSplitter(
+                    onDelta = { dy -> preferredFraction = stageWeight(stageWeight(preferredFraction) + dy / netHeightPx) },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            }
+            timeline(if (fraction == null) Modifier.height(minTimelineHeight) else Modifier.weight(1f - fraction))
+        }
+        if (compact) {
+            AppVerticalScrollbar(scrollState = scroll, modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight())
+        }
+    }
+}
+
+/**
+ * 剪辑工作台（剪映式三栏 + 通栏虚拟化时间线布局）。
  *
- * ## 版面
- *
- * 顶栏 → 工作区（素材 40 / 预览 32 / 属性 28）→ 通栏时间线。编辑页**整窗铺满**，
- * 不再画全局侧栏：窗口最小 980dp，减掉 200dp 导航后按 40/32/28 分，
- * 预览只剩两百多，撑不起剪映那种开阔感。
- *
- * ## 落盘为什么防抖，以及为什么还要兜底
- *
- * 拖一下位置、切一刀都算一次改动。每次都写盘的话，一次拖动会在几十毫秒里写几十遍。
- * 500ms 是「用户停手了」的合理判定。
- *
- * 但防抖必须有兜底：这个页面在开预览时会被**整棵移出组合**
- *（`MainWindow.kt` 在 `playback != null` 时提前 return），离开页面也一样 ——
- * 那两种情形下 `LaunchedEffect` 的 `delay(500)` 会被取消，改动就没了。
- * 所以另外在 `onDispose`、返回、开预览三个入口各 flush 一次。
- *
- * ## 一次拖拽 = 一条撤销记录
- *
- * 裁剪按每个指针位移更新状态，如果每次都 `undo.push`，拖 20 帧就把 20 格的栈吃光，
- * 撤销看起来像坏了。所以拖动开始时只**记下快照**，松手才 push 一次。
+ * - 深/浅双主题由 [EditorTheme] 自动跟随主应用主题，右键菜单同步适配；
+ * - 字幕样式侧边浮层锚定在顶栏下方，绝不遮盖窗口控制按钮或导出按钮；
+ * - 外部文件拖入窗口时直接批量导入当前草稿素材库，不再误触发全局播放器。
  */
 @Composable
 fun ClipEditorScreen(
     projectId: String,
     onBack: () -> Unit,
+    onNavigateToExports: () -> Unit = {},
+    onRegisterDropHandler: (((List<File>) -> Unit)?) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val config by MonitorHost.config.collectAsState()
@@ -195,8 +443,15 @@ fun ClipEditorScreen(
     var playheadMs by remember(projectId) { mutableLongStateOf(0L) }
     var pxPerSecond by remember(projectId) { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
     var magnetEnabled by remember { mutableStateOf(true) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var dirty by remember { mutableStateOf(false) }
+    var altPressed by remember(projectId) { mutableStateOf(false) }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) altPressed = false
+    }
+    var burnDanmaku by remember(projectId) { mutableStateOf(false) }
+    var planningExport by remember(projectId) { mutableStateOf(false) }
+    var feedback by remember(projectId) { mutableStateOf<FeedbackMessage?>(null) }
+    var dirty by remember(projectId) { mutableStateOf(false) }
     var saveFailed by remember(projectId) { mutableStateOf(false) }
     var trackScrollPx by remember(projectId) { mutableFloatStateOf(0f) }
     var sourceMaxDurations by remember(projectId) { mutableStateOf<Map<ClipSource, Long>>(emptyMap()) }
@@ -208,55 +463,72 @@ fun ClipEditorScreen(
         (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
     }
     val focusManager = LocalFocusManager.current
+    val parentWindow = LocalWindowDragScope.current?.window
 
-    var materials by remember { mutableStateOf<List<MaterialItem>>(emptyList()) }
-    var materialsLoading by remember { mutableStateOf(true) }
-    var mediaVersion by remember { mutableIntStateOf(0) }
+    var materials by remember(projectId) { mutableStateOf<List<MaterialItem>>(emptyList()) }
+    var materialsLoading by remember(projectId) { mutableStateOf(true) }
+    var mediaVersion by remember(projectId) { mutableIntStateOf(0) }
+    var materialTab by remember(projectId) { mutableStateOf(MaterialTab.RECORDING) }
+    var busyMaterialIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
+    var importProgress by remember(projectId) { mutableStateOf<MaterialImportProgress?>(null) }
+    var activeImportJob by remember(projectId) { mutableStateOf<Job?>(null) }
 
+    var renamingTitle by remember(projectId) { mutableStateOf(false) }
+
+    // 按 segment.id 增量维护封面映射与签名，避免拖拽或改属性时整轨闪白
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
-    // 项目时间轴上的弹幕时间戳。只在切片结构变化时重算，
-    // 不跟着播放头或缩放重算 —— 重算要重读整个弹幕文件。
+    val coverSignatures = remember(projectId) { mutableMapOf<String, String>() }
     var danmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
 
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
     var editorRootOrigin by remember { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current
-    val tailPaddingPx = with(density) { 240.dp.toPx() }
-    val minTimelinePx = with(density) { MIN_TIMELINE_HEIGHT_DP.dp.toPx() }
+    val splitterThicknessPx = with(density) { 8.dp.toPx() }
+    val fitRightMarginPx = with(density) { TimelineMetrics.FIT_RIGHT_MARGIN_DP.dp.toPx() }
 
-    // 工作台板块可拉伸比例：上下分栏（stageFraction 占上半）与上半三栏权重（material/preview/inspector）
-    var stageFraction by remember { mutableFloatStateOf(0.56f) }
-    var materialWeight by remember { mutableFloatStateOf(0.23f) }
-    var previewWeight by remember { mutableFloatStateOf(0.53f) }
+    // 上半工作台三栏权重
+    var materialWeight by remember { mutableFloatStateOf(0.22f) }
+    var previewWeight by remember { mutableFloatStateOf(0.54f) }
     var inspectorWeight by remember { mutableFloatStateOf(0.24f) }
 
-    var containerHeightPx by remember { mutableFloatStateOf(800f) }
-    var upperRowWidthPx by remember { mutableFloatStateOf(1200f) }
+    var upperRowWidthPx by remember { mutableFloatStateOf(1160f) }
+    var timelineViewportPx by remember { mutableFloatStateOf(0f) }
 
-    // 窗口变矮时把上半占比收回合法区间，否则时间线会被挤成一条细线
-    LaunchedEffect(containerHeightPx, minTimelinePx) {
-        stageFraction = clampStageFraction(stageFraction, containerHeightPx, minTimelinePx)
+    val safeUpperWidthPx = (upperRowWidthPx - splitterThicknessPx * 2f).coerceAtLeast(1f)
+    val minMaterialWeight = (with(density) { 200.dp.toPx() } / safeUpperWidthPx).coerceIn(0.18f, 0.30f)
+    val minPreviewWeight = (with(density) { 300.dp.toPx() } / safeUpperWidthPx).coerceIn(0.28f, 0.56f)
+    val minInspectorWeight = (with(density) { 200.dp.toPx() } / safeUpperWidthPx).coerceIn(0.18f, 0.30f)
+    LaunchedEffect(minMaterialWeight, minPreviewWeight, minInspectorWeight) {
+        val (m, p, i) = clampThreeColumnWeights(
+            material = materialWeight,
+            preview = previewWeight,
+            inspector = inspectorWeight,
+            minMaterial = minMaterialWeight,
+            minPreview = minPreviewWeight,
+            minInspector = minInspectorWeight,
+        )
+        materialWeight = m
+        previewWeight = p
+        inspectorWeight = i
     }
 
     val undo = remember(projectId) { UndoStack<ClipProject>(capacity = 20) }
     var resizeSnapshot by remember(projectId) { mutableStateOf<ClipProject?>(null) }
 
-    // 编辑器根节点的焦点：Compose 的 `clickable` 在控件获得焦点后会把
-    // Spacebar / Enter 当成「激活」，于是按空格会点到当时最后获得焦点的按钮上
-    // （实测是工具条的删除）。根节点必须自己拿焦点，并在**预览阶段**拦下按键，
-    // 才能保证空格永远是播放/暂停。
+    // 编辑器根节点焦点与多输入框编辑态（用 Set 隔离多个输入源，避免焦点交接竞争）
     val editorFocus = remember { FocusRequester() }
-    var rootFocused by remember { mutableStateOf(false) }
-    var textEditing by remember { mutableStateOf(false) }
+    var activeTextEditors by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
+    val textEditing = activeTextEditors.isNotEmpty()
+    fun setTextEditing(source: String, editing: Boolean) {
+        activeTextEditors = if (editing) activeTextEditors + source else activeTextEditors - source
+    }
     LaunchedEffect(projectId, loading) {
-        if (!loading) runCatching { editorFocus.requestFocus() }
+        if (!loading && project != null) runCatching { editorFocus.requestFocus() }
     }
 
     val jobs by EditingExportController.jobs.collectAsState()
-    // 优先还在跑的那笔：只取第一条的话，旧任务没收起时会一直显示它的结果。
-    val job = jobs.filter { it.projectId == projectId }
-        .maxByOrNull { it.phase == ExportPhase.RUNNING }
+    val job = latestExportJobFor(jobs, projectId)
 
     LaunchedEffect(projectId) {
         val loaded = withContext(Dispatchers.IO) { store.read(projectId) }
@@ -265,7 +537,7 @@ fun ClipEditorScreen(
         selectedIndex = 0
     }
 
-    LaunchedEffect(mediaVersion) {
+    LaunchedEffect(mediaVersion, projectDir) {
         materialsLoading = true
         materials = withContext(Dispatchers.IO) {
             loadRecordingMaterials(RecordingStorage.root()) + loadProjectMedia(projectDir)
@@ -273,7 +545,7 @@ fun ClipEditorScreen(
         materialsLoading = false
     }
 
-    // 改动后 500ms 落盘（使用 WriteGate 版本门控防止旧写覆盖新状态或复活已删除草稿）
+    // 改动后 500ms 防抖落盘
     LaunchedEffect(dirty, project) {
         if (!dirty) return@LaunchedEffect
         val snapshot = project ?: return@LaunchedEffect
@@ -294,12 +566,10 @@ fun ClipEditorScreen(
         }
     }
 
-    // 防抖只能覆盖「用户还在这个页面上」的情形。离开页面、开预览都会把整棵
-    // 编辑页移出组合，那时 LaunchedEffect 的 delay 被取消，改动就没了。
     val latestProject by rememberUpdatedState(project)
     val latestDirty by rememberUpdatedState(dirty)
 
-    fun retrySave() {
+    fun saveNow(showToast: Boolean) {
         val snapshot = latestProject ?: return
         val version = store.reserveWrite(projectId) ?: return
         scope.launch {
@@ -310,14 +580,17 @@ fun ClipEditorScreen(
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
                     dirty = false
                     saveFailed = false
+                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Success, "草稿已保存")
                 }
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
-                com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> saveFailed = true
+                com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> {
+                    saveFailed = true
+                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Error, "保存失败，请检查磁盘空间或文件权限")
+                }
             }
         }
     }
 
-    /** 把尚未落盘的改动异步提交到持久化线程，避免在 onDispose / 返回时阻塞 EDT。 */
     fun flushIfDirty() {
         if (!latestDirty) return
         val snapshot = latestProject ?: return
@@ -333,23 +606,20 @@ fun ClipEditorScreen(
     }
 
     DisposableEffect(projectId) {
-        onDispose { flushIfDirty() }
+        onDispose {
+            activeImportJob?.cancel()
+            flushIfDirty()
+        }
     }
 
     DisposableEffect(previewPlayer) {
         onDispose { previewPlayer.release() }
     }
 
-    /**
-     * 每次真正的改动都先压一份旧快照，再换上新状态。
-     *
-     * 空操作不入栈、不置脏：越界删除、裁剪到已经到顶的边界都会返回原列表，
-     * 那不是用户做了一次修改，不该占一格撤销栈。
-     */
     fun mutate(transform: (ClipProject) -> ClipProject) {
         val current = project ?: return
         val next = transform(current)
-        if (next.segments == current.segments) return
+        if (next.segments == current.segments && next.name == current.name) return
         undo.push(current)
         resizeSnapshot = null
         val stamped = next.copy(updatedAtMillis = System.currentTimeMillis())
@@ -359,168 +629,338 @@ fun ClipEditorScreen(
         playheadMs = playheadMs.coerceIn(0L, stamped.durationMillis)
     }
 
+    fun renameProjectInline(newRawName: String) {
+        val current = project ?: return
+        val cleaned = cleanProjectName(newRawName).ifBlank { current.name }
+        if (cleaned == current.name) return
+        project = current.copy(name = cleaned, updatedAtMillis = System.currentTimeMillis())
+        dirty = true
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已重命名为「$cleaned」")
+    }
+
     fun exportNow() {
         val current = project ?: return
-        // 规划要 ffprobe 量分段时长，不能在组合线程上跑 —— 否则点一下导出，界面先卡住几百毫秒。
+        if (planningExport || job?.phase == ExportPhase.RUNNING) return
+        planningExport = true
         scope.launch {
-            val plan = withContext(Dispatchers.IO) {
-                planExport(current) { source -> resolver.resolve(source) }
+            try {
+                val plan = withContext(Dispatchers.IO) {
+                    planExport(current) { source -> resolver.resolve(source) }
+                }
+                if (plan !is ExportPlan.Ready) {
+                    val reason = (plan as ExportPlan.Blocked).problems.joinToString("；")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, reason)
+                    return@launch
+                }
+                val id = EditingExportController.start(
+                    projectId = projectId,
+                    projectName = current.name,
+                    plan = plan,
+                    filmsDir = ExportLibrary.root(),
+                    burnDanmaku = burnDanmaku && danmakuTimestamps.isNotEmpty(),
+                )
+                if (id == null) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, "这份剪辑暂时无法导出，请检查素材状态")
+                } else if (plan.notes.isNotEmpty()) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, plan.notes.joinToString("；"))
+                }
+            } finally {
+                planningExport = false
             }
-            if (plan !is ExportPlan.Ready) {
-                message = (plan as ExportPlan.Blocked).problems.joinToString("\n")
-                return@launch
-            }
-            val id = EditingExportController.start(
-                projectId = projectId,
-                projectName = current.name,
-                plan = plan,
-                // 成片与高光切片汇到**同一个**导出目录：用户要的是一个
-                // 「导出作品」页，不是两个地方各看一半
-                filmsDir = ExportLibrary.root(),
-            )
-            if (id == null) message = "这份剪辑导不出来，先检查上面的提示"
-            else if (plan.notes.isNotEmpty()) message = plan.notes.joinToString("\n")
         }
     }
 
-    /** 造一段素材。场次优先走整场多段解析，量不出来或没有画面就拒绝并说明。 */
-    suspend fun segmentFor(item: MaterialItem): ClipSegment? {
+    /** 构造素材切片列表。录播场次含已删中间分段时自动按连续 MaterialPart 拆成多段。 */
+    suspend fun segmentsFor(item: MaterialItem): List<ClipSegment> {
         if (item.tab == MaterialTab.IMAGE) {
-            return ClipSegment.Still(source = item.source, durationMillis = 3000L)
+            return listOf(ClipSegment.Still(source = item.source, durationMillis = 3_000L))
         }
         if (item.source.kind == ClipSourceKind.SESSION) {
             val resolved = withContext(Dispatchers.IO) { resolver.resolve(item.source) }
-            val endMillis = resolved?.parts
-                ?.map { it.endMillis }
-                ?.filter { it > 0L && it < com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS }
-                ?.maxOrNull() ?: 0L
-            if (resolved != null && endMillis > 0L) {
+            if (resolved != null) {
                 if (!resolved.hasVideo) {
-                    message = "这是纯音频文件，剪辑需要带画面的素材"
-                    return null
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这是纯音频文件，剪辑需要带画面的素材")
+                    return emptyList()
                 }
-                sourceMaxDurations = sourceMaxDurations + (item.source to endMillis)
-                return ClipSegment.Video(source = item.source, range = ClipRange(0L, endMillis))
+                val ranges = contiguousMaterialRanges(resolved.parts)
+                if (ranges.isNotEmpty()) {
+                    val maxEnd = ranges.maxOf { it.endMillis }
+                    sourceMaxDurations = sourceMaxDurations + (item.source to maxEnd)
+                    return ranges.map { range -> ClipSegment.Video(source = item.source, range = range) }
+                }
             }
         }
         val info = withContext(Dispatchers.IO) {
             MediaProbe.probe(item.file, ffmpegPath)
         }
         if (info.durationMillis <= 0L) {
-            message = "这份素材量不出时长，可能文件还没写完或已损坏"
-            return null
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这份素材量不出时长，可能文件还没写完或已损坏")
+            return emptyList()
         }
         if (!info.hasVideo) {
-            message = "这是纯音频文件，剪辑需要带画面的素材"
-            return null
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这是纯音频文件，剪辑需要带画面的素材")
+            return emptyList()
         }
         sourceMaxDurations = sourceMaxDurations + (item.source to info.durationMillis)
-        return ClipSegment.Video(source = item.source, range = ClipRange(0L, info.durationMillis))
+        return listOf(ClipSegment.Video(source = item.source, range = ClipRange(0L, info.durationMillis)))
     }
 
     fun addToEnd(item: MaterialItem) {
+        if (item.id in busyMaterialIds) return
+        busyMaterialIds = busyMaterialIds + item.id
         scope.launch {
-            val segment = segmentFor(item) ?: return@launch
-            mutate { it.copy(segments = appendClipSegment(it.segments, segment)) }
-            selectedIndex = (project?.segments?.lastIndex ?: 0).coerceAtLeast(0)
+            try {
+                val added = segmentsFor(item)
+                if (added.isEmpty()) return@launch
+                mutate { proj ->
+                    val nextSegments = added.fold(proj.segments) { acc, seg -> appendClipSegment(acc, seg) }
+                    proj.copy(segments = nextSegments)
+                }
+                selectedIndex = (project?.segments?.lastIndex ?: 0).coerceAtLeast(0)
+                if (added.size > 1) {
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Info,
+                        "检测到已删除分段，已自动拆分为 ${added.size} 段连续片段",
+                    )
+                }
+            } finally {
+                busyMaterialIds = busyMaterialIds - item.id
+            }
         }
     }
 
-    fun dropAt(item: MaterialItem, position: Offset) {
-        val rect = trackBounds ?: return
-        if (!rect.contains(position)) return
-        val timeMs = TimelineMetrics.dropTimeForPointer(
+    fun insertAt(item: MaterialItem, timeMs: Long) {
+        if (item.id in busyMaterialIds) return
+        busyMaterialIds = busyMaterialIds + item.id
+        scope.launch {
+            try {
+                val added = segmentsFor(item)
+                if (added.isEmpty()) return@launch
+                var insertedAt = -1
+                var cursorTime = timeMs
+                mutate { proj ->
+                    var list = proj.segments
+                    for (seg in added) {
+                        val res = insertAtTime(list, cursorTime, seg)
+                        list = res.segments
+                        if (insertedAt < 0) insertedAt = res.insertedIndex
+                        cursorTime = clipOffsetOf(list, res.insertedIndex) + seg.durationMillis
+                    }
+                    proj.copy(segments = list)
+                }
+                val updated = project?.segments.orEmpty()
+                if (insertedAt in updated.indices) {
+                    selectedIndex = insertedAt
+                    playheadMs = clipOffsetOf(updated, insertedAt)
+                }
+                if (added.size > 1) {
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Info,
+                        "检测到已删除分段，已自动拆分为 ${added.size} 段连续片段",
+                    )
+                }
+            } finally {
+                busyMaterialIds = busyMaterialIds - item.id
+            }
+        }
+    }
+
+    fun externalPlacementAt(
+        position: Offset,
+        currentSegments: List<ClipSegment>,
+        altBypass: Boolean = altPressed,
+    ): ExternalDropPlacement? {
+        val rect = trackBounds ?: return null
+        if (!rect.contains(position)) return null
+        val rawTimeMs = TimelineMetrics.dropTimeForPointer(
             pointerX = position.x,
             trackLeftPx = rect.left,
             scrollPx = trackScrollPx,
             pxPerSecond = pxPerSecond,
         )
-        scope.launch {
-            val segment = segmentFor(item) ?: return@launch
-            val current = project ?: return@launch
-            val result = insertAtTime(current.segments, timeMs, segment)
-            mutate { it.copy(segments = result.segments) }
-            selectedIndex = result.insertedIndex
-            playheadMs = clipOffsetOf(result.segments, result.insertedIndex)
+        return resolveExternalDropPlacement(
+            segments = currentSegments,
+            rawTimeMs = rawTimeMs,
+            playheadMs = playheadMs,
+            pxPerSecond = pxPerSecond,
+            magnetEnabled = magnetEnabled,
+            altBypass = altBypass,
+        )
+    }
+
+    fun dropAt(item: MaterialItem, position: Offset) {
+        val placement = externalPlacementAt(position, project?.segments.orEmpty(), altBypass = altPressed)
+        if (placement == null) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "请将素材拖放到下方主轨区域，或单击素材直接追加")
+            return
         }
+        insertAt(item, placement.timeMs)
+    }
+
+    fun importExternalFiles(files: List<File>) {
+        val supported = files.filter { it.isFile && catalogTabOf(it.name) != null }
+        if (supported.isEmpty()) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Warning,
+                "未找到支持的视频或图片文件（支持 MP4/FLV/MKV/MOV/TS/PNG/JPG/WEBP/GIF）",
+            )
+            return
+        }
+        if (activeImportJob?.isActive == true) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在导入素材，请等待当前批次完成")
+            return
+        }
+        val firstTab = catalogTabOf(supported.first().name)
+        activeImportJob = scope.launch {
+            var successCount = 0
+            var failCount = 0
+            var subtitleWarn: String? = null
+            try {
+                for ((idx, picked) in supported.withIndex()) {
+                    if (!isActive) break
+                    importProgress = MaterialImportProgress(idx, supported.size, picked.name)
+                    val landed = importExternalMedia(
+                        projectDir = projectDir,
+                        originalName = picked.name,
+                        atMillis = System.currentTimeMillis(),
+                        open = { runCatching { picked.inputStream() }.getOrNull() },
+                    )
+                    if (landed == null) {
+                        failCount++
+                        continue
+                    }
+                    successCount++
+                    try {
+                        withContext(Dispatchers.IO) { com.liverec.desktop.translate.copySubtitleSidecar(picked, landed) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        subtitleWarn = e.message
+                    }
+                    importProgress = MaterialImportProgress(idx + 1, supported.size, picked.name)
+                    mediaVersion++
+                }
+                if (firstTab != null && successCount > 0) {
+                    materialTab = firstTab
+                }
+                feedback = when {
+                    successCount > 0 && failCount == 0 && subtitleWarn == null -> FeedbackMessage(
+                        DesktopFeedbackTone.Success,
+                        if (successCount == 1) "已导入 1 个素材" else "已批量导入 $successCount 个素材",
+                    )
+                    successCount > 0 -> FeedbackMessage(
+                        DesktopFeedbackTone.Warning,
+                        buildString {
+                            append("已导入 $successCount 个素材")
+                            if (failCount > 0) append("，$failCount 个失败")
+                            if (subtitleWarn != null) append("（字幕复制失败：$subtitleWarn）")
+                        },
+                    )
+                    else -> FeedbackMessage(DesktopFeedbackTone.Error, "导入失败：无法读取选中文件或文件内容为空")
+                }
+            } catch (_: CancellationException) {
+                if (successCount > 0) {
+                    mediaVersion++
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消剩余导入（已完成 $successCount 个）")
+                } else {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消素材导入")
+                }
+            } finally {
+                importProgress = null
+                activeImportJob = null
+            }
+        }
+    }
+
+    // 注册工作台独占拖放处理器：剪辑页打开期间从资源管理器拖入的文件直接批量导入素材库
+    val latestImportExternalFiles by rememberUpdatedState(::importExternalFiles)
+    val latestOnRegisterDropHandler by rememberUpdatedState(onRegisterDropHandler)
+    DisposableEffect(projectId) {
+        val handler: (List<File>) -> Unit = { dropped -> latestImportExternalFiles(dropped) }
+        latestOnRegisterDropHandler(handler)
+        onDispose { latestOnRegisterDropHandler(null) }
     }
 
     fun importFile(tab: MaterialTab) {
         val filter = when (tab) {
-            MaterialTab.IMAGE -> FileNameExtensionFilter("图片文件", "png", "jpg", "jpeg", "bmp", "webp", "gif")
-            else -> FileNameExtensionFilter("视频文件", "mp4", "mov", "mkv", "webm", "avi", "flv")
+            MaterialTab.IMAGE -> FileNameExtensionFilter("图片文件", *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray())
+            else -> FileNameExtensionFilter("视频文件", *SUPPORTED_VIDEO_EXTENSIONS.toTypedArray())
         }
         val chooser = JFileChooser().apply {
-            dialogTitle = if (tab == MaterialTab.IMAGE) "选择图片" else "选择视频"
+            dialogTitle = if (tab == MaterialTab.IMAGE) "选择图片（可多选）" else "选择视频（可多选）"
             fileSelectionMode = JFileChooser.FILES_ONLY
+            isMultiSelectionEnabled = true
             fileFilter = filter
             isAcceptAllFileFilterUsed = false
         }
-        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val picked = chooser.selectedFile ?: return
-        scope.launch {
-            val landed = importExternalMedia(
-                projectDir = projectDir,
-                originalName = picked.name,
-                atMillis = System.currentTimeMillis(),
-                open = { runCatching { picked.inputStream() }.getOrNull() },
-            )
-            if (landed == null) {
-                message = "导入失败：读不到这份文件，或者它本身是空的"
-                return@launch
-            }
-            try {
-                withContext(Dispatchers.IO) { com.liverec.desktop.translate.copySubtitleSidecar(picked, landed) }
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { message = "视频已导入，字幕复制失败：${e.message}" }
-            mediaVersion++
-        }
+        if (chooser.showOpenDialog(parentWindow) != JFileChooser.APPROVE_OPTION) return
+        val picked = chooser.selectedFiles?.toList()?.takeIf { it.isNotEmpty() }
+            ?: listOfNotNull(chooser.selectedFile)
+        if (picked.isEmpty()) return
+        importExternalFiles(picked)
     }
 
-    // 片段块的封面帧：按「素材 + 入点秒」抽一次，结果由缓存兜住。
-    // inMillis 必须进 key：左边缘裁剪若总时长恰好不变，只比 durationMillis 会停在旧帧。
-    // 裁剪手势期间保留后台素材快照，时间线仍使用实时 project 更新。
+    // 增量封面加载：按 segment.id 保留未改动段封面不闪白，视频段改用 frameForMaterial 按入点定位真实分片
     val previewProject = resizeSnapshot ?: project
-    val segmentsKey = previewProject?.segments
-        ?.joinToString("|") { "${it.id}:${it.range.startMillis}:${it.durationMillis}:${it.source.ref}" }
+    val coverKey = previewProject?.segments
+        ?.joinToString("|") { seg ->
+            val inMs = (seg as? ClipSegment.Video)?.inMillis ?: 0L
+            "${seg.id}:$inMs:${seg.source.ref}"
+        }
         .orEmpty()
-    LaunchedEffect(segmentsKey, projectDir) {
-        val segments = previewProject?.segments.orEmpty().take(24)
-        val covers = mutableMapOf<String, File>()
-        for (segment in segments) {
-            when (segment) {
+    LaunchedEffect(coverKey, projectDir) {
+        val segmentsList = previewProject?.segments.orEmpty().take(48)
+        val liveIds = segmentsList.mapTo(mutableSetOf()) { it.id }
+        coverSignatures.keys.retainAll(liveIds)
+        if (segmentCovers.keys.any { it !in liveIds }) {
+            segmentCovers = segmentCovers.filterKeys { it in liveIds }
+        }
+        for (segment in segmentsList) {
+            val inMs = (segment as? ClipSegment.Video)?.inMillis ?: 0L
+            val sig = "$inMs:${segment.source.ref}"
+            if (coverSignatures[segment.id] == sig && segmentCovers[segment.id]?.isFile == true) {
+                continue
+            }
+            val frame: File? = when (segment) {
                 is ClipSegment.Still -> {
-                    if (segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.FILE) {
-                        val file = withContext(Dispatchers.IO) {
+                    if (segment.source.kind == ClipSourceKind.FILE) {
+                        withContext(Dispatchers.IO) {
                             RecordingStorage.resolveRelative(projectDir, segment.source.ref)
                                 ?.takeIf { it.isFile }
                         }
-                        if (file != null) covers[segment.id] = file
-                    }
+                    } else null
                 }
                 is ClipSegment.Video -> {
-                    val file = withContext(Dispatchers.IO) {
-                        resolver.resolve(segment.source)?.parts?.firstOrNull()?.file
-                    } ?: continue
-                    val frame = coverCache.frameFor(file, (segment.inMillis / 1000).toInt())
-                    if (frame != null) covers[segment.id] = frame
+                    val material = withContext(Dispatchers.IO) { resolver.resolve(segment.source) }
+                    if (material != null) {
+                        coverCache.frameForMaterial(material, segment.inMillis)
+                    } else null
                 }
             }
-            segmentCovers = covers.toMap()
+            if (frame != null) {
+                coverSignatures[segment.id] = sig
+                segmentCovers = segmentCovers + (segment.id to frame)
+            }
         }
     }
 
-    // 弹幕时间戳只在切片结构变化时重算。跨源场次的时间映射见 projectDanmakuTimestamps。
-    LaunchedEffect(segmentsKey) {
+    // 弹幕时间戳投影：传入 materialOf 处理已删中间分段空洞与倍速缩放
+    val danmakuKey = previewProject?.segments
+        ?.joinToString("|") { seg ->
+            val speed = (seg as? ClipSegment.Video)?.speed ?: 1f
+            "${seg.id}:${seg.range.startMillis}:${seg.range.endMillis}:$speed:${seg.source.ref}"
+        }
+        .orEmpty()
+    LaunchedEffect(danmakuKey, resolver) {
         val snapshot = previewProject?.segments.orEmpty()
         danmakuTimestamps = withContext(Dispatchers.IO) {
-            projectDanmakuTimestamps(snapshot)
+            projectDanmakuTimestamps(snapshot, materialOf = { source -> resolver.resolve(source) })
         }
     }
 
     val current = project
     val segments = current?.segments.orEmpty()
-    LaunchedEffect(segmentsKey, resolver) {
+    LaunchedEffect(coverKey, resolver) {
         val videoSources = segments.filterIsInstance<ClipSegment.Video>().map { it.source }.distinct()
         val missing = videoSources.filter { it !in sourceMaxDurations }
         if (missing.isEmpty()) return@LaunchedEffect
@@ -529,7 +969,7 @@ fun ClipEditorScreen(
                 val mat = resolver.resolve(src) ?: return@mapNotNull null
                 val maxEnd = mat.parts
                     .map { it.endMillis }
-                    .filter { it > 0L && it < com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS }
+                    .filter { it > 0L && it < UNKNOWN_MATERIAL_MILLIS }
                     .maxOrNull() ?: 0L
                 if (maxEnd > 0L) src to maxEnd else null
             }.toMap()
@@ -538,15 +978,44 @@ fun ClipEditorScreen(
             sourceMaxDurations = sourceMaxDurations + resolved
         }
     }
+
     val selectedSegment = segments.getOrNull(selectedIndex)
     val selectedMaterialLabel = remember(selectedSegment, materials) {
         selectedSegment?.let { seg ->
             materials.firstOrNull { it.source.ref == seg.source.ref }?.title ?: seg.source.ref.substringAfterLast('/')
         }
     }
-    // 预览吃的是导出同一份切片表：裁剪、拼接、图片时长全在里面，
-    // 所以中栏看到的就是导出后的成片。
-    // 算切片表要跑 ffprobe（量分段时长），不能在组合线程上做。
+    val canResetSelectedTrim = remember(selectedSegment, sourceMaxDurations) {
+        val video = selectedSegment as? ClipSegment.Video ?: return@remember false
+        val maxEnd = sourceMaxDurations[video.source] ?: return@remember false
+        video.inMillis > 0L || video.outMillis < maxEnd
+    }
+
+    // 使用 derivedStateOf 收敛 playheadMs 读取，避免 30fps 播放触发整个剪辑工作台重组
+    val canSplitNow by remember(segments) {
+        derivedStateOf { canSplitAt(segments, playheadMs) }
+    }
+
+    // 外部素材库拖入轨道时实时解析磁吸落点与槽位高亮竖线
+    val externalDropPlacement = remember(
+        dragGhost,
+        trackBounds,
+        trackScrollPx,
+        pxPerSecond,
+        segments,
+        playheadMs,
+        magnetEnabled,
+        altPressed,
+    ) {
+        val pos = dragGhost?.second ?: return@remember null
+        externalPlacementAt(pos, segments, altBypass = altPressed)
+    }
+    val totalTrackDurationMs = remember(segments) { totalDurationMs(segments) }
+    val externalDropInsertIndex = externalDropPlacement?.slotIndex
+    val externalDropTimeMs = externalDropPlacement?.let { minOf(it.timeMs, totalTrackDurationMs) }
+    val externalDropSnapped = externalDropPlacement?.snapped == true
+
+    // 预览与导出共用 planExport 切片表
     var previewSubtitleCues by remember(projectId) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
     var previewSlices by remember(projectId) { mutableStateOf<List<ExportSlice>>(emptyList()) }
     LaunchedEffect(previewProject?.segments, resolver) {
@@ -556,15 +1025,19 @@ fun ClipEditorScreen(
             (plan as? ExportPlan.Ready)?.slices.orEmpty()
         }
         previewSubtitleCues = withContext(Dispatchers.IO) {
-            try { com.liverec.desktop.translate.mapSliceSubtitles(slices) }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { message = "字幕读取失败：${e.message}"; emptyList() }
+            try {
+                com.liverec.desktop.translate.mapSliceSubtitles(slices)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "字幕读取失败：${e.message}")
+                emptyList()
+            }
         }
         previewSlices = slices
         previewPlayer.setSlices(slices, p.durationMillis)
     }
 
-    // 预览播放时把播放头跟着走，否则时间线与画面各走各的。
     LaunchedEffect(previewPlayer) {
         previewPlayer.positionMillis.collect { pos ->
             if (previewPlayer.playing.value) playheadMs = pos
@@ -573,9 +1046,6 @@ fun ClipEditorScreen(
 
     var isScrubbing by remember(projectId) { mutableStateOf(false) }
     fun seekTo(timeMs: Long) {
-        // 用 project 的最新值，而不是外层的 `current`。
-        // `seekTo` 会被捕进 `pointerInput` 闭包，拉长片段后闭包里的总时长还是旧的，
-        // 于是点在拉长出来的那一段上会被夹回旧末尾 —— 表现就是「指针移不到拉长后的位置」。
         val total = project?.durationMillis ?: 0L
         playheadMs = timeMs.coerceIn(0L, total)
         previewPlayer.seekTo(playheadMs)
@@ -599,13 +1069,20 @@ fun ClipEditorScreen(
     var highlightDir by remember { mutableStateOf<File?>(null) }
     highlightSource?.let { origin ->
         com.liverec.desktop.ui.components.HighlightAnalysisDialog(
-            highlightFiles, highlightDir, onDismiss = { highlightSource = null },
+            highlightFiles,
+            highlightDir,
+            onDismiss = { highlightSource = null },
             onAdd = { suggestion ->
-                mutate { p -> p.copy(segments = p.segments + ClipSegment.Video(
-                    id = java.util.UUID.randomUUID().toString(), source = origin.source,
-                    range = ClipRange(suggestion.startMillis, suggestion.endMillis),
-                )) }
-                message = "已加入剪辑"
+                mutate { p ->
+                    p.copy(
+                        segments = p.segments + ClipSegment.Video(
+                            id = java.util.UUID.randomUUID().toString(),
+                            source = origin.source,
+                            range = ClipRange(suggestion.startMillis, suggestion.endMillis),
+                        ),
+                    )
+                }
+                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已加入剪辑")
             },
         )
     }
@@ -617,12 +1094,15 @@ fun ClipEditorScreen(
         val target = index?.let { currentSegments.getOrNull(it) }
         val halves = located?.let { (_, offset) -> target?.let { splitSegment(it, offset) } }
         when {
-            located == null -> message = "先把播放头点到要切开的位置"
-            halves == null -> message = if (target is ClipSegment.Still) {
-                "图片每段至少要 1 秒，播放头离两端都太近了"
-            } else {
-                "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
-            }
+            located == null -> feedback = FeedbackMessage(DesktopFeedbackTone.Info, "先把播放头点到要切开的位置")
+            halves == null -> feedback = FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                if (target is ClipSegment.Still) {
+                    "图片每段至少要 1 秒，播放头离两端都太近了"
+                } else {
+                    "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
+                },
+            )
             index != null -> {
                 val (first, second) = halves
                 mutate {
@@ -641,6 +1121,15 @@ fun ClipEditorScreen(
         val idx = selectedIndex
         if (idx !in currentSegments.indices) return
         mutate { it.copy(segments = deleteSegment(it.segments, idx)) }
+    }
+
+    fun moveSegment(from: Int, to: Int) {
+        mutate { it.copy(segments = reorderSegments(it.segments, from, to)) }
+        val updatedSegments = project?.segments.orEmpty()
+        if (to in updatedSegments.indices) {
+            selectedIndex = to
+            playheadMs = clipOffsetOf(updatedSegments, to)
+        }
     }
 
     fun undoOnce() {
@@ -665,6 +1154,23 @@ fun ClipEditorScreen(
         }
     }
 
+    fun adjustZoomBy(step: Float) {
+        val minPx = TimelineMetrics.effectiveMinPxPerSecond(
+            totalMillis = project?.durationMillis ?: 0L,
+            viewportPx = TimelineMetrics.usableViewportPx(timelineViewportPx, fitRightMarginPx),
+        )
+        val zoom = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPx)
+        pxPerSecond = TimelineMetrics.pxPerSecondForZoom((zoom + step).coerceIn(0f, 1f), minPx)
+    }
+
+    fun fitTimelineToViewport(viewportPx: Float = timelineViewportPx) {
+        val total = project?.durationMillis ?: 0L
+        pxPerSecond = TimelineMetrics.fitPxPerSecond(
+            totalMillis = total,
+            viewportPx = TimelineMetrics.usableViewportPx(viewportPx, fitRightMarginPx),
+        )
+    }
+
     fun handleShortcut(shortcut: EditorShortcut) {
         when (shortcut) {
             EditorShortcut.TOGGLE_PLAY -> previewPlayer.togglePlay()
@@ -674,9 +1180,22 @@ fun ClipEditorScreen(
             EditorShortcut.REDO -> redoOnce()
             EditorShortcut.NUDGE_LEFT -> seekTo(playheadMs - FRAME_STEP_MILLIS)
             EditorShortcut.NUDGE_RIGHT -> seekTo(playheadMs + FRAME_STEP_MILLIS)
+            EditorShortcut.STEP_BACK_LARGE -> seekTo(playheadMs - LARGE_STEP_MILLIS)
+            EditorShortcut.STEP_FORWARD_LARGE -> seekTo(playheadMs + LARGE_STEP_MILLIS)
+            EditorShortcut.SAVE -> saveNow(showToast = true)
+            EditorShortcut.ZOOM_IN -> adjustZoomBy(0.10f)
+            EditorShortcut.ZOOM_OUT -> adjustZoomBy(-0.10f)
+            EditorShortcut.ZOOM_RESET -> {
+                if ((project?.durationMillis ?: 0L) > 0L && timelineViewportPx > 0f) {
+                    fitTimelineToViewport(timelineViewportPx)
+                } else {
+                    pxPerSecond = TimelineMetrics.DEFAULT_PX_PER_SECOND
+                }
+            }
             EditorShortcut.EXIT_TEXT_EDIT -> {
+                renamingTitle = false
                 focusManager.clearFocus()
-                textEditing = false
+                activeTextEditors = emptySet()
                 runCatching { editorFocus.requestFocus() }
             }
             EditorShortcut.BACK -> {
@@ -697,438 +1216,905 @@ fun ClipEditorScreen(
                 .fillMaxSize()
                 .background(EditorColors.Background)
                 .focusRequester(editorFocus)
-                .onFocusChanged { rootFocused = it.isFocused }
                 .focusable()
                 .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    if (loading || project == null) return@onPreviewKeyEvent false
-                    val shortcut = EditorShortcut.resolve(
-                        key = event.key.toString(),
-                        ctrl = event.isCtrlPressed,
-                        shift = event.isShiftPressed,
-                        textEditing = textEditing,
-                    ) ?: return@onPreviewKeyEvent false
-                    handleShortcut(shortcut)
-                    true
+                    val isAltKey = event.key == Key.AltLeft || event.key == Key.AltRight
+                    val nextAlt = when {
+                        isAltKey && event.type == KeyEventType.KeyDown -> true
+                        isAltKey && event.type == KeyEventType.KeyUp -> false
+                        else -> event.isAltPressed
+                    }
+                    if (altPressed != nextAlt) {
+                        altPressed = nextAlt
+                    }
+                    false
                 }
-                .onGloballyPositioned {
-                    editorRootOrigin = it.positionInRoot()
-                    containerHeightPx = it.size.height.toFloat().coerceAtLeast(100f)
-                },
-        ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            // ── 顶栏 ──
-            Row(
-                modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                com.liverec.desktop.ui.components.AppTooltip(text = "返回剪辑列表") {
-                    val backInteraction = remember { MutableInteractionSource() }
-                    val backHovered by backInteraction.collectIsHoveredAsState()
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (backHovered) EditorColors.Raised else EditorColors.Panel)
-                            .border(
-                                width = 0.8.dp,
-                                color = if (backHovered) EditorColors.Accent.copy(alpha = 0.50f) else EditorColors.Divider,
-                                shape = RoundedCornerShape(9.dp),
-                            )
-                            .hoverable(backInteraction)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(
-                                interactionSource = backInteraction,
-                                indication = null,
-                                onClick = { flushIfDirty(); onBack() },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "返回剪辑列表",
-                            tint = EditorColors.TextPrimary,
-                            modifier = Modifier.size(16.dp),
-                        )
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val anyPressed = event.changes.any { it.pressed }
+                            val nextAlt = if (event.type == PointerEventType.Exit && !anyPressed) {
+                                false
+                            } else {
+                                event.keyboardModifiers.isAltPressed
+                            }
+                            if (altPressed != nextAlt) {
+                                altPressed = nextAlt
+                            }
+                        }
                     }
                 }
+                .editorRootKeyShortcuts(
+                    enabled = !loading && project != null,
+                    textEditing = textEditing,
+                    onShortcut = { handleShortcut(it) },
+                )
+                .onGloballyPositioned {
+                    editorRootOrigin = it.positionInRoot()
+                },
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // ── 顶栏（54dp，带窗口拖拽区与右侧窗控前分割线） ──
+                val editorChromeActions = LocalWindowChromeActions.current
+                WindowDragHandleArea(
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    onDoubleClick = editorChromeActions?.onToggleMaximize,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppTooltip(text = "返回剪辑列表 (Esc)") {
+                            val backInteraction = remember { MutableInteractionSource() }
+                            val backHovered by backInteraction.collectIsHoveredAsState()
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (backHovered) EditorColors.Raised else EditorColors.Panel)
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (backHovered) EditorColors.Accent.copy(alpha = 0.50f) else EditorColors.Divider,
+                                        shape = RoundedCornerShape(9.dp),
+                                    )
+                                    .hoverable(backInteraction)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(
+                                        interactionSource = backInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = { flushIfDirty(); onBack() },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回剪辑列表",
+                                    tint = EditorColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        // 行内可重命名项目标题 + 时长副标
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            if (renamingTitle && current != null) {
+                                InlineTitleField(
+                                    initial = current.name,
+                                    onCommit = { updated ->
+                                        renameProjectInline(updated)
+                                        renamingTitle = false
+                                        setTextEditing("title", false)
+                                        runCatching { editorFocus.requestFocus() }
+                                    },
+                                    onCancel = {
+                                        renamingTitle = false
+                                        setTextEditing("title", false)
+                                        runCatching { editorFocus.requestFocus() }
+                                    },
+                                    onFocusChanged = { setTextEditing("title", it) },
+                                )
+                            } else {
+                                val titleInteraction = remember { MutableInteractionSource() }
+                                val titleHovered by titleInteraction.collectIsHoveredAsState()
+                                AppTooltip(if (current != null) "点击重命名剪辑草稿" else "") {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (titleHovered && current != null) EditorColors.Raised.copy(alpha = 0.7f) else androidx.compose.ui.graphics.Color.Transparent)
+                                            .hoverable(titleInteraction)
+                                            .pointerHoverIcon(if (current != null) PointerIcon.Hand else PointerIcon.Default)
+                                            .clickable(
+                                                interactionSource = titleInteraction,
+                                                indication = null,
+                                                enabled = current != null,
+                                                onClick = { renamingTitle = true },
+                                            )
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = current?.name ?: if (loading) "读取中…" else "草稿不可用",
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = EditorColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (current != null) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "重命名草稿",
+                                                tint = if (titleHovered) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.6f),
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    current != null -> "${current.segments.size} 段 · ${Format.formatDuration(current.durationMillis)}"
+                                    loading -> "读取中…"
+                                    else -> "草稿文件不存在或已损坏"
+                                },
+                                fontSize = 11.sp,
+                                color = EditorColors.TextSecondary,
+                                style = TabularNumberStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                            )
+                        }
+
+                        ClipAiHighlightsAction(selectedSegment is ClipSegment.Video) {
+                            val origin = selectedSegment as? ClipSegment.Video ?: return@ClipAiHighlightsAction
+                            previewPlayer.pause()
+                            scope.launch {
+                                val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
+                                if (material == null) {
+                                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "素材不可用")
+                                    return@launch
+                                }
+                                highlightFiles = material.parts.map { it.file }
+                                highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
+                                highlightSource = origin
+                            }
+                        }
+
+                        // P2 增强：同步弹幕烧录开关（有弹幕时可切换，导出时传给 EditingExportController）
+                        val hasDanmaku = danmakuTimestamps.isNotEmpty()
+                        BurnDanmakuChip(
+                            checked = burnDanmaku && hasDanmaku,
+                            enabled = hasDanmaku && current != null,
+                            onToggle = { burnDanmaku = !burnDanmaku },
+                        )
+
+                        DesktopSecondaryButton(
+                            onClick = {
+                                if (subtitleAdjusting) {
+                                    draftSubtitleStyle = null
+                                    subtitleAdjusting = false
+                                } else {
+                                    draftSubtitleStyle = config.subtitleStyle
+                                    subtitleAdjusting = true
+                                }
+                            },
+                            enabled = current != null,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Text(if (subtitleAdjusting) "收起字幕" else "字幕样式", fontSize = 12.sp, maxLines = 1)
+                        }
+
+                        DesktopPrimaryButton(
+                            onClick = { exportNow() },
+                            enabled = current != null && segments.isNotEmpty() && !planningExport && job?.phase != ExportPhase.RUNNING,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = when {
+                                    job?.phase == ExportPhase.RUNNING -> "导出中…"
+                                    planningExport -> "准备中…"
+                                    else -> "导出成片"
+                                },
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                            )
+                        }
+
+                        if (editorChromeActions != null) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .width(0.8.dp)
+                                    .height(16.dp)
+                                    .background(EditorColors.Divider),
+                            )
+                            WindowCaptionButtons()
+                        }
+                    }
+                }
+                HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
+
+                // ── 工作区主体容器（所有侧边浮层与 Toast 均在此容器内，绝不遮盖顶栏与窗控按钮） ──
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 8.dp),
+                    ) {
+                        if (saveFailed) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(EditorColors.Danger.copy(alpha = 0.14f))
+                                    .border(0.7.dp, EditorColors.Danger.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = EditorColors.Danger,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "草稿保存失败，请检查磁盘空间或文件权限",
+                                    fontSize = 11.sp,
+                                    color = EditorColors.TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DesktopSecondaryButton(
+                                    onClick = { saveNow(showToast = true) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    modifier = Modifier.height(26.dp),
+                                ) {
+                                    Text("重试保存", fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        job?.let { activeJob ->
+                            ExportBanner(
+                                phase = activeJob.phase,
+                                progress = activeJob.progress,
+                                message = activeJob.message,
+                                output = activeJob.output,
+                                onCancel = { EditingExportController.cancel(activeJob.id) },
+                                onDismiss = { EditingExportController.dismiss(activeJob.id) },
+                                onOpenFolder = { file ->
+                                    val dir = file.parentFile ?: ExportLibrary.root()
+                                    DesktopUtils.openDirectory(dir)
+                                },
+                                onGoToExports = {
+                                    flushIfDirty()
+                                    onNavigateToExports()
+                                },
+                            )
+                        }
+
+                        when {
+                            loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = EditorColors.Accent)
+                            }
+                            current == null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(24.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = EditorColors.Danger,
+                                        modifier = Modifier.size(34.dp),
+                                    )
+                                    Text(
+                                        text = "无法打开该剪辑草稿",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EditorColors.TextPrimary,
+                                    )
+                                    Text(
+                                        text = "草稿文件可能已被删除、移动或损坏，请返回列表重新选择。",
+                                        fontSize = 12.sp,
+                                        color = EditorColors.TextSecondary,
+                                    )
+                                    DesktopPrimaryButton(
+                                        onClick = onBack,
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        modifier = Modifier.height(34.dp),
+                                    ) {
+                                        Text("返回剪辑列表", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            else -> {
+                                val hasDanmaku = danmakuTimestamps.isNotEmpty()
+                                ClipEditorSplitLayout(hasDanmaku, Modifier.weight(1f), stage = { stageSize ->
+                                    // ── 工作区：素材 / 预览 / 属性（按安全 dp 下限水平拉伸） ──
+                                    Row(
+                                        modifier = stageSize
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp)
+                                            .onGloballyPositioned {
+                                                upperRowWidthPx = it.size.width.toFloat().coerceAtLeast(100f)
+                                            },
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        MaterialLibraryPanel(
+                                            items = materials,
+                                            loading = materialsLoading,
+                                            addedIds = addedMaterialIds(segments),
+                                            coverCache = coverCache,
+                                            onAdd = { addToEnd(it) },
+                                            onImport = { importFile(it) },
+                                            onDrag = { item, position -> dragGhost = item to position },
+                                            onDragEnd = { item, position ->
+                                                dragGhost = null
+                                                dropAt(item, position)
+                                            },
+                                            onDragCancel = { dragGhost = null },
+                                            busyItemIds = busyMaterialIds,
+                                            importProgress = importProgress,
+                                            onCancelImport = { activeImportJob?.cancel() },
+                                            onInsertAtPlayhead = { insertAt(it, playheadMs) },
+                                            onOpenFolder = { item ->
+                                                val targetDir = item.file.parentFile ?: projectDir
+                                                DesktopUtils.openDirectory(targetDir)
+                                            },
+                                            onDeleteExternal = { item ->
+                                                scope.launch {
+                                                    val usedIds = addedMaterialIds(project?.segments.orEmpty())
+                                                    val ok = withContext(Dispatchers.IO) {
+                                                        deleteUnusedProjectMedia(projectDir, item, usedIds)
+                                                    }
+                                                    if (ok) {
+                                                        mediaVersion++
+                                                        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已删除素材副本「${item.title}」")
+                                                    } else {
+                                                        feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "无法删除：素材正在轨道中使用或被占用")
+                                                    }
+                                                }
+                                            },
+                                            onTextEditingChange = { setTextEditing("search", it) },
+                                            selectedTab = materialTab,
+                                            onTabChange = { materialTab = it },
+                                            modifier = Modifier.weight(materialWeight).fillMaxSize(),
+                                        )
+
+                                        VerticalSplitter(
+                                            onDelta = { dx ->
+                                                val (m, p) = shiftWeights(
+                                                    left = materialWeight,
+                                                    right = previewWeight,
+                                                    delta = dx / safeUpperWidthPx,
+                                                    leftRange = minMaterialWeight..0.55f,
+                                                    rightRange = minPreviewWeight..0.68f,
+                                                )
+                                                materialWeight = m
+                                                previewWeight = p
+                                            },
+                                        )
+
+                                        PreviewPanel(
+                                            frameFlow = previewPlayer.frame,
+                                            playing = previewPlaying,
+                                            label = selectedSegment?.let {
+                                                "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}"
+                                            } ?: "加一段素材就能在这里预览",
+                                            playheadMsProvider = { playheadMs },
+                                            totalMs = current.durationMillis,
+                                            hasContent = previewSlices.isNotEmpty(),
+                                            onTogglePlay = { previewPlayer.togglePlay() },
+                                            onSeek = { targetMs ->
+                                                if (!isScrubbing) beginTimelineScrub()
+                                                seekTo(targetMs)
+                                            },
+                                            onSeekFinished = { endTimelineScrub() },
+                                            subtitleCues = previewSubtitleCues,
+                                            subtitleStyle = activeSubtitleStyle,
+                                            subtitleAdjusting = subtitleAdjusting,
+                                            onSubtitlePositionChange = { xPct, yPct ->
+                                                draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
+                                                    .copy(posXPercent = xPct, posYPercent = yPct)
+                                                    .sanitized()
+                                            },
+                                            modifier = Modifier.weight(previewWeight).fillMaxSize(),
+                                        )
+
+                                        VerticalSplitter(
+                                            onDelta = { dx ->
+                                                val (p, i) = shiftWeights(
+                                                    left = previewWeight,
+                                                    right = inspectorWeight,
+                                                    delta = dx / safeUpperWidthPx,
+                                                    leftRange = minPreviewWeight..0.68f,
+                                                    rightRange = minInspectorWeight..0.48f,
+                                                )
+                                                previewWeight = p
+                                                inspectorWeight = i
+                                            },
+                                        )
+
+                                        InspectorPanel(
+                                            segments = segments,
+                                            selectedIndex = selectedIndex,
+                                            materialLabel = selectedMaterialLabel,
+                                            onJumpTo = {
+                                                val currentSegments = project?.segments.orEmpty()
+                                                val idx = selectedIndex
+                                                if (idx in currentSegments.indices) {
+                                                    seekTo(clipOffsetOf(currentSegments, idx))
+                                                }
+                                            },
+                                            onDelete = { deleteSelected() },
+                                            onTextEditingChange = { setTextEditing("still", it) },
+                                            onStillDurationChangeById = { segId, millis ->
+                                                mutate { currentProject ->
+                                                    val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                    val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Still
+                                                        ?: return@mutate currentProject
+                                                    val list = currentProject.segments.toMutableList()
+                                                    list[idx] = resizeSegment(target, TrimEdge.RIGHT, millis - target.durationMillis)
+                                                    currentProject.copy(segments = list)
+                                                }
+                                            },
+                                            onVideoTrimById = { segId, edge, sourceDeltaMs ->
+                                                mutate { currentProject ->
+                                                    val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                    val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
+                                                        ?: return@mutate currentProject
+                                                    val maxOut = sourceMaxDurations[target.source] ?: Long.MAX_VALUE
+                                                    val safeSpeed = sanitizeSpeed(target.speed)
+                                                    val minSource = if (safeSpeed == 1f) {
+                                                        MIN_VIDEO_MILLIS
+                                                    } else {
+                                                        ceil(MIN_VIDEO_MILLIS.toDouble() * safeSpeed.toDouble()).toLong().coerceAtLeast(1L)
+                                                    }
+                                                    val nextRange = when (edge) {
+                                                        TrimEdge.LEFT -> {
+                                                            val maxStart = (target.outMillis - minSource).coerceAtLeast(0L)
+                                                            val nextIn = (target.inMillis + sourceDeltaMs).coerceIn(0L, maxStart)
+                                                            ClipRange(nextIn, maxOf(target.outMillis, nextIn + minSource))
+                                                        }
+                                                        TrimEdge.RIGHT -> {
+                                                            val maxBound = maxOut.coerceAtLeast(target.inMillis + minSource)
+                                                            val nextOut = (target.outMillis + sourceDeltaMs).coerceIn(target.inMillis + minSource, maxBound)
+                                                            ClipRange(target.inMillis, nextOut)
+                                                        }
+                                                    }
+                                                    if (nextRange == target.range) return@mutate currentProject
+                                                    val list = currentProject.segments.toMutableList()
+                                                    list[idx] = target.copy(range = nextRange)
+                                                    currentProject.copy(segments = list)
+                                                }
+                                            },
+                                            onVideoResetTrimById = { segId ->
+                                                mutate { currentProject ->
+                                                    val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                    val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
+                                                        ?: return@mutate currentProject
+                                                    val maxOut = sourceMaxDurations[target.source] ?: return@mutate currentProject
+                                                    val fullRange = ClipRange(0L, maxOut)
+                                                    if (target.range == fullRange) return@mutate currentProject
+                                                    val list = currentProject.segments.toMutableList()
+                                                    list[idx] = target.copy(range = fullRange)
+                                                    currentProject.copy(segments = list)
+                                                }
+                                            },
+                                            onVideoAudioSpeedChangeById = { segId, volume, muted, speed ->
+                                                mutate { currentProject ->
+                                                    val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                    val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
+                                                        ?: return@mutate currentProject
+                                                    val cleanVol = sanitizeVolume(volume)
+                                                    val cleanSpeed = sanitizeSpeed(speed)
+                                                    if (target.volume == cleanVol && target.muted == muted && target.speed == cleanSpeed) {
+                                                        return@mutate currentProject
+                                                    }
+                                                    val list = currentProject.segments.toMutableList()
+                                                    list[idx] = target.copy(
+                                                        volume = cleanVol,
+                                                        muted = muted,
+                                                        speed = cleanSpeed,
+                                                    )
+                                                    currentProject.copy(segments = list)
+                                                }
+                                            },
+                                            canResetTrim = canResetSelectedTrim,
+                                            canSplit = canSplitNow,
+                                            onSplit = { splitAtPlayhead() },
+                                            onMoveLeft = { if (selectedIndex > 0) moveSegment(selectedIndex, selectedIndex - 1) },
+                                            onMoveRight = { if (selectedIndex < segments.lastIndex) moveSegment(selectedIndex, selectedIndex + 1) },
+                                            modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
+                                        )
+                                    }
+                                }) { timelineSize ->
+                                    // ── 通栏虚拟化时间线 ──
+                                    TimelineView(
+                                        segments = segments,
+                                        selectedIndex = selectedIndex,
+                                        playheadMsProvider = { playheadMs },
+                                        pxPerSecond = pxPerSecond,
+                                        magnetEnabled = magnetEnabled,
+                                        canUndo = undo.canUndo,
+                                        canRedo = undo.canRedo,
+                                        canSplit = canSplitNow,
+                                        segmentCovers = segmentCovers,
+                                        coverCache = coverCache,
+                                        danmakuTimestamps = danmakuTimestamps,
+                                        onSelect = { index -> selectedIndex = index },
+                                        onSeek = { seekTo(it) },
+                                        onScrubStart = { beginTimelineScrub() },
+                                        onScrubEnd = { endTimelineScrub() },
+                                        onMove = { from, to -> moveSegment(from, to) },
+                                        onResizeStart = { if (resizeSnapshot == null) resizeSnapshot = project },
+                                        onResize = { index, edge, delta ->
+                                            val currentProject = project
+                                            val target = currentProject?.segments?.getOrNull(index)
+                                            if (currentProject != null && target != null) {
+                                                val updated = currentProject.segments.toMutableList()
+                                                val maxOut = (target as? ClipSegment.Video)
+                                                    ?.let { sourceMaxDurations[it.source] }
+                                                    ?: Long.MAX_VALUE
+                                                updated[index] = resizeSegment(target, edge, delta, maxOutMillis = maxOut)
+                                                project = currentProject.copy(
+                                                    segments = updated,
+                                                    updatedAtMillis = System.currentTimeMillis(),
+                                                )
+                                                dirty = true
+                                            }
+                                        },
+                                        onResizeEnd = {
+                                            val snapshot = resizeSnapshot
+                                            if (snapshot != null && snapshot.segments != project?.segments) {
+                                                undo.push(snapshot)
+                                            }
+                                            resizeSnapshot = null
+                                            playheadMs = playheadMs.coerceIn(0L, project?.durationMillis ?: 0L)
+                                        },
+                                        onZoomChange = { nextPxPerSecond ->
+                                            pxPerSecond = nextPxPerSecond
+                                        },
+                                        onFit = { viewportPx ->
+                                            timelineViewportPx = viewportPx
+                                            fitTimelineToViewport(viewportPx)
+                                        },
+                                        onToggleMagnet = { magnetEnabled = !magnetEnabled },
+                                        onSplit = { splitAtPlayhead() },
+                                        onDelete = { deleteSelected() },
+                                        onUndo = { undoOnce() },
+                                        onRedo = { redoOnce() },
+                                        onTrackBounds = { trackBounds = it },
+                                        onTrackScrollPx = { trackScrollPx = it },
+                                        onViewportWidthPx = { timelineViewportPx = it },
+                                        onQuickSave = { saveNow(showToast = true) },
+                                        externalDropInsertIndex = externalDropInsertIndex,
+                                        externalDropTimeMs = externalDropTimeMs,
+                                        externalDropSnapped = externalDropSnapped,
+                                        onResizeFromOrigin = { index, edge, totalDeltaMs ->
+                                            val originProject = resizeSnapshot ?: project
+                                            if (originProject != null) {
+                                                if (resizeSnapshot == null) resizeSnapshot = originProject
+                                                val updated = applyResizeFromOrigin(
+                                                    snapshotSegments = originProject.segments,
+                                                    index = index,
+                                                    edge = edge,
+                                                    totalDeltaMs = totalDeltaMs,
+                                                    maxOutMillisOf = { sourceMaxDurations[it.source] ?: Long.MAX_VALUE },
+                                                )
+                                                val latestProject = project ?: originProject
+                                                if (updated != null && updated != latestProject.segments) {
+                                                    project = latestProject.copy(
+                                                        segments = updated,
+                                                        updatedAtMillis = System.currentTimeMillis(),
+                                                    )
+                                                    dirty = true
+                                                }
+                                            }
+                                        },
+                                        altBypassOverride = altPressed,
+                                        modifier = timelineSize
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 字幕样式微调浮层位于顶栏下方，绝不覆盖右上角窗控按钮与「导出成片」
+                    if (subtitleAdjusting) {
+                        com.liverec.desktop.ui.player.SubtitleStylePanel(
+                            style = activeSubtitleStyle,
+                            onChange = { draftSubtitleStyle = it },
+                            onSave = {
+                                val savedStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
+                                MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
+                                draftSubtitleStyle = null
+                                subtitleAdjusting = false
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "字幕样式已保存")
+                            },
+                            onCancel = {
+                                draftSubtitleStyle = null
+                                subtitleAdjusting = false
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    }
+
+                    // 分语义自动淡出 Toast，不永久抢占工作台垂直高度
+                    AppFeedbackToastHost(
+                        feedback = feedback,
+                        onDismiss = { feedback = null },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
+            }
+
+            // 素材拖到轨道时的跟随卡片：挂在根 Overlay Box，可悬浮覆盖三栏与时间线之上
+            dragGhost?.let { (item, position) ->
+                val placement = externalDropPlacement
+                val overTrack = placement != null
+                val snapped = placement?.snapped == true
+                val accentColor = when {
+                    snapped -> EditorColors.SnapGuide
+                    overTrack -> EditorColors.Accent
+                    else -> EditorColors.Divider
+                }
+                val hintText = when {
+                    snapped -> "松手插入 · 已吸附 ${Format.formatDuration(placement!!.timeMs)}"
+                    overTrack -> "松手插入到第 ${placement!!.slotIndex + 1} 位"
+                    else -> "拖到下方主轨释放"
+                }
+                val hintColor = when {
+                    snapped -> EditorColors.SnapGuide
+                    overTrack -> EditorColors.Accent
+                    else -> EditorColors.TextSecondary
+                }
+                Column(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (position.x - editorRootOrigin.x + 12f).roundToInt(),
+                                (position.y - editorRootOrigin.y + 12f).roundToInt(),
+                            )
+                        }
+                        .widthIn(min = 132.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(EditorColors.OverlaySurface)
+                        .border(
+                            width = if (snapped) 1.5.dp else 1.dp,
+                            color = accentColor,
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = current?.name ?: "剪辑",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = item.title,
                         color = EditorColors.TextPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = current?.let {
-                            "${it.segments.size} 段 · ${Format.formatDuration(it.durationMillis)}"
-                        } ?: "读取中…",
-                        fontSize = 11.sp,
-                        color = EditorColors.TextSecondary,
+                        text = hintText,
+                        color = hintColor,
+                        fontSize = 9.5.sp,
                         style = TabularNumberStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
                     )
-                }
-
-                ClipAiHighlightsAction(selectedSegment is ClipSegment.Video) {
-                    val origin = selectedSegment as? ClipSegment.Video ?: return@ClipAiHighlightsAction
-                    previewPlayer.pause()
-                    scope.launch {
-                        val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
-                        if (material == null) { message = "素材不可用"; return@launch }
-                        highlightFiles = material.parts.map { it.file }
-                        highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
-                        highlightSource = origin
-                    }
-                }
-                DesktopSecondaryButton(
-                    onClick = {
-                        if (subtitleAdjusting) {
-                            draftSubtitleStyle = null
-                            subtitleAdjusting = false
-                        } else {
-                            draftSubtitleStyle = config.subtitleStyle
-                            subtitleAdjusting = true
-                        }
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.height(32.dp),
-                ) {
-                    Text(if (subtitleAdjusting) "收起字幕样式" else "字幕样式", fontSize = 12.sp)
-                }
-                DesktopPrimaryButton(
-                    onClick = { exportNow() },
-                    enabled = current != null && segments.isNotEmpty() && job?.phase != ExportPhase.RUNNING,
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier.height(32.dp),
-                ) {
-                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (job?.phase == ExportPhase.RUNNING) "导出中…" else "导出成片", fontSize = 12.sp)
                 }
             }
-            HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (saveFailed) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(EditorColors.Danger.copy(alpha = 0.14f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = EditorColors.Danger,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "草稿保存失败，请检查磁盘空间或文件权限",
-                        fontSize = 11.sp,
-                        color = EditorColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { retrySave() }) {
-                        Text("重试保存", color = EditorColors.Accent, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            job?.let {
-                ExportBanner(
-                    phase = it.phase,
-                    progress = it.progress,
-                    message = it.message,
-                    onCancel = { EditingExportController.cancel(it.id) },
-                    onDismiss = { EditingExportController.dismiss(it.id) },
-                )
-            }
-
-            message?.let { text ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(EditorColors.Danger.copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        tint = EditorColors.Danger,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = text,
-                        fontSize = 11.sp,
-                        color = EditorColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { message = null }) {
-                        Text("知道了", color = EditorColors.Accent, fontSize = 11.sp)
-                    }
-                }
-            }
-
-            if (loading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = EditorColors.Accent)
-                }
-            } else {
-                // ── 工作区：素材 / 预览 / 属性（可水平拉伸调节宽度） ──
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(stageFraction)
-                        .padding(horizontal = 12.dp)
-                        .onGloballyPositioned { upperRowWidthPx = it.size.width.toFloat().coerceAtLeast(100f) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MaterialLibraryPanel(
-                        items = materials,
-                        loading = materialsLoading,
-                        addedIds = addedMaterialIds(segments),
-                        coverCache = coverCache,
-                        onAdd = { addToEnd(it) },
-                        onImport = { importFile(it) },
-                        onDrag = { item, position -> dragGhost = item to position },
-                        onDragEnd = { item, position ->
-                            dragGhost = null
-                            dropAt(item, position)
-                        },
-                        onDragCancel = { dragGhost = null },
-                        modifier = Modifier.weight(materialWeight).fillMaxSize(),
-                    )
-
-                    VerticalSplitter(
-                        onDelta = { dx ->
-                            val (m, p) = shiftWeights(
-                                left = materialWeight,
-                                right = previewWeight,
-                                delta = dx / upperRowWidthPx,
-                                leftRange = 0.18f..0.60f,
-                                rightRange = 0.20f..0.65f,
-                            )
-                            materialWeight = m
-                            previewWeight = p
-                        },
-                    )
-
-                    PreviewPanel(
-                        subtitleCues = previewSubtitleCues,
-                        subtitleStyle = activeSubtitleStyle,
-                        subtitleAdjusting = subtitleAdjusting,
-                        onSubtitlePositionChange = { xPct, yPct ->
-                            draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
-                                .copy(posXPercent = xPct, posYPercent = yPct)
-                                .sanitized()
-                        },
-                        frameFlow = previewPlayer.frame,
-                        playing = previewPlaying,
-                        label = selectedSegment?.let { "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}" }
-                            ?: "加一段素材就能在这里预览",
-                        playheadMs = playheadMs,
-                        totalMs = current?.durationMillis ?: 0L,
-                        hasContent = previewSlices.isNotEmpty(),
-                        onTogglePlay = { previewPlayer.togglePlay() },
-                        onSeek = { targetMs ->
-                            if (!isScrubbing) beginTimelineScrub()
-                            seekTo(targetMs)
-                        },
-                        onSeekFinished = { endTimelineScrub() },
-                        modifier = Modifier.weight(previewWeight).fillMaxSize(),
-                    )
-
-                    VerticalSplitter(
-                        onDelta = { dx ->
-                            val (p, i) = shiftWeights(
-                                left = previewWeight,
-                                right = inspectorWeight,
-                                delta = dx / upperRowWidthPx,
-                                leftRange = 0.20f..0.65f,
-                                rightRange = 0.15f..0.50f,
-                            )
-                            previewWeight = p
-                            inspectorWeight = i
-                        },
-                    )
-
-                    InspectorPanel(
-                        segments = segments,
-                        selectedIndex = selectedIndex,
-                        materialLabel = selectedMaterialLabel,
-                        onJumpTo = {
-                            val currentSegments = project?.segments.orEmpty()
-                            val idx = selectedIndex
-                            if (idx in currentSegments.indices) {
-                                seekTo(clipOffsetOf(currentSegments, idx))
-                            }
-                        },
-                        onDelete = { deleteSelected() },
-                        onTextEditingChange = { textEditing = it },
-                        onStillDurationChange = { millis ->
-                            mutate { currentProject ->
-                                val idx = selectedIndex
-                                val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Still
-                                    ?: return@mutate currentProject
-                                val list = currentProject.segments.toMutableList()
-                                list[idx] = resizeSegment(target, TrimEdge.RIGHT, millis - target.durationMillis)
-                                currentProject.copy(segments = list)
-                            }
-                        },
-                        modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
-                    )
-                }
-
-                // ── 上下工作台与时间线拉伸分隔条 ──
-                HorizontalSplitter(
-                    onDelta = { dy ->
-                        stageFraction = clampStageFraction(
-                            fraction = stageFraction + dy / containerHeightPx,
-                            containerHeightPx = containerHeightPx,
-                            minTimelinePx = minTimelinePx,
-                        )
-                    },
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
-
-                // ── 通栏时间线 ──
-                TimelineView(
-                    segments = segments,
-                    selectedIndex = selectedIndex,
-                    playheadMs = playheadMs,
-                    pxPerSecond = pxPerSecond,
-                    magnetEnabled = magnetEnabled,
-                    canUndo = undo.canUndo,
-                    canRedo = undo.canRedo,
-                    canSplit = canSplitAt(segments, playheadMs),
-                    segmentCovers = segmentCovers,
-                    coverCache = coverCache,
-                    danmakuTimestamps = danmakuTimestamps,
-                    onSelect = { index ->
-                        selectedIndex = index
-                    },
-                    onSeek = { seekTo(it) },
-                    onScrubStart = { beginTimelineScrub() },
-                    onScrubEnd = { endTimelineScrub() },
-                    onMove = { from, to ->
-                        mutate { it.copy(segments = reorderSegments(it.segments, from, to)) }
-                        val updatedSegments = project?.segments.orEmpty()
-                        if (to in updatedSegments.indices) {
-                            selectedIndex = to
-                            playheadMs = clipOffsetOf(updatedSegments, to)
-                        }
-                    },
-                    onResizeStart = { if (resizeSnapshot == null) resizeSnapshot = project },
-                    onResize = { index, edge, delta ->
-                        val currentProject = project
-                        val target = currentProject?.segments?.getOrNull(index)
-                        if (currentProject != null && target != null) {
-                            val updated = currentProject.segments.toMutableList()
-                            val maxOut = (target as? ClipSegment.Video)
-                                ?.let { sourceMaxDurations[it.source] }
-                                ?: Long.MAX_VALUE
-                            updated[index] = resizeSegment(target, edge, delta, maxOutMillis = maxOut)
-                            project = currentProject.copy(
-                                segments = updated,
-                                updatedAtMillis = System.currentTimeMillis(),
-                            )
-                            dirty = true
-                        }
-                    },
-                    onResizeEnd = {
-                        // 只比 segments：`project` 每次都刷新了 updatedAtMillis，
-                        // 拿整个对象比永远不相等，空操作也会入栈。
-                        val snapshot = resizeSnapshot
-                        if (snapshot != null && snapshot.segments != project?.segments) undo.push(snapshot)
-                        resizeSnapshot = null
-                    },
-                    onZoomChange = { pxPerSecond = TimelineMetrics.pxPerSecondForZoom(it) },
-                    onFit = { viewportPx ->
-                        // 内容宽自带 240dp 尾部留白；拿它当视口宽去铺会自反放大，
-                        // 所以这里用真正量到的可视宽，再扣掉那截留白。
-                        val usable = (viewportPx - tailPaddingPx).coerceAtLeast(1f)
-                        pxPerSecond = TimelineMetrics.fitPxPerSecond(
-                            totalMillis = current?.durationMillis ?: 0L,
-                            viewportPx = usable,
-                        )
-                    },
-                    onToggleMagnet = { magnetEnabled = !magnetEnabled },
-                    onSplit = { splitAtPlayhead() },
-                    onDelete = { deleteSelected() },
-                    onUndo = { undoOnce() },
-                    onRedo = { redoOnce() },
-                    onTrackBounds = { trackBounds = it },
-                    onTrackScrollPx = { trackScrollPx = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f - stageFraction)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
-                )
-            }
-        }
-
-        // 素材拖到轨道时的跟随卡片：挂在根 Overlay Box，才能悬浮覆盖侧栏、预览与时间线之上
-        dragGhost?.let { (item, position) ->
-            Column(
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (position.x - editorRootOrigin.x + 12f).roundToInt(),
-                            (position.y - editorRootOrigin.y + 12f).roundToInt(),
-                        )
-                    }
-                    .width(96.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(EditorColors.Raised.copy(alpha = 0.92f))
-                    .padding(6.dp),
-            ) {
-                Text(
-                    text = item.title,
-                    color = EditorColors.TextPrimary,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        if (subtitleAdjusting) {
-            com.liverec.desktop.ui.player.SubtitleStylePanel(
-                style = activeSubtitleStyle,
-                onChange = { draftSubtitleStyle = it },
-                onSave = {
-                    val savedStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
-                    MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
-                    draftSubtitleStyle = null
-                    subtitleAdjusting = false
-                },
-                onCancel = {
-                    draftSubtitleStyle = null
-                    subtitleAdjusting = false
-                },
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
         }
     }
 }
+
+@Composable
+internal fun InlineTitleField(
+    initial: String,
+    onCommit: (String) -> Unit,
+    onCancel: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+) {
+    var fieldValue by remember(initial) {
+        mutableStateOf(TextFieldValue(text = initial, selection = TextRange(0, initial.length)))
+    }
+    var wasFocused by remember { mutableStateOf(false) }
+    // 单次决议：Enter/按钮提交或 Esc 取消后，随之而来的失焦/卸载绝不再二次提交
+    val finished = remember(initial) { booleanArrayOf(false) }
+    val commitOnce: () -> Unit = {
+        if (!finished[0]) {
+            finished[0] = true
+            onCommit(fieldValue.text)
+        }
+    }
+    val cancelOnce: () -> Unit = {
+        if (!finished[0]) {
+            finished[0] = true
+            onCancel()
+        }
+    }
+    val focusRequester = remember { FocusRequester() }
+    val shape = RoundedCornerShape(7.dp)
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        BasicTextField(
+            value = fieldValue,
+            onValueChange = { next ->
+                val clamped = next.text.take(ClipProject.MAX_NAME_LENGTH)
+                fieldValue = if (clamped.length == next.text.length) {
+                    next
+                } else {
+                    next.copy(
+                        text = clamped,
+                        selection = TextRange(
+                            next.selection.start.coerceAtMost(clamped.length),
+                            next.selection.end.coerceAtMost(clamped.length),
+                        ),
+                    )
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { commitOnce() }),
+            textStyle = TextStyle(
+                fontFamily = DesktopFontFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = EditorColors.TextPrimary,
+            ),
+            cursorBrush = SolidColor(EditorColors.Accent),
+            modifier = Modifier
+                .weight(1f)
+                .focusRequester(focusRequester)
+                .onFocusChanged { state ->
+                    if (wasFocused && !state.isFocused) {
+                        commitOnce()
+                    }
+                    wasFocused = state.isFocused
+                    onFocusChanged(state.isFocused)
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.Enter, Key.NumPadEnter -> {
+                            commitOnce()
+                            true
+                        }
+                        Key.Escape -> {
+                            cancelOnce()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .clip(shape)
+                        .background(EditorColors.InputBackground)
+                        .border(1.1.dp, EditorColors.Accent, shape)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    inner()
+                }
+            },
+        )
+        AppTooltip("保存名称 (Enter)") {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(EditorColors.AccentSoft)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(role = Role.Button) { commitOnce() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Check, contentDescription = "保存名称", tint = EditorColors.Accent, modifier = Modifier.size(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BurnDanmakuChip(
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(9.dp)
+    val bg = when {
+        !enabled -> EditorColors.Panel
+        checked -> EditorColors.AccentSoft
+        hovered -> EditorColors.Hover
+        else -> EditorColors.Panel
+    }
+    val border = when {
+        !enabled -> EditorColors.Divider.copy(alpha = 0.6f)
+        checked -> EditorColors.Accent.copy(alpha = 0.58f)
+        else -> EditorColors.Divider
+    }
+    val ink = when {
+        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.50f)
+        checked -> EditorColors.Accent
+        else -> EditorColors.TextSecondary
+    }
+    val tooltip = when {
+        !enabled -> "当前时间线没有录制弹幕可烧录"
+        checked -> "已开启同步弹幕烧录：导出成片将硬压制对齐弹幕"
+        else -> "开启后导出成片时同步烧录录播弹幕"
+    }
+    AppTooltip(tooltip) {
+        Row(
+            modifier = Modifier
+                .height(32.dp)
+                .clip(shape)
+                .background(bg)
+                .border(0.8.dp, border, shape)
+                .hoverable(interaction)
+                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onClick = onToggle,
+                )
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Subtitles,
+                contentDescription = "烧录弹幕",
+                tint = ink,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = "烧录弹幕",
+                color = ink,
+                fontSize = 11.5.sp,
+                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1136,8 +2122,11 @@ private fun ExportBanner(
     phase: ExportPhase,
     progress: Float,
     message: String?,
+    output: File?,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenFolder: (File) -> Unit,
+    onGoToExports: () -> Unit,
 ) {
     val (tint, title) = when (phase) {
         ExportPhase.RUNNING -> EditorColors.Accent to "正在导出成片"
@@ -1150,49 +2139,109 @@ private fun ExportBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(tint.copy(alpha = 0.10f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = if (EditorColors.isDark) 0.12f else 0.10f))
+            .border(0.7.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             if (phase == ExportPhase.RUNNING) {
                 CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = tint)
-                Spacer(modifier = Modifier.width(8.dp))
             }
             Text(text = title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
-            Spacer(modifier = Modifier.weight(1f))
+            if (!message.isNullOrBlank()) {
+                Text(
+                    text = message,
+                    fontSize = 11.sp,
+                    color = EditorColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             Text(
-                text = "${(progress * 100).toInt()}%",
+                text = "${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
                 fontSize = 11.sp,
                 color = EditorColors.TextSecondary,
                 style = TabularNumberStyle,
             )
-            if (phase == ExportPhase.RUNNING) {
-                TextButton(onClick = onCancel) { Text("取消", color = EditorColors.Danger, fontSize = 11.sp) }
-            } else {
-                TextButton(onClick = onDismiss) { Text("收起", color = EditorColors.Accent, fontSize = 11.sp) }
+            when (phase) {
+                ExportPhase.RUNNING -> {
+                    DesktopGhostButton(
+                        onClick = onCancel,
+                        danger = true,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text("取消", fontSize = 11.sp)
+                    }
+                }
+                ExportPhase.COMPLETED -> {
+                    if (output != null) {
+                        DesktopSecondaryButton(
+                            onClick = { onOpenFolder(output) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(26.dp),
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("打开目录", fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                    DesktopSecondaryButton(
+                        onClick = onGoToExports,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Icon(Icons.Default.MovieFilter, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("查看导出作品", fontSize = 11.sp, maxLines = 1)
+                    }
+                    DesktopGhostButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text("收起", fontSize = 11.sp)
+                    }
+                }
+                else -> {
+                    DesktopGhostButton(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.height(26.dp),
+                    ) {
+                        Text("收起", fontSize = 11.sp)
+                    }
+                }
             }
         }
         if (phase == ExportPhase.RUNNING) {
             LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(3.dp),
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
                 color = tint,
-                trackColor = tint.copy(alpha = 0.15f),
+                trackColor = tint.copy(alpha = 0.18f),
             )
-        }
-        message?.let {
-            Text(text = it, fontSize = 10.sp, color = EditorColors.TextSecondary)
         }
     }
 }
 
-private val ClipSource.refOrEmpty: String get() = ref
-
 @Composable
 internal fun ClipAiHighlightsAction(hasVideo: Boolean, onClick: () -> Unit) {
     val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
-    TextButton(enabled = availability.enabled && hasVideo,
-        onClick = { if (availability.enabled && hasVideo) onClick() }) { Text(availability.actionLabel) }
+    DesktopGhostButton(
+        enabled = availability.enabled && hasVideo,
+        onClick = { if (availability.enabled && hasVideo) onClick() },
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = Modifier.height(30.dp),
+    ) {
+        Text(availability.actionLabel, fontSize = 11.5.sp, maxLines = 1)
+    }
 }

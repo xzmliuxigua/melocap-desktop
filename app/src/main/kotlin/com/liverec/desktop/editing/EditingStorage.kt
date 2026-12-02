@@ -2,6 +2,7 @@ package com.liverec.desktop.editing
 
 import com.liverec.desktop.recorder.RecordingStorage
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 剪辑专区的东西放在哪。
@@ -41,9 +42,14 @@ object EditingStorage {
     fun filmsRoot(recordingsRoot: File = RecordingStorage.root()): File =
         File(root(recordingsRoot), FILMS_DIR)
 
-    /** 当前机器上的草稿库。 */
-    fun projects(recordingsRoot: File = RecordingStorage.root()): ClipProjectStore =
-        ClipProjectStore(projectsRoot(recordingsRoot))
+    private val projectStores = ConcurrentHashMap<String, ClipProjectStore>()
+
+    /** 当前机器上的草稿库（按规范化路径缓存单实例，确保跨页面共享同一 WriteGate）。 */
+    fun projects(recordingsRoot: File = RecordingStorage.root()): ClipProjectStore {
+        val dir = projectsRoot(recordingsRoot)
+        val key = runCatching { dir.canonicalFile.path }.getOrElse { dir.absoluteFile.path }
+        return projectStores.computeIfAbsent(key) { ClipProjectStore(dir) }
+    }
 
     /**
      * 一个项目自己的目录。导入的素材副本放这儿的 `media/` 下。

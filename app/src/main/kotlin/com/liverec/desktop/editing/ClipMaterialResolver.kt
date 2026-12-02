@@ -115,12 +115,24 @@ class ClipMaterialResolver(
         val files = RecordingStorage.segments(dir)
         if (files.isEmpty()) return null
 
-        val spans = com.liverec.desktop.data.SessionMetaStore.read(dir)?.segments.orEmpty().associateBy { it.name }
+        val meta = com.liverec.desktop.data.SessionMetaStore.read(dir)
+        val spans = meta?.segments.orEmpty().associateBy { it.name }
         if (files.all { (spans[it.name]?.durationMillis ?: 0L) > 0L }) {
-            return ClipMaterial(files.map { file ->
-                val span = spans.getValue(file.name)
-                MaterialPart(file, span.startMillis, span.endMillis)
-            }, seekable = false)
+            val isAudioOnlyPlatform = meta?.platform == com.liverec.desktop.platform.PlatformId.MISSEVAN
+            val hasVideo = if (isAudioOnlyPlatform) {
+                false
+            } else {
+                val firstInfo = MediaProbe.probeStreamsOnly(files.first(), ffmpegPathProvider())
+                firstInfo.hasVideo || !firstInfo.hasAudio
+            }
+            return ClipMaterial(
+                parts = files.map { file ->
+                    val span = spans.getValue(file.name)
+                    MaterialPart(file, span.startMillis, span.endMillis)
+                },
+                seekable = false,
+                hasVideo = hasVideo,
+            )
         }
 
         // 分段的时间轴各自从 0 开始，所以要累加成整场坐标。
@@ -128,6 +140,8 @@ class ClipMaterialResolver(
         val ffmpegBin = ffmpegPathProvider()
         val parts = ArrayList<MaterialPart>(files.size)
         var cursor = 0L
+        var anyVideo = false
+        var anyAudio = false
         for (file in files) {
             val info = MediaProbe.probe(file, ffmpegBin)
             val duration = info.durationMillis
@@ -135,12 +149,19 @@ class ClipMaterialResolver(
                 AppLog.w(TAG, "分段量不出时长，放弃解析以免坐标偏移：${file.name}")
                 return null
             }
+            if (info.hasVideo) anyVideo = true
+            if (info.hasAudio) anyAudio = true
             parts += MaterialPart(file, cursor, cursor + duration)
             cursor += duration
         }
         if (parts.isEmpty()) return null
+        val hasVideo = if (meta?.platform == com.liverec.desktop.platform.PlatformId.MISSEVAN) {
+            false
+        } else {
+            anyVideo || !anyAudio
+        }
         // 分段 FLV 不带索引，FFmpeg 切它要从头读到入点。它只影响快慢，不影响对错。
-        return ClipMaterial(parts, seekable = false)
+        return ClipMaterial(parts, seekable = false, hasVideo = hasVideo)
     }
 
     /**

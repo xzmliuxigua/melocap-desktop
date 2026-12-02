@@ -3,12 +3,16 @@ package com.liverec.desktop.ui.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -21,21 +25,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,7 +50,15 @@ import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.translate.formatStyleSummary
 import com.liverec.desktop.translate.stepFontSize
 import com.liverec.desktop.translate.stepPosY
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DesktopGhostButton
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopSwitch
+import com.liverec.desktop.ui.theme.DarkAppColors
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.LightAppColors
+import com.liverec.desktop.ui.theme.LocalAppColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 private val SUBTITLE_COLOR_SWATCHES = listOf(
@@ -65,6 +79,7 @@ private val SUBTITLE_Y_PRESETS = listOf(
 
 /**
  * 字幕样式自由精细调节侧边浮层面板（不占焦点、不遮挡左侧视频与可拖拽字幕）。
+ * 配色完全走 [EditorColors]，在剪辑工作台跟随深/浅双主题，在播放器暗色视频层保持暗色高对比。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,227 +91,332 @@ fun SubtitleStylePanel(
     modifier: Modifier = Modifier,
 ) {
     val clean = style.sanitized()
-    Column(
-        modifier = modifier
-            .width(340.dp)
-            .fillMaxHeight()
-            .background(EditorColors.Panel.copy(alpha = 0.96f))
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-            ) { /* 防止点击穿透到播放器画面触发暂停 */ }
-            .padding(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("字幕样式微调", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onCancel) {
-                    Text("取消", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                }
-                Button(
-                    onClick = onSave,
-                    colors = ButtonDefaults.buttonColors(containerColor = EditorColors.Accent),
-                ) {
-                    Text("保存", color = Color(0xFF08170C), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
+    val isDark = EditorColors.isDark
+    val panelShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = EditorColors.Accent,
+        activeTrackColor = EditorColors.Accent,
+        inactiveTrackColor = EditorColors.Raised,
+    )
 
-        Text(
-            text = "可直接用鼠标拖动视频画面中的字幕框，保存后在播放器与硬压制导出同时生效",
-            color = EditorColors.Accent.copy(alpha = 0.9f),
-            fontSize = 10.sp,
-            lineHeight = 14.sp,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = formatStyleSummary(clean),
-            color = Color.White.copy(alpha = 0.65f),
-            style = TabularNumberStyle,
-            fontSize = 11.sp,
-        )
-
-        Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-
+    CompositionLocalProvider(LocalAppColors provides if (isDark) DarkAppColors else LightAppColors) {
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = modifier
+                .width(332.dp)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = if (isDark) 18.dp else 12.dp,
+                    shape = panelShape,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.14f),
+                )
+                .clip(panelShape)
+                .background(EditorColors.OverlaySurface)
+                .border(0.9.dp, EditorColors.Divider, panelShape)
+                .pointerInput(Unit) { detectTapGestures { /* 防止点击穿透到底层画面触发暂停 */ } }
+                .padding(16.dp),
         ) {
-            // 1. 垂直位置 Y 轴
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("垂直位置 (Y轴)", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmallStepChip("-1%") { onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, -1))) }
-                        Text("${clean.posYPercent}%", color = EditorColors.Accent, style = TabularNumberStyle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        SmallStepChip("+1%") { onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, 1))) }
-                    }
-                }
-                Slider(
-                    value = clean.posYPercent.toFloat(),
-                    onValueChange = { onChange(clean.copy(posYPercent = it.toInt())) },
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(thumbColor = EditorColors.Accent, activeTrackColor = EditorColors.Accent),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "字幕样式微调",
+                    color = EditorColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SUBTITLE_Y_PRESETS.forEach { (presetY, label) ->
-                        val selected = clean.posYPercent == presetY
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) EditorColors.Accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
-                                .clickable { onChange(clean.copy(posYPercent = presetY)) }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                        ) {
-                            Text(label, fontSize = 10.sp, color = if (selected) EditorColors.TextPrimary else Color.White.copy(alpha = 0.72f))
-                        }
-                    }
-                }
-            }
-
-            // 2. 水平位置与对齐
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val baseX = clean.posXPercent ?: when (clean.alignMode) {
-                    SubtitleAlign.LEFT -> 12f
-                    SubtitleAlign.CENTER -> 50f
-                    SubtitleAlign.RIGHT -> 88f
-                }
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("水平位置 / 对齐", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmallStepChip("← 左移") { onChange(clean.copy(posXPercent = (baseX - 2f).coerceIn(0f, 100f))) }
-                        SmallStepChip("右移 →") { onChange(clean.copy(posXPercent = (baseX + 2f).coerceIn(0f, 100f))) }
+                    DesktopGhostButton(
+                        onClick = onCancel,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) {
+                        Text("取消", fontSize = 12.sp)
                     }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SubtitleAlign.entries.forEach { align ->
-                        val selected = clean.posXPercent == null && clean.alignMode == align
-                        val label = when (align) {
-                            SubtitleAlign.LEFT -> "靠左"
-                            SubtitleAlign.CENTER -> "居中"
-                            SubtitleAlign.RIGHT -> "靠右"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) EditorColors.Accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f))
-                                .clickable { onChange(clean.copy(alignMode = align, posXPercent = null)) }
-                                .padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(label, fontSize = 11.sp, color = if (selected) EditorColors.TextPrimary else Color.White.copy(alpha = 0.75f))
-                        }
+                    DesktopPrimaryButton(
+                        onClick = onSave,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        Text("保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
-            // 3. 字号
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("字号大小", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SmallStepChip("-1") { onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, -1))) }
-                        Text("${clean.fontSizeSp} sp", color = EditorColors.Accent, style = TabularNumberStyle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        SmallStepChip("+1") { onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, 1))) }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "可直接用鼠标拖动视频画面中的字幕框，保存后在播放器与硬压制导出同时生效",
+                color = EditorColors.Accent,
+                fontSize = 10.5.sp,
+                lineHeight = 15.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = formatStyleSummary(clean),
+                color = EditorColors.TextSecondary,
+                style = TabularNumberStyle,
+                fontSize = 11.sp,
+            )
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 1. 垂直位置 Y 轴
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("垂直位置 (Y轴)", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SmallStepChip("-1%") { onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, -1))) }
+                            Text(
+                                "${clean.posYPercent}%",
+                                color = EditorColors.Accent,
+                                style = TabularNumberStyle,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            SmallStepChip("+1%") { onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, 1))) }
+                        }
+                    }
+                    Slider(
+                        value = clean.posYPercent.toFloat(),
+                        onValueChange = { onChange(clean.copy(posYPercent = it.toInt())) },
+                        valueRange = 0f..100f,
+                        colors = sliderColors,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SUBTITLE_Y_PRESETS.forEach { (presetY, label) ->
+                            val selected = clean.posYPercent == presetY
+                            StyleOptionChip(
+                                label = label,
+                                selected = selected,
+                                onClick = { onChange(clean.copy(posYPercent = presetY)) },
+                            )
+                        }
                     }
                 }
-                Slider(
-                    value = clean.fontSizeSp.toFloat(),
-                    onValueChange = { onChange(clean.copy(fontSizeSp = it.toInt())) },
-                    valueRange = 12f..28f,
-                    colors = SliderDefaults.colors(thumbColor = EditorColors.Accent, activeTrackColor = EditorColors.Accent),
-                )
-            }
 
-            // 4. 文字颜色
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("原文颜色（译文固定琥珀金）", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SUBTITLE_COLOR_SWATCHES.forEach { (colorLong, _) ->
-                        val selected = clean.textColorArgb == colorLong
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(Color(colorLong))
-                                .border(if (selected) 2.5.dp else 1.dp, if (selected) EditorColors.Accent else Color.White.copy(alpha = 0.35f), CircleShape)
-                                .clickable { onChange(clean.copy(textColorArgb = colorLong)) },
+                // 2. 水平位置与对齐
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val baseX = clean.posXPercent ?: when (clean.alignMode) {
+                        SubtitleAlign.LEFT -> 12f
+                        SubtitleAlign.CENTER -> 50f
+                        SubtitleAlign.RIGHT -> 88f
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("水平位置 / 对齐", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SmallStepChip("← 左移") { onChange(clean.copy(posXPercent = (baseX - 2f).coerceIn(0f, 100f))) }
+                            SmallStepChip("右移 →") { onChange(clean.copy(posXPercent = (baseX + 2f).coerceIn(0f, 100f))) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SubtitleAlign.entries.forEach { align ->
+                            val selected = clean.posXPercent == null && clean.alignMode == align
+                            val label = when (align) {
+                                SubtitleAlign.LEFT -> "靠左"
+                                SubtitleAlign.CENTER -> "居中"
+                                SubtitleAlign.RIGHT -> "靠右"
+                            }
+                            StyleOptionChip(
+                                label = label,
+                                selected = selected,
+                                onClick = { onChange(clean.copy(alignMode = align, posXPercent = null)) },
+                                modifier = Modifier.weight(1f),
+                                centered = true,
+                            )
+                        }
+                    }
+                }
+
+                // 3. 字号
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("字号大小", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SmallStepChip("-1") { onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, -1))) }
+                            Text(
+                                "${clean.fontSizeSp} sp",
+                                color = EditorColors.Accent,
+                                style = TabularNumberStyle,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            SmallStepChip("+1") { onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, 1))) }
+                        }
+                    }
+                    Slider(
+                        value = clean.fontSizeSp.toFloat(),
+                        onValueChange = { onChange(clean.copy(fontSizeSp = it.toInt())) },
+                        valueRange = 12f..28f,
+                        colors = sliderColors,
+                    )
+                }
+
+                // 4. 文字颜色
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("原文颜色（译文固定琥珀金）", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SUBTITLE_COLOR_SWATCHES.forEach { (colorLong, swatchName) ->
+                            val selected = clean.textColorArgb == colorLong
+                            AppTooltip(swatchName) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(colorLong))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) EditorColors.Accent else EditorColors.Divider,
+                                            shape = CircleShape,
+                                        )
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(role = Role.RadioButton) {
+                                            onChange(clean.copy(textColorArgb = colorLong))
+                                        },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 5. 底色透明度
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("背景底色不透明度", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "${clean.bgOpacityPercent}%",
+                            color = EditorColors.Accent,
+                            style = TabularNumberStyle,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
+                    Slider(
+                        value = clean.bgOpacityPercent.toFloat(),
+                        onValueChange = { onChange(clean.copy(bgOpacityPercent = it.toInt())) },
+                        valueRange = 0f..100f,
+                        colors = sliderColors,
+                    )
                 }
-            }
 
-            // 5. 底色透明度
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // 6. 阴影开关 & 重置
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("背景底色不透明度", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp)
-                    Text("${clean.bgOpacityPercent}%", color = EditorColors.Accent, style = TabularNumberStyle, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("文字阴影 / 描边", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                        Text("浅色画面依然保持清晰边缘", color = EditorColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    DesktopSwitch(
+                        checked = clean.hasShadow,
+                        onCheckedChange = { onChange(clean.copy(hasShadow = it)) },
+                    )
                 }
-                Slider(
-                    value = clean.bgOpacityPercent.toFloat(),
-                    onValueChange = { onChange(clean.copy(bgOpacityPercent = it.toInt())) },
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(thumbColor = EditorColors.Accent, activeTrackColor = EditorColors.Accent),
-                )
-            }
 
-            // 6. 阴影开关 & 重置
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("文字阴影 / 描边", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
-                    Text("浅色画面依然保持清晰边缘", color = Color.White.copy(alpha = 0.48f), fontSize = 10.sp)
+                DesktopSecondaryButton(
+                    onClick = { onChange(SubtitleStyleConfig()) },
+                    modifier = Modifier.fillMaxWidth().height(32.dp),
+                ) {
+                    Text("恢复默认样式", fontSize = 12.sp)
                 }
-                Switch(
-                    checked = clean.hasShadow,
-                    onCheckedChange = { onChange(clean.copy(hasShadow = it)) },
-                )
-            }
-
-            OutlinedButton(
-                onClick = { onChange(SubtitleStyleConfig()) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("恢复默认样式", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
             }
         }
     }
 }
 
 @Composable
+private fun StyleOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    centered: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = when {
+        selected -> EditorColors.AccentSoft
+        hovered -> EditorColors.Hover
+        else -> EditorColors.Raised
+    }
+    val border = if (selected) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider
+    val ink = if (selected) EditorColors.Accent else EditorColors.TextSecondary
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(0.8.dp, border, RoundedCornerShape(8.dp))
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = ink,
+            style = TabularNumberStyle,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun SmallStepChip(label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color.White.copy(alpha = 0.1f))
-            .clickable(onClick = onClick)
+            .background(if (hovered) EditorColors.Hover else EditorColors.Raised)
+            .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(6.dp))
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Text(label, color = Color.White.copy(alpha = 0.88f), fontSize = 10.sp)
+        Text(label, color = EditorColors.TextPrimary, fontSize = 10.sp, style = TabularNumberStyle)
     }
 }

@@ -1,18 +1,21 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -26,14 +29,33 @@ import androidx.compose.ui.unit.IntSize
 
 /**
  * 桌面端动效规范中心：
- * - 严格遵守「短周期 + 无过冲弹簧」原则，兼顾 Fluent 2 与 macOS 干脆利落的微交互触感
- * - 全部基于事件状态触发有限插值，空闲期零无限渲染循环
+ * - 统一采用高曲率流体减速贝塞尔曲线（EaseOutFluid / EaseDrawer）与柔顺弹簧，
+ *   消除机械线性感，赋予页面切换、钻取层级、弹窗浮现与控件反馈丝滑连贯的物理曲线感；
+ * - 全部基于事件状态触发有限插值，空闲期零无限渲染循环。
  */
 object AppMotion {
-    const val QuickDurationMs = 120
-    const val PageEnterMs = 170
-    const val PageExitMs = 95
-    const val DrillMs = 210
+    const val QuickDurationMs = 140
+    const val PageEnterMs = 280
+    const val PageExitMs = 160
+    const val TabEnterMs = 250
+    const val TabExitMs = 135
+    const val DrillEnterMs = 320
+    const val DrillExitMs = 210
+    const val ModalFadeMs = 220
+    const val ThemeRevealDurationMs = 860
+    const val ThemeReducedFadeMs = 220
+
+    /** 流体强减速曲线（Emil Kowalski / Apple UI 黄金曲线）：起势利落、尾段修长柔润。 */
+    val EaseOutFluid: Easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+    /** 雕塑感 S 型缓动曲线：适合平面内平滑推拉与形态过渡。 */
+    val EaseInOutFluid: Easing = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
+
+    /** iOS / macOS 抽屉与层级推拉曲线：极具张力的弧度起势与绒面减速落地。 */
+    val EaseDrawer: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+
+    /** 主题晨曦破晓 / 暮色收拢扩散缓动：丝滑有机起势 + 悠长绒面减速收尾，适合整窗级创意空间转场。 */
+    val ThemeRevealEasing: Easing = CubicBezierEasing(0.42f, 0f, 0.16f, 1f)
 
     val PressSpring: FiniteAnimationSpec<Float> = spring(
         dampingRatio = Spring.DampingRatioNoBouncy,
@@ -41,18 +63,33 @@ object AppMotion {
     )
 
     val ControlSpring: FiniteAnimationSpec<Dp> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMedium,
+        dampingRatio = 0.86f,
+        stiffness = 420f,
+    )
+
+    val NavIndicatorSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 460f,
+    )
+
+    val ModalScaleSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.85f,
+        stiffness = 380f,
+    )
+
+    val ModalOffsetSpring: FiniteAnimationSpec<Dp> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 360f,
     )
 
     val ExpandSpring: FiniteAnimationSpec<IntSize> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessLow,
+        dampingRatio = 0.88f,
+        stiffness = 340f,
     )
 
     val PlacementSpring: FiniteAnimationSpec<IntOffset> = spring(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = 0.88f,
+        stiffness = 360f,
     )
 
     val ProgressSpring: FiniteAnimationSpec<Float> = spring(
@@ -60,27 +97,71 @@ object AppMotion {
         stiffness = Spring.StiffnessLow,
     )
 
-    fun pageTransitionSpec(): ContentTransform =
-        (fadeIn(tween(PageEnterMs, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(PageEnterMs, easing = FastOutSlowInEasing)) {
-                (it * 0.012f).toInt().coerceAtMost(14)
-            }) togetherWith
-            fadeOut(tween(PageExitMs, easing = LinearOutSlowInEasing))
+    /**
+     * 主工作区页面切换：支持按侧边栏上下方向（[direction] >= 0 向下切页上浮，[direction] < 0 向上切页下浮）
+     * 配合微景深缩放与高曲率 `EaseOutFluid` 曲线，与左侧滑动选中胶囊形成空间联动。
+     */
+    fun pageTransitionSpec(direction: Int = 1): ContentTransform {
+        val sign = if (direction >= 0) 1 else -1
+        return (fadeIn(tween(PageEnterMs, easing = EaseOutFluid)) +
+            slideInVertically(tween(PageEnterMs, easing = EaseOutFluid)) { height ->
+                val dist = (height * 0.022f).toInt().coerceIn(14, 24)
+                dist * sign
+            } +
+            scaleIn(
+                animationSpec = tween(PageEnterMs, easing = EaseOutFluid),
+                initialScale = 0.988f,
+            )) togetherWith
+            (fadeOut(tween(PageExitMs, easing = EaseOutFluid)) +
+                slideOutVertically(tween(PageExitMs, easing = EaseOutFluid)) { height ->
+                    val dist = (height * 0.014f).toInt().coerceIn(8, 14)
+                    -dist * sign
+                } +
+                scaleOut(
+                    animationSpec = tween(PageExitMs, easing = EaseOutFluid),
+                    targetScale = 0.992f,
+                ))
+    }
 
-    fun tabFadeSpec(): ContentTransform =
-        fadeIn(tween(140, easing = FastOutSlowInEasing)) togetherWith
-            fadeOut(tween(80, easing = LinearOutSlowInEasing))
+    /**
+     * 页内标签切换：带方向感的微距水平滑入与轻微景深绽放，消除生硬淡切。
+     */
+    fun tabFadeSpec(direction: Int = 0): ContentTransform {
+        if (direction == 0) {
+            return (fadeIn(tween(TabEnterMs, easing = EaseOutFluid)) +
+                scaleIn(tween(TabEnterMs, easing = EaseOutFluid), initialScale = 0.992f)) togetherWith
+                fadeOut(tween(TabExitMs, easing = EaseOutFluid))
+        }
+        val sign = if (direction > 0) 1 else -1
+        return (fadeIn(tween(TabEnterMs, easing = EaseOutFluid)) +
+            slideInHorizontally(tween(TabEnterMs, easing = EaseOutFluid)) { width ->
+                (width * 0.028f).toInt().coerceIn(16, 28) * sign
+            } +
+            scaleIn(tween(TabEnterMs, easing = EaseOutFluid), initialScale = 0.992f)) togetherWith
+            (fadeOut(tween(TabExitMs, easing = EaseOutFluid)) +
+                slideOutHorizontally(tween(TabExitMs, easing = EaseOutFluid)) { width ->
+                    -(width * 0.016f).toInt().coerceIn(10, 16) * sign
+                })
+    }
 
+    /**
+     * 两级页面空间推拉钻取（录播媒体库主播→场次、设置/关于→空间用量）：
+     * 采用 Apple `EaseDrawer` 弧度曲线 + 景深微缩视差，前推与返回对称呼应。
+     */
     fun drillTransitionSpec(isForward: Boolean): ContentTransform = if (isForward) {
-        (slideInHorizontally(tween(DrillMs, easing = FastOutSlowInEasing)) { it / 6 } +
-            fadeIn(tween(PageEnterMs, easing = FastOutSlowInEasing))) togetherWith
-            (slideOutHorizontally(tween(DrillMs, easing = FastOutSlowInEasing)) { -it / 6 } +
-                fadeOut(tween(PageExitMs, easing = LinearOutSlowInEasing)))
+        (slideInHorizontally(tween(DrillEnterMs, easing = EaseDrawer)) { (it * 0.14f).toInt().coerceAtLeast(36) } +
+            fadeIn(tween(PageEnterMs, easing = EaseOutFluid)) +
+            scaleIn(tween(DrillEnterMs, easing = EaseDrawer), initialScale = 0.985f)) togetherWith
+            (slideOutHorizontally(tween(DrillExitMs, easing = EaseDrawer)) { -(it * 0.07f).toInt().coerceAtLeast(18) } +
+                fadeOut(tween(PageExitMs, easing = EaseOutFluid)) +
+                scaleOut(tween(DrillExitMs, easing = EaseDrawer), targetScale = 0.978f))
     } else {
-        (slideInHorizontally(tween(DrillMs, easing = FastOutSlowInEasing)) { -it / 6 } +
-            fadeIn(tween(PageEnterMs, easing = FastOutSlowInEasing))) togetherWith
-            (slideOutHorizontally(tween(DrillMs, easing = FastOutSlowInEasing)) { it / 6 } +
-                fadeOut(tween(PageExitMs, easing = LinearOutSlowInEasing)))
+        (slideInHorizontally(tween(DrillEnterMs, easing = EaseDrawer)) { -(it * 0.07f).toInt().coerceAtLeast(18) } +
+            fadeIn(tween(PageEnterMs, easing = EaseOutFluid)) +
+            scaleIn(tween(DrillEnterMs, easing = EaseDrawer), initialScale = 0.978f)) togetherWith
+            (slideOutHorizontally(tween(DrillExitMs, easing = EaseDrawer)) { (it * 0.14f).toInt().coerceAtLeast(36) } +
+                fadeOut(tween(PageExitMs, easing = EaseOutFluid)) +
+                scaleOut(tween(DrillExitMs, easing = EaseDrawer), targetScale = 0.985f))
     }
 }
 

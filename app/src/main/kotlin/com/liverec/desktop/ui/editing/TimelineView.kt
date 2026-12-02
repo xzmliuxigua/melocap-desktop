@@ -1,20 +1,16 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.unit.IntSize
-import kotlin.math.ceil
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -32,20 +28,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -53,68 +53,112 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import com.liverec.desktop.ui.components.AppTooltip
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ScrollAxisRange
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.scrollBy
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.liverec.desktop.editing.ClipSegment
-import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.editing.TrimEdge
-import com.liverec.desktop.editing.clipOffsetOf
+import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
+import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.ui.theme.AppDimens
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.awt.Cursor
 import java.io.File
-import kotlin.math.max
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+private class TimelineWheelDriver {
+    var remainingPx: Float = 0f
+    var animJob: Job? = null
+
+    fun cancel() {
+        remainingPx = 0f
+        animJob?.cancel()
+        animJob = null
+    }
+}
+
+private class CoordsHolder(var coords: LayoutCoordinates? = null)
+
 /**
- * 通栏时间线：工具条 + 时间标尺 + 播放头 + 主轨。
+ * 通栏时间线：工具条 + 单 Canvas 时间标尺 + 视口级弹幕密度条 + 虚拟化主轨 + 播放头 + 水平滚动条。
  *
- * ## 手势优先级
+ * ## 视口虚拟化架构（彻底消除 Compose 262,142 px 尺寸崩溃）
  *
- * 每个片段块上叠了三种手势，必须**分区**而不是叠 `detectDragGestures`：
- * 左右各 8dp 的边缘手柄只做裁剪，块主体只做换位，未移动的按下—抬起才交给 tap。
- * 手柄画在内容之上，所以指针先落进手柄就再也到不了块主体的拖动。
+ * 旧实现把 `Modifier.width(contentWidth)` 放进 `horizontalScroll`：4 小时录播在 `160 px/s` 下
+ * 宽达 2,304,000 px（默认 `24 px/s` 超 3 小时 2 分钟即超 `262,142 px`），会直接触发 Compose
+ * `Constraints` 位打包上限抛异常闪退。
  *
- * ## 为什么回调里要重新取 segments
- *
- * 拖动一个片段时，指针每一帧都会回调一次，而 `segments` 可能在这期间被
- * 撤销、删除、500ms 落盘回读换掉。闭包里捕获的是创建手势那一刻的列表，
- * 用它算 `clipOffsetOf(index)` 会拿到过期位置甚至越界。所以统一走
- * `rememberUpdatedState` 读最新值。
+ * 现改为**固定视口宽度 + 自维护 `scrollPx`**：
+ * - overscan 只选待处理的片段；绘制块与命中框都裁到真实视口；
+ * - 仅渲染 `[scrollPx, scrollPx + viewportPx]` 内可见片段、视口裁切后的胶片瓦片、单 Canvas 标尺
+ *   以及视口局部弹幕分桶；
+ * - 每个片段起止坐标严格由累计毫秒换算（零 `gapPx`/`insetPx` 累计漂移），视觉缝隙仅在绘制层内缩；
+ * - 播放头通过 [playheadMsProvider] 在 `offset{}` 阶段延迟读取，避免 30fps 播放引发整轨重组。
+ * @param onZoomChange 缩放比例变更回调，参数为新的 `pxPerSecond` 值（由动态最小缩放下限至 [TimelineMetrics.MAX_PX_PER_SECOND] 映射）。
  */
 @Composable
 fun TimelineView(
     segments: List<ClipSegment>,
     selectedIndex: Int,
-    playheadMs: Long,
+    playheadMs: Long = 0L,
     pxPerSecond: Float,
     magnetEnabled: Boolean,
     canUndo: Boolean,
@@ -142,50 +186,379 @@ fun TimelineView(
     danmakuTimestamps: List<Long> = emptyList(),
     danmakuCacheKey: String = "",
     onTrackScrollPx: (Float) -> Unit = {},
+    playheadMsProvider: (() -> Long)? = null,
+    onQuickSave: () -> Unit = {},
+    externalDropInsertIndex: Int? = null,
+    externalDropTimeMs: Long? = null,
+    externalDropSnapped: Boolean = false,
+    onResizeFromOrigin: ((index: Int, edge: TrimEdge, totalDeltaMs: Long) -> Unit)? = null,
+    altBypassOverride: Boolean = false,
+    onViewportWidthPx: (Float) -> Unit = {},
 ) {
     val density = LocalDensity.current
-    val scroll = rememberScrollState()
-    val currentOnTrackScrollPx by rememberUpdatedState(onTrackScrollPx)
-    LaunchedEffect(scroll.value) {
-        currentOnTrackScrollPx(scroll.value.toFloat())
+    val scope = rememberCoroutineScope()
+    val wheelDriver = remember { TimelineWheelDriver() }
+
+    val latestPlayheadMs by rememberUpdatedState(playheadMs)
+    val latestProvider by rememberUpdatedState(playheadMsProvider)
+    val readPlayheadMs: () -> Long = remember {
+        { latestProvider?.invoke() ?: latestPlayheadMs }
     }
+
     val segmentsState = rememberUpdatedState(segments)
     val pxState = rememberUpdatedState(pxPerSecond)
-    var viewportPx by remember { mutableFloatStateOf(0f) }
+    val rawMagnetState = rememberUpdatedState(magnetEnabled)
+    val altPressedState = remember { mutableStateOf(false) }
+    val altOverrideState = rememberUpdatedState(altBypassOverride)
+    val isMagnetCurrentlyActive: () -> Boolean = remember {
+        { MagnetSnap.isMagnetActive(rawMagnetState.value, altPressedState.value || altOverrideState.value) }
+    }
+    val effectiveMagnetEnabled = MagnetSnap.isMagnetActive(magnetEnabled, altPressedState.value || altBypassOverride)
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnZoomChange by rememberUpdatedState(onZoomChange)
+    val currentOnFit by rememberUpdatedState(onFit)
+    val currentOnTrackScrollPx by rememberUpdatedState(onTrackScrollPx)
 
-    val totalMs = totalDurationMs(segments)
-    val tailPaddingPx = with(density) { 240.dp.toPx() }
+    var viewportPx by remember { mutableFloatStateOf(0f) }
+    var surfaceLeftInRoot by remember { mutableFloatStateOf(0f) }
+    var viewportLeftInRoot by remember { mutableFloatStateOf(0f) }
+    var scrollPx by remember { mutableFloatStateOf(0f) }
+    var isUserScrubbing by remember { mutableStateOf(false) }
+    var isInternalDragging by remember { mutableStateOf(false) }
+    var snapGuideTimeMs by remember { mutableStateOf<Long?>(null) }
+    val lastRawScrubMs = remember { mutableStateOf<Long?>(null) }
+    val activeTrackReeval = remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val totalMs = remember(segments) { totalDurationMs(segments) }
+    val totalMsState = rememberUpdatedState(totalMs)
+    val seamsMillis = remember(segments) { boundariesOf(segments) }
+    val seamsMillisState = rememberUpdatedState(seamsMillis)
+    val seamTargets = remember(seamsMillis) {
+        seamsMillis.map { MagnetTarget(it, priority = 2) }
+    }
+    val seamTargetsState = rememberUpdatedState(seamTargets)
+    val danmakuPeakMillis = remember(danmakuTimestamps, totalMs) {
+        MagnetSnap.extractDanmakuPeakMillis(danmakuTimestamps, totalMs)
+    }
+    val danmakuPeakMillisState = rememberUpdatedState(danmakuPeakMillis)
+    val danmakuPeakTargets = remember(danmakuPeakMillis) {
+        danmakuPeakMillis.map { MagnetTarget(it, priority = 0) }
+    }
+    val danmakuPeakTargetsState = rememberUpdatedState(danmakuPeakTargets)
+    val tailPaddingPx = with(density) { 48.dp.toPx() }
+    val tailPaddingPxState = rememberUpdatedState(tailPaddingPx)
+    val wheelStepPx = with(density) { 84.dp.toPx() }
+    val wheelStepPxState = rememberUpdatedState(wheelStepPx)
+    val fitRightMarginPx = with(density) { TimelineMetrics.FIT_RIGHT_MARGIN_DP.dp.toPx() }
+    val usableViewportPx = TimelineMetrics.usableViewportPx(viewportPx, fitRightMarginPx)
+    val usableViewportPxState = rememberUpdatedState(usableViewportPx)
+    val minPxPerSecond = remember(totalMs, usableViewportPx) {
+        TimelineMetrics.effectiveMinPxPerSecond(totalMs, usableViewportPx)
+    }
+    val minPxState = rememberUpdatedState(minPxPerSecond)
     val mediaWidthPx = TimelineMetrics.xForTime(totalMs, pxPerSecond)
-    val mediaWidth = with(density) { mediaWidthPx.toDp() }
-    val contentWidthPx = max(mediaWidthPx + tailPaddingPx, viewportPx)
-    val contentWidth = with(density) { contentWidthPx.toDp() }
+    val mediaWidthPxState = rememberUpdatedState(mediaWidthPx)
+    val contentWidthPx = TimelineMetrics.scrollContentWidthPx(mediaWidthPx, viewportPx, usableViewportPx, tailPaddingPx)
+    val maxScrollPx = (contentWidthPx - viewportPx).coerceAtLeast(0f)
+    val effectiveScrollPx = scrollPx.coerceIn(0f, maxScrollPx)
+
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) {
+            altPressedState.value = false
+        }
+    }
+
+    val viewportPxState = rememberUpdatedState(viewportPx)
+    val onViewportWidthPxState by rememberUpdatedState(onViewportWidthPx)
+    val scrollPxState = rememberUpdatedState(effectiveScrollPx)
+    val contentWidthPxState = rememberUpdatedState(contentWidthPx)
+    val maxScrollPxState = rememberUpdatedState(maxScrollPx)
+    val scrubbingState = rememberUpdatedState(isUserScrubbing)
+    var didInitialAutoFit by remember(segments.isEmpty()) { mutableStateOf(false) }
+
+    // 记录前一次缩放与已主动锚定过的目标 pxPerSecond，让外部快捷键缩放（Ctrl++/-/0、适配）也能精准锚定
+    var prevPxPerSecond by remember { mutableFloatStateOf(pxPerSecond) }
+    var pendingAnchoredPx by remember { mutableStateOf<Float?>(null) }
+
+    // 首次打开长视频剪辑或拖入首段长素材时，如果当前默认 24 px/s 无法装进一屏且尚未手动缩放到别处，
+    // 自动按当前视口宽度缩放到恰好完整概览整条时间线（短片 <= 一屏时保持 24 px/s 不强行拉宽）。
+    LaunchedEffect(viewportPx, totalMs, didInitialAutoFit) {
+        if (!didInitialAutoFit && viewportPx > 1f && totalMs > 0L) {
+            didInitialAutoFit = true
+            val defaultWidthPx = TimelineMetrics.xForTime(totalMs, TimelineMetrics.DEFAULT_PX_PER_SECOND)
+            if (TimelineMetrics.exceedsFitWidth(defaultWidthPx, usableViewportPx) &&
+                abs(pxState.value - TimelineMetrics.DEFAULT_PX_PER_SECOND) < 0.05f
+            ) {
+                scrollPx = 0f
+                pendingAnchoredPx = TimelineMetrics.fitPxPerSecond(totalMs, usableViewportPx)
+                currentOnFit(viewportPx)
+            }
+        }
+    }
+
+    SideEffect {
+        if (pxPerSecond != prevPxPerSecond) {
+            if (pxPerSecond != pendingAnchoredPx) {
+                wheelDriver.cancel()
+                scrollPx = TimelineMetrics.externalZoomScrollPx(
+                    rawScrollPx = scrollPx,
+                    playheadMs = readPlayheadMs(),
+                    totalMs = totalMs,
+                    oldPxPerSecond = prevPxPerSecond,
+                    newPxPerSecond = pxPerSecond,
+                    tailPaddingPx = tailPaddingPx,
+                    viewportWidthPx = viewportPx,
+                    usableViewportPx = usableViewportPx,
+                )
+            }
+            pendingAnchoredPx = null
+            prevPxPerSecond = pxPerSecond
+        }
+    }
+
+    LaunchedEffect(maxScrollPx) {
+        if (scrollPx > maxScrollPx) {
+            scrollPx = maxScrollPx
+        }
+    }
+
+    LaunchedEffect(effectiveScrollPx) {
+        currentOnTrackScrollPx(effectiveScrollPx)
+    }
+
+    // 播放或键盘微调时自动跟随播放头（用户手动拖拽播放头时让位）
+    LaunchedEffect(Unit) {
+        var prevPos = -1L
+        var consecutiveForward = 0
+        snapshotFlow { readPlayheadMs() }.collect { pos ->
+            val vp = viewportPxState.value
+            if (prevPos >= 0L && pos != prevPos && !scrubbingState.value && vp > 0f) {
+                val delta = pos - prevPos
+                consecutiveForward = if (delta in 1L..150L) {
+                    (consecutiveForward + 1).coerceAtMost(10)
+                } else {
+                    0
+                }
+                val isPlaying = consecutiveForward >= 2
+                val phX = TimelineMetrics.xForTime(pos, pxState.value)
+                val nextScroll = TimelineMetrics.followPlayheadScrollPx(
+                    playheadX = phX,
+                    currentScrollPx = scrollPxState.value,
+                    viewportWidthPx = vp,
+                    contentWidthPx = contentWidthPxState.value,
+                    isPlaying = isPlaying,
+                )
+                if (abs(nextScroll - scrollPxState.value) > 0.5f) {
+                    wheelDriver.cancel()
+                    scrollPx = nextScroll
+                }
+            }
+            prevPos = pos
+        }
+    }
+
+    fun seekWithSnap(rawTimeMs: Long, isDrag: Boolean) {
+        val total = totalMsState.value
+        val clampedRaw = if (total > 0L) rawTimeMs.coerceIn(0L, total) else rawTimeMs.coerceAtLeast(0L)
+        lastRawScrubMs.value = if (isDrag) clampedRaw else null
+        if (isMagnetCurrentlyActive()) {
+            val res = if (isDrag) {
+                val targets = seamTargetsState.value + danmakuPeakTargetsState.value
+                MagnetSnap.snapTargetsDetailed(
+                    edgeMillis = clampedRaw,
+                    targets = targets,
+                    pxPerSecond = pxState.value,
+                    thresholdPx = 10f,
+                    maxThresholdMillis = 650L,
+                )
+            } else {
+                // 单击标尺/空轨使用更克制的磁吸，且仅靠近接缝时轻吸
+                MagnetSnap.snapTargetsDetailed(
+                    edgeMillis = clampedRaw,
+                    targets = seamTargetsState.value,
+                    pxPerSecond = pxState.value,
+                    thresholdPx = 7f,
+                    maxThresholdMillis = 220L,
+                )
+            }
+            snapGuideTimeMs = if (isDrag && res.snapped) res.millis else null
+            currentOnSeek(res.millis)
+        } else {
+            snapGuideTimeMs = null
+            currentOnSeek(clampedRaw)
+        }
+    }
+
+    LaunchedEffect(effectiveMagnetEnabled) {
+        val activeRaw = lastRawScrubMs.value
+        val trackReeval = activeTrackReeval.value
+        if (isUserScrubbing && activeRaw != null) {
+            seekWithSnap(activeRaw, isDrag = true)
+        } else if (trackReeval != null) {
+            trackReeval()
+        } else if (!effectiveMagnetEnabled) {
+            snapGuideTimeMs = null
+        }
+    }
+
+    fun applyAnchoredZoom(newZoom: Float, anchorViewportX: Float) {
+        val clampedZoom = newZoom.coerceIn(0f, 1f)
+        val oldPx = pxState.value
+        val newPx = TimelineMetrics.pxPerSecondForZoom(clampedZoom, minPxState.value)
+        val vp = viewportPxState.value
+        val newMediaW = TimelineMetrics.xForTime(totalMsState.value, newPx)
+        val newContentW = TimelineMetrics.scrollContentWidthPx(newMediaW, vp, usableViewportPxState.value, tailPaddingPxState.value)
+        wheelDriver.cancel()
+        pendingAnchoredPx = newPx
+        scrollPx = TimelineMetrics.anchoredScrollPx(
+            currentScrollPx = scrollPxState.value,
+            anchorViewportX = anchorViewportX,
+            oldPxPerSecond = oldPx,
+            newPxPerSecond = newPx,
+            contentWidthPx = newContentW,
+            viewportWidthPx = vp,
+        )
+        currentOnZoomChange(newPx)
+    }
+
+    fun triggerSmoothHorizontalScroll(deltaPx: Float) {
+        if (!deltaPx.isFinite() || deltaPx == 0f) return
+        val maxS = maxScrollPxState.value
+        if (maxS <= 0f) return
+        val cur = scrollPxState.value
+        if ((deltaPx > 0f && cur >= maxS - 0.5f) || (deltaPx < 0f && cur <= 0.5f)) {
+            if (abs(wheelDriver.remainingPx) < 0.5f) return
+        }
+        val reverses = (wheelDriver.remainingPx > 0f && deltaPx < 0f) ||
+            (wheelDriver.remainingPx < 0f && deltaPx > 0f)
+        val base = if (reverses || !wheelDriver.remainingPx.isFinite()) 0f else wheelDriver.remainingPx
+        wheelDriver.remainingPx = (base + deltaPx).coerceIn(-2400f, 2400f)
+
+        if (wheelDriver.animJob?.isActive != true) {
+            wheelDriver.animJob = scope.launch {
+                var lastNanos = 0L
+                while (abs(wheelDriver.remainingPx) > 0f) {
+                    val step = withFrameNanos { frameNanos ->
+                        val dt = if (lastNanos == 0L) {
+                            1f / 60f
+                        } else {
+                            ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                        }
+                        lastNanos = frameNanos
+                        val rem = wheelDriver.remainingPx
+                        if (!rem.isFinite() || abs(rem) <= 0.5f) {
+                            wheelDriver.remainingPx = 0f
+                            if (rem.isFinite()) rem else 0f
+                        } else {
+                            val alpha = 1f - exp(-18f * dt)
+                            val s = rem * alpha
+                            val next = rem - s
+                            if (abs(next) <= 0.5f) {
+                                wheelDriver.remainingPx = 0f
+                                rem
+                            } else {
+                                wheelDriver.remainingPx = next
+                                s
+                            }
+                        }
+                    }
+                    if (step != 0f) {
+                        val limit = maxScrollPxState.value
+                        val before = scrollPx
+                        val after = (before + step).coerceIn(0f, limit)
+                        scrollPx = after
+                        if (abs(after - before) < 0.01f && abs(step) >= 0.5f) {
+                            wheelDriver.remainingPx = 0f
+                            break
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val handleScrubStart = remember {
+        {
+            isUserScrubbing = true
+            wheelDriver.cancel()
+            currentOnScrubStart()
+        }
+    }
+    val handleScrubEnd = remember {
+        {
+            isUserScrubbing = false
+            lastRawScrubMs.value = null
+            snapGuideTimeMs = null
+            currentOnScrubEnd()
+        }
+    }
 
     Surface(
         color = EditorColors.Track,
         shape = AppDimens.RadiusCard,
         modifier = modifier
             .fillMaxSize()
+            .onGloballyPositioned { surfaceLeftInRoot = it.boundsInRoot().left }
             .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard)
             .pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    if (event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed) {
-                        val delta = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                        if (delta != 0f) {
-                            val zoom = TimelineMetrics.zoomForPxPerSecond(pxState.value)
-                            onZoomChange((zoom - delta * 0.02f).coerceIn(0f, 1f))
-                            event.changes.forEach { it.consume() }
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val anyPressed = event.changes.any { it.pressed }
+                        val nextAlt = if (event.type == PointerEventType.Exit && !anyPressed) {
+                            false
+                        } else {
+                            event.keyboardModifiers.isAltPressed
+                        }
+                        if (altPressedState.value != nextAlt) {
+                            altPressedState.value = nextAlt
                         }
                     }
                 }
             }
-        },
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type != PointerEventType.Scroll) continue
+                        val firstChange = event.changes.firstOrNull() ?: continue
+                        val mods = event.keyboardModifiers
+                        if (mods.isCtrlPressed || mods.isMetaPressed) {
+                            val deltaY = event.changes.fold(0f) { acc, c -> acc + c.scrollDelta.y }
+                            if (deltaY != 0f) {
+                                val vp = viewportPxState.value
+                                val anchorInVp = (surfaceLeftInRoot + firstChange.position.x - viewportLeftInRoot)
+                                    .coerceIn(0f, vp.coerceAtLeast(1f))
+                                val oldZoom = TimelineMetrics.zoomForPxPerSecond(pxState.value, minPxState.value)
+                                applyAnchoredZoom(oldZoom - deltaY * 0.05f, anchorInVp)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else {
+                            // 未按 Ctrl 的普通滚轮 / Shift+滚轮 / 触控板横滑直接映射为时间线平滑横滚
+                            var dx = 0f
+                            var dy = 0f
+                            for (c in event.changes) {
+                                dx += c.scrollDelta.x
+                                dy += c.scrollDelta.y
+                            }
+                            val axisDelta = if (abs(dx) > abs(dy)) dx else dy
+                            if (axisDelta != 0f && maxScrollPxState.value > 0f) {
+                                triggerSmoothHorizontalScroll(axisDelta * wheelStepPxState.value)
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+            },
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp)) {
             TimelineToolbar(
                 magnetEnabled = magnetEnabled,
                 pxPerSecond = pxPerSecond,
+                minPxPerSecond = minPxPerSecond,
                 canUndo = canUndo,
                 canRedo = canRedo,
                 canSplit = canSplit,
@@ -194,14 +567,26 @@ fun TimelineView(
                 onRedo = onRedo,
                 onSplit = onSplit,
                 onDelete = onDelete,
+                onQuickSave = onQuickSave,
                 onToggleMagnet = onToggleMagnet,
-                onFit = { onFit(viewportPx) },
-                onZoomChange = onZoomChange,
+                onFit = {
+                    wheelDriver.cancel()
+                    scrollPx = 0f
+                    pendingAnchoredPx = TimelineMetrics.fitPxPerSecond(totalMsState.value, usableViewportPx)
+                    onFit(viewportPx)
+                },
+                onZoomChange = { newZoom ->
+                    val vp = viewportPx
+                    val phX = TimelineMetrics.xForTime(readPlayheadMs(), pxState.value)
+                    val phLocal = phX - effectiveScrollPx
+                    val anchor = if (phLocal in 0f..vp) phLocal else vp / 2f
+                    applyAnchoredZoom(newZoom, anchor)
+                },
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            Row(modifier = Modifier.fillMaxSize()) {
+            Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 TrackHead(segmentCount = segments.size)
 
                 Box(
@@ -209,95 +594,174 @@ fun TimelineView(
                         .weight(1f)
                         .fillMaxHeight()
                         .clipToBounds()
-                        .onSizeChanged { viewportPx = it.width.toFloat() },
+                        .onSizeChanged {
+                            val w = it.width.toFloat()
+                            viewportPx = w
+                            onViewportWidthPxState(w)
+                        }
+                        .onGloballyPositioned { viewportLeftInRoot = it.boundsInRoot().left },
                 ) {
-                    Column(modifier = Modifier.fillMaxHeight().horizontalScroll(scroll)) {
-                        // 播放头必须在滚动内容**里面**。放在外面手动减 `scroll.value` 时，
-                        // 拉长片段会让 contentWidth 变大、滚动状态被重新夹取，
-                        // 两者不同步就会出现「指针移不到拉长后的位置」。
-                        Column(modifier = Modifier.width(contentWidth)) {
-                            TimeRuler(
-                                width = contentWidth,
-                                pxPerSecond = pxPerSecond,
-                                viewportStartPx = scroll.value.toFloat(),
-                                viewportWidthPx = viewportPx,
-                                onScrubStart = onScrubStart,
-                                onScrubEnd = onScrubEnd,
-                                onSeek = { timeMs ->
-                                    onSeek(if (magnetEnabled) {
-                                        TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
-                                    } else {
-                                        timeMs
-                                    })
-                                },
-                            )
+                    val trackScrollVert = rememberScrollState()
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(trackScrollVert),
+                            ) {
+                            val effectiveViewport = if (viewportPx > 0f) viewportPx else 1280f
+                            // 标尺、弹幕密度条与主轨共用同一外层盒，让播放头红帽延展至标尺下沿、磁吸导引线跨出标尺底缘向下贯通
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    TimeRuler(
+                                        pxPerSecond = pxPerSecond,
+                                        scrollPx = effectiveScrollPx,
+                                        viewportWidthPx = viewportPx,
+                                        mediaWidthPxState = mediaWidthPxState,
+                                        onScrubStart = handleScrubStart,
+                                        onScrubEnd = handleScrubEnd,
+                                        onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
+                                    )
 
-                            // 弹幕密度条与主轨共用同一外层盒，确保播放头红线从标尺底边一路贯通下来，避免白色辅助线叠线错色。
-                            Box(modifier = Modifier.width(contentWidth)) {
-                                Column(modifier = Modifier.width(contentWidth)) {
-                                    if (danmakuTimestamps.isNotEmpty()) {
-                                        DanmakuDensityStrip(
-                                            timestamps = danmakuTimestamps,
-                                            totalMillis = totalMs,
-                                            height = 26.dp,
-                                            playheadMillis = null,
-                                            onSeek = { onSeek(it) },
-                                            onDarkSurface = true,
-                                            modifier = Modifier.width(mediaWidth.coerceAtLeast(1.dp)),
-                                        )
+                                    if (danmakuTimestamps.isNotEmpty() && totalMs > 0L && mediaWidthPx > 0f) {
+                                        val visStartPx = effectiveScrollPx.coerceIn(0f, mediaWidthPx)
+                                        val visEndPx = (effectiveScrollPx + effectiveViewport).coerceIn(0f, mediaWidthPx)
+                                        val visWidthPx = (visEndPx - visStartPx).coerceAtLeast(0f)
+                                        val isDarkTimeline = EditorColors.isDark
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(30.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(EditorColors.Background.copy(alpha = 0.55f))
+                                                .clipToBounds(),
+                                        ) {
+                                            if (visWidthPx >= 1f) {
+                                                val stripOffsetPx = visStartPx - effectiveScrollPx
+                                                val startFrac = (visStartPx / mediaWidthPx).coerceIn(0f, 1f)
+                                                val endFrac = (visEndPx / mediaWidthPx).coerceIn(startFrac, 1f)
+                                                DanmakuDensityStrip(
+                                                    timestamps = danmakuTimestamps,
+                                                    totalMillis = totalMs,
+                                                    height = 30.dp,
+                                                    playheadMillis = null,
+                                                    onSeek = { targetMs ->
+                                                        snapGuideTimeMs = null
+                                                        val total = totalMsState.value
+                                                        val directMs = if (total > 0L) {
+                                                            targetMs.coerceIn(0L, total)
+                                                        } else {
+                                                            targetMs.coerceAtLeast(0L)
+                                                        }
+                                                        currentOnSeek(directMs)
+                                                    },
+                                                    onDarkSurface = isDarkTimeline,
+                                                    viewportStartFraction = startFrac,
+                                                    viewportEndFraction = endFrac,
+                                                    modifier = Modifier
+                                                        .offset { IntOffset(stripOffsetPx.roundToInt(), 0) }
+                                                        .width(with(density) { visWidthPx.toDp() }.coerceAtLeast(1.dp)),
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(4.dp))
                                     }
-                                    Box(modifier = Modifier.width(contentWidth).height(76.dp)) {
+
+                                    Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
                                         TrackContent(
                                             segments = segments,
                                             segmentsState = segmentsState,
+                                            seamsMillisState = seamsMillisState,
+                                            danmakuPeakMillisState = danmakuPeakMillisState,
                                             selectedIndex = selectedIndex,
                                             pxPerSecond = pxPerSecond,
+                                            scrollPx = effectiveScrollPx,
+                                            viewportWidthPx = viewportPx,
+                                            mediaWidthPxState = mediaWidthPxState,
                                             segmentCovers = segmentCovers,
                                             coverCache = coverCache,
-                                            contentWidth = contentWidth,
                                             onSelect = onSelect,
-                                            onSeek = { timeMs ->
-                                                onSeek(if (magnetEnabled) {
-                                                    TimelineMetrics.snapTime(timeMs, boundariesOf(segmentsState.value), pxPerSecond)
-                                                } else {
-                                                    timeMs
-                                                })
-                                            },
-                                            onScrubStart = onScrubStart,
-                                            onScrubEnd = onScrubEnd,
+                                            onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
+                                            onScrubStart = handleScrubStart,
+                                            onScrubEnd = handleScrubEnd,
                                             onMove = onMove,
                                             onResizeStart = onResizeStart,
                                             onResize = onResize,
+                                            onResizeFromOrigin = onResizeFromOrigin,
                                             onResizeEnd = onResizeEnd,
                                             onTrackBounds = onTrackBounds,
-                                            magnetEnabled = magnetEnabled,
-                                            playheadMs = playheadMs,
+                                            isMagnetActive = isMagnetCurrentlyActive,
+                                            readPlayheadMs = readPlayheadMs,
+                                            onSnapGuide = { snapGuideTimeMs = it },
+                                            onInternalDraggingChange = { isInternalDragging = it },
+                                            onRegisterActiveReeval = { activeTrackReeval.value = it },
+                                            externalDropInsertIndex = externalDropInsertIndex,
+                                            externalDropTimeMs = externalDropTimeMs,
+                                            externalDropSnapped = externalDropSnapped,
                                         )
                                     }
                                 }
-                                // 跟着内容一起滚动，不再手动减 scrollPx。
+
+                                val activeSnapGuideMs = snapGuideTimeMs
+                                    ?: externalDropTimeMs?.takeIf { !isInternalDragging && externalDropSnapped }
+
+                                // 播放头：通过 readPlayheadMs 在 offset 阶段延迟读取，避免 30fps 重组整轨
                                 PlayheadOverlay(
-                                    playheadMs = playheadMs,
+                                    readPlayheadMs = readPlayheadMs,
                                     pxPerSecond = pxPerSecond,
-                                    onScrubStart = onScrubStart,
-                                    onScrubEnd = onScrubEnd,
-                                    onSeek = onSeek,
+                                    scrollPxState = scrollPxState,
+                                    mediaWidthPxState = mediaWidthPxState,
+                                    snapGuideTimeMs = activeSnapGuideMs,
+                                    isUserScrubbing = isUserScrubbing,
+                                    onScrubStart = handleScrubStart,
+                                    onScrubEnd = handleScrubEnd,
+                                    onSeek = { timeMs -> seekWithSnap(timeMs, isDrag = true) },
                                     modifier = Modifier.matchParentSize(),
+                                )
+
+                                // 磁吸参考竖线（zIndex 22f 高于 PlayheadOverlay 的 20f）：跨出标尺底缘向下贯穿弹幕条与主轨
+                                activeSnapGuideMs?.let { guideMs ->
+                                    SnapGuideOverlay(
+                                        guideMs = guideMs,
+                                        pxPerSecond = pxPerSecond,
+                                        scrollPx = effectiveScrollPx,
+                                        viewportWidthPx = effectiveViewport,
+                                        rulerHeight = 24.dp,
+                                        modifier = Modifier.matchParentSize().zIndex(22f),
+                                    )
+                                }
+                            }
+                            }
+                            if (trackScrollVert.maxValue > 0) {
+                                com.liverec.desktop.ui.components.AppVerticalScrollbar(
+                                    scrollState = trackScrollVert,
+                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
                                 )
                             }
                         }
+
+                        TimelineHorizontalScrollbar(
+                            scrollPx = effectiveScrollPx,
+                            contentWidthPx = contentWidthPx,
+                            viewportWidthPx = viewportPx,
+                            onScrollTo = { next ->
+                                wheelDriver.cancel()
+                                scrollPx = next.coerceIn(0f, maxScrollPx)
+                            },
+                            modifier = Modifier.fillMaxWidth().height(10.dp),
+                        )
                     }
                 }
             }
         }
     }
-
 }
 
 @Composable
 private fun TimelineToolbar(
     magnetEnabled: Boolean,
     pxPerSecond: Float,
+    minPxPerSecond: Float,
     canUndo: Boolean,
     canRedo: Boolean,
     canSplit: Boolean,
@@ -306,17 +770,19 @@ private fun TimelineToolbar(
     onRedo: () -> Unit,
     onSplit: () -> Unit,
     onDelete: () -> Unit,
+    onQuickSave: () -> Unit,
     onToggleMagnet: () -> Unit,
     onFit: () -> Unit,
     onZoomChange: (Float) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().height(34.dp),
+        modifier = Modifier.fillMaxWidth().height(32.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销 (Ctrl+Z)", canUndo, onUndo)
         ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做 (Ctrl+Y)", canRedo, onRedo)
+        ToolIcon(Icons.Default.Save, "保存草稿 (Ctrl+S)", true, onQuickSave)
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
         ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
         ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
@@ -328,13 +794,14 @@ private fun TimelineToolbar(
         Spacer(modifier = Modifier.weight(1f))
 
         Text(
-            text = "${pxPerSecond.roundToInt()} px/s",
+            text = TimelineMetrics.formatZoomScale(pxPerSecond),
             color = EditorColors.TextSecondary,
             fontSize = 11.sp,
             style = TabularNumberStyle,
+            maxLines = 1,
         )
         Slider(
-            value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond),
+            value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
             onValueChange = onZoomChange,
             valueRange = 0f..1f,
             colors = SliderDefaults.colors(
@@ -342,14 +809,14 @@ private fun TimelineToolbar(
                 activeTrackColor = EditorColors.Accent,
                 inactiveTrackColor = EditorColors.Raised,
             ),
-            modifier = Modifier.width(140.dp).padding(start = 6.dp),
+            modifier = Modifier.width(128.dp).padding(start = 6.dp),
         )
     }
 }
 
 @Composable
 private fun ToolIcon(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     description: String,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -372,8 +839,6 @@ private fun ToolIcon(
  * 注意 [checked] 与 [enabled] 是**两件事**：
  * - [checked] 只管配色（开着绿底、关着灰底）；
  * - [enabled] 只管能不能点。
- *
- * 之前两者合并成一个参数，导致磁吸一旦关掉就再也点不开。
  */
 @Composable
 internal fun TimelineToolChip(
@@ -396,8 +861,8 @@ internal fun TimelineToolChip(
     }
     var focused by remember { mutableStateOf(false) }
     val control = if (action) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
-    AppTooltip(if (action) "适配：在视口中显示完整剪辑时间线" else "磁吸：拖动时对齐到临近片段边缘与播放头") {
+    else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
+    AppTooltip(if (action) "适配：在视口中显示完整剪辑时间线 (Ctrl+0)" else "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭）") {
         Box(
             modifier = Modifier
                 .height(24.dp)
@@ -422,12 +887,12 @@ internal fun TimelineToolChip(
 private fun TrackHead(segmentCount: Int) {
     Column(
         modifier = Modifier
-            .width(96.dp)
+            .width(80.dp)
             .fillMaxHeight()
-            .padding(top = 2.dp, end = 8.dp)
+            .padding(top = 2.dp, end = 6.dp)
             .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Text("主轨", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -440,94 +905,145 @@ private fun TrackHead(segmentCount: Int) {
     }
 }
 
+/**
+ * 单 Canvas 虚拟化时间标尺：只绘制视口内可见的主/次刻度与时间码，零 Composable 节点开销。
+ */
 @Composable
 private fun TimeRuler(
-    width: Dp,
     pxPerSecond: Float,
-    viewportStartPx: Float,
+    scrollPx: Float,
     viewportWidthPx: Float,
+    mediaWidthPxState: State<Float>,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
-    onSeek: (Long) -> Unit,
+    onSeek: (Long, Boolean) -> Unit,
 ) {
-    val stepSeconds = TimelineMetrics.rulerStepSeconds(pxPerSecond)
-    val stepPx = stepSeconds * pxPerSecond
-    val firstPx = (viewportStartPx - 120f).coerceAtLeast(0f)
-    val lastPx = viewportStartPx + viewportWidthPx + 120f
-    val firstStep = (firstPx / stepPx).toInt()
-    val lastStep = (lastPx / stepPx).toInt()
+    val currentScrollPx by rememberUpdatedState(scrollPx)
+    val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
-    Box(
+    // 在 Composable 作用域捕获双主题颜色，安全传给非 Composable DrawScope
+    val labelColor = EditorColors.TextSecondary
+    val majorTickColor = EditorColors.TextSecondary.copy(alpha = 0.45f)
+    val minorTickColor = EditorColors.Divider
+    val dividerColor = EditorColors.Divider
+    val measurer = rememberTextMeasurer()
+    val labelStyle = remember(labelColor) {
+        TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 10.sp,
+            color = labelColor,
+            fontFeatureSettings = "tnum",
+        )
+    }
+
+    Canvas(
         modifier = Modifier
-            .width(width)
+            .fillMaxWidth()
             .height(24.dp)
-            .pointerInput(pxPerSecond) {
+            .clipToBounds()
+            .pointerInput(Unit) {
                 detectTapGestures { position ->
-                    currentOnSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
+                    val contentX = TimelineMetrics.clampPlayheadContentX(
+                        position.x + currentScrollPx,
+                        mediaWidthPxState.value,
+                    )
+                    currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), false)
                 }
             }
-            .pointerInput(pxPerSecond) {
-                var x = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        x = offset.x
-                        currentOnScrubStart()
-                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        x += dragAmount
-                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
-                    },
-                    onDragEnd = { currentOnScrubEnd() },
-                    onDragCancel = { currentOnScrubEnd() },
-                )
+            .pointerInput(Unit) {
+                var scrubActive = false
+                fun seekAt(localX: Float) {
+                    val contentX = TimelineMetrics.clampPlayheadContentX(
+                        localX + currentScrollPx,
+                        mediaWidthPxState.value,
+                    )
+                    currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), true)
+                }
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            scrubActive = true
+                            currentOnScrubStart()
+                            seekAt(offset.x)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            seekAt(change.position.x)
+                        },
+                        onDragEnd = {
+                            if (scrubActive) {
+                                scrubActive = false
+                                currentOnScrubEnd()
+                            }
+                        },
+                        onDragCancel = {
+                            if (scrubActive) {
+                                scrubActive = false
+                                currentOnScrubEnd()
+                            }
+                        },
+                    )
+                } finally {
+                    if (scrubActive) {
+                        scrubActive = false
+                        currentOnScrubEnd()
+                    }
+                }
             },
     ) {
+        if (size.width <= 0f || pxPerSecond <= 0f) return@Canvas
+        val stepSeconds = TimelineMetrics.rulerStepSeconds(pxPerSecond)
+        val stepPx = stepSeconds * pxPerSecond
+        val effectiveViewport = if (viewportWidthPx > 0f) viewportWidthPx else size.width
+        val firstPx = (scrollPx - 120f).coerceAtLeast(0f)
+        val lastPx = scrollPx + effectiveViewport + 120f
+        val firstStep = (firstPx / stepPx).toInt().coerceAtLeast(0)
+        val lastStep = (lastPx / stepPx).toInt().coerceAtLeast(firstStep)
+
+        val tickWidth = 1.dp.toPx().coerceAtLeast(1f)
+        val majorHeight = 6.dp.toPx()
+        val minorHeight = 3.dp.toPx()
+        val labelPadX = 4.dp.toPx()
+        val labelTopY = 1.dp.toPx()
+        val dividerHeight = 0.8.dp.toPx()
+        val minLabelGapPx = 6.dp.toPx()
+        var lastDrawnLabelRight = Float.NEGATIVE_INFINITY
+
         for (index in firstStep..lastStep) {
-            if (index < 0) continue
             val timeMs = index.toLong() * stepSeconds * 1000L
-            val xPx = TimelineMetrics.xForTime(timeMs, pxPerSecond)
-            val xDp = with(LocalDensity.current) { xPx.toDp() }
-            Text(
-                text = TimelineMetrics.formatRulerLabel(timeMs),
-                color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
-                style = TabularNumberStyle,
-                modifier = Modifier
-                    .offset(x = xDp)
-                    .padding(start = 4.dp, top = 1.dp),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .offset(x = xDp)
-                    .width(1.dp)
-                    .height(6.dp)
-                    .background(EditorColors.TextSecondary.copy(alpha = 0.45f)),
-            )
-            if (index < lastStep) {
-                val midXPx = TimelineMetrics.xForTime(timeMs + stepSeconds * 500L, pxPerSecond)
-                val midXDp = with(LocalDensity.current) { midXPx.toDp() }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .offset(x = midXDp)
-                        .width(1.dp)
-                        .height(3.dp)
-                        .background(EditorColors.Divider),
+            val screenX = TimelineMetrics.xForTime(timeMs, pxPerSecond) - scrollPx
+
+            if (screenX in -120f..(size.width + 40f)) {
+                val layout = measurer.measure(TimelineMetrics.formatRulerLabel(timeMs), labelStyle)
+                val drawLeft = screenX + labelPadX
+                if (drawLeft >= lastDrawnLabelRight + minLabelGapPx && drawLeft + layout.size.width <= size.width + 40f) {
+                    drawText(layout, topLeft = Offset(drawLeft, labelTopY))
+                    lastDrawnLabelRight = drawLeft + layout.size.width.toFloat()
+                }
+                drawRect(
+                    color = majorTickColor,
+                    topLeft = Offset(screenX, size.height - majorHeight),
+                    size = Size(tickWidth, majorHeight),
+                )
+            }
+
+            val midScreenX = TimelineMetrics.xForTime(timeMs + stepSeconds * 500L, pxPerSecond) - scrollPx
+            if (midScreenX in -4f..(size.width + 4f)) {
+                drawRect(
+                    color = minorTickColor,
+                    topLeft = Offset(midScreenX, size.height - minorHeight),
+                    size = Size(tickWidth, minorHeight),
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .height(0.8.dp)
-                .background(EditorColors.Divider),
+
+        drawRect(
+            color = dividerColor,
+            topLeft = Offset(0f, size.height - dividerHeight),
+            size = Size(size.width, dividerHeight),
         )
     }
 }
@@ -536,278 +1052,475 @@ private fun TimeRuler(
 private fun TrackContent(
     segments: List<ClipSegment>,
     segmentsState: State<List<ClipSegment>>,
+    seamsMillisState: State<List<Long>>,
+    danmakuPeakMillisState: State<List<Long>>,
     selectedIndex: Int,
     pxPerSecond: Float,
+    scrollPx: Float,
+    viewportWidthPx: Float,
+    mediaWidthPxState: State<Float>,
     segmentCovers: Map<String, File>,
     coverCache: CoverFrameCache,
-    contentWidth: Dp,
     onSelect: (Int) -> Unit,
-    onSeek: (Long) -> Unit,
+    onSeek: (Long, Boolean) -> Unit,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onResizeStart: () -> Unit,
     onResize: (Int, TrimEdge, Long) -> Unit,
+    onResizeFromOrigin: ((Int, TrimEdge, Long) -> Unit)?,
     onResizeEnd: () -> Unit,
     onTrackBounds: (Rect) -> Unit,
-    magnetEnabled: Boolean,
-    playheadMs: Long,
+    isMagnetActive: () -> Boolean,
+    readPlayheadMs: () -> Long,
+    onSnapGuide: (Long?) -> Unit,
+    onInternalDraggingChange: (Boolean) -> Unit,
+    onRegisterActiveReeval: ((() -> Unit)?) -> Unit,
+    externalDropInsertIndex: Int?,
+    externalDropTimeMs: Long?,
+    externalDropSnapped: Boolean,
 ) {
     val density = LocalDensity.current
 
-    // 拖动中的布局预览：哪个片段在拖、它会落到第几位、插入线画在哪。
-    // -1 表示没在拖，这时回归普通排布。
     var draggingIndex by remember { mutableIntStateOf(-1) }
+    var resizingIndex by remember { mutableIntStateOf(-1) }
     var dropSlot by remember { mutableIntStateOf(-1) }
     var dropLineX by remember { mutableFloatStateOf(0f) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    val effectiveViewport = viewportWidthPx.coerceAtLeast(0f)
     val gapPx = with(density) { 2.dp.toPx() }
-    val insetPx = with(density) { 2.dp.toPx() }
     val minHitPx = with(density) { TimelineMetrics.MIN_HIT_WIDTH_DP.dp.toPx() }
     val handlePx = with(density) { 8.dp.toPx() }
+    val currentScrollPx by rememberUpdatedState(scrollPx)
+    val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
     val currentOnMove by rememberUpdatedState(onMove)
-    val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
+    val currentOnResizeFromOrigin by rememberUpdatedState(onResizeFromOrigin)
+    val currentIsMagnetActive by rememberUpdatedState(isMagnetActive)
+    val currentReadPlayheadMs by rememberUpdatedState(readPlayheadMs)
+    val currentOnSnapGuide by rememberUpdatedState(onSnapGuide)
+    val currentOnInternalDraggingChange by rememberUpdatedState(onInternalDraggingChange)
+    val currentOnRegisterActiveReeval by rememberUpdatedState(onRegisterActiveReeval)
+
+    val emptyDropHighlight = segments.isEmpty() && (externalDropTimeMs != null || externalDropInsertIndex != null)
+    val spans = remember(segments, pxPerSecond) {
+        if (segments.isEmpty()) emptyList()
+        else TimelineMetrics.layoutSegmentSpans(segments.map { it.durationMillis }, pxPerSecond)
+    }
 
     Box(
         modifier = Modifier
-            .width(contentWidth)
+            .fillMaxWidth()
             .height(76.dp)
+            .clipToBounds()
             .onGloballyPositioned { onTrackBounds(it.boundsInRoot()) }
             .background(EditorColors.Background, RoundedCornerShape(8.dp))
-            .pointerInput(pxPerSecond) {
+            .then(
+                if (emptyDropHighlight) {
+                    val borderColor = if (externalDropSnapped) EditorColors.SnapGuide else EditorColors.Accent
+                    Modifier.border(1.5.dp, borderColor, RoundedCornerShape(8.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .pointerInput(Unit) {
                 detectTapGestures { position ->
-                    currentOnSeek(TimelineMetrics.timeForX(position.x, pxPerSecond))
+                    val contentX = TimelineMetrics.clampPlayheadContentX(
+                        position.x + currentScrollPx,
+                        mediaWidthPxState.value,
+                    )
+                    currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), false)
                 }
             }
-            .pointerInput(pxPerSecond) {
-                var x = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        x = offset.x
-                        currentOnScrubStart()
-                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        x += dragAmount
-                        currentOnSeek(TimelineMetrics.timeForX(x, pxPerSecond))
-                    },
-                    onDragEnd = { currentOnScrubEnd() },
-                    onDragCancel = { currentOnScrubEnd() },
-                )
+            .pointerInput(Unit) {
+                var scrubActive = false
+                fun seekAt(localX: Float) {
+                    val contentX = TimelineMetrics.clampPlayheadContentX(
+                        localX + currentScrollPx,
+                        mediaWidthPxState.value,
+                    )
+                    currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), true)
+                }
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            scrubActive = true
+                            currentOnScrubStart()
+                            seekAt(offset.x)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            seekAt(change.position.x)
+                        },
+                        onDragEnd = {
+                            if (scrubActive) {
+                                scrubActive = false
+                                currentOnScrubEnd()
+                            }
+                        },
+                        onDragCancel = {
+                            if (scrubActive) {
+                                scrubActive = false
+                                currentOnScrubEnd()
+                            }
+                        },
+                    )
+                } finally {
+                    if (scrubActive) {
+                        scrubActive = false
+                        currentOnScrubEnd()
+                    }
+                }
             },
     ) {
         if (segments.isEmpty()) {
             Text(
-                text = "把左边的素材拖到这里，或单击素材追加到末尾",
-                color = EditorColors.TextSecondary,
+                text = if (emptyDropHighlight) "松手添加到时间线" else "把左边的素材拖到这里，或单击素材追加到末尾",
+                color = if (emptyDropHighlight) {
+                    if (externalDropSnapped) EditorColors.SnapGuide else EditorColors.Accent
+                } else {
+                    EditorColors.TextSecondary
+                },
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
             )
         } else {
-            val widthsPx = segments.map { TimelineMetrics.xForTime(it.durationMillis, pxPerSecond) }
+            // 零累计漂移：每段严格按累计时间换算 [leftPx, rightPx]
+            val homeX = remember(spans) { FloatArray(spans.size) { spans[it].leftPx } }
+            val widthsPx = remember(spans) { spans.map { it.widthPx } }
+            val currentHomeX by rememberUpdatedState(homeX)
+            val currentWidthsPx by rememberUpdatedState(widthsPx)
 
-            // 每块「原本」的左上角 x（不含被拖块的位移），落点判定与插入线都基于它。
-            val homeX = FloatArray(segments.size)
-            run {
-                var cursor = insetPx
-                segments.indices.forEach { i ->
-                    homeX[i] = cursor
-                    cursor += widthsPx[i] + gapPx
+            val visibleRange = TimelineMetrics.visibleSegmentIndices(
+                spans = spans,
+                viewportStartPx = scrollPx,
+                viewportWidthPx = effectiveViewport,
+                overscanPx = 120f,
+            )
+            val renderIndices = remember(visibleRange, draggingIndex, resizingIndex, segments.size) {
+                val list = ArrayList<Int>(
+                    (if (visibleRange.isEmpty()) 0 else visibleRange.last - visibleRange.first + 1) + 2,
+                )
+                if (!visibleRange.isEmpty()) {
+                    for (i in visibleRange) list.add(i)
                 }
+                if (draggingIndex in segments.indices && draggingIndex !in visibleRange) {
+                    list.add(draggingIndex)
+                }
+                if (resizingIndex in segments.indices && resizingIndex !in visibleRange && resizingIndex != draggingIndex) {
+                    list.add(resizingIndex)
+                }
+                list
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                // 如果有被拖动的块，在它原本的位置画一个半透明占位轮廓，让用户看清原位在哪
+                // 被拖动块原位的半透明占位轮廓（同样裁切到视口宽度防大段超限）
                 val activeDraggingIndex = draggingIndex
                 if (activeDraggingIndex in segments.indices) {
-                    val w = widthsPx[activeDraggingIndex]
-                    val placeholderX = homeX[activeDraggingIndex].roundToInt()
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(placeholderX, 0) }
-                            .width(with(density) { w.toDp() }.coerceAtLeast(2.dp))
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(EditorColors.Raised.copy(alpha = 0.35f))
-                            .border(1.dp, EditorColors.Divider.copy(alpha = 0.6f), RoundedCornerShape(6.dp)),
+                    val slice = TimelineMetrics.clipBlockVisualSlice(
+                        contentLeftPx = homeX[activeDraggingIndex],
+                        contentWidthPx = widthsPx[activeDraggingIndex],
+                        gapPx = gapPx,
+                        viewportStartPx = scrollPx,
+                        viewportWidthPx = effectiveViewport,
                     )
+                    if (slice != null) {
+                        val phShape = RoundedCornerShape(
+                            topStart = if (slice.showsLeftEdge) 6.dp else 0.dp,
+                            bottomStart = if (slice.showsLeftEdge) 6.dp else 0.dp,
+                            topEnd = if (slice.showsRightEdge) 6.dp else 0.dp,
+                            bottomEnd = if (slice.showsRightEdge) 6.dp else 0.dp,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(slice.screenLeftPx.roundToInt(), 0) }
+                                .width(with(density) { slice.clippedWidthPx.toDp() })
+                                .fillMaxHeight()
+                                .clip(phShape)
+                                .background(EditorColors.Raised.copy(alpha = 0.35f))
+                                .border(1.dp, EditorColors.Divider.copy(alpha = 0.6f), phShape),
+                        )
+                    }
                 }
 
-                // 渲染分两层：
-                //   1) 视觉层 ClipBlock 只画方块（等比宽度），不挂任何手势；
-                //   2) 交互层按 clipHitGeometry 的命中区与手柄布局，窄片段也能点中、两端也能裁。
-                // 两层都包在 key(segment.id) 里，但 pointerInput 的 key 带上 index，
-                // 否则换位后 composable 存活而 index 不刷新，点击会作用到错误的块。
-                segments.forEachIndexed { index, segment ->
+                fun viewportSlice(left: Float, width: Float) =
+                    TimelineMetrics.viewportSlice(left, width, scrollPx, effectiveViewport)
+
+                renderIndices.forEach { index ->
+                    val segment = segments[index]
                     key(segment.id) {
                         val w = widthsPx[index]
                         val isDragged = index == draggingIndex
+                        val isResizingThis = index == resizingIndex
                         val home = homeX[index]
-                        val leftPx = if (isDragged) home + dragOffsetPx else home
+                        val contentLeftPx = if (isDragged) home + dragOffsetPx else home
+
+                        val visualSlice = TimelineMetrics.clipBlockVisualSlice(
+                            contentLeftPx = contentLeftPx,
+                            contentWidthPx = w,
+                            gapPx = gapPx,
+                            viewportStartPx = scrollPx,
+                            viewportWidthPx = effectiveViewport,
+                        )
+
+                        if (visualSlice != null) {
+                            ClipBlock(
+                                index = index,
+                                selected = index == selectedIndex,
+                                width = with(density) { visualSlice.clippedWidthPx.toDp() },
+                                tilePhasePx = visualSlice.tilePhasePx,
+                                showsLeftEdge = visualSlice.showsLeftEdge,
+                                showsRightEdge = visualSlice.showsRightEdge,
+                                cover = segmentCovers[segment.id],
+                                coverCache = coverCache,
+                                dragging = isDragged,
+                                modifier = Modifier
+                                    .offset { IntOffset(visualSlice.screenLeftPx.roundToInt(), 0) }
+                                    .zIndex(if (isDragged) 10f else 1f)
+                                    .fillMaxHeight(),
+                            )
+                        }
+
                         val hit = TimelineMetrics.clipHitGeometry(
-                            visualLeftPx = leftPx,
+                            visualLeftPx = contentLeftPx,
                             visualWidthPx = w,
                             minHitPx = minHitPx,
                             handlePx = handlePx,
                         )
 
-                        ClipBlock(
-                            index = index,
-                            segment = segment,
-                            selected = index == selectedIndex,
-                            width = with(density) { w.toDp() }.coerceAtLeast(2.dp),
-                            cover = segmentCovers[segment.id],
-                            coverCache = coverCache,
-                            dragging = isDragged,
-                            modifier = Modifier
-                                .offset { IntOffset(leftPx.roundToInt(), 0) }
-                                .zIndex(if (isDragged) 10f else 1f)
-                                .fillMaxHeight(),
-                        )
-
-                        val currentHomeX by rememberUpdatedState(homeX)
-                        val currentWidthsPx by rememberUpdatedState(widthsPx)
-
-                        // 命中框：点击选中 + 水平拖动换位
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(hit.hitLeftPx.roundToInt(), 0) }
-                                .width(with(density) { hit.hitWidthPx.toDp() })
-                                .fillMaxHeight()
-                                .zIndex(if (isDragged) 11f else 2f)
-                                .pointerInput(segment.id, index, pxPerSecond) {
-                                    var total = 0f
-                                    detectHorizontalDragGestures(
-                                        onDragStart = {
-                                            total = 0f
-                                            draggingIndex = index
-                                            dragOffsetPx = 0f
-                                            dropSlot = index
-                                            dropLineX = currentHomeX.getOrElse(index) { 0f }
-                                        },
-                                        onHorizontalDrag = { change, amount ->
-                                            change.consume()
-                                            total += amount
-                                            val latestHome = currentHomeX
-                                            val latestWidths = currentWidthsPx
-                                            if (index !in latestHome.indices || index !in latestWidths.indices) return@detectHorizontalDragGestures
-                                            // 磁吸：算落点之前把被拖块左缘吸到最近接缝。
-                                            // 注意：total 必须纯累加手势位移，绝对不能用 snapped 倒写回 total。
-                                            // 否则单帧微小位移（1~2px）永远小于 12px 阈值，片段会陷入磁吸陷阱永远拖不出来。
-                                            val rawLeft = latestHome[index] + total
-                                            val effectiveLeft = if (currentMagnetEnabled) {
-                                                MagnetSnap.snapDropX(
-                                                    draggedLeftPx = rawLeft,
-                                                    seams = MagnetSnap.dropSeams(
-                                                        homeX = latestHome,
-                                                        widthsPx = latestWidths,
-                                                        draggingIndex = index,
-                                                        gapPx = gapPx,
-                                                        insetPx = insetPx,
-                                                    ),
-                                                )
+                        val hitSlice = viewportSlice(hit.hitLeftPx, hit.hitWidthPx)
+                        // 起拖后即使完全移出视口也保留零宽输入节点，直到本次手势结束。
+                        if (hitSlice.widthPx > 0f || isDragged) {
+                            val hitBoxCoords = remember(segment.id) { CoordsHolder() }
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(hitSlice.leftPx.roundToInt(), 0) }
+                                    .width(with(density) { hitSlice.widthPx.toDp() })
+                                    .fillMaxHeight()
+                                    .zIndex(if (isDragged) 11f else 2f)
+                                    .onGloballyPositioned { hitBoxCoords.coords = it }
+                                    .pointerInput(segment.id, index, pxPerSecond) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val downCoords = hitBoxCoords.coords
+                                            val downRootX = if (downCoords != null && downCoords.isAttached) {
+                                                downCoords.localToRoot(down.position).x
                                             } else {
-                                                rawLeft
+                                                Float.NaN
                                             }
-                                            val effectiveOffset = effectiveLeft - latestHome[index]
-                                            dragOffsetPx = effectiveOffset
-                                            val target = TimelineMetrics.calculateDropTarget(
-                                                homeX = latestHome,
-                                                widthsPx = latestWidths,
-                                                draggingIndex = index,
-                                                dragOffsetPx = effectiveOffset,
-                                                gapPx = gapPx,
-                                                insetPx = insetPx,
-                                            )
-                                            dropSlot = target.slotIndex
-                                            dropLineX = target.indicatorX
-                                        },
-                                        onDragEnd = {
-                                            val from = draggingIndex
-                                            val target = dropSlot
-                                            draggingIndex = -1
-                                            dropSlot = -1
-                                            dragOffsetPx = 0f
-                                            val list = segmentsState.value
-                                            if (from in list.indices && target in list.indices && target != from) {
-                                                currentOnMove(from, target)
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            draggingIndex = -1
-                                            dropSlot = -1
-                                            dragOffsetPx = 0f
-                                        },
-                                    )
-                                }
-                                .pointerInput(segment.id, index) {
-                                    detectTapGestures {
-                                        currentOnSelect(index)
-                                    }
-                                },
-                        )
+                                            var total = 0f
+                                            var hasLeftOrigin = false
+                                            var dragStarted = false
 
-                        // 手柄：拖两端裁剪。拖动中隐藏，避免跟着命中框一起飘。
+                                            fun applyClipDrag() {
+                                                if (abs(total) > MagnetSnap.ORIGIN_HYSTERESIS_PX) {
+                                                    hasLeftOrigin = true
+                                                }
+                                                val latestHome = currentHomeX
+                                                val latestWidths = currentWidthsPx
+                                                val latestSeamsMs = seamsMillisState.value
+                                                if (index !in latestHome.indices || index !in latestWidths.indices) return
+                                                val rawLeft = latestHome[index] + total
+                                                val effectiveLeft = if (currentIsMagnetActive()) {
+                                                    val snapRes = MagnetSnap.snapSegmentDrag(
+                                                        rawLeftPx = rawLeft,
+                                                        segmentWidthPx = latestWidths[index],
+                                                        seamsMillis = latestSeamsMs,
+                                                        draggingIndex = index,
+                                                        playheadMs = currentReadPlayheadMs(),
+                                                        pxPerSecond = pxPerSecond,
+                                                        hasLeftOrigin = hasLeftOrigin,
+                                                        thresholdPx = 10f,
+                                                        maxThresholdMillis = 650L,
+                                                    )
+                                                    currentOnSnapGuide(snapRes.guideTimeMillis)
+                                                    snapRes.leftPx
+                                                } else {
+                                                    currentOnSnapGuide(null)
+                                                    rawLeft
+                                                }
+                                                val effectiveOffset = effectiveLeft - latestHome[index]
+                                                dragOffsetPx = effectiveOffset
+                                                val target = TimelineMetrics.calculateDropTarget(
+                                                    homeX = latestHome,
+                                                    widthsPx = latestWidths,
+                                                    draggingIndex = index,
+                                                    dragOffsetPx = effectiveOffset,
+                                                    gapPx = 0f,
+                                                    insetPx = 0f,
+                                                )
+                                                dropSlot = target.slotIndex
+                                                dropLineX = target.indicatorX
+                                            }
+
+                                            try {
+                                                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                                    change.consume()
+                                                }
+                                                if (drag != null) {
+                                                    dragStarted = true
+                                                    draggingIndex = index
+                                                    currentOnInternalDraggingChange(true)
+                                                    dragOffsetPx = 0f
+                                                    dropSlot = index
+                                                    dropLineX = currentHomeX.getOrElse(index) { 0f }
+                                                    currentOnRegisterActiveReeval { applyClipDrag() }
+
+                                                    fun updateFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
+                                                        val coords = hitBoxCoords.coords
+                                                        if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                                            total = coords.localToRoot(change.position).x - downRootX
+                                                        } else {
+                                                            total += fallbackDeltaX
+                                                        }
+                                                        applyClipDrag()
+                                                    }
+
+                                                    updateFromChange(drag, drag.position.x - down.position.x)
+                                                    val completed = horizontalDrag(drag.id) { change ->
+                                                        val dx = change.positionChange().x
+                                                        change.consume()
+                                                        updateFromChange(change, dx)
+                                                    }
+                                                    if (completed) {
+                                                        val from = draggingIndex
+                                                        val target = dropSlot
+                                                        val list = segmentsState.value
+                                                        if (from in list.indices && target in list.indices && target != from) {
+                                                            currentOnMove(from, target)
+                                                        }
+                                                    }
+                                                }
+                                            } finally {
+                                                if (dragStarted) {
+                                                    currentOnRegisterActiveReeval(null)
+                                                    draggingIndex = -1
+                                                    currentOnInternalDraggingChange(false)
+                                                    dropSlot = -1
+                                                    dragOffsetPx = 0f
+                                                    currentOnSnapGuide(null)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(segment.id, index) {
+                                        detectTapGestures {
+                                            currentOnSelect(index)
+                                        }
+                                    },
+                            )
+                        }
+
+                        // 左右裁剪手柄：仅在进入视口或正在裁剪该段时挂载
                         if (!isDragged) {
-                            TrimHandle(
-                                segmentId = segment.id,
-                                index = index,
-                                edge = TrimEdge.LEFT,
-                                widthDp = with(density) { hit.handleWidthPx.toDp() },
-                                pxPerSecond = pxPerSecond,
-                                magnetEnabled = magnetEnabled,
-                                magnetSnapshot = {
-                                    val current = segmentsState.value
-                                    MagnetSnap.edgeMillisOf(current, index, TrimEdge.LEFT) to
-                                        MagnetSnap.trimCandidates(current, index, playheadMs)
-                                },
-                                modifier = Modifier
-                                    .offset { IntOffset(hit.leftHandlePx.roundToInt(), 0) }
-                                    .zIndex(3f),
-                                onResizeStart = onResizeStart,
-                                onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
-                                onResizeEnd = onResizeEnd,
-                            )
-                            TrimHandle(
-                                segmentId = segment.id,
-                                index = index,
-                                edge = TrimEdge.RIGHT,
-                                widthDp = with(density) { hit.handleWidthPx.toDp() },
-                                pxPerSecond = pxPerSecond,
-                                magnetEnabled = magnetEnabled,
-                                magnetSnapshot = {
-                                    val current = segmentsState.value
-                                    MagnetSnap.edgeMillisOf(current, index, TrimEdge.RIGHT) to
-                                        MagnetSnap.trimCandidates(current, index, playheadMs)
-                                },
-                                modifier = Modifier
-                                    .offset { IntOffset(hit.rightHandlePx.roundToInt(), 0) }
-                                    .zIndex(3f),
-                                onResizeStart = onResizeStart,
-                                onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
-                                onResizeEnd = onResizeEnd,
-                            )
+                            val leftHandle = viewportSlice(hit.leftHandlePx, hit.handleWidthPx)
+                            if (leftHandle.widthPx > 0f || isResizingThis) {
+                                TrimHandle(
+                                    segmentId = segment.id,
+                                    index = index,
+                                    edge = TrimEdge.LEFT,
+                                    widthDp = with(density) { leftHandle.widthPx.toDp() },
+                                    pxPerSecond = pxPerSecond,
+                                    segmentsState = segmentsState,
+                                    danmakuPeakMillisState = danmakuPeakMillisState,
+                                    isMagnetActive = currentIsMagnetActive,
+                                    readPlayheadMs = currentReadPlayheadMs,
+                                    modifier = Modifier
+                                        .offset { IntOffset(leftHandle.leftPx.roundToInt(), 0) }
+                                        .zIndex(3f),
+                                    onResizeStart = {
+                                        resizingIndex = index
+                                        onResizeStart()
+                                    },
+                                    onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
+                                    onResizeFromOrigin = currentOnResizeFromOrigin?.let { handler ->
+                                        { totalDelta -> handler(index, TrimEdge.LEFT, totalDelta) }
+                                    },
+                                    onResizeEnd = {
+                                        resizingIndex = -1
+                                        currentOnSnapGuide(null)
+                                        onResizeEnd()
+                                    },
+                                    onSnapGuide = { currentOnSnapGuide(it) },
+                                    onRegisterActiveReeval = currentOnRegisterActiveReeval,
+                                )
+                            }
+
+                            val rightHandle = viewportSlice(hit.rightHandlePx, hit.handleWidthPx)
+                            if (rightHandle.widthPx > 0f || isResizingThis) {
+                                TrimHandle(
+                                    segmentId = segment.id,
+                                    index = index,
+                                    edge = TrimEdge.RIGHT,
+                                    widthDp = with(density) { rightHandle.widthPx.toDp() },
+                                    pxPerSecond = pxPerSecond,
+                                    segmentsState = segmentsState,
+                                    danmakuPeakMillisState = danmakuPeakMillisState,
+                                    isMagnetActive = currentIsMagnetActive,
+                                    readPlayheadMs = currentReadPlayheadMs,
+                                    modifier = Modifier
+                                        .offset { IntOffset(rightHandle.leftPx.roundToInt(), 0) }
+                                        .zIndex(3f),
+                                    onResizeStart = {
+                                        resizingIndex = index
+                                        onResizeStart()
+                                    },
+                                    onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
+                                    onResizeFromOrigin = currentOnResizeFromOrigin?.let { handler ->
+                                        { totalDelta -> handler(index, TrimEdge.RIGHT, totalDelta) }
+                                    },
+                                    onResizeEnd = {
+                                        resizingIndex = -1
+                                        currentOnSnapGuide(null)
+                                        onResizeEnd()
+                                    },
+                                    onSnapGuide = { currentOnSnapGuide(it) },
+                                    onRegisterActiveReeval = currentOnRegisterActiveReeval,
+                                )
+                            }
                         }
                     }
                 }
 
-                // 插入线画在所有块之上（zIndex 15f），指示落点插槽
+                // 内部拖拽换位插入线（zIndex 15f）
                 if (activeDraggingIndex in segments.indices && dropSlot >= 0) {
-                    val indicatorX = (dropLineX - 1.5f).roundToInt()
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(indicatorX, 0) }
-                            .width(3.dp)
-                            .zIndex(15f)
-                            .fillMaxHeight()
-                            .background(EditorColors.Accent),
-                    )
+                    val indicatorScreenX = dropLineX - scrollPx
+                    if (indicatorScreenX in -8f..(effectiveViewport + 8f)) {
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((indicatorScreenX - 1.5f).roundToInt(), 0) }
+                                .width(3.dp)
+                                .zIndex(15f)
+                                .fillMaxHeight()
+                                .background(EditorColors.Accent),
+                        )
+                    }
                 }
+            }
+        }
+
+        // 外部素材库拖入轨道时的未吸附落点插入高亮竖线（已吸附时由外层 zIndex 22f 的 SnapGuideOverlay 渲染，不被播放头遮挡）
+        if (draggingIndex < 0 && !externalDropSnapped && (externalDropTimeMs != null || externalDropInsertIndex != null)) {
+            val insertContentX = when {
+                externalDropTimeMs != null -> TimelineMetrics.xForTime(externalDropTimeMs.coerceAtLeast(0L), pxPerSecond)
+                spans.isEmpty() || (externalDropInsertIndex ?: 0) <= 0 -> 0f
+                externalDropInsertIndex!! >= spans.size -> spans.last().rightPx
+                else -> spans[externalDropInsertIndex].leftPx
+            }
+            val insertScreenX = insertContentX - scrollPx
+            if (insertScreenX in -8f..(effectiveViewport + 8f)) {
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((insertScreenX - 1.5f).roundToInt(), 0) }
+                        .width(3.dp)
+                        .zIndex(16f)
+                        .fillMaxHeight()
+                        .background(EditorColors.Accent, RoundedCornerShape(1.5.dp)),
+                )
             }
         }
     }
@@ -816,15 +1529,24 @@ private fun TrackContent(
 @Composable
 private fun ClipBlock(
     index: Int,
-    segment: ClipSegment,
     selected: Boolean,
     width: Dp,
+    tilePhasePx: Float,
+    showsLeftEdge: Boolean,
+    showsRightEdge: Boolean,
     cover: File?,
     coverCache: CoverFrameCache,
     dragging: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(6.dp)
+    val leftRadius = if (showsLeftEdge) 6.dp else 0.dp
+    val rightRadius = if (showsRightEdge) 6.dp else 0.dp
+    val shape = RoundedCornerShape(
+        topStart = leftRadius,
+        bottomStart = leftRadius,
+        topEnd = rightRadius,
+        bottomEnd = rightRadius,
+    )
     val stroke = if (selected) EditorColors.ClipStroke else EditorColors.Divider
 
     Box(
@@ -832,7 +1554,11 @@ private fun ClipBlock(
             .width(width)
             .graphicsLayer { alpha = if (dragging) 0.88f else 1f }
             .background(if (selected) EditorColors.ClipBase else EditorColors.Raised, shape)
-            .border(if (dragging) 2.dp else if (selected) 2.dp else 1.dp, if (dragging) EditorColors.Accent else stroke, shape)
+            .border(
+                width = if (dragging || selected) 2.dp else 1.dp,
+                color = if (dragging) EditorColors.Accent else stroke,
+                shape = shape,
+            )
             .clip(shape),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -844,27 +1570,38 @@ private fun ClipBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Clip,
                     style = TabularNumberStyle,
-                    modifier = Modifier.background(if (selected) EditorColors.ClipBase else EditorColors.Raised)
+                    modifier = Modifier
+                        .background(if (selected) EditorColors.ClipBase else EditorColors.Raised)
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
             Filmstrip(
-                seed = segment.source.ref,
                 cover = cover,
+                tilePhasePx = tilePhasePx,
                 modifier = Modifier.fillMaxSize(),
                 cache = coverCache,
             )
         }
-
     }
 }
 
-/** 胶片条：能读到封面就平铺，读不到就画一层中性条纹（等比观感不依赖封面是否生成成功）。 */
+/**
+ * 视口裁切胶片条：仅绘制当前可见裁片内的瓦片，并用 [tilePhasePx] 锁死内容相位，
+ * 滚动超长片段时不漂移、每帧绘制调用固定在十余次以内。
+ */
 @Composable
-private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: CoverFrameCache) {
+private fun Filmstrip(
+    cover: File?,
+    tilePhasePx: Float,
+    modifier: Modifier,
+    cache: CoverFrameCache,
+) {
     val bitmap = rememberCoverBitmap(cache, video = null, still = cover)
-    val tint = remember(seed) { EditorColors.ClipBase.copy(alpha = 0.85f) }
+    // 在 Composable 作用域预先读取双主题颜色，避免 DrawScope 访问 @Composable 属性
+    val tint = EditorColors.ClipBase.copy(alpha = 0.85f)
+    val sepColor = EditorColors.Background
+
     Canvas(modifier = modifier.clipToBounds()) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
         if (bitmap != null) {
@@ -872,7 +1609,8 @@ private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: Cov
             val tileW = (size.height * aspect).coerceIn(16f, size.height * 2f)
             val dstW = ceil(tileW).toInt().coerceAtLeast(1)
             val dstH = ceil(size.height).toInt().coerceAtLeast(1)
-            var x = 0f
+            val phase = ((tilePhasePx % tileW) + tileW) % tileW
+            var x = -phase
             while (x < size.width) {
                 drawImage(
                     image = bitmap,
@@ -885,22 +1623,25 @@ private fun Filmstrip(seed: String, cover: File?, modifier: Modifier, cache: Cov
             val tileW = 28.dp.toPx().coerceAtLeast(8f)
             val gapW = 1.dp.toPx().coerceAtLeast(1f)
             val step = tileW + gapW
-            var x = 0f
+            val phase = ((tilePhasePx % step) + step) % step
+            var x = -phase
             while (x < size.width) {
-                val drawW = minOf(tileW, size.width - x)
-                if (drawW > 0f) {
+                val drawLeft = x.coerceAtLeast(0f)
+                val drawRight = minOf(x + tileW, size.width)
+                if (drawRight > drawLeft) {
                     drawRect(
                         color = tint,
-                        topLeft = Offset(x, 0f),
-                        size = androidx.compose.ui.geometry.Size(drawW, size.height),
+                        topLeft = Offset(drawLeft, 0f),
+                        size = Size(drawRight - drawLeft, size.height),
                     )
                 }
-                val sepX = x + tileW
-                if (sepX < size.width) {
+                val sepLeft = (x + tileW).coerceAtLeast(0f)
+                val sepRight = minOf(x + step, size.width)
+                if (sepRight > sepLeft) {
                     drawRect(
-                        color = EditorColors.Background,
-                        topLeft = Offset(sepX, 0f),
-                        size = androidx.compose.ui.geometry.Size(minOf(gapW, size.width - sepX), size.height),
+                        color = sepColor,
+                        topLeft = Offset(sepLeft, 0f),
+                        size = Size(sepRight - sepLeft, size.height),
                     )
                 }
                 x += step
@@ -917,73 +1658,188 @@ private fun TrimHandle(
     modifier: Modifier,
     widthDp: Dp,
     pxPerSecond: Float,
-    magnetEnabled: Boolean,
-    /** 拖动开始时才取快照：边缘绝对位置 + 可吸附点。
-     *
-     * 不能在每次重组时重算 —— 拖动过程中片段时长一直在变，
-     * 基准点跟着漂移的话，吸附会变成追着自己跑。 */
-    magnetSnapshot: () -> Pair<Long, List<Long>>,
+    segmentsState: State<List<ClipSegment>>,
+    danmakuPeakMillisState: State<List<Long>>,
+    isMagnetActive: () -> Boolean,
+    readPlayheadMs: () -> Long,
     onResizeStart: () -> Unit,
     onResize: (Long) -> Unit,
+    onResizeFromOrigin: ((Long) -> Unit)?,
     onResizeEnd: () -> Unit,
+    onSnapGuide: (Long?) -> Unit,
+    onRegisterActiveReeval: ((() -> Unit)?) -> Unit,
 ) {
-    val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
-    val currentMagnetSnapshot by rememberUpdatedState(magnetSnapshot)
+    val currentIsMagnetActive by rememberUpdatedState(isMagnetActive)
+    val currentReadPlayheadMs by rememberUpdatedState(readPlayheadMs)
     val currentOnResizeStart by rememberUpdatedState(onResizeStart)
     val currentOnResize by rememberUpdatedState(onResize)
+    val currentOnResizeFromOrigin by rememberUpdatedState(onResizeFromOrigin)
     val currentOnResizeEnd by rememberUpdatedState(onResizeEnd)
+    val currentOnSnapGuide by rememberUpdatedState(onSnapGuide)
+    val currentOnRegisterActiveReeval by rememberUpdatedState(onRegisterActiveReeval)
 
     val hoverInteraction = remember { MutableInteractionSource() }
     val hovered = hoverInteraction.collectIsHoveredAsState().value
-    val handleBg = androidx.compose.animation.animateColorAsState(
-        if (hovered) EditorColors.Accent.copy(alpha = 0.22f) else EditorColors.ClipStroke.copy(alpha = 0.08f)
+    val handleBg = animateColorAsState(
+        if (hovered) EditorColors.Accent.copy(alpha = 0.22f) else EditorColors.ClipStroke.copy(alpha = 0.08f),
     ).value
-    val barColor = androidx.compose.animation.animateColorAsState(
-        if (hovered) EditorColors.Accent else EditorColors.ClipStroke.copy(alpha = 0.72f)
+    val barColor = animateColorAsState(
+        if (hovered) EditorColors.Accent else EditorColors.ClipStroke.copy(alpha = 0.72f),
     ).value
+
+    val handleCoords = remember(segmentId, edge) { CoordsHolder() }
     Box(
         modifier = modifier
             .width(widthDp)
             .fillMaxHeight()
+            .onGloballyPositioned { handleCoords.coords = it }
             .hoverable(hoverInteraction)
-            .pointerHoverIcon(PointerIcon(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.E_RESIZE_CURSOR)))
+            .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
             .background(handleBg)
             .pointerInput(segmentId, index, edge, pxPerSecond) {
-                var totalDragMs = 0f
-                var appliedMs = 0L
-                var edgeStartMillis = 0L
-                var snapCandidates: List<Long> = emptyList()
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalDragMs = 0f
-                        appliedMs = 0L
-                        val snapshot = currentMagnetSnapshot()
-                        edgeStartMillis = snapshot.first
-                        snapCandidates = snapshot.second
-                        currentOnResizeStart()
-                    },
-                    onHorizontalDrag = { change, amount ->
-                        change.consume()
-                        totalDragMs += amount / pxPerSecond * 1000f
-                        val rawEdge = edgeStartMillis + totalDragMs.toLong()
-                        val targetEdge = if (currentMagnetEnabled) {
-                            MagnetSnap.snapEdge(
-                                edgeMillis = rawEdge,
-                                candidates = snapCandidates,
-                                pxPerSecond = pxPerSecond,
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downCoords = handleCoords.coords
+                    val downRootX = if (downCoords != null && downCoords.isAttached) {
+                        downCoords.localToRoot(down.position).x
+                    } else {
+                        Float.NaN
+                    }
+                    var totalDragPx = 0.0
+                    var hasLeftOrigin = false
+                    var startDurationMs = 0L
+                    var segmentSpeed = 1f
+                    var edgeStartMillis = 0L
+                    var startSegmentsSnapshot: List<ClipSegment> = emptyList()
+                    var lastObservedSegments: List<ClipSegment>? = null
+                    var inFlightDelta = 0L
+                    var lastDispatchedQuantizedDelta = 0L
+                    var lastDispatchedUptime = -1L
+                    var lastOriginDeltaDispatched = 0L
+                    var lastEventUptime = -1L
+                    var resizeStarted = false
+
+                    fun applyTrim(uptimeMs: Long) {
+                        if (abs(totalDragPx) > MagnetSnap.ORIGIN_HYSTERESIS_PX) {
+                            hasLeftOrigin = true
+                        }
+                        val rawDeltaMs = (totalDragPx / pxPerSecond.toDouble() * 1000.0).roundToLong()
+                        val rawEdge = edgeStartMillis + rawDeltaMs
+                        var snapped = false
+                        val targetEdge = if (currentIsMagnetActive()) {
+                            val targets = MagnetSnap.trimTargets(
+                                segments = startSegmentsSnapshot,
+                                selfIndex = index,
+                                playheadMs = currentReadPlayheadMs(),
+                                edgeStartMillis = edgeStartMillis,
+                                hasLeftOrigin = hasLeftOrigin,
+                                danmakuPeaksMs = danmakuPeakMillisState.value,
                             )
+                            val snapRes = MagnetSnap.snapTargetsDetailed(
+                                edgeMillis = rawEdge,
+                                targets = targets,
+                                pxPerSecond = pxPerSecond,
+                                thresholdPx = 10f,
+                                maxThresholdMillis = 650L,
+                                clampNonNegative = false,
+                            )
+                            snapped = snapRes.snapped
+                            currentOnSnapGuide(if (snapRes.snapped) snapRes.millis else null)
+                            snapRes.millis
                         } else {
+                            currentOnSnapGuide(null)
                             rawEdge
                         }
-                        val deltaToApply = targetEdge - (edgeStartMillis + appliedMs)
-                        if (deltaToApply != 0L) {
-                            currentOnResize(deltaToApply)
-                            appliedMs += deltaToApply
+
+                        val desiredTotalDelta = targetEdge - edgeStartMillis
+                        val originHandler = currentOnResizeFromOrigin
+                        if (originHandler != null) {
+                            // 优先基于起拖快照幂等计算总偏移，彻底消除撞边界后回拉误差与慢放震荡
+                            val deltaToDispatch = if (snapped) {
+                                desiredTotalDelta
+                            } else {
+                                MagnetSnap.quantizeTrimTotalDelta(desiredTotalDelta, segmentSpeed)
+                            }
+                            if (deltaToDispatch != lastOriginDeltaDispatched) {
+                                lastOriginDeltaDispatched = deltaToDispatch
+                                originHandler(deltaToDispatch)
+                            }
+                            return
                         }
-                    },
-                    onDragEnd = { currentOnResizeEnd() },
-                    onDragCancel = { currentOnResizeEnd() },
-                )
+
+                        // 兼容未提供 onResizeFromOrigin 的旧调用方
+                        val currentList = segmentsState.value
+                        if (currentList !== lastObservedSegments) {
+                            lastObservedSegments = currentList
+                            inFlightDelta = 0L
+                        } else if (lastDispatchedUptime >= 0L && uptimeMs >= 0L && (uptimeMs - lastDispatchedUptime) >= 120L) {
+                            inFlightDelta = 0L
+                        }
+                        val currentSeg = currentList.firstOrNull { it.id == segmentId } ?: currentList.getOrNull(index)
+                        val actualApplied = if (currentSeg != null) {
+                            MagnetSnap.actualTrimAppliedMillis(startDurationMs, currentSeg.durationMillis, edge)
+                        } else {
+                            0L
+                        }
+                        val step = MagnetSnap.resolveTrimResizeStep(
+                            desiredTotalDelta = desiredTotalDelta,
+                            actualApplied = actualApplied,
+                            inFlightDelta = inFlightDelta,
+                            speed = segmentSpeed,
+                            lastDispatchedQuantizedDelta = lastDispatchedQuantizedDelta,
+                        )
+                        if (step.deltaToApply != 0L) {
+                            currentOnResize(step.deltaToApply)
+                            inFlightDelta += step.deltaToApply
+                            lastDispatchedUptime = uptimeMs
+                            lastDispatchedQuantizedDelta = step.quantizedDesiredDelta
+                        } else if (segmentSpeed < 1f && step.quantizedDesiredDelta != lastDispatchedQuantizedDelta) {
+                            lastDispatchedQuantizedDelta = step.quantizedDesiredDelta
+                        }
+                    }
+
+                    try {
+                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                            change.consume()
+                        }
+                        if (drag != null) {
+                            resizeStarted = true
+                            val currentList = segmentsState.value
+                            startSegmentsSnapshot = currentList
+                            lastObservedSegments = currentList
+                            val seg = currentList.firstOrNull { it.id == segmentId } ?: currentList.getOrNull(index)
+                            startDurationMs = seg?.durationMillis ?: 0L
+                            segmentSpeed = (seg as? ClipSegment.Video)?.speed?.let { sanitizeSpeed(it) } ?: 1f
+                            edgeStartMillis = MagnetSnap.edgeMillisOf(currentList, index, edge)
+                            currentOnResizeStart()
+                            currentOnRegisterActiveReeval { applyTrim(lastEventUptime) }
+
+                            fun updateFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
+                                lastEventUptime = change.uptimeMillis
+                                val coords = handleCoords.coords
+                                if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                    totalDragPx = (coords.localToRoot(change.position).x - downRootX).toDouble()
+                                } else {
+                                    totalDragPx += fallbackDeltaX.toDouble()
+                                }
+                                applyTrim(change.uptimeMillis)
+                            }
+
+                            updateFromChange(drag, drag.position.x - down.position.x)
+                            horizontalDrag(drag.id) { change ->
+                                val dx = change.positionChange().x
+                                change.consume()
+                                updateFromChange(change, dx)
+                            }
+                        }
+                    } finally {
+                        if (resizeStarted) {
+                            currentOnRegisterActiveReeval(null)
+                            currentOnSnapGuide(null)
+                            currentOnResizeEnd()
+                        }
+                    }
+                }
             },
     ) {
         Box(
@@ -996,65 +1852,379 @@ private fun TrimHandle(
     }
 }
 
-/** 播放头手柄宽度（dp）。2dp 的线看着够，但鼠标根本抓不住。 */
-private val PLAYHEAD_GRAB_WIDTH = 12.dp
+/** 播放头手柄宽度（dp）。在独立坐标下保持 14.dp 舒适抓手并延展至标尺下沿。 */
+private val PLAYHEAD_GRAB_WIDTH = 14.dp
 private val PLAYHEAD_LINE_WIDTH = 2.dp
+private val PLAYHEAD_CAP_WIDTH = 12.dp
+private val PLAYHEAD_CAP_HEIGHT = 11.dp
+private val PLAYHEAD_RULER_OVERLAP_TOP = 13.dp
 
 @Composable
 private fun PlayheadOverlay(
-    playheadMs: Long,
+    readPlayheadMs: () -> Long,
     pxPerSecond: Float,
+    scrollPxState: State<Float>,
+    mediaWidthPxState: State<Float>,
+    snapGuideTimeMs: Long?,
+    isUserScrubbing: Boolean,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier.fillMaxSize(),
 ) {
-    val xPx = TimelineMetrics.xForTime(playheadMs, pxPerSecond)
-    val latestPlayheadMs by rememberUpdatedState(playheadMs)
+    val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentSnapGuideTimeMs by rememberUpdatedState(snapGuideTimeMs)
+    val currentIsUserScrubbing by rememberUpdatedState(isUserScrubbing)
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
-    val capHalf = with(LocalDensity.current) { 5.dp.toPx() }
+    val capHaloPad = 2.dp
+    val capCanvasW = PLAYHEAD_CAP_WIDTH + capHaloPad * 2
+    val capCanvasH = PLAYHEAD_CAP_HEIGHT + capHaloPad * 2
+    val grabHeight = capCanvasH + 4.dp
+    val overlayTopPadding = (PLAYHEAD_RULER_OVERLAP_TOP - capHaloPad).coerceAtLeast(0.dp)
+    val capCenterX = with(LocalDensity.current) { capCanvasW.toPx() / 2f }
+    val playheadColor = EditorColors.Playhead
+    val snapGuideColor = EditorColors.SnapGuide
 
-    Box(modifier = modifier.zIndex(20f)) {
-        // 透明命中区：比线宽得多，鼠标落在附近就能抓住；拖它就能移动播放头。
+    Box(
+        modifier = modifier
+            .zIndex(20f)
+            .padding(top = overlayTopPadding)
+            .clipToBounds(),
+    ) {
+        val grabCoords = remember { CoordsHolder() }
+        // 透明抓手（14.dp × 红帽高度）：仅覆盖标尺底缘红帽区域，绝不拦截下方弹幕条或裁剪手柄点击
         Box(
             modifier = Modifier
-                .offset { IntOffset((xPx - grabHalf).roundToInt(), 0) }
+                .offset {
+                    val screenX = TimelineMetrics.xForTime(readPlayheadMs(), currentPxPerSecond) - scrollPxState.value
+                    IntOffset((screenX - grabHalf).roundToInt(), 0)
+                }
                 .width(PLAYHEAD_GRAB_WIDTH)
-                .fillMaxHeight()
-                .pointerHoverIcon(PointerIcon(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.E_RESIZE_CURSOR)))
-                .pointerInput(pxPerSecond) {
-                    var x = 0f
-                    detectDragGestures(
-                        onDragStart = {
-                            x = TimelineMetrics.xForTime(latestPlayheadMs, pxPerSecond)
-                            onScrubStart()
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            x += amount.x
-                            onSeek(TimelineMetrics.timeForX(x, pxPerSecond))
-                        },
-                        onDragEnd = { onScrubEnd() },
-                        onDragCancel = { onScrubEnd() },
-                    )
+                .height(grabHeight)
+                .onGloballyPositioned { grabCoords.coords = it }
+                .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val initialContentX = TimelineMetrics.clampPlayheadContentX(
+                            TimelineMetrics.xForTime(readPlayheadMs(), currentPxPerSecond),
+                            mediaWidthPxState.value,
+                        )
+                        val initialScrollPx = scrollPxState.value
+                        val downCoords = grabCoords.coords
+                        val downRootX = if (downCoords != null && downCoords.isAttached) {
+                            downCoords.localToRoot(down.position).x
+                        } else {
+                            Float.NaN
+                        }
+                        var fallbackContentX = initialContentX
+                        var scrubStarted = false
+                        try {
+                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                change.consume()
+                            }
+                            if (drag != null) {
+                                scrubStarted = true
+                                currentOnScrubStart()
+                                fun seekFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
+                                    val coords = grabCoords.coords
+                                    val nextContentX = if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                        val deltaRoot = coords.localToRoot(change.position).x - downRootX
+                                        val scrollDelta = scrollPxState.value - initialScrollPx
+                                        TimelineMetrics.clampPlayheadContentX(
+                                            initialContentX + deltaRoot + scrollDelta,
+                                            mediaWidthPxState.value,
+                                        )
+                                    } else {
+                                        fallbackContentX = TimelineMetrics.clampPlayheadContentX(
+                                            fallbackContentX + fallbackDeltaX,
+                                            mediaWidthPxState.value,
+                                        )
+                                        fallbackContentX
+                                    }
+                                    currentOnSeek(TimelineMetrics.timeForX(nextContentX, currentPxPerSecond))
+                                }
+                                seekFromChange(drag, drag.position.x - down.position.x)
+                                horizontalDrag(drag.id) { change ->
+                                    val dx = change.positionChange().x
+                                    change.consume()
+                                    seekFromChange(change, dx)
+                                }
+                            }
+                        } finally {
+                            if (scrubStarted) {
+                                currentOnScrubEnd()
+                            }
+                        }
+                    }
                 },
         )
         // 竖线
         Box(
             modifier = Modifier
-                .offset { IntOffset((xPx - lineHalf).roundToInt(), 0) }
+                .offset {
+                    val screenX = TimelineMetrics.xForTime(readPlayheadMs(), currentPxPerSecond) - scrollPxState.value
+                    IntOffset((screenX - lineHalf).roundToInt(), 0)
+                }
+                .padding(top = capHaloPad)
                 .width(PLAYHEAD_LINE_WIDTH)
                 .fillMaxHeight()
-                .background(EditorColors.Playhead),
+                .background(playheadColor),
         )
-        // 顶部手柄
+        // 加高顶部红帽（位于标尺下沿，预留上下 2.dp 光晕边距防顶裁切，吸住时同步高亮）
+        Canvas(
+            modifier = Modifier
+                .offset {
+                    val screenX = TimelineMetrics.xForTime(readPlayheadMs(), currentPxPerSecond) - scrollPxState.value
+                    IntOffset((screenX - capCenterX).roundToInt(), 0)
+                }
+                .size(capCanvasW, capCanvasH),
+        ) {
+            val padPx = capHaloPad.toPx()
+            val w = PLAYHEAD_CAP_WIDTH.toPx()
+            val h = PLAYHEAD_CAP_HEIGHT.toPx()
+            val left = padPx
+            val right = padPx + w
+            val top = padPx
+            val bottom = top + h
+            val cx = padPx + w / 2f
+            val shoulderY = top + h * 0.58f
+            val capPath = Path().apply {
+                moveTo(left + 1.5.dp.toPx(), top)
+                lineTo(right - 1.5.dp.toPx(), top)
+                lineTo(right, top + 1.5.dp.toPx())
+                lineTo(right, shoulderY)
+                lineTo(cx, bottom)
+                lineTo(left, shoulderY)
+                lineTo(left, top + 1.5.dp.toPx())
+                close()
+            }
+            val guideMs = currentSnapGuideTimeMs
+            val isSnapped = guideMs != null &&
+                (currentIsUserScrubbing || abs(guideMs - readPlayheadMs()) <= 1L)
+            if (isSnapped) {
+                drawPath(
+                    path = capPath,
+                    color = snapGuideColor.copy(alpha = 0.45f),
+                    style = Stroke(width = 3.dp.toPx()),
+                )
+            }
+            drawPath(path = capPath, color = playheadColor)
+            if (isSnapped) {
+                drawPath(
+                    path = capPath,
+                    color = snapGuideColor,
+                    style = Stroke(width = 1.2.dp.toPx()),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 磁吸高亮参考竖线层（`zIndex(22f)` 高于 `PlayheadOverlay` 的 `20f`）：
+ * 跨出标尺底缘向下贯穿弹幕条与主轨（4.dp 光晕 + 1.5.dp 亮芯 + 顶部菱形 + 顶端微标）。
+ */
+@Composable
+private fun SnapGuideOverlay(
+    guideMs: Long,
+    pxPerSecond: Float,
+    scrollPx: Float,
+    viewportWidthPx: Float,
+    rulerHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val snapColor = EditorColors.SnapGuide
+    val labelBg = EditorColors.OverlaySurface
+    val outlineColor = EditorColors.Background
+    val measurer = rememberTextMeasurer()
+    val labelText = remember(guideMs) { "吸附 ${TimelineMetrics.formatSnapGuideTime(guideMs)}" }
+    val labelStyle = remember(snapColor) {
+        TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = snapColor,
+            fontFeatureSettings = "tnum",
+        )
+    }
+
+    Canvas(modifier = modifier.clipToBounds()) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val guideX = TimelineMetrics.xForTime(guideMs, pxPerSecond) - scrollPx
+        val effectiveVp = if (viewportWidthPx > 0f) minOf(viewportWidthPx, size.width) else size.width
+        if (guideX !in -8f..(effectiveVp + 8f)) return@Canvas
+
+        val rulerBottomPx = rulerHeight.toPx().coerceAtMost(size.height)
+        val diamondCenterY = (rulerBottomPx - 5.dp.toPx()).coerceAtLeast(6.dp.toPx())
+        val glowWidth = 4.dp.toPx()
+        val coreWidth = 1.5.dp.toPx()
+        val lineHeight = (size.height - diamondCenterY).coerceAtLeast(0f)
+
+        // 4.dp 半透明光晕竖线
+        drawRect(
+            color = snapColor.copy(alpha = 0.28f),
+            topLeft = Offset(guideX - glowWidth / 2f, diamondCenterY),
+            size = Size(glowWidth, lineHeight),
+        )
+        // 1.5.dp 高对比亮芯竖线
+        drawRect(
+            color = snapColor,
+            topLeft = Offset(guideX - coreWidth / 2f, diamondCenterY),
+            size = Size(coreWidth, lineHeight),
+        )
+
+        // 顶部小菱形指示
+        val r = 4.dp.toPx()
+        val diamond = Path().apply {
+            moveTo(guideX, diamondCenterY - r)
+            lineTo(guideX + r, diamondCenterY)
+            lineTo(guideX, diamondCenterY + r)
+            lineTo(guideX - r, diamondCenterY)
+            close()
+        }
+        drawPath(path = diamond, color = snapColor)
+        drawPath(path = diamond, color = outlineColor.copy(alpha = 0.7f), style = Stroke(width = 1.dp.toPx()))
+
+        // 导引线顶端旁极简时间码小标签（自动防越右边界）
+        val layout = measurer.measure(labelText, labelStyle)
+        val padX = 5.dp.toPx()
+        val padY = 2.dp.toPx()
+        val pillW = layout.size.width + padX * 2f
+        val pillH = layout.size.height + padY * 2f
+        val gap = 6.dp.toPx()
+        val margin = 2.dp.toPx()
+        val candidateX = if (guideX + gap + pillW <= effectiveVp - margin) {
+            guideX + gap
+        } else {
+            guideX - gap - pillW
+        }
+        val pillLeft = candidateX.coerceIn(margin, (effectiveVp - pillW - margin).coerceAtLeast(margin))
+        val pillTop = 2.dp.toPx()
+        val corner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+
+        drawRoundRect(
+            color = labelBg,
+            topLeft = Offset(pillLeft, pillTop),
+            size = Size(pillW, pillH),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            color = snapColor.copy(alpha = 0.85f),
+            topLeft = Offset(pillLeft, pillTop),
+            size = Size(pillW, pillH),
+            cornerRadius = corner,
+            style = Stroke(width = 0.9.dp.toPx()),
+        )
+        drawText(
+            textLayoutResult = layout,
+            topLeft = Offset(pillLeft + padX, pillTop + padY),
+        )
+    }
+}
+
+/**
+ * 双向绑定的时间线水平滚动条：支持拖动手柄与点击轨道槽快速定位，
+ * 在整个内容无需滚动时保留等高浅底槽，避免缩放切换时布局上下跳动。
+ */
+@Composable
+private fun TimelineHorizontalScrollbar(
+    scrollPx: Float,
+    contentWidthPx: Float,
+    viewportWidthPx: Float,
+    onScrollTo: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val maxScroll = contentWidthPx - viewportWidthPx
+    if (viewportWidthPx <= 0f || maxScroll <= 0f) {
+        Spacer(modifier) // 保留轨道高度，但不绘制或挂载可拖动的滚动条。
+        return
+    }
+    val minThumbPx = with(density) { 36.dp.toPx() }.coerceAtMost(viewportWidthPx)
+    val currentMinThumbPx by rememberUpdatedState(minThumbPx)
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+
+    val currentScrollPx by rememberUpdatedState(scrollPx)
+    val currentMaxScroll by rememberUpdatedState(maxScroll)
+    val currentContentWidth by rememberUpdatedState(contentWidthPx)
+    val currentViewportWidth by rememberUpdatedState(viewportWidthPx)
+    val currentOnScrollTo by rememberUpdatedState(onScrollTo)
+
+    val trackColor = EditorColors.Raised.copy(alpha = 0.45f)
+    val thumbColor = when {
+        dragging -> EditorColors.Accent.copy(alpha = 0.85f)
+        hovered -> EditorColors.TextSecondary.copy(alpha = 0.65f)
+        else -> EditorColors.TextSecondary.copy(alpha = 0.38f)
+    }
+
+    Box(
+        modifier = modifier
+            .padding(top = 3.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(trackColor)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .semantics {
+                horizontalScrollAxisRange = ScrollAxisRange({ currentScrollPx }, { currentMaxScroll })
+                scrollBy { x, _ ->
+                    val before = currentScrollPx
+                    val next = (before + x).coerceIn(0f, currentMaxScroll)
+                    if (next != before) currentOnScrollTo(next)
+                    next != before
+                }
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val maxS = currentMaxScroll
+                    if (maxS <= 1f || size.width <= 0) return@detectTapGestures
+                    val trackW = size.width.toFloat()
+                    val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
+                    val travel = (trackW - thumbW).coerceAtLeast(1f)
+                    val fraction = ((offset.x - thumbW / 2f) / travel).coerceIn(0f, 1f)
+                    currentOnScrollTo(fraction * maxS)
+                }
+            }
+            .pointerInput(Unit) {
+                var startScroll = 0f
+                var totalDrag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        startScroll = currentScrollPx
+                        totalDrag = 0f
+                    },
+                    onHorizontalDrag = { change, amount ->
+                        change.consume()
+                        val maxS = currentMaxScroll
+                        if (maxS <= 1f || size.width <= 0) return@detectHorizontalDragGestures
+                        totalDrag += amount
+                        val trackW = size.width.toFloat()
+                        val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
+                        val travel = (trackW - thumbW).coerceAtLeast(1f)
+                        val deltaScroll = (totalDrag / travel) * maxS
+                        currentOnScrollTo((startScroll + deltaScroll).coerceIn(0f, maxS))
+                    },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
+                )
+            },
+    ) {
+        val thumbW = (viewportWidthPx / contentWidthPx * viewportWidthPx).coerceIn(minThumbPx, viewportWidthPx)
+        val thumbX = (scrollPx / maxScroll).coerceIn(0f, 1f) * (viewportWidthPx - thumbW)
         Box(
             modifier = Modifier
-                .offset { IntOffset((xPx - capHalf).roundToInt(), 0) }
-                .width(10.dp)
-                .height(7.dp)
-                .background(EditorColors.Playhead, RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp)),
+                .offset { IntOffset(thumbX.roundToInt(), 0) }
+                .width(with(density) { thumbW.toDp() })
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(4.dp))
+                .background(thumbColor),
         )
     }
 }

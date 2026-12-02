@@ -21,6 +21,11 @@ import com.liverec.desktop.player.computeActualSegmentDurationMillis
 import com.liverec.desktop.player.computeFrameGlobalMillis
 import com.liverec.desktop.player.isAudioClockProgressHealthy
 import com.liverec.desktop.translate.SubtitleCue
+import com.liverec.desktop.translate.SubtitleOptions
+import com.liverec.desktop.translate.SubtitleResult
+import com.liverec.desktop.translate.SubtitleService
+import com.liverec.desktop.translate.SubtitleTaskQueue
+import com.liverec.desktop.translate.standaloneSubtitleTarget
 import com.liverec.desktop.translate.SubtitleStore
 import com.liverec.desktop.translate.calculateSubtitleBoxX
 import com.liverec.desktop.translate.calculateSubtitleBoxY
@@ -41,6 +46,12 @@ import com.liverec.desktop.ui.player.formatResolutionAndRatio
 import com.liverec.desktop.ui.player.formatSegmentStats
 import com.liverec.desktop.ui.player.formatVolumeStats
 import com.liverec.desktop.ui.player.isDanmakuLaneVisible
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,6 +65,51 @@ class Batch2PlayerFixesTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun `CLI 和拖入只把明确打开的目录作为整场`() {
+        val dir = tempFolder.newFolder("explicit-session")
+        SessionMetaStore.write(dir, SessionMeta(PlatformId.BILIBILI, "123", 1000L))
+        val whole = File(dir, "session.mp4").apply { writeText("whole") }
+        for (name in listOf("clip_001.mp4", "download.mp4", "seg_002.flv")) {
+            val file = File(dir, name).apply { writeText("video") }
+            val cli = checkNotNull(buildPlaybackRequest(arrayOf("--play", file.path)))
+            val drop = checkNotNull(playbackRequestForTarget(file, "拖入播放"))
+            assertNull(cli.sessionDir)
+            assertNull(drop.sessionDir)
+            assertEquals(listOf(file), cli.files)
+            assertEquals(cli.files, drop.files)
+        }
+        val cli = checkNotNull(buildPlaybackRequest(arrayOf("--play", dir.path)))
+        assertEquals(dir, cli.sessionDir)
+        assertEquals(listOf(whole), cli.files)
+        assertEquals(dir, playbackRequestForTarget(dir, "拖入播放")?.sessionDir)
+    }
+
+    @Test
+    fun `录制目录内单文件的导入和识别只改同名字幕`() = runBlocking {
+        val dir = tempFolder.newFolder("clip-subtitle-target")
+        SessionMetaStore.write(dir, SessionMeta(PlatformId.BILIBILI, "123", 1000L))
+        SubtitleStore.replace(dir, listOf(SubtitleCue(10L, 900L, "整场")))
+        val originals = listOf("session.srt", "subtitles.jsonl").associateWith { File(dir, it).readText() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val queue = SubtitleTaskQueue(scope) { _, _, _ -> SubtitleResult(listOf(SubtitleCue(0, 300, "识别"))) }
+        try {
+            for (name in listOf("clip_001.mp4", "external.mp4")) {
+                val file = File(dir, name).apply { writeText("video") }
+                assertEquals(file, standaloneSubtitleTarget(dir, listOf(file)))
+                SubtitleService.importSrt(dir, formatSrt(listOf(SubtitleCue(0, 200, "导入"))), file)
+                assertEquals("导入", loadFileCues(file).single().source)
+                assertTrue(queue.submitForFile(file, SubtitleOptions()))
+                withTimeout(3000L) { queue.awaitIdleKey(file.canonicalPath) }
+                assertEquals("识别", loadFileCues(file).single().source)
+                originals.forEach { (n, text) -> assertEquals(text, File(dir, n).readText()) }
+            }
+            assertFalse(File(dir, "subtitle-status.json").exists())
+        } finally {
+            scope.cancel()
+        }
+    }
 
     @Test
     fun `变速不改 streamStartGlobalMillis 且帧时间戳不翻倍`() {

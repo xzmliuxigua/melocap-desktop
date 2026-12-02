@@ -329,14 +329,8 @@ internal fun resolveSegmentMillis(minutes: Int): Long {
     return if (clean == SEGMENT_NEVER) Long.MAX_VALUE else clean.toLong() * 60_000L
 }
 
-private const val SEGMENT_BYTES_PER_MINUTE_BUDGET = 128L * 1024L * 1024L
-
-internal fun resolveMaxSegmentBytes(minutes: Int): Long {
-    val defaultCap = com.liverec.desktop.recorder.FlvRecorder.DEFAULT_MAX_SEGMENT_BYTES
-    val clean = sanitizeSegmentMinutes(minutes)
-    if (clean == SEGMENT_NEVER) return defaultCap
-    return maxOf(defaultCap, clean.toLong() * SEGMENT_BYTES_PER_MINUTE_BUDGET)
-}
+/** 仅按时长切段，不设单段字节大小上限。 */
+internal fun resolveMaxSegmentBytes(minutes: Int): Long = Long.MAX_VALUE
 
 internal fun formatSegmentMinutesLabel(
     minutes: Int,

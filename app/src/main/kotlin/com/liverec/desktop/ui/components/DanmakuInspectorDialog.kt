@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
@@ -19,9 +22,20 @@ import androidx.compose.ui.Modifier
 import com.liverec.desktop.danmaku.DensityBucket
 import com.liverec.desktop.danmaku.densityBuckets
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,20 +43,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
-import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.Segment
+import com.liverec.desktop.danmaku.splitSegments
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
-import java.io.FileInputStream
-import java.io.InputStreamReader
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,6 +70,7 @@ fun DanmakuInspectorDialog(
     val coroutineScope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var danmakuList by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    var emoteBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedKindFilter by remember { mutableStateOf<DanmakuKind?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -61,47 +78,36 @@ fun DanmakuInspectorDialog(
     val listState = rememberLazyListState()
     var pendingScrollBucket by remember { mutableStateOf<DensityBucket?>(null) }
 
-    // 异步加载弹幕
+    // 异步加载弹幕（复用 DanmakuStore.read 完整保留表情 `e` 与 SC `h` 字段）并渐进加载表情图
     LaunchedEffect(sessionDir) {
         loading = true
         errorMessage = null
         val (loadedItems, loadError) = withContext(Dispatchers.IO) {
-            val jsonlFile = File(sessionDir, "danmaku.jsonl")
-            val items = mutableListOf<DanmakuItem>()
-            var err: String? = null
-            if (jsonlFile.exists() && jsonlFile.length() > 0) {
+            if (DanmakuStore.hasDanmaku(sessionDir)) {
                 try {
-                    BufferedReader(InputStreamReader(FileInputStream(jsonlFile), Charsets.UTF_8)).use { reader ->
-                        var line: String?
-                        while (reader.readLine().also { line = it } != null) {
-                            val l = line?.trim() ?: continue
-                            if (l.isEmpty()) continue
-                            try {
-                                val obj = JSONObject(l)
-                                items += DanmakuItem(
-                                    atMillis = obj.optLong("t", 0L),
-                                    text = obj.optString("x", ""),
-                                    user = obj.optString("u", ""),
-                                    uid = obj.optLong("i", 0L),
-                                    kind = DanmakuKind.fromKey(obj.optString("k", "chat")),
-                                    medalName = obj.optString("m").takeIf { it.isNotBlank() },
-                                    medalLevel = obj.optInt("l", 0),
-                                    price = obj.optInt("p", 0),
-                                )
-                            } catch (_: Exception) {}
-                        }
-                    }
+                    DanmakuStore.read(sessionDir) to null
                 } catch (e: Exception) {
-                    err = "读取弹幕文件失败：${e.message}"
+                    emptyList<DanmakuItem>() to "读取弹幕文件失败：${e.message}"
                 }
             } else {
-                err = "未在该场次目录找到 danmaku.jsonl 文件"
+                emptyList<DanmakuItem>() to "未在该场次目录找到 danmaku.jsonl 文件"
             }
-            items to err
         }
         danmakuList = loadedItems
         errorMessage = loadError
         loading = false
+
+        if (loadedItems.any { it.emotes.isNotEmpty() }) {
+            try {
+                EmoteImages.preloadProgressive(loadedItems) { snapshot ->
+                    emoteBitmaps = snapshot
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("DanmakuInspector", "加载弹幕表情失败：${e.message}")
+            }
+        }
     }
 
     // 过滤弹幕
@@ -139,6 +145,18 @@ fun DanmakuInspectorDialog(
         buildInspectorDensityBuckets(danmakuList.map { it.atMillis })
     }
 
+    val blurTracker = LocalModalBlurTracker.current
+    DisposableEffect(blurTracker) {
+        blurTracker.enter()
+        onDispose { blurTracker.exit() }
+    }
+
+    val isDark = AppleColors.isDark
+    val modalShape = RoundedCornerShape(20.dp)
+    val frostedBg = if (isDark) Color(0xF21B1E28) else Color(0xFAFFFFFF)
+    val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.95f)
+    val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorderLight
+
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -147,9 +165,24 @@ fun DanmakuInspectorDialog(
             modifier = Modifier
                 .fillMaxWidth(0.9f)
                 .fillMaxHeight(0.9f)
-                .clip(RoundedCornerShape(16.dp)),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+                .shadow(
+                    elevation = if (isDark) 28.dp else 22.dp,
+                    shape = modalShape,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
+                )
+                .clip(modalShape)
+                .drawWithContent {
+                    drawContent()
+                    val cornerPx = 20.dp.toPx()
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(listOf(rimTop, rimBottom)),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                },
+            color = frostedBg,
+            tonalElevation = 0.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -313,22 +346,36 @@ fun DanmakuInspectorDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
+                    DesktopTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text("搜索弹幕内容、用户名或粉丝牌") },
-                        leadingIcon = { Icon(imageVector = Icons.Default.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
+                        placeholder = "搜索弹幕内容、用户名或粉丝牌",
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = AppleColors.LabelSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
                                 AppTooltip(text = "清空搜索") {
                                     IconButton(
                                         onClick = { searchQuery = "" },
-                                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                                        modifier = Modifier.size(24.dp).pointerHoverIcon(PointerIcon.Hand),
                                     ) {
-                                        Icon(imageVector = Icons.Default.Clear, contentDescription = "清空")
+                                        Icon(
+                                            imageVector = Icons.Default.Clear,
+                                            contentDescription = "清空",
+                                            tint = AppleColors.LabelSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
                                     }
                                 }
                             }
+                        } else {
+                            null
                         },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -384,7 +431,7 @@ fun DanmakuInspectorDialog(
                             contentPadding = PaddingValues(8.dp),
                         ) {
                             items(filteredDanmaku) { item ->
-                                DanmakuRow(item)
+                                DanmakuRow(item, emoteBitmaps)
                             }
                         }
                         AppVerticalScrollbar(
@@ -417,7 +464,10 @@ private fun StatTile(title: String, value: String, icon: androidx.compose.ui.gra
 }
 
 @Composable
-private fun DanmakuRow(item: DanmakuItem) {
+private fun DanmakuRow(
+    item: DanmakuItem,
+    emoteBitmaps: Map<String, ImageBitmap>,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -467,18 +517,86 @@ private fun DanmakuRow(item: DanmakuItem) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        // 弹幕正文
-        Text(
-            text = item.text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when (item.kind) {
-                DanmakuKind.SUPER_CHAT -> MaterialTheme.colorScheme.error
-                DanmakuKind.GIFT -> MaterialTheme.colorScheme.tertiary
-                DanmakuKind.MEMBER -> MaterialTheme.colorScheme.secondary
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            modifier = Modifier.weight(1f),
-        )
+        // 弹幕正文（有已加载的表情图时直接内嵌渲染行内表情与房间大表情，未就绪时平滑展示原文）
+        val bodyColor = when (item.kind) {
+            DanmakuKind.SUPER_CHAT -> MaterialTheme.colorScheme.error
+            DanmakuKind.GIFT -> MaterialTheme.colorScheme.tertiary
+            DanmakuKind.MEMBER -> MaterialTheme.colorScheme.secondary
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val split = remember(item.text, item.emotes, emoteBitmaps) {
+            if (item.emotes.isEmpty() || emoteBitmaps.isEmpty()) null
+            else splitSegments(
+                text = item.text,
+                emotes = item.emotes,
+                emoteWidth = { spec ->
+                    emoteBitmaps[spec.url]?.let { EmoteImages.aspectRatio(it.width, it.height) }
+                },
+                measure = { it.length.toFloat() },
+            )
+        }
+        if (split == null || split.segments.none { it is Segment.Emote }) {
+            Text(
+                text = item.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = bodyColor,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            val emoteHeightSp = if (split.wholeCount > 0 && split.segments.size == 1) 28f else 20f
+            val inlineContent = remember(split, emoteBitmaps, emoteHeightSp) {
+                buildMap<String, InlineTextContent> {
+                    split.segments.forEachIndexed { idx, seg ->
+                        if (seg is Segment.Emote) {
+                            val bmp = emoteBitmaps[seg.url] ?: return@forEachIndexed
+                            val widthSp = (emoteHeightSp * seg.width.coerceIn(0.4f, 3.0f)).sp
+                            put(
+                                "e_$idx",
+                                InlineTextContent(
+                                    Placeholder(
+                                        width = widthSp,
+                                        height = emoteHeightSp.sp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                    ),
+                                ) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = seg.fallbackText,
+                                        contentScale = ContentScale.Fit,
+                                        filterQuality = FilterQuality.Medium,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            val annotated = remember(split, inlineContent) {
+                buildAnnotatedString {
+                    split.segments.forEachIndexed { idx, seg ->
+                        when (seg) {
+                            is Segment.Text -> append(seg.text)
+                            is Segment.Emote -> {
+                                val id = "e_$idx"
+                                if (id in inlineContent) {
+                                    appendInlineContent(id, seg.fallbackText)
+                                } else {
+                                    append(seg.fallbackText)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                text = annotated,
+                inlineContent = inlineContent,
+                style = MaterialTheme.typography.bodyMedium,
+                color = bodyColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

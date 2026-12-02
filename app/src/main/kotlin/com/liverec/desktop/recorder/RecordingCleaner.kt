@@ -5,6 +5,7 @@ import com.liverec.desktop.data.CleanupCandidate
 import com.liverec.desktop.data.CleanupPlan
 import com.liverec.desktop.data.CleanupPlanner
 import com.liverec.desktop.data.CleanupPolicy
+import com.liverec.desktop.export.MediaPathLeases
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,6 +77,7 @@ object RecordingCleaner {
 
     private var activePathsProvider: () -> Set<String> = { emptySet() }
     private var convertingPathsProvider: () -> Set<String> = { emptySet() }
+    @Volatile private var exportingPathsProvider: () -> Set<String> = { emptySet() }
     private var keepForeverResolver: (SessionSummary) -> Boolean = { false }
 
     fun registerActivePathsProvider(provider: () -> Set<String>) {
@@ -86,6 +88,10 @@ object RecordingCleaner {
         convertingPathsProvider = provider
     }
 
+    fun registerExportingPathsProvider(provider: () -> Set<String>) {
+        exportingPathsProvider = provider
+    }
+
     fun registerKeepForeverResolver(resolver: (SessionSummary) -> Boolean) {
         keepForeverResolver = resolver
     }
@@ -94,7 +100,7 @@ object RecordingCleaner {
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
     private fun activeSessionPaths(): Set<String> =
-        (activePathsProvider() + convertingPathsProvider() + com.liverec.desktop.translate.SubtitleService.activePaths())
+        (activePathsProvider() + convertingPathsProvider() + exportingPathsProvider() + com.liverec.desktop.translate.SubtitleService.activePaths())
             .mapTo(mutableSetOf()) { canonicalOrAbsolute(File(it)) }
 
     internal fun candidatesFrom(
@@ -104,15 +110,15 @@ object RecordingCleaner {
         lastActivityMillis: (File) -> Long = ::lastActivityMillis,
         isKeepForever: (SessionSummary) -> Boolean = keepForeverResolver,
     ): List<CleanupCandidate> {
-        val normalizedActivePaths = activePaths.mapTo(mutableSetOf()) { canonicalOrAbsolute(File(it)) }
+        val normalizedActivePaths = activePaths.map { File(canonicalOrAbsolute(File(it))).toPath() }
         return sessions.map { summary ->
             val path = summary.dir.absolutePath
-            val normalizedPath = canonicalOrAbsolute(summary.dir)
+            val normalizedPath = File(canonicalOrAbsolute(summary.dir)).toPath()
             CleanupCandidate(
                 path = path,
                 startedAtMillis = summary.startedAtMillis,
                 sizeBytes = summary.occupiedBytes,
-                active = normalizedPath in normalizedActivePaths ||
+                active = normalizedActivePaths.any { it.startsWith(normalizedPath) } ||
                     nowMillis - lastActivityMillis(summary.dir) < ACTIVE_GRACE_MILLIS,
                 hasClips = summary.clips.isNotEmpty(),
                 keepForever = isKeepForever(summary),
@@ -152,7 +158,19 @@ object RecordingCleaner {
                 return@forEach
             }
 
-            val deleted = safeDeleteDirectory(dir, prefix)
+            // 预览可能早于导出入队；在真正递归删除之前独占整个场次。
+            val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(dir))
+            if (lease == null) {
+                AppLog.i(TAG, "跳过正在使用的录制：${dir.name}")
+                return@forEach
+            }
+            val deleted = lease.use {
+                if (activeSessionPaths().any { File(it).toPath().startsWith(File(canonical).toPath()) }) {
+                    AppLog.i(TAG, "保留已转为活跃的录制：${dir.name}")
+                    return@forEach
+                }
+                safeDeleteDirectory(dir, prefix)
+            }
             if (deleted >= 0L) {
                 count++
                 bytes += deleted

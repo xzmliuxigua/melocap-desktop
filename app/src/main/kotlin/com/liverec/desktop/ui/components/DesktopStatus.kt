@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,22 +101,31 @@ fun DesktopStatusBadge(
         modifier = modifier
             .clip(badgeShape)
             .background(status.tone.background)
-            .border(0.6.dp, status.tone.color.copy(alpha = 0.26f), badgeShape)
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .border(0.7.dp, status.tone.color.copy(alpha = 0.24f), badgeShape)
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(
-            imageVector = status.icon,
-            contentDescription = null,
-            tint = status.tone.color,
-            modifier = Modifier.size(15.dp),
-        )
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(status.tone.color.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = status.icon,
+                contentDescription = null,
+                tint = status.tone.color,
+                modifier = Modifier.size(11.dp),
+            )
+        }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = status.label,
                 color = AppleColors.LabelPrimary,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
                 style = numberStyle,
             )
             status.detail?.takeIf { it.isNotBlank() }?.let { detail ->
@@ -147,7 +157,7 @@ fun DesktopStatePanel(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp, vertical = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (state) {
                 DesktopContentState.Loading -> {
@@ -168,15 +178,20 @@ fun DesktopStatePanel(
                     Text(
                         text = state.title,
                         color = AppleColors.LabelPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         text = state.subtitle,
                         color = AppleColors.LabelSecondary,
                         fontSize = 12.5.sp,
+                        lineHeight = 19.sp,
                         textAlign = TextAlign.Center,
                     )
-                    action?.invoke()
+                    action?.let {
+                        Spacer(modifier = Modifier.size(2.dp))
+                        it()
+                    }
                 }
 
                 is DesktopContentState.Error -> {
@@ -184,13 +199,15 @@ fun DesktopStatePanel(
                     Text(
                         text = state.title,
                         color = AppleColors.LabelPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                     )
                     // Error copy is intentionally unbounded so diagnostic details are not lost.
                     Text(
                         text = state.message,
                         color = AppleColors.LabelSecondary,
                         fontSize = 12.5.sp,
+                        lineHeight = 19.sp,
                         textAlign = TextAlign.Center,
                     )
                     if (onRetry != null) {
@@ -209,10 +226,21 @@ fun DesktopStatePanel(
 private fun StateIcon(icon: ImageVector, tint: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
-            .size(44.dp)
-            .background(tint.copy(alpha = 0.12f), CircleShape),
+            .size(64.dp)
+            .clip(CircleShape)
+            .background(tint.copy(alpha = 0.06f))
+            .border(0.8.dp, tint.copy(alpha = 0.14f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.14f))
+                .border(0.7.dp, tint.copy(alpha = 0.24f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        }
     }
 }

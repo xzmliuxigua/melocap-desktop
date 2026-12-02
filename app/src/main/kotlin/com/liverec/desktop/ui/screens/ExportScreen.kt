@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.editing.EditingExportController
+import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.export.exportDayLabel
 import com.liverec.desktop.export.exportDaysOf
@@ -52,7 +54,9 @@ import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.avatarChipOf
+import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.components.AppSearchField
 import com.liverec.desktop.ui.components.DesktopPageHeader
 import com.liverec.desktop.ui.components.DesktopTopBar
@@ -65,10 +69,12 @@ import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppToastHost
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
+import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.SubtitleDialog
+import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.player.PlaybackRequest
@@ -102,6 +108,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
     val coroutineScope = rememberCoroutineScope()
     val subtitleJobs by SubtitleService.jobs.collectAsState()
+    val exportJobs by EditingExportController.jobs.collectAsState()
+    val runningExportJobs = remember(exportJobs) { exportJobs.filter { it.phase == ExportPhase.RUNNING } }
+    val exportRevision by ExportLibrary.revision.collectAsState()
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var subtitleRevision by remember { mutableIntStateOf(0) }
     val initialRootKey = remember { ExportLibrary.root().absolutePath }
@@ -118,20 +127,21 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     val zone = remember { TimeZone.getDefault() }
-    // 预览图和时长按文件缓存。挂上 refreshTrigger 后点击刷新可重新探测更新后的文件。
-    val mediaCache = remember(refreshTrigger) { mutableStateMapOf<String, ExportMedia>() }
+    // 预览图和时长按文件缓存。挂上 refreshTrigger/exportRevision 后归档完成自动刷新。
+    val mediaCache = remember(refreshTrigger, exportRevision) { mutableStateMapOf<String, ExportMedia>() }
 
-    LaunchedEffect(refreshTrigger) {
+    LaunchedEffect(refreshTrigger, exportRevision) {
         scanning = true
         scanError = null
         try {
-            items = withContext(Dispatchers.IO) {
+            val (rootPath, fresh) = withContext(Dispatchers.IO) {
                 val root = ExportLibrary.root()
                 requireReadableMediaDirectory(root)
-                val fresh = ExportLibrary.items()
-                MediaScreenCache.exportItemsByRoot[root.absolutePath] = fresh
-                fresh
+                root.absolutePath to ExportLibrary.items(root)
             }
+            // 仅在协程仍活跃且为最新代次时写共享缓存，防止被取消的旧扫描回写脏列表
+            MediaScreenCache.exportItemsByRoot[rootPath] = fresh
+            items = fresh
             loaded = true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -187,6 +197,76 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 MediaViewSelector(viewMode) { viewMode = it }
             }
 
+            if (runningExportJobs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .appleCardSurface(AppDimens.RadiusCard)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    runningExportJobs.forEach { job ->
+                        val pct = (job.progress.coerceIn(0f, 1f) * 100).toInt()
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "正在导出",
+                                    color = AppleColors.Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(AppDimens.RadiusPill)
+                                        .background(AppleColors.AccentSoft)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                                Text(
+                                    text = job.projectName.ifBlank { "剪辑成片" },
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleColors.LabelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${job.message?.takeIf { it.isNotBlank() } ?: "处理中…"} · $pct%",
+                                    style = TabularNumberStyle,
+                                    fontSize = 11.5.sp,
+                                    color = AppleColors.LabelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                DesktopGhostButton(
+                                    onClick = { onNavRequested?.invoke(NavItem.CONVERSION) },
+                                    modifier = Modifier.height(26.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text("查看队列", fontSize = 11.sp)
+                                }
+                                DesktopGhostButton(
+                                    onClick = { EditingExportController.cancel(job.id) },
+                                    danger = true,
+                                    modifier = Modifier.height(26.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) {
+                                    Text("取消", fontSize = 11.sp)
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { job.progress.coerceIn(0f, 1f) },
+                                color = AppleColors.Accent,
+                                trackColor = AppleColors.SurfaceElevated,
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (contentState != MediaLoadState.Ready) {
                 MediaLoadPanel(contentState, "作品", scanError, Modifier.fillMaxWidth().weight(1f),
                     onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
@@ -221,8 +301,8 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 val hasSub by produceState(
                                     initialValue = false,
                                     key1 = itemKey,
-                                    key2 = subtitleRevision,
-                                    key3 = subJob?.busy,
+                                    key2 = subtitleRevision to exportRevision,
+                                    key3 = subJob?.busy to refreshTrigger,
                                 ) {
                                     value = withContext(Dispatchers.IO) { ExportLibrary.hasSubtitle(item) }
                                 }
@@ -237,12 +317,13 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         item = item,
                                         zone = zone,
                                         ffmpegPath = ffmpegPath,
-                                        refreshTrigger = refreshTrigger,
+                                        refreshKey = "$refreshTrigger:$exportRevision:${item.file.lastModified()}:${item.sizeBytes}",
                                         mediaCache = mediaCache,
                                         compact = viewMode == MediaViewMode.List,
                                         hasSubtitle = hasSub,
                                         subtitleJob = subJob,
                                         onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
+                                        onQuickClip = { onRequestPlay(playbackRequestOf(item, zone).copy(isClipping = true)) },
                                         onSubtitles = { subtitleTarget = item },
                                         onProperties = { propertiesTarget = item },
                                         onOpenExternal = {
@@ -294,38 +375,25 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         }
 
         deleteTarget?.let { target ->
-            AlertDialog(
+            DesktopConfirmDialog(
                 onDismissRequest = { deleteTarget = null },
-                title = { Text("确认删除导出作品", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold) },
-                text = {
-                    Text(
-                        "确定要删除以下导出文件及关联同名字幕吗？\n\n文件：${target.file.name}\n大小：${Format.formatBytes(target.sizeBytes)}\n\n此操作不可撤销。",
-                        color = AppleColors.LabelSecondary,
-                    )
+                title = "确认删除导出作品",
+                message = "确定要删除以下导出文件及关联同名字幕吗？\n\n文件：${target.file.name}\n大小：${Format.formatBytes(target.sizeBytes)}\n\n此操作不可撤销。",
+                confirmText = "删除",
+                danger = true,
+                onConfirm = {
+                    coroutineScope.launch {
+                        val outcome = withContext(Dispatchers.IO) { ExportLibrary.deleteItem(target) }
+                        deleteTarget = null
+                        if (outcome.deleted) {
+                            mediaCache.remove(target.file.absolutePath)
+                            refreshTrigger++
+                            snackbarMessage = "已删除 ${target.file.name}（释放 ${Format.formatBytes(outcome.freedBytes)}）"
+                        } else {
+                            snackbarMessage = outcome.reason
+                        }
+                    }
                 },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            coroutineScope.launch {
-                                val outcome = withContext(Dispatchers.IO) { ExportLibrary.deleteItem(target) }
-                                deleteTarget = null
-                                if (outcome.deleted) {
-                                    mediaCache.remove(target.file.absolutePath)
-                                    refreshTrigger++
-                                    snackbarMessage = "已删除 ${target.file.name}（释放 ${Format.formatBytes(outcome.freedBytes)}）"
-                                } else {
-                                    snackbarMessage = outcome.reason
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemRed),
-                        shape = AppDimens.RadiusControl,
-                    ) { Text("删除", color = Color.White) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { deleteTarget = null }) { Text("取消", color = AppleColors.LabelSecondary) }
-                },
-                containerColor = AppleColors.CardBackground,
             )
         }
 
@@ -377,12 +445,13 @@ private fun ExportGridCard(
     item: ExportLibrary.Item,
     zone: TimeZone,
     ffmpegPath: String,
-    refreshTrigger: Int,
+    refreshKey: String,
     mediaCache: MutableMap<String, ExportMedia>,
     compact: Boolean,
     hasSubtitle: Boolean,
     subtitleJob: SubtitleTaskState?,
     onPlay: () -> Unit,
+    onQuickClip: () -> Unit = {},
     onSubtitles: () -> Unit,
     onProperties: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -392,7 +461,7 @@ private fun ExportGridCard(
     var retry by remember(path) { mutableIntStateOf(0) }
     val onRetryThumbnail: () -> Unit = { mediaCache.remove(path); retry++ }
     val media by produceState<ExportMedia?>(
-        initialValue = mediaCache[path], key1 = path, key2 = refreshTrigger, key3 = ffmpegPath to retry,
+        initialValue = mediaCache[path], key1 = path, key2 = refreshKey, key3 = ffmpegPath to retry,
     ) {
         value = null
         try {
@@ -426,6 +495,7 @@ private fun ExportGridCard(
         items = {
             listOfNotNull(
                 if (item.isPlayable) ContextMenuItem("播放") { onPlay() } else null,
+                if (item.isPlayable) ContextMenuItem("快速切片") { onQuickClip() } else null,
                 if (item.isPlayable) ContextMenuItem("用外部播放器打开") { onOpenExternal() } else null,
                 if (item.isPlayable) ContextMenuItem(if (hasSubtitle) "查看/更新语音字幕" else "生成语音字幕") { onSubtitles() } else null,
                 ContextMenuItem("视频属性") { onProperties() },
@@ -441,11 +511,11 @@ private fun ExportGridCard(
                     if (hasSubtitle) " · CC" else "",
                 coverBitmap, media == null || coverLoading, onPlay, openFolder, onRetryThumbnail,
                 playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolder() })
-        } else Card(
+        } else Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .desktopPressScale(cardInteraction, enabled = item.isPlayable, targetScale = 0.985f)
-                .clip(AppDimens.RadiusCard)
+                .appleCardSurface(AppDimens.RadiusCard)
                 .hoverable(cardInteraction)
                 .then(if (item.isPlayable) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .clickable(
@@ -454,9 +524,13 @@ private fun ExportGridCard(
                     enabled = item.isPlayable,
                     onClick = onPlay,
                 )
-                .border(0.8.dp, cardBorderColor, AppDimens.RadiusCard),
-            shape = AppDimens.RadiusCard,
-            colors = CardDefaults.cardColors(containerColor = AppleColors.CardBackground),
+                .then(
+                    if (cardHovered && item.isPlayable) {
+                        Modifier.border(1.0.dp, cardBorderColor, AppDimens.RadiusCard)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             Column {
                 Box(
@@ -600,6 +674,7 @@ private fun ExportGridCard(
                     ) {
                         Text(
                             text = item.originName ?: Format.formatBytes(item.sizeBytes),
+                            style = LocalTextStyle.current.merge(TabularNumberStyle),
                             fontSize = 11.5.sp,
                             color = AppleColors.LabelSecondary,
                             maxLines = 1,

@@ -130,6 +130,90 @@ class EditorShortcutsTest {
         assertNull(EditorShortcut.resolve("Enter", ctrl = false, shift = false, textEditing = false))
     }
 
+    @Test
+    fun `Ctrl+S 映射为保存绝不误触发分割`() {
+        assertEquals(
+            EditorShortcut.SAVE,
+            EditorShortcut.resolve("S", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.SAVE,
+            EditorShortcut.resolve("Key.S", ctrl = true, shift = false, textEditing = false),
+        )
+        assertNull(EditorShortcut.resolve("S", ctrl = true, shift = false, textEditing = true))
+    }
+
+    @Test
+    fun `单键命令带 Ctrl 或 Alt 修饰键时绝不误触`() {
+        assertNull(EditorShortcut.resolve("Spacebar", ctrl = true, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolve("Spacebar", ctrl = false, shift = false, textEditing = false, alt = true))
+        assertNull(EditorShortcut.resolve("S", ctrl = false, shift = false, textEditing = false, alt = true))
+        assertNull(EditorShortcut.resolve("Delete", ctrl = true, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolve("Backspace", ctrl = false, shift = false, textEditing = false, alt = true))
+        assertNull(EditorShortcut.resolve("DirectionLeft", ctrl = true, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolve("DirectionRight", ctrl = false, shift = false, textEditing = false, alt = true))
+    }
+
+    @Test
+    fun `Shift加左右方向键为大步进_Ctrl加减零为缩放控制`() {
+        assertEquals(
+            EditorShortcut.STEP_BACK_LARGE,
+            EditorShortcut.resolve("DirectionLeft", ctrl = false, shift = true, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.STEP_FORWARD_LARGE,
+            EditorShortcut.resolve("DirectionRight", ctrl = false, shift = true, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_IN,
+            EditorShortcut.resolve("Plus", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_IN,
+            EditorShortcut.resolve("Equals", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_IN,
+            EditorShortcut.resolve("Key: =", ctrl = true, shift = true, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_OUT,
+            EditorShortcut.resolve("Minus", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_OUT,
+            EditorShortcut.resolve("NumPadSubtract", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_RESET,
+            EditorShortcut.resolve("Zero", ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.ZOOM_RESET,
+            EditorShortcut.resolve("Key: 0", ctrl = true, shift = false, textEditing = false),
+        )
+    }
+
+    @Test
+    fun `兼容桌面 AWT Key 文本格式`() {
+        assertEquals(
+            EditorShortcut.TOGGLE_PLAY,
+            EditorShortcut.resolve("Key: Space", ctrl = false, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.NUDGE_LEFT,
+            EditorShortcut.resolve("Key: Left", ctrl = false, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.NUDGE_RIGHT,
+            EditorShortcut.resolve("Key: Right", ctrl = false, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.EXIT_TEXT_EDIT,
+            EditorShortcut.resolve("Key: Escape", ctrl = false, shift = false, textEditing = true),
+        )
+    }
+
     @Test fun `timeline magnet and fit are separate keyboard reachable controls`() {
         var toggles = 0
         var fits = 0

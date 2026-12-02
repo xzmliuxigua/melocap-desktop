@@ -3,9 +3,19 @@ package com.liverec.desktop.postprocess
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -26,6 +36,21 @@ object DanmakuBurnWorker {
         addAll(listOf("-y", "-i", inputPath, "-vf", filter))
         addAll(encoderArgs)
         addAll(listOf("-c:a", "copy", "-f", "mp4", outputPath))
+    }
+
+    /** 带 Skia 透明 BGRA 叠层（表情包 + 弹幕）的 FFmpeg 硬压制参数。 */
+    internal fun overlayBurnArgs(
+        inputPath: String,
+        overlayInputArgs: List<String>,
+        filterComplex: String,
+        encoderArgs: List<String>,
+        outputPath: String,
+    ): List<String> = buildList {
+        addAll(listOf("-y", "-i", inputPath))
+        addAll(overlayInputArgs)
+        addAll(listOf("-filter_complex", filterComplex, "-map", "[vout]", "-map", "0:a?"))
+        addAll(encoderArgs)
+        addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", outputPath))
     }
 
     suspend fun burnDanmaku(
@@ -49,84 +74,185 @@ object DanmakuBurnWorker {
             }
         }
 
-        // 确保有 danmaku.ass 字幕文件
-        val assFile = File(sessionDir, "danmaku.ass")
-        if (!assFile.exists() || assFile.length() == 0L) {
-            if (DanmakuStore.hasDanmaku(sessionDir)) {
-                val items = DanmakuStore.read(sessionDir)
-                if (items.isNotEmpty()) {
-                    val assText = DanmakuExport.toAss(items, 1920, 1080)
-                    AtomicFiles.writeTextAtomic(assFile, assText, Charsets.UTF_8)
-                    AppLog.i(TAG, "从 danmaku.jsonl 重新生成了 danmaku.ass")
-                }
+        val probed = MediaProbe.probe(inputSource, ffmpegBin)
+        val reliableDimensions = probed.width > 0 && probed.height > 0
+        val totalDurationMillis = probed.durationMillis.takeIf { it > 0L }
+            ?: FFmpegEngine.probeDurationMillis(inputSource, ffmpegBin)
+        val videoWidth = probed.width.takeIf { it > 0 } ?: 1920
+        val videoHeight = probed.height.takeIf { it > 0 } ?: 1080
+        val videoFps = probed.fps.takeIf { it in 1.0..120.0 } ?: 30.0
+
+        // 优先从 danmaku.jsonl 读取结构化弹幕（包含表情包 URL），若视频曾删段合并则映射到当前媒体时间轴
+        val rawItems: List<DanmakuItem> = if (DanmakuStore.hasDanmaku(sessionDir)) {
+            val loaded = DanmakuStore.read(sessionDir)
+            val timeline = SessionMediaTimeline.read(inputSource)
+            val aligned = if (timeline != null && timeline.spans.isNotEmpty()) {
+                timeline.mapDanmakuToMedia(loaded)
+            } else {
+                loaded
             }
-        }
-
-        if (!assFile.exists() || assFile.length() == 0L) {
-            AppLog.w(TAG, "该场录制无弹幕文件，无需硬压制：${sessionDir.name}")
-            return@withContext null
-        }
-
-        val totalDurationMillis = FFmpegEngine.probeDurationMillis(inputSource, ffmpegBin)
-        val vfFilter = FFmpegEngine.assFilterFor(assFile)
-
-        val primaryEncoder = when (hwPreference.lowercase()) {
-            "nvenc" -> GpuEncoder.NVENC
-            "qsv" -> GpuEncoder.QSV
-            "amf" -> GpuEncoder.AMF
-            "none" -> GpuEncoder.CPU
-            else -> FFmpegEngine.detectEncoder(ffmpegBin)
-        }
-
-        AppLog.i(TAG, "准备开始弹幕硬压制，优先使用编码器：${primaryEncoder.displayName}")
-
-        val encodersToTry = if (primaryEncoder != GpuEncoder.CPU) {
-            listOf(primaryEncoder, GpuEncoder.CPU)
+            val filterDup = runCatching { MonitorHost.store.config.value.filterDuplicateDanmaku }.getOrDefault(false)
+            if (filterDup) collapseDuplicateDanmaku(aligned) else aligned
         } else {
-            listOf(GpuEncoder.CPU)
+            emptyList()
+        }
+
+        // 无论本次走 Skia 叠层还是 ASS，缺失 danmaku.ass 时始终按需补建，保持外部播放器软字幕兼容
+        val assFile = File(sessionDir, "danmaku.ass")
+        if ((!assFile.exists() || assFile.length() == 0L) && rawItems.isNotEmpty()) {
+            val assText = DanmakuExport.toAss(rawItems, videoWidth, videoHeight)
+            AtomicFiles.writeTextAtomic(assFile, assText, Charsets.UTF_8)
+            AppLog.i(TAG, "从 danmaku.jsonl 重新生成了 danmaku.ass")
+        }
+
+        val hasScrollingEmotes = reliableDimensions &&
+            rawItems.any { it.kind != DanmakuKind.SUPER_CHAT && it.emotes.isNotEmpty() }
+        val loadedEmotes = if (hasScrollingEmotes && totalDurationMillis > 0L) {
+            EmoteImages.preloadSkia(rawItems)
+        } else {
+            null
         }
 
         try {
-            for (enc in encodersToTry) {
-                if (tmpFile.exists()) tmpFile.delete()
-                val args = burnArgs(
-                    inputPath = inputSource.absolutePath,
-                    filter = vfFilter,
-                    encoderArgs = enc.encoderArgs(),
-                    outputPath = tmpFile.absolutePath,
-                )
+            val useEmoteOverlay = reliableDimensions &&
+                loadedEmotes != null &&
+                loadedEmotes.images.isNotEmpty() &&
+                totalDurationMillis > 0L
 
-                val success = FFmpegEngine.execute(
-                    args = args,
-                    ffmpegBin = ffmpegBin,
-                    totalDurationMillis = totalDurationMillis,
-                    onProgress = { progress -> onProgress(progress.percentage) },
-                )
-
-                if (success && tmpFile.exists() && tmpFile.length() > 0L) {
-                    if (AtomicFiles.promoteTemp(tmpFile, targetFile, replaceExisting = true)) {
-                        val dir = targetFile.parentFile
-                        val mp4Candidate = File(dir, RecordingStorage.MP4_NAME).takeIf { it.isFile && it != targetFile }
-                        SessionMediaTimeline.syncMergedVideo(dir, targetFile, sourceVideo = mp4Candidate) { seg ->
-                            com.liverec.desktop.player.MediaProbe.probe(seg, ffmpegBin).durationMillis
-                        }
-                        AppLog.i(
-                            TAG,
-                            "弹幕硬压制完成：${targetFile.name} (${RecordingStorage.formatSize(targetFile.length())})",
-                        )
-                        return@withContext targetFile
-                    }
-                    AppLog.e(TAG, "硬压制成品原子替换失败（目标文件可能被播放器占用）：${targetFile.name}")
-                    return@withContext null
-                } else {
-                    AppLog.w(TAG, "使用编码器 ${enc.displayName} 压制失败，尝试降级")
-                    if (tmpFile.exists()) tmpFile.delete()
-                }
+            if (!useEmoteOverlay && (!assFile.exists() || assFile.length() == 0L)) {
+                AppLog.w(TAG, "该场录制无弹幕文件，无需硬压制：${sessionDir.name}")
+                return@withContext null
             }
 
-            AppLog.e(TAG, "弹幕硬压制全部编码通道失败")
-            null
+            val primaryEncoder = when (hwPreference.lowercase()) {
+                "nvenc" -> GpuEncoder.NVENC
+                "qsv" -> GpuEncoder.QSV
+                "amf" -> GpuEncoder.AMF
+                "none" -> GpuEncoder.CPU
+                else -> FFmpegEngine.detectEncoder(ffmpegBin)
+            }
+
+            AppLog.i(
+                TAG,
+                "准备开始弹幕硬压制（${if (useEmoteOverlay) "Skia 表情叠层" else "ASS 字幕"}），优先编码器：${primaryEncoder.displayName}",
+            )
+
+            val encodersToTry = if (primaryEncoder != GpuEncoder.CPU) {
+                listOf(primaryEncoder, GpuEncoder.CPU)
+            } else {
+                listOf(GpuEncoder.CPU)
+            }
+
+            var overlayRenderer = if (useEmoteOverlay) {
+                DanmakuOverlayRenderer(
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    items = rawItems,
+                    emoteImages = loadedEmotes!!.images,
+                    includeNormal = true,
+                    includeSuperChat = false,
+                ).also {
+                    AppLog.i(TAG, "表情诊断（硬压制）：${it.emoteStatsReport(loadedEmotes.images.size)}")
+                }
+            } else {
+                null
+            }
+
+            try {
+                for (enc in encodersToTry) {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    var abortRetryOnStuckWorker = false
+                    val success = if (overlayRenderer != null) {
+                        val activeRenderer = overlayRenderer
+                        val session = DanmakuOverlayStreamSession(activeRenderer, totalDurationMillis, videoFps)
+                        val execOk = try {
+                            coroutineScope {
+                                var attemptDone = false
+                                val cancelWatch = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                                    try {
+                                        awaitCancellation()
+                                    } finally {
+                                        if (!attemptDone) session.requestStop()
+                                    }
+                                }
+                                try {
+                                    val args = overlayBurnArgs(
+                                        inputPath = inputSource.absolutePath,
+                                        overlayInputArgs = session.inputArgs,
+                                        filterComplex = session.overlayFilter("[0:v]", 1, "[vout]"),
+                                        encoderArgs = enc.encoderArgs(),
+                                        outputPath = tmpFile.absolutePath,
+                                    )
+                                    FFmpegEngine.execute(
+                                        args = args,
+                                        ffmpegBin = ffmpegBin,
+                                        totalDurationMillis = totalDurationMillis,
+                                        onProgress = { progress -> onProgress(progress.percentage) },
+                                    )
+                                } finally {
+                                    attemptDone = true
+                                    cancelWatch.cancel()
+                                }
+                            }
+                        } finally {
+                            if (!session.closeAndAwait(5_000L)) {
+                                // 若旧推流线程极罕见仍未退出，交由其退出时自行销毁 renderer 并禁止后续重试踩同一对象
+                                AppLog.w(TAG, "弹幕叠层推流线程超时未退出，中止降级重试以保护 Skia 资源")
+                                abortRetryOnStuckWorker = true
+                                overlayRenderer = null
+                                session.deferRendererCleanup { activeRenderer.close() }
+                            }
+                        }
+                        if (execOk && session.streamFailure != null) {
+                            AppLog.w(TAG, "弹幕叠层推流存在异常，拒绝产出缺弹幕成品：${session.streamFailure?.message}")
+                            false
+                        } else {
+                            execOk
+                        }
+                    } else {
+                        val args = burnArgs(
+                            inputPath = inputSource.absolutePath,
+                            filter = FFmpegEngine.assFilterFor(assFile),
+                            encoderArgs = enc.encoderArgs(),
+                            outputPath = tmpFile.absolutePath,
+                        )
+                        FFmpegEngine.execute(
+                            args = args,
+                            ffmpegBin = ffmpegBin,
+                            totalDurationMillis = totalDurationMillis,
+                            onProgress = { progress -> onProgress(progress.percentage) },
+                        )
+                    }
+
+                    if (success && tmpFile.exists() && tmpFile.length() > 0L) {
+                        if (AtomicFiles.promoteTemp(tmpFile, targetFile, replaceExisting = true)) {
+                            val dir = targetFile.parentFile
+                            val mp4Candidate = File(dir, RecordingStorage.MP4_NAME).takeIf { it.isFile && it != targetFile }
+                            SessionMediaTimeline.syncMergedVideo(dir, targetFile, sourceVideo = mp4Candidate) { seg ->
+                                MediaProbe.probe(seg, ffmpegBin).durationMillis
+                            }
+                            AppLog.i(
+                                TAG,
+                                "弹幕硬压制完成：${targetFile.name} (${RecordingStorage.formatSize(targetFile.length())})",
+                            )
+                            return@withContext targetFile
+                        }
+                        AppLog.e(TAG, "硬压制成品原子替换失败（目标文件可能被播放器占用）：${targetFile.name}")
+                        return@withContext null
+                    } else {
+                        AppLog.w(TAG, "使用编码器 ${enc.displayName} 压制失败${if (abortRetryOnStuckWorker) "，停止重试" else "，尝试降级"}")
+                        if (tmpFile.exists()) tmpFile.delete()
+                        if (abortRetryOnStuckWorker) break
+                    }
+                }
+
+                AppLog.e(TAG, "弹幕硬压制全部编码通道失败")
+                null
+            } finally {
+                overlayRenderer?.close()
+            }
         } finally {
+            loadedEmotes?.close()
             if (tmpFile.exists()) tmpFile.delete()
         }
     }

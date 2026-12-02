@@ -98,7 +98,7 @@ internal object DanmakuParser {
         while (keys.hasNext()) {
             val token = keys.next()
             val entry = emots.optJSONObject(token) ?: continue
-            val url = entry.optString("url", "").trim()
+            val url = normalizeEmoteUrl(entry.optString("url", ""))
             if (url.isEmpty()) continue
             out[token] = EmoteSpec(url = url, descript = entry.optString("descript", ""))
         }
@@ -106,11 +106,26 @@ internal object DanmakuParser {
     }
 
     private fun parseBigEmote(info: JSONArray, extra: JSONObject?, text: String): Map<String, EmoteSpec> {
-        if (extra?.optInt("dm_type", 0) != DM_TYPE_BIG_EMOTE) return emptyMap()
+        val isBigEmote = when {
+            extra != null && extra.has("dm_type") -> extra.optInt("dm_type", 0) == DM_TYPE_BIG_EMOTE
+            else -> info.optJSONArray(0)?.optInt(12, 0) == DM_TYPE_BIG_EMOTE
+        }
+        if (!isBigEmote) return emptyMap()
         val emote = info.optJSONArray(0)?.optJSONObject(13) ?: return emptyMap()
-        val url = emote.optString("url", "").trim()
+        val url = normalizeEmoteUrl(emote.optString("url", ""))
         if (url.isEmpty()) return emptyMap()
         return mapOf(text to EmoteSpec(url = url, descript = text))
+    }
+
+    internal fun normalizeEmoteUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            else -> ""
+        }
     }
 
     private fun parseSuperChat(obj: JSONObject, atMillis: Long): DanmakuItem? {

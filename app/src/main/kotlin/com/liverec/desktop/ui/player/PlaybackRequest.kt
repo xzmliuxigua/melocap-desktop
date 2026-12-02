@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.player
 
+import com.liverec.desktop.player.PlaybackMarkerTarget
 import java.io.File
 
 /**
@@ -16,8 +17,13 @@ data class PlaybackRequest(
     val sessionDir: File?,
     val title: String,
     val subtitle: String? = null,
-    /** 从哪一毫秒开始播。通常来自 [com.liverec.desktop.data.PlaybackHistoryStore]。 */
+    /** 从普通媒体时间轴的哪一毫秒开始播，通常是续播记录。 */
     val startAtMillis: Long = 0L,
     /** 是否以「切片提取/剪辑挑段」模式打开播放器。 */
     val isClipping: Boolean = false,
-)
+    /** 标签使用原录制时间，不能和 [startAtMillis] 的媒体时间混用。 */
+    val initialMarker: PlaybackMarkerTarget? = null,
+) {
+    fun atPosition(positionMillis: Long): PlaybackRequest =
+        copy(startAtMillis = positionMillis.coerceAtLeast(0L), initialMarker = null)
+}

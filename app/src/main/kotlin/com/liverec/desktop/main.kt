@@ -58,6 +58,8 @@ private fun bringFrameToFront(frame: java.awt.Frame) {
 private fun finishBackendShutdown() {
     if (!shutdownExecuted.compareAndSet(false, true)) return
     AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
+    // 0. 第一时间停止视频号监听并还原 Windows 系统代理，绝不因后续耗时步骤或强杀遗留代理
+    runCatching { com.liverec.desktop.sniffer.ChannelsSnifferService.shutdownAndRestoreProxy() }
     runCatching {
         kotlinx.coroutines.runBlocking {
             // 1. 先停监控，阻断退场阶段继续派发新录制
@@ -68,12 +70,18 @@ private fun finishBackendShutdown() {
             RecordingController.stopAllAndJoin(4_500L)
             // 4. 取消进行中的转码、剪辑导出与快速挑段任务
             ConversionController.cancelAll()
-            com.liverec.desktop.editing.EditingExportController.cancelAll()
             com.liverec.desktop.ui.player.cancelQuickClipExports()
+            if (!com.liverec.desktop.editing.EditingExportController.shutdownAndJoin(5_000L)) {
+                AppLog.w(TAG, "剪辑任务退出等待超时，残余临时文件将在下次启动时检查")
+            }
             // 5. 关闭字幕队列并持久化状态
             com.liverec.desktop.translate.SubtitleService.shutdown()
             MonitorHost.shutdownAndFlush(2_000L)
         }
+    }
+    kotlinx.coroutines.runBlocking {
+        runCatching { com.liverec.desktop.data.SessionMarkerStore.flushAll(3000L) }
+            .onFailure { AppLog.w(TAG, "退出时保存播放标记失败：${it.message}") }
     }
     runCatching {
         SwingUtilities.invokeLater {
@@ -92,18 +100,21 @@ private fun finishBackendShutdown() {
  * 存在的意义有两个：一是从资源管理器把文件拖进来/做「打开方式」关联时能直接开播，
  * 二是自动化验证时可以跳过点界面这一步直接进播放器。
  */
-private fun buildPlaybackRequest(args: Array<String>): PlaybackRequest? {
+internal fun buildPlaybackRequest(args: Array<String>): PlaybackRequest? {
     val index = args.indexOf("--play")
     if (index < 0 || index + 1 >= args.size) return null
+    return playbackRequestForTarget(File(args[index + 1]), "命令行播放")
+}
 
-    val target = File(args[index + 1])
+/** 只有打开目录才建立会话上下文；打开目录中的某个文件并不等于打开整场。 */
+internal fun playbackRequestForTarget(target: File, subtitle: String): PlaybackRequest? {
     if (!target.exists()) {
         AppLog.w(TAG, "命令行指定的播放目标不存在：${target.absolutePath}")
         return null
     }
 
-    val dir = if (target.isDirectory) target else target.parentFile
-    val files = if (target.isDirectory) {
+    val dir = target.takeIf { it.isDirectory }
+    val files = if (dir != null) {
         val best = RecordingStorage.bestVideoIn(target)
         if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
             listOf(best)
@@ -111,7 +122,7 @@ private fun buildPlaybackRequest(args: Array<String>): PlaybackRequest? {
             RecordingStorage.segments(target).ifEmpty { listOfNotNull(best) }
         }
     } else {
-        listOf(target)
+        listOf(target.absoluteFile)
     }
     if (files.isEmpty()) {
         AppLog.w(TAG, "目录里没有可播放的视频：${target.absolutePath}")
@@ -121,8 +132,8 @@ private fun buildPlaybackRequest(args: Array<String>): PlaybackRequest? {
     return PlaybackRequest(
         files = files,
         sessionDir = dir,
-        title = target.name,
-        subtitle = "命令行播放",
+        title = if (dir != null) target.name else target.nameWithoutExtension,
+        subtitle = subtitle,
     )
 }
 
@@ -151,6 +162,9 @@ fun main(args: Array<String>) {
         return
     }
 
+    // 若上次在开启视频号监听期间异常崩溃，启动阶段立刻恢复 Windows 系统代理
+    com.liverec.desktop.sniffer.ChannelsSnifferService.recoverProxyOnStartup()
+
     // 命令行直接播放入口：--play <文件或会话目录>
     val startupPlayback = buildPlaybackRequest(args)
 
@@ -172,6 +186,10 @@ fun main(args: Array<String>) {
         val recRoot = RecordingStorage.root()
         com.liverec.desktop.editing.FilmExporter.sweepFilms(
             com.liverec.desktop.editing.EditingStorage.filmsRoot(recRoot),
+            com.liverec.desktop.editing.EditingExportController::isOutputBusy,
+        )
+        com.liverec.desktop.editing.FilmExporter.sweepFilms(
+            com.liverec.desktop.export.ExportLibrary.root(recRoot),
             com.liverec.desktop.editing.EditingExportController::isOutputBusy,
         )
         com.liverec.desktop.editing.sweepCopies(
@@ -340,22 +358,26 @@ fun main(args: Array<String>) {
             onDispose { awtTray.remove() }
         }
 
+        val closeWindowAction: () -> Unit = {
+            AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
+            if (config.minimizeToTrayOnClose) {
+                com.liverec.desktop.sniffer.ChannelsSnifferService.stopListening()
+                isOpen = false
+            } else {
+                isOpen = false
+                awtTray.remove()
+                kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                    finishBackendShutdown()
+                    exitApplication()
+                }
+            }
+        }
+
         Window(
             visible = isOpen,
-            onCloseRequest = {
-                AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
-                if (config.minimizeToTrayOnClose) {
-                    isOpen = false
-                } else {
-                    isOpen = false
-                    awtTray.remove()
-                    kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
-                        finishBackendShutdown()
-                        exitApplication()
-                    }
-                }
-            },
+            onCloseRequest = closeWindowAction,
             state = windowState,
+            undecorated = true,
             title = "西瓜录制 - MeloCap",
             icon = appIconPainter,
         ) {
@@ -378,8 +400,14 @@ fun main(args: Array<String>) {
                 window.minimumSize = java.awt.Dimension(980, 640)
             }
             val isDarkTheme = config.themeMode != "light"
+            var appliedWindowThemeOnce by remember { mutableStateOf(false) }
             LaunchedEffect(isOpen, isDarkTheme) {
                 if (isOpen) {
+                    // 首次启动立刻同步 DWM；运行时切主题延迟到扩散动效收尾后再调 dwmapi，避免 DWM 同步 IPC 抢占首帧
+                    if (appliedWindowThemeOnce) {
+                        kotlinx.coroutines.delay(com.liverec.desktop.ui.components.AppMotion.ThemeRevealDurationMs.toLong() + 60L)
+                    }
+                    appliedWindowThemeOnce = true
                     val caption = if (isDarkTheme) {
                         com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
                     } else {
@@ -393,7 +421,12 @@ fun main(args: Array<String>) {
                     bringFrameToFront(window)
                 }
             }
-            MainWindow(windowState, startupPlayback)
+            MainWindow(
+                windowState = windowState,
+                initialPlayback = startupPlayback,
+                windowScope = this,
+                onCloseWindow = closeWindowAction,
+            )
 
             if (isOpen) {
                 StartupUpdateDialog(

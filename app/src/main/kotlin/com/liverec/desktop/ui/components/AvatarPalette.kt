@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.components
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -152,32 +153,66 @@ fun rememberStreamerAvatarVisual(
         if (!platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) "$platformKey:$roomId" else null
     }
     val effectiveUrl = avatarUrl?.takeIf { it.isNotBlank() }
-    val cacheKey = remember(sessionKey, effectiveUrl) {
-        listOfNotNull(sessionKey, effectiveUrl).joinToString("|")
+    val revisions by AvatarCache.revisions.collectAsState()
+    val revision = sessionKey?.let { revisions[it] ?: 0 } ?: 0
+    val paletteKey = remember(sessionKey, revision) {
+        if (sessionKey != null) "$sessionKey#$revision" else ""
     }
 
-    var bitmap by remember(cacheKey) {
-        mutableStateOf(sessionKey?.let(AvatarCache::cachedSync))
-    }
-    var dominantColor by remember(cacheKey, fallback) {
+    var bitmap by remember(sessionKey, allowDiskLookup) {
         mutableStateOf(
-            if (cacheKey.isNotEmpty()) AvatarPaletteCache.peek(cacheKey) ?: fallback else fallback,
+            if (allowDiskLookup || !effectiveUrl.isNullOrBlank()) {
+                sessionKey?.let(AvatarCache::cachedSync)
+            } else {
+                null
+            },
+        )
+    }
+    var dominantColor by remember(sessionKey, allowDiskLookup, fallback) {
+        mutableStateOf(
+            if ((allowDiskLookup || !effectiveUrl.isNullOrBlank()) && paletteKey.isNotEmpty()) {
+                AvatarPaletteCache.peek(paletteKey) ?: fallback
+            } else {
+                fallback
+            },
         )
     }
 
-    LaunchedEffect(cacheKey, effectiveUrl, allowDiskLookup) {
-        if (sessionKey != null && (allowDiskLookup || !effectiveUrl.isNullOrBlank())) {
-            val loaded = withContext(Dispatchers.IO) {
-                AvatarCache.cachedSync(sessionKey) ?: AvatarCache.getOrFetch(sessionKey, effectiveUrl)
-            }
+    LaunchedEffect(sessionKey, allowDiskLookup, revision) {
+        if (sessionKey == null) return@LaunchedEffect
+        if (!allowDiskLookup && effectiveUrl.isNullOrBlank()) return@LaunchedEffect
+        val loaded = AvatarCache.cachedSync(sessionKey)
+            ?: if (allowDiskLookup) AvatarCache.loadCachedOrDisk(sessionKey) else null
+        if (loaded != null) {
             bitmap = loaded
-            if (loaded != null) {
-                val color = withContext(Dispatchers.Default) {
-                    AvatarPaletteCache.dominantColorOf(cacheKey, loaded, fallback)
+            val color = withContext(Dispatchers.Default) {
+                AvatarPaletteCache.dominantColorOf(paletteKey, loaded, fallback)
+            }
+            dominantColor = color
+        }
+    }
+
+    LaunchedEffect(sessionKey, effectiveUrl, allowDiskLookup) {
+        if (sessionKey == null || effectiveUrl.isNullOrBlank()) return@LaunchedEffect
+        val local = AvatarCache.cachedSync(sessionKey)
+            ?: if (allowDiskLookup) AvatarCache.loadCachedOrDisk(sessionKey) else null
+        if (local != null) {
+            if (bitmap == null) {
+                bitmap = local
+                val keyNow = "$sessionKey#${AvatarCache.revisionOf(sessionKey)}"
+                dominantColor = withContext(Dispatchers.Default) {
+                    AvatarPaletteCache.dominantColorOf(keyNow, local, fallback)
                 }
-                dominantColor = color
-            } else {
-                dominantColor = fallback
+            }
+            AvatarCache.scheduleRefreshIfStale(sessionKey, effectiveUrl)
+        } else {
+            val fetched = AvatarCache.getOrFetch(sessionKey, effectiveUrl)
+            if (fetched != null) {
+                bitmap = fetched
+                val keyNow = "$sessionKey#${AvatarCache.revisionOf(sessionKey)}"
+                dominantColor = withContext(Dispatchers.Default) {
+                    AvatarPaletteCache.dominantColorOf(keyNow, fetched, fallback)
+                }
             }
         }
     }

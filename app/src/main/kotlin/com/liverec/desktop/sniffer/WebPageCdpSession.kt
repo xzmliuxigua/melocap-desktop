@@ -1,0 +1,650 @@
+package com.liverec.desktop.sniffer
+
+import com.liverec.desktop.core.Http
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal class WebPageCdpSession(
+    private val client: OkHttpClient,
+    private val wsUrl: String,
+    private val originHeader: String,
+    private val scope: CoroutineScope,
+    private val pageHintUrl: String,
+    private val disableHttpCache: Boolean,
+    private val onResourceCaptured: (CapturedResource, ByteArray?) -> Unit,
+) {
+    private class RequestMeta(
+        val url: String,
+        val method: String,
+        val referer: String?,
+        val createdSeq: Long,
+    )
+
+    private class PendingImageBody(
+        val sessionId: String,
+        val requestId: String,
+        val resource: CapturedResource,
+    )
+
+    private class MemoryCookie(val path: String, val token: String, val expires: Double) {
+        fun matches(requestPath: String, nowSeconds: Double): Boolean {
+            if (expires > 0 && expires <= nowSeconds) return false
+            return requestPath == path ||
+                (requestPath.startsWith(path) &&
+                    (path.endsWith('/') || requestPath.getOrNull(path.length) == '/'))
+        }
+    }
+
+    private class CookieEntry(val fetchedAt: Long, val cookies: List<MemoryCookie>) {
+        fun header(path: String): String? {
+            val nowSeconds = System.currentTimeMillis() / 1000.0
+            return cookies.asSequence()
+                .filter { it.matches(path, nowSeconds) }
+                .joinToString("; ") { it.token }
+                .ifEmpty { null }
+        }
+    }
+
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var browserUserAgent = Http.DESKTOP_UA
+    @Volatile private var primarySessionId: String? = null
+
+    private val closed = AtomicBoolean()
+    private val opened = CompletableDeferred<Unit>()
+    private val firstPageAttached = CompletableDeferred<String>()
+    private val primaryLoadFired = CompletableDeferred<Unit>()
+    private val everAttachedPage = AtomicBoolean()
+    private val navigationStarted = AtomicBoolean()
+    private val nextCommandId = AtomicLong()
+    private val requestSequence = AtomicLong()
+    private val pendingCalls = ConcurrentHashMap<Long, CompletableDeferred<JSONObject?>>()
+    private val enableDeferredBySession = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val attachedTargetIds = ConcurrentHashMap<String, String>()
+    private val attachedSessions = ConcurrentHashMap.newKeySet<String>()
+    private val pageSessionIds = ConcurrentHashMap.newKeySet<String>()
+    private val requestMetaByKey = ConcurrentHashMap<String, RequestMeta>()
+    private val pendingImageByKey = ConcurrentHashMap<String, PendingImageBody>()
+    private val capturedDedupKeys = ConcurrentHashMap.newKeySet<String>()
+    private val seenDomUrls = ConcurrentHashMap.newKeySet<String>()
+    private val structuredDashUrls = ConcurrentHashMap.newKeySet<String>()
+    private val latestDashAudioBySession = ConcurrentHashMap<String, String>()
+    private val unpairedDashVideosBySession = ConcurrentHashMap<String, ConcurrentHashMap<String, CapturedResource>>()
+    private val emittedStructuredUrls = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightCaptures = AtomicInteger()
+    private val thumbBudget = AtomicInteger(WebPageSnifferUtils.MAX_INLINE_THUMBNAILS)
+    private val cookieCacheByOrigin = LinkedHashMap<String, CookieEntry>()
+
+    fun isClosed(): Boolean = closed.get()
+
+    fun capturedCount(): Int = capturedDedupKeys.size
+
+    fun hasNoOpenPages(): Boolean = everAttachedPage.get() && pageSessionIds.isEmpty()
+
+    fun markNavigationStarted() {
+        navigationStarted.set(true)
+    }
+
+    suspend fun connect() {
+        val message = "连接本地浏览器 CDP WebSocket 失败"
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                opened.complete(Unit)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (closed.get()) return
+                val envelope = try {
+                    JSONObject(text)
+                } catch (_: JSONException) {
+                    return
+                }
+                if (envelope.has("id")) {
+                    pendingCalls.remove(envelope.optLong("id"))?.complete(envelope.optJSONObject("result"))
+                } else {
+                    handleEvent(
+                        envelope.optString("method"),
+                        envelope.optJSONObject("params") ?: return,
+                        envelope.optString("sessionId"),
+                    )
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                terminate(IllegalStateException(message, t))
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                terminate(IllegalStateException(message))
+            }
+        }
+
+        try {
+            synchronized(this) {
+                check(!closed.get() && ws == null) { message }
+                ws = client.newWebSocket(
+                    Request.Builder().url(wsUrl).header("Origin", originHeader).build(),
+                    listener,
+                )
+            }
+            check(withTimeoutOrNull(5_000L) { opened.await() } != null && !closed.get()) { message }
+            sendCommand("Browser.getVersion")?.optString("userAgent")
+                ?.takeIf { it.isNotBlank() }?.let { browserUserAgent = it }
+        } catch (e: CancellationException) {
+            closeSocket()
+            throw e
+        } catch (e: Exception) {
+            closeSocket()
+            throw IllegalStateException(message, e)
+        }
+    }
+
+    suspend fun ensurePrimaryPageAttached(): String? {
+        withTimeoutOrNull(450L) { firstPageAttached.await() }
+            ?.takeIf { it.isNotBlank() }?.let { return it }
+        if (closed.get()) return null
+        val targets = sendCommand("Target.getTargets")?.optJSONArray("targetInfos")
+        if (targets != null) {
+            for (i in 0 until targets.length()) {
+                val info = targets.optJSONObject(i) ?: continue
+                val targetId = info.optString("targetId")
+                if (info.optString("type") != "page" || targetId.isBlank()) continue
+                attachedTargetIds[targetId]?.let { return it }
+                val sid = sendCommand(
+                    "Target.attachToTarget",
+                    JSONObject().put("targetId", targetId).put("flatten", true),
+                )?.optString("sessionId")
+                if (!sid.isNullOrBlank()) return registerTarget(targetId, sid, "page")
+                break
+            }
+        }
+        return withTimeoutOrNull(3_500L) { firstPageAttached.await() }?.takeIf { it.isNotBlank() }
+    }
+
+    @Synchronized
+    private fun registerTarget(targetId: String, sid: String, type: String): String {
+        val existing = attachedTargetIds.putIfAbsent(targetId, sid)
+        if (existing != null) return existing
+        attachedSessions.add(sid)
+        if (type == "page") {
+            pageSessionIds.add(sid)
+            everAttachedPage.set(true)
+            if (primarySessionId == null) primarySessionId = sid
+            firstPageAttached.complete(sid)
+        }
+        return sid
+    }
+
+    suspend fun enableDomainsForSession(sessionId: String) {
+        val newDeferred = CompletableDeferred<Unit>()
+        val existing = enableDeferredBySession.putIfAbsent(sessionId, newDeferred)
+        if (existing != null) {
+            withTimeoutOrNull(4_000L) { existing.await() }
+            return
+        }
+        try {
+            sendCommand(
+                "Network.enable",
+                JSONObject().put("maxTotalBufferSize", 32 * 1024 * 1024)
+                    .put("maxResourceBufferSize", 4 * 1024 * 1024),
+                sessionId = sessionId,
+            )
+            if (disableHttpCache) {
+                sendCommand("Network.setCacheDisabled", JSONObject().put("cacheDisabled", true), sessionId)
+            }
+            sendCommand("Page.enable", JSONObject(), sessionId)
+            sendCommand("Runtime.enable", JSONObject(), sessionId)
+        } finally {
+            newDeferred.complete(Unit)
+        }
+    }
+
+    suspend fun awaitPrimaryLoad(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs) { primaryLoadFired.await() }
+    }
+
+    suspend fun awaitPendingCaptures(timeoutMs: Long) {
+        fun settled() = inFlightCaptures.get() <= 0 && pendingImageByKey.isEmpty()
+        withTimeoutOrNull(timeoutMs) {
+            while (!closed.get()) {
+                if (settled()) {
+                    delay(120L)
+                    if (settled()) break
+                } else {
+                    delay(100L)
+                }
+            }
+        }
+    }
+
+    suspend fun evaluateScript(sessionId: String, expression: String): JSONObject? =
+        sendCommand(
+            "Runtime.evaluate",
+            JSONObject().put("expression", expression)
+                .put("returnByValue", true)
+                .put("awaitPromise", false),
+            sessionId,
+        )
+
+    suspend fun collectDomMediaAllPages(fallbackPageUrl: String) {
+        for (sid in attachedSessions.toList().ifEmpty { listOfNotNull(primarySessionId) }) {
+            collectDomMedia(sid, fallbackPageUrl)
+        }
+    }
+
+    suspend fun collectDomMedia(sessionId: String, fallbackPageUrl: String) {
+        val value = evaluateScript(sessionId, WebPageSnifferUtils.DOM_MEDIA_EXTRACT_JS)
+            ?.optJSONObject("result")?.optJSONObject("value") ?: return
+        val structured = WebPageDashExtractor.parseStructuredMedia(value, fallbackPageUrl, browserUserAgent)
+        structuredDashUrls.addAll(structured.knownDashUrls)
+        for (item in structured.resources) {
+            if (closed.get()) return
+            if (!emittedStructuredUrls.add(item.url)) continue
+            seenDomUrls.add(item.url)
+            if (item.kind == SnifferResourceKind.AUDIO &&
+                (item.extension == "m4a" || item.url.substringBefore('?').endsWith(".m4s", ignoreCase = true))
+            ) {
+                latestDashAudioBySession[sessionId] = item.url
+            }
+            val cookieHeader = fetchMemoryCookieHeader(sessionId, item.url)
+            val audioCookie = item.companionAudioUrl?.let { fetchMemoryCookieHeader(sessionId, it) }
+            emitCaptured(item.copy(cookieHeader = cookieHeader, companionAudioCookieHeader = audioCookie), null)
+        }
+
+        val pageHref = WebPageSnifferUtils.validateWebPageUrl(value.optString("href")) ?: fallbackPageUrl
+        val urls = value.optJSONArray("urls") ?: return
+        for (i in 0 until urls.length()) {
+            if (closed.get()) return
+            val validated = WebPageSnifferUtils.validateWebPageUrl(urls.optString(i)) ?: continue
+            if (validated in structuredDashUrls || !seenDomUrls.add(validated)) continue
+            val resource = classifyResource(
+                validated, 200, null, null, -1L,
+                WebPageSnifferUtils.safeFallbackReferer(pageHref, validated),
+            ) ?: continue
+            emitCaptured(resource.copy(cookieHeader = fetchMemoryCookieHeader(sessionId, validated)), null)
+        }
+    }
+
+    suspend fun sendCommand(
+        method: String,
+        params: JSONObject = JSONObject(),
+        sessionId: String? = null,
+        timeoutMs: Long = 4_000L,
+    ): JSONObject? {
+        if (closed.get()) return null
+        val socket = ws ?: return null
+        val id = nextCommandId.incrementAndGet()
+        val command = JSONObject().put("id", id).put("method", method).put("params", params)
+        if (sessionId != null) command.put("sessionId", sessionId)
+        val reply = CompletableDeferred<JSONObject?>()
+        if (closed.get()) return null
+        pendingCalls[id] = reply
+        try {
+            if (closed.get() || !socket.send(command.toString())) return null
+            return withTimeoutOrNull(timeoutMs) { reply.await() }
+        } finally {
+            pendingCalls.remove(id, reply)
+        }
+    }
+
+    suspend fun gracefulCloseBrowser() {
+        if (!closed.get()) sendCommand("Browser.close", timeoutMs = 800L)
+    }
+
+    @Synchronized
+    fun closeSocket() {
+        closed.set(true)
+        try {
+            ws?.close(1000, null)
+        } finally {
+            ws = null
+            terminate(IllegalStateException("CDP WebSocket closed"))
+        }
+    }
+
+    private fun terminate(cause: Throwable) {
+        closed.set(true)
+        opened.completeExceptionally(cause)
+        failAllPending()
+        synchronized(cookieCacheByOrigin) { cookieCacheByOrigin.clear() }
+    }
+
+    private fun failAllPending() {
+        pendingCalls.values.forEach { it.complete(null) }
+        pendingCalls.clear()
+        enableDeferredBySession.values.forEach { it.complete(Unit) }
+        firstPageAttached.complete("")
+        primaryLoadFired.complete(Unit)
+    }
+
+    private fun handleEvent(method: String, params: JSONObject, sessionId: String) {
+        val requestId = params.optString("requestId")
+        val key = "$sessionId:$requestId"
+        when (method) {
+            "Target.attachedToTarget" -> {
+                val info = params.optJSONObject("targetInfo") ?: return
+                val type = info.optString("type")
+                val sid = params.optString("sessionId")
+                val target = info.optString("targetId")
+                if ((type != "page" && type != "iframe") || sid.isBlank() || target.isBlank()) return
+                if (registerTarget(target, sid, type) == sid) {
+                    scope.launch {
+                        try {
+                            enableDomainsForSession(sid)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // The target may disappear while domains are being enabled.
+                        }
+                    }
+                }
+            }
+            "Target.detachedFromTarget" -> detachSession(params.optString("sessionId"))
+            "Page.loadEventFired" -> {
+                if (navigationStarted.get() && sessionId == primarySessionId) primaryLoadFired.complete(Unit)
+            }
+            "Network.requestWillBeSent" -> trackRequest(key, params)
+            "Network.requestServedFromCache" -> {
+                val tracked = requestMetaByKey[key] ?: return
+                if (!tracked.method.equals("GET", ignoreCase = true)) return
+                val resource = classifyResource(tracked.url, 200, null, null, -1L, tracked.referer) ?: return
+                captureWithoutBody(sessionId, resource)
+            }
+            "Network.responseReceived" -> handleResponse(key, sessionId, requestId, params)
+            "Network.loadingFinished" -> {
+                requestMetaByKey.remove(key)
+                val image = pendingImageByKey.remove(key) ?: return
+                val encodedLength = params.optLong("encodedDataLength", -1L)
+                if (image.resource.contentLength <= 0L && encodedLength in 1L until 1024L) return
+                launchCapture { finishImage(image, encodedLength) }
+            }
+            "Network.loadingFailed" -> {
+                requestMetaByKey.remove(key)
+                pendingImageByKey.remove(key)
+            }
+        }
+    }
+
+    @Synchronized
+    private fun detachSession(sid: String) {
+        if (sid.isBlank()) return
+        attachedSessions.remove(sid)
+        pageSessionIds.remove(sid)
+        enableDeferredBySession.remove(sid)?.complete(Unit)
+        attachedTargetIds.entries.removeIf { it.value == sid }
+        val prefix = "$sid:"
+        requestMetaByKey.keys.removeIf { it.startsWith(prefix) }
+        pendingImageByKey.keys.removeIf { it.startsWith(prefix) }
+        latestDashAudioBySession.remove(sid)
+        unpairedDashVideosBySession.remove(sid)
+        synchronized(cookieCacheByOrigin) {
+            cookieCacheByOrigin.keys.removeIf { it.startsWith(prefix) }
+        }
+    }
+
+    private fun trackRequest(key: String, params: JSONObject) {
+        // Redirects reuse the request id, including when the new URL isn't trackable.
+        requestMetaByKey.remove(key)
+        pendingImageByKey.remove(key)
+        val request = params.optJSONObject("request") ?: return
+        val url = WebPageSnifferUtils.validateWebPageUrl(request.optString("url")) ?: return
+        val explicitReferer = WebPageSnifferUtils.headerIgnoreCase(request.optJSONObject("headers"), "referer")
+            ?.let(WebPageSnifferUtils::validateWebPageUrl)
+        val docUrl = WebPageSnifferUtils.validateWebPageUrl(params.optString("documentURL"))
+        val referer = explicitReferer ?: WebPageSnifferUtils.safeFallbackReferer(docUrl ?: pageHintUrl, url)
+        if (requestMetaByKey.size >= WebPageSnifferUtils.MAX_TRACKED_REQUESTS) {
+            requestMetaByKey.entries.sortedBy { it.value.createdSeq }
+                .take(requestMetaByKey.size / 2)
+                .forEach { requestMetaByKey.remove(it.key, it.value) }
+        }
+        requestMetaByKey[key] = RequestMeta(
+            url, request.optString("method", "GET"), referer, requestSequence.incrementAndGet(),
+        )
+    }
+
+    private fun handleResponse(key: String, sessionId: String, requestId: String, params: JSONObject) {
+        val response = params.optJSONObject("response") ?: return
+        val url = WebPageSnifferUtils.validateWebPageUrl(response.optString("url")) ?: return
+        val tracked = requestMetaByKey[key]
+        if (tracked != null && !tracked.method.equals("GET", ignoreCase = true)) return
+        val headers = response.optJSONObject("headers")
+        fun header(name: String) = WebPageSnifferUtils.headerIgnoreCase(headers, name)?.trim()
+        val status = response.optInt("status")
+        val cl = header("content-length")?.toLongOrNull()?.takeIf { it >= 0L }
+        val rangeTotal = header("content-range")?.substringAfterLast('/', "")?.trim()
+            ?.toLongOrNull()?.takeIf { it >= 0L }
+        val totalLength = if (status == 206) rangeTotal ?: -1L else rangeTotal ?: cl ?: -1L
+        val contentType = header("content-type")?.takeIf { it.isNotBlank() }
+            ?: response.optString("mimeType").takeIf { it.isNotBlank() }
+        val resource = classifyResource(
+            url, if (status == 304) 200 else status, contentType, header("content-disposition"),
+            totalLength, tracked?.referer ?: WebPageSnifferUtils.safeFallbackReferer(pageHintUrl, url),
+        ) ?: return
+        val wantsThumb = resource.kind == SnifferResourceKind.IMAGE && (status == 200 || status == 304) &&
+            (cl == null || cl in 1024L..WebPageSnifferUtils.MAX_THUMB_BODY_BYTES.toLong()) &&
+            thumbBudget.get() > 0 && pendingImageByKey.size < WebPageSnifferUtils.MAX_PENDING_IMAGES
+        if (wantsThumb && requestId.isNotBlank() && sessionId.isNotBlank()) {
+            pendingImageByKey[key] = PendingImageBody(sessionId, requestId, resource)
+        } else {
+            captureWithoutBody(sessionId, resource)
+        }
+    }
+
+    private fun classifyResource(
+        url: String,
+        status: Int,
+        contentType: String?,
+        disposition: String?,
+        length: Long,
+        referer: String?,
+    ): CapturedResource? {
+        val cls = SnifferClassifier.classify(
+            url = url, statusCode = status, contentType = contentType, contentDisposition = disposition,
+            contentLength = length, scope = SnifferCaptureScope.ALL_MEDIA,
+        ) ?: return null
+        return CapturedResource(
+            id = UUID.randomUUID().toString(),
+            url = url,
+            host = url.toHttpUrlOrNull()?.host ?: return null,
+            kind = cls.kind,
+            formatBadge = cls.formatBadge,
+            extension = cls.extension,
+            contentType = contentType,
+            contentLength = length,
+            suggestedFilename = SnifferClassifier.deriveFilename(url, disposition, cls),
+            referer = referer,
+            userAgent = browserUserAgent,
+        )
+    }
+
+    private fun launchCapture(block: suspend () -> Unit) {
+        inFlightCaptures.incrementAndGet()
+        scope.launch {
+            try {
+                if (!closed.get()) block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An individual capture failure must not cancel sibling captures.
+            }
+        }.invokeOnCompletion { inFlightCaptures.decrementAndGet() }
+    }
+
+    private fun captureWithoutBody(sessionId: String, resource: CapturedResource) {
+        if (resource.url in structuredDashUrls) {
+            if (resource.dedupKey !in capturedDedupKeys) return
+            launchCapture {
+                emitCaptured(resource.copy(cookieHeader = fetchMemoryCookieHeader(sessionId, resource.url)), null)
+            }
+            return
+        }
+
+        val isDashAudio = resource.kind == SnifferResourceKind.AUDIO &&
+            (resource.extension == "m4a" ||
+                resource.url.substringBefore('?').endsWith(".m4s", ignoreCase = true) ||
+                resource.contentType.orEmpty().startsWith("audio/mp4", ignoreCase = true))
+        if (isDashAudio) {
+            latestDashAudioBySession[sessionId] = resource.url
+            unpairedDashVideosBySession.remove(sessionId)?.values?.forEach { vid ->
+                launchCapture {
+                    val cookieHeader = fetchMemoryCookieHeader(sessionId, vid.url)
+                    val audioCookie = fetchMemoryCookieHeader(sessionId, resource.url)
+                    emitCaptured(
+                        vid.copy(
+                            cookieHeader = cookieHeader,
+                            companionAudioUrl = resource.url,
+                            companionAudioCookieHeader = audioCookie,
+                            extension = "mp4",
+                            formatBadge = "DASH·合流",
+                            suggestedFilename = vid.suggestedFilename.substringBeforeLast('.') + ".mp4",
+                        ),
+                        null,
+                    )
+                }
+            }
+        }
+
+        var effectiveResource = resource
+        if (resource.kind == SnifferResourceKind.VIDEO && resource.extension == "m4s") {
+            val audioUrl = latestDashAudioBySession[sessionId]
+            if (audioUrl != null) {
+                effectiveResource = resource.copy(
+                    companionAudioUrl = audioUrl,
+                    extension = "mp4",
+                    formatBadge = "DASH·合流",
+                    suggestedFilename = resource.suggestedFilename.substringBeforeLast('.') + ".mp4",
+                )
+            } else {
+                val unpairedVideos = unpairedDashVideosBySession.computeIfAbsent(sessionId) { ConcurrentHashMap() }
+                if (unpairedVideos.size < 16) unpairedVideos[resource.dedupKey] = resource
+            }
+        }
+
+        launchCapture {
+            val cookieHeader = fetchMemoryCookieHeader(sessionId, resource.url)
+            val audioCookie = effectiveResource.companionAudioUrl?.let { fetchMemoryCookieHeader(sessionId, it) }
+            emitCaptured(
+                effectiveResource.copy(cookieHeader = cookieHeader, companionAudioCookieHeader = audioCookie),
+                null,
+            )
+        }
+    }
+
+    private suspend fun finishImage(pendingImg: PendingImageBody, encodedDataLength: Long) {
+        val maxBytes = WebPageSnifferUtils.MAX_THUMB_BODY_BYTES
+        var previewBytes: ByteArray? = null
+        var decodedLength = -1L
+        if ((encodedDataLength <= 0L || encodedDataLength <= maxBytes) && thumbBudget.get() > 0) {
+            val result = sendCommand(
+                "Network.getResponseBody",
+                JSONObject().put("requestId", pendingImg.requestId),
+                pendingImg.sessionId,
+            )
+            if (result != null && result.optBoolean("base64Encoded")) {
+                val rawBody = result.optString("body")
+                if (rawBody.length <= maxBytes.toLong() * 4L / 3L + 64L) {
+                    val decoded = try {
+                        Base64.getDecoder().decode(rawBody)
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                    if (decoded != null) {
+                        decodedLength = decoded.size.toLong()
+                        if (decoded.size in 1024..maxBytes) previewBytes = decoded
+                    }
+                }
+            }
+        }
+        val resource = pendingImg.resource
+        val effectiveLen = when {
+            resource.contentLength > 0L -> resource.contentLength
+            decodedLength >= 0L -> decodedLength
+            encodedDataLength > 0L -> encodedDataLength
+            else -> resource.contentLength
+        }
+        if (effectiveLen in 0L until 1024L) return
+        if (previewBytes != null && thumbBudget.decrementAndGet() < 0) previewBytes = null
+        val finalRes = resource.copy(
+            contentLength = effectiveLen,
+            cookieHeader = fetchMemoryCookieHeader(pendingImg.sessionId, resource.url),
+        )
+        emitCaptured(finalRes, previewBytes)
+    }
+
+    private fun emitCaptured(resource: CapturedResource, previewBytes: ByteArray?) {
+        if (!closed.get()) {
+            capturedDedupKeys.add(resource.dedupKey)
+            onResourceCaptured(resource, previewBytes)
+        }
+    }
+
+    private suspend fun fetchMemoryCookieHeader(sessionId: String, url: String): String? {
+        if (sessionId.isBlank() || closed.get()) return null
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (WebPageSnifferUtils.isSensitiveCookieHost(parsed.host)) return null
+        val key = "$sessionId:${parsed.scheme}://${parsed.host}:${parsed.port}"
+        val now = System.nanoTime()
+        synchronized(cookieCacheByOrigin) {
+            val cached = cookieCacheByOrigin[key]
+            if (cached != null &&
+                now - cached.fetchedAt < TimeUnit.MILLISECONDS.toNanos(WebPageSnifferUtils.COOKIE_CACHE_TTL_MS)
+            ) {
+                return cached.header(parsed.encodedPath)
+            }
+            cookieCacheByOrigin.remove(key)
+        }
+
+        val cookies = sendCommand(
+            "Network.getCookies", JSONObject().put("urls", JSONArray().put(url)), sessionId,
+        )?.optJSONArray("cookies") ?: return null
+        val tokens = ArrayList<MemoryCookie>(cookies.length())
+        for (i in 0 until cookies.length()) {
+            val cookie = cookies.optJSONObject(i) ?: continue
+            val name = WebPageSnifferUtils.sanitizeCookieToken(cookie.optString("name"))
+            val value = WebPageSnifferUtils.sanitizeCookieToken(cookie.optString("value"))
+            if (name.isEmpty() || name.any { it <= ' ' || it == ';' || it == '=' || it == '\u007f' }) continue
+            if (value.any { it < ' ' || it == ';' || it == '\u007f' }) continue
+            tokens.add(
+                MemoryCookie(
+                    cookie.optString("path", "/").ifEmpty { "/" },
+                    "$name=$value",
+                    cookie.optDouble("expires", -1.0),
+                ),
+            )
+        }
+
+        val entry = CookieEntry(System.nanoTime(), tokens.sortedByDescending { it.path.length })
+        synchronized(cookieCacheByOrigin) {
+            if (closed.get() || !attachedSessions.contains(sessionId)) return null
+            cookieCacheByOrigin.remove(key)
+            if (cookieCacheByOrigin.size >= 128) {
+                cookieCacheByOrigin.remove(cookieCacheByOrigin.keys.first())
+            }
+            cookieCacheByOrigin[key] = entry
+        }
+        return entry.header(parsed.encodedPath)
+    }
+}

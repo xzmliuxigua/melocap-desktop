@@ -23,8 +23,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -315,30 +313,20 @@ internal fun SubtitleModelPicker(
                 )
             }
             if (customToggle) {
-                OutlinedTextField(
+                DesktopTextField(
                     value = customModelText,
                     onValueChange = { customModelText = it },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("例如 deepseek-chat / qwen2.5:14b", fontSize = 12.5.sp, color = AppleColors.LabelTertiary) },
-                    shape = AppDimens.RadiusControl,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AppleColors.Accent,
-                        unfocusedBorderColor = AppleColors.HairlineBorder,
-                        focusedTextColor = AppleColors.LabelPrimary,
-                        unfocusedTextColor = AppleColors.LabelPrimary,
-                    ),
+                    placeholder = "例如 deepseek-chat / qwen2.5:14b",
                 )
-                Button(
+                DesktopPrimaryButton(
                     onClick = {
                         val trimmed = customModelText.trim()
                         if (trimmed.isNotEmpty()) onPickModel(trimmed)
                     },
                     enabled = customModelText.isNotBlank(),
-                    shape = AppDimens.RadiusControl,
-                    colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent, contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand),
+                    modifier = Modifier.height(34.dp),
                 ) {
                     Text("使用此模型", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }

@@ -20,16 +20,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -41,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.SessionMarkerStore
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
@@ -48,6 +46,8 @@ import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackMirrorMode
+import com.liverec.desktop.ui.components.DesktopModalDialog
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.player.PlaybackNightFilter
 import com.liverec.desktop.player.PlaybackRepeatMode
 import com.liverec.desktop.player.PlaybackResizeMode
@@ -279,7 +279,7 @@ internal fun MediaInfoDialog(
                 if (info.nightFilter.isActive) InfoRow("夜间护眼", info.nightFilter.description)
                 if (info.warmFilter.isActive) InfoRow("暖光护眼", info.warmFilter.description)
                 InfoRow("时间显示", info.timeDisplayMode.label)
-                if (info.bookmarkCount > 0) InfoRow("书签标记", "${info.bookmarkCount} 个")
+                if (info.bookmarkCount > 0) InfoRow("标签与书签", "${info.bookmarkCount} 个")
                 InfoRow("音量输出", formatVolumeStats(info.volume, info.muted))
                 InfoRow("文件分段", formatSegmentStats(info.currentSegmentIndex, info.totalSegments))
                 InfoRow("弹幕状态", formatDanmakuStats(info.danmakuTotal, info.danmakuEnabled, info.danmakuOpacity, info.danmakuArea))
@@ -320,6 +320,7 @@ private data class VideoPropertiesSnapshot(
     val segmentCount: Int,
     val subtitleCount: Int,
     val danmakuCount: Int,
+    val markerCount: Int,
     val primaryPath: String,
 )
 
@@ -360,6 +361,9 @@ internal fun VideoPropertiesDialog(
                     runCatching { raw.bufferedReader().useLines { lines -> lines.count { it.isNotBlank() } } }.getOrDefault(0)
                 } else 0
             } ?: 0
+            val markerCount = sessionDir?.let { dir ->
+                runCatching { SessionMarkerStore.read(dir).size }.getOrDefault(0)
+            } ?: 0
             VideoPropertiesSnapshot(
                 primaryInfo = primaryInfo,
                 totalDurationMs = totalDuration,
@@ -367,93 +371,83 @@ internal fun VideoPropertiesDialog(
                 segmentCount = existing.size.coerceAtLeast(files.size),
                 subtitleCount = subtitleCount,
                 danmakuCount = danmakuCount,
+                markerCount = markerCount,
                 primaryPath = primary?.absolutePath.orEmpty(),
             )
         }
     }
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("视频属性", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold)
-                if (title.isNotBlank()) {
-                    Text(
-                        text = title,
-                        fontSize = 12.sp,
-                        color = AppleColors.LabelSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+        title = "视频属性",
+        subtitle = title.takeIf { it.isNotBlank() },
+        width = 480.dp,
+        showCloseButton = false,
+        confirmButton = {
+            DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") }
         },
-        text = {
-            val snap = snapshot
-            if (snap == null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("正在读取媒体信息…", fontSize = 12.sp, color = AppleColors.LabelSecondary)
-                }
-            } else {
-                val info = snap.primaryInfo
-                Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PropertyRow("分辨率与比例", formatResolutionAndRatio(info.width, info.height))
-                    val videoTrack = buildString {
-                        if (info.videoCodec.isNotBlank()) append(info.videoCodec.uppercase(Locale.ROOT))
-                        if (info.fps > 0.0) {
-                            if (isNotEmpty()) append(" · ")
-                            append(
-                                if (info.fps == info.fps.toInt().toDouble()) "${info.fps.toInt()} fps"
-                                else String.format(Locale.ROOT, "%.2f fps", info.fps),
-                            )
-                        }
-                        val br = formatBitrateStats(info.videoBitrate)
-                        if (br.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(br)
-                        }
-                    }
-                    if (videoTrack.isNotEmpty()) PropertyRow("视频编码", videoTrack)
-                    PropertyRow(
-                        "音频轨道",
-                        listOfNotNull(
-                            formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels),
-                            formatBitrateStats(info.audioBitrate).takeIf { it.isNotEmpty() },
-                        ).joinToString(" · "),
-                    )
-                    PropertyRow("总时长", if (snap.totalDurationMs > 0L) formatPlayerClock(snap.totalDurationMs) else "未知")
-                    if (info.frameCount > 0L) PropertyRow("采样总帧数", "${info.frameCount} 帧")
-                    PropertyRow("总体积", formatFileBytes(snap.totalSizeBytes).ifEmpty { "0 B" })
-                    PropertyRow("分段数", if (snap.segmentCount > 1) "${snap.segmentCount} 段" else "单文件")
-                    PropertyRow("语音字幕", if (snap.subtitleCount > 0) "${snap.subtitleCount} 句" else "无字幕")
-                    if (sessionDir != null) {
-                        PropertyRow("弹幕记录", if (snap.danmakuCount > 0) "${snap.danmakuCount} 条" else "无弹幕")
-                    }
-                    if (snap.primaryPath.isNotBlank()) {
-                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-                        Text(
-                            text = "路径：${snap.primaryPath}",
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelTertiary,
+    ) {
+        val snap = snapshot
+        if (snap == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("正在读取媒体信息…", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            }
+        } else {
+            val info = snap.primaryInfo
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PropertyRow("分辨率与比例", formatResolutionAndRatio(info.width, info.height))
+                val videoTrack = buildString {
+                    if (info.videoCodec.isNotBlank()) append(info.videoCodec.uppercase(Locale.ROOT))
+                    if (info.fps > 0.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append(
+                            if (info.fps == info.fps.toInt().toDouble()) "${info.fps.toInt()} fps"
+                            else String.format(Locale.ROOT, "%.2f fps", info.fps),
                         )
                     }
+                    val br = formatBitrateStats(info.videoBitrate)
+                    if (br.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(br)
+                    }
+                }
+                if (videoTrack.isNotEmpty()) PropertyRow("视频编码", videoTrack)
+                PropertyRow(
+                    "音频轨道",
+                    listOfNotNull(
+                        formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels),
+                        formatBitrateStats(info.audioBitrate).takeIf { it.isNotEmpty() },
+                    ).joinToString(" · "),
+                )
+                PropertyRow("总时长", if (snap.totalDurationMs > 0L) formatPlayerClock(snap.totalDurationMs) else "未知")
+                if (info.frameCount > 0L) PropertyRow("采样总帧数", "${info.frameCount} 帧")
+                PropertyRow("总体积", formatFileBytes(snap.totalSizeBytes).ifEmpty { "0 B" })
+                PropertyRow("分段数", if (snap.segmentCount > 1) "${snap.segmentCount} 段" else "单文件")
+                PropertyRow("语音字幕", if (snap.subtitleCount > 0) "${snap.subtitleCount} 句" else "无字幕")
+                if (sessionDir != null) {
+                    PropertyRow("弹幕记录", if (snap.danmakuCount > 0) "${snap.danmakuCount} 条" else "无弹幕")
+                    PropertyRow("打点标签", if (snap.markerCount > 0) "${snap.markerCount} 个" else "无标签")
+                }
+                if (snap.primaryPath.isNotBlank()) {
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                    Text(
+                        text = "路径：${snap.primaryPath}",
+                        fontSize = 11.sp,
+                        color = AppleColors.LabelTertiary,
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-        containerColor = AppleColors.CardBackground,
-    )
+        }
+    }
 }
 
 @Composable

@@ -37,6 +37,7 @@ class SubtitleMediaExportTest {
    assertEquals("字幕测试 Test",parseSrt(File(root,"soft.srt").readText()).single().source)
    val burn=File(root,"burn.mp4")
    assertTrue(FilmExporter.export(plan,burn,ffmpeg,"none",subtitleMode="burn") is FilmOutcome.Done)
+   assertFalse("硬压制不得额外写出外挂 .srt 避免双层重影", File(root, "burn.srt").exists())
    command(ffmpeg,"-v","error","-i",burn.absolutePath,"-f","null","-")
    val plainHash=command(ffmpeg,"-v","error","-ss","0.5","-i",input.absolutePath,"-frames:v","1","-f","md5","-")
    val burnHash=command(ffmpeg,"-v","error","-ss","0.5","-i",burn.absolutePath,"-frames:v","1","-f","md5","-")
