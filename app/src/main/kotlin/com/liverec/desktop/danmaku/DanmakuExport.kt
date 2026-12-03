@@ -1,7 +1,10 @@
 package com.liverec.desktop.danmaku
 
 import com.liverec.desktop.core.AppIdentity
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 把抓下来的弹幕导出成 ASS 字幕和 B站 XML。
@@ -22,32 +25,50 @@ object DanmakuExport {
      * @param width 视频宽度，即 ASS 的 `PlayResX`
      * @param height 视频高度，即 ASS 的 `PlayResY`
      * @param title 写进 `Title` 字段的标题，通常是房间标题
+     * @param style 统一弹幕样式配置（字号倍率、不透明度、区域占比、速度、开关）
+     * @param filter 可选弹幕过滤配置（传入非空时在排轨前执行统一过滤）
      */
     fun toAss(
         items: List<DanmakuItem>,
         width: Int,
         height: Int,
         title: String = "",
+        style: DanmakuStyleConfig = DanmakuStyleConfig(),
+        filter: DanmakuFilterConfig? = null,
     ): String {
         val safeWidth = width.coerceAtLeast(1)
         val safeHeight = height.coerceAtLeast(1)
+        val safeStyle = style.sanitized()
+        val prepared = if (filter != null) DanmakuFilter.apply(items, filter) else items
 
-        val fontSize = DanmakuLayout.fontSizeFor(safeHeight)
-        val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
-        val laneCount = DanmakuLayout.laneCountFor(safeHeight.toFloat(), laneHeight)
-        val topMargin = fontSize.toFloat()
+        val fontSizePx = DanmakuLayout.fontSizeFor(safeHeight.toFloat(), safeStyle.fontScale)
+        val fontSize = DanmakuLayout.fontSizeFor(safeHeight, safeStyle.fontScale)
+        val laneHeight = fontSizePx * DanmakuLayout.LANE_SPACING
+        val topMargin = DanmakuLayout.topMarginFor(fontSizePx)
+        val laneCount = DanmakuLayout.laneCountFor(safeHeight.toFloat(), laneHeight, safeStyle.areaRatio, topMargin)
+        val travelMillis = DanmakuLayout.travelMillisFor(safeStyle.speedFactor)
+        val primaryAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity)
+        val outlineAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity * DanmakuLayout.OUTLINE_ALPHA_FACTOR)
+        val backAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity * DanmakuLayout.BACK_ALPHA_FACTOR)
+        val outlineWidth = DanmakuLayout.outlineWidthFor(fontSizePx).coerceAtLeast(1f)
 
-        val sorted = items.filter { it.text.isNotEmpty() }.sortedBy { it.atMillis }
+        val sorted = prepared.filter { item ->
+            item.text.isNotEmpty() && when (item.kind) {
+                DanmakuKind.SUPER_CHAT -> safeStyle.showSuperChat
+                else -> safeStyle.showNormal
+            }
+        }.sortedBy { it.atMillis }
         val times = LongArray(sorted.size) { sorted[it].atMillis }
         val texts = Array(sorted.size) { escapeAss(sorted[it].text) }
-        val widths = FloatArray(sorted.size) { estimateTextWidth(texts[it], fontSize) }
+        val widths = FloatArray(sorted.size) { estimateTextWidth(texts[it], fontSizePx) }
 
         val lanes = DanmakuLayout.assignLanes(
             times = times,
             widths = widths,
             laneCount = laneCount,
             viewWidthPx = safeWidth.toFloat(),
-            gapPx = fontSize * DanmakuLayout.GAP_EM,
+            gapPx = fontSizePx * DanmakuLayout.GAP_EM,
+            travelMillis = travelMillis,
         )
 
         val out = StringBuilder(1024 + sorted.size * 96)
@@ -71,8 +92,12 @@ object DanmakuExport {
                 "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         )
         out.append("Style: Danmaku,Microsoft YaHei,").append(fontSize)
-            .append(",&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,")
-            .append("0,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(outlineAlpha).append("000000")
+            .append(",&H").append(backAlpha).append("000000,")
+            .append("0,0,0,0,100,100,0,0,1,")
+            .append(fmt(outlineWidth)).append(",0,7,0,0,0,1\n")
         out.append('\n')
 
         out.append("[Events]\n")
@@ -85,7 +110,7 @@ object DanmakuExport {
             if (lane == DanmakuLayout.NO_LANE) continue
             val item = sorted[i]
             val start = item.atMillis
-            val end = start + DanmakuLayout.TRAVEL_MILLIS
+            val end = start + travelMillis
             val y = topMargin + lane * laneHeight
             val textWidth = widths[i]
 
@@ -115,28 +140,41 @@ object DanmakuExport {
         title: String = "",
         includeNormal: Boolean = true,
         includeSuperChat: Boolean = true,
+        style: DanmakuStyleConfig = DanmakuStyleConfig(),
+        filter: DanmakuFilterConfig? = null,
     ): String {
         val safeWidth = width.coerceAtLeast(1)
         val safeHeight = height.coerceAtLeast(1)
+        val safeStyle = style.sanitized()
+        val effectiveNormal = includeNormal && safeStyle.showNormal
+        val effectiveSuperChat = includeSuperChat && safeStyle.showSuperChat
+        val prepared = if (filter != null) DanmakuFilter.apply(items, filter) else items
 
-        val fontSize = DanmakuLayout.fontSizeFor(safeHeight)
-        val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
-        val laneCount = DanmakuLayout.laneCountFor(safeHeight.toFloat(), laneHeight)
-        val topMargin = fontSize.toFloat()
+        val fontSizePx = DanmakuLayout.fontSizeFor(safeHeight.toFloat(), safeStyle.fontScale)
+        val fontSize = DanmakuLayout.fontSizeFor(safeHeight, safeStyle.fontScale)
+        val laneHeight = fontSizePx * DanmakuLayout.LANE_SPACING
+        val topMargin = DanmakuLayout.topMarginFor(fontSizePx)
+        val laneCount = DanmakuLayout.laneCountFor(safeHeight.toFloat(), laneHeight, safeStyle.areaRatio, topMargin)
+        val travelMillis = DanmakuLayout.travelMillisFor(safeStyle.speedFactor)
+        val primaryAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity)
+        val outlineAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity * DanmakuLayout.OUTLINE_ALPHA_FACTOR)
+        val backAlpha = DanmakuLayout.assAlphaHex(safeStyle.opacity * DanmakuLayout.BACK_ALPHA_FACTOR)
+        val outlineWidth = DanmakuLayout.outlineWidthFor(fontSizePx).coerceAtLeast(1f)
 
-        val normalItems = if (includeNormal) {
-            items.filter { it.text.isNotEmpty() && it.kind != DanmakuKind.SUPER_CHAT }.sortedBy { it.atMillis }
+        val normalItems = if (effectiveNormal) {
+            prepared.filter { it.text.isNotEmpty() && it.kind != DanmakuKind.SUPER_CHAT }.sortedBy { it.atMillis }
         } else emptyList()
 
         val times = LongArray(normalItems.size) { normalItems[it].atMillis }
         val texts = Array(normalItems.size) { escapeAss(normalItems[it].text) }
-        val widths = FloatArray(normalItems.size) { estimateTextWidth(texts[it], fontSize) }
+        val widths = FloatArray(normalItems.size) { estimateTextWidth(texts[it], fontSizePx) }
         val lanes = DanmakuLayout.assignLanes(
             times = times,
             widths = widths,
             laneCount = laneCount,
             viewWidthPx = safeWidth.toFloat(),
-            gapPx = fontSize * DanmakuLayout.GAP_EM,
+            gapPx = fontSizePx * DanmakuLayout.GAP_EM,
+            travelMillis = travelMillis,
         )
 
         val out = StringBuilder(1024 + normalItems.size * 96)
@@ -157,10 +195,17 @@ object DanmakuExport {
                 "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         )
         out.append("Style: Danmaku,Microsoft YaHei,").append(fontSize)
-            .append(",&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,")
-            .append("0,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1\n")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(outlineAlpha).append("000000")
+            .append(",&H").append(backAlpha).append("000000,")
+            .append("0,0,0,0,100,100,0,0,1,")
+            .append(fmt(outlineWidth)).append(",0,7,0,0,0,1\n")
         out.append("Style: SuperChatText,Microsoft YaHei,").append(fontSize)
-            .append(",&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(primaryAlpha).append("FFFFFF")
+            .append(",&H").append(outlineAlpha).append("000000")
+            .append(",&H").append(backAlpha).append("000000,")
             .append("0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n")
 
         out.append("[Events]\n")
@@ -171,13 +216,13 @@ object DanmakuExport {
             if (lane == DanmakuLayout.NO_LANE) continue
             val item = normalItems[i]
             val rawStart = item.atMillis
-            val rawEnd = rawStart + DanmakuLayout.TRAVEL_MILLIS
+            val rawEnd = rawStart + travelMillis
             if (rawEnd <= 0L) continue
             val start = rawStart.coerceAtLeast(0L)
             val y = topMargin + lane * laneHeight
             val textWidth = widths[i]
             val startX = if (rawStart < 0L) {
-                val elapsedRatio = (-rawStart).toDouble() / DanmakuLayout.TRAVEL_MILLIS
+                val elapsedRatio = (-rawStart).toDouble() / travelMillis.toDouble()
                 (safeWidth - elapsedRatio * (safeWidth + textWidth)).toFloat()
             } else {
                 safeWidth.toFloat()
@@ -195,8 +240,8 @@ object DanmakuExport {
                 .append('\n')
         }
 
-        if (includeSuperChat) {
-            appendSuperChatEvents(out, items, safeWidth, safeHeight)
+        if (effectiveSuperChat) {
+            appendSuperChatEvents(out, prepared, safeWidth, safeHeight, safeStyle)
         }
         return out.toString()
     }
@@ -206,10 +251,12 @@ object DanmakuExport {
         items: List<DanmakuItem>,
         width: Int,
         height: Int,
+        style: DanmakuStyleConfig = DanmakuStyleConfig(),
     ) {
         val scItems = items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }
         if (scItems.isEmpty()) return
 
+        val safeStyle = style.sanitized()
         val bounds = sortedSetOf<Long>()
         scItems.forEach { sc ->
             val start = sc.atMillis.coerceAtLeast(0L)
@@ -222,16 +269,19 @@ object DanmakuExport {
         val pts = bounds.toList()
         if (pts.size < 2) return
 
-        val scale = (minOf(width, height) / 720f).coerceIn(0.6f, 2.5f)
-        val cardWidth = (240f * scale).coerceAtMost(width * 0.9f)
-        val xLeft = width * 0.025f
-        val yBottomStart = height * 0.96f
-        val cardGap = 6f * scale
-        val headerH = 22f * scale
-        val bodyPadX = 8f * scale
-        val bodyPadY = 6f * scale
-        val fontSize = kotlin.math.round(12f * scale).toInt().coerceAtLeast(10)
-        val lineHeight = fontSize * 1.3f
+        val metrics = DanmakuLayout.superChatMetricsFor(width.toFloat(), height.toFloat(), safeStyle.fontScale)
+        val scale = metrics.scale
+        val cardWidth = metrics.cardWidth
+        val xLeft = metrics.xLeft
+        val yBottomStart = metrics.yBottomStart
+        val cardGap = metrics.cardGap
+        val headerH = metrics.headerHeight
+        val bodyPadX = metrics.bodyPadX
+        val bodyPadY = metrics.bodyPadY
+        val fontSizePx = metrics.fontSizePx
+        val fontSize = fontSizePx.roundToInt().coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX.toInt())
+        val lineHeight = metrics.lineHeightPx
+        val textAlphaTag = "&H${DanmakuLayout.assAlphaHex(safeStyle.opacity)}&"
 
         for (pIdx in 0 until pts.lastIndex) {
             val sliceStart = pts[pIdx]
@@ -245,12 +295,9 @@ object DanmakuExport {
             var cursorBottom = yBottomStart
 
             active.asReversed().forEach { sc ->
-                val wrapped = SuperChatLogic.wrapText(
-                    sc.text,
-                    maxWidth = (cardWidth - bodyPadX * 2).coerceAtLeast(24f),
-                    maxLines = 2,
-                ) { s -> estimateTextWidth(s, fontSize) }
-                val lines = if (wrapped.isEmpty()) listOf(sc.text.take(24)) else wrapped
+                val lines = wrapSuperChatBody(sc.text, (cardWidth - bodyPadX * 2).coerceAtLeast(24f)) { s ->
+                    estimateTextWidth(s, fontSizePx)
+                }
                 val bodyH = lines.size * lineHeight + bodyPadY * 2
                 val totalH = headerH + bodyH
                 val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
@@ -258,7 +305,9 @@ object DanmakuExport {
                 val cardRight = xLeft + cardWidth
                 val cardBottom = cardTop + totalH
 
-                val (headerArgb, bodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
+                val (rawHeaderArgb, rawBodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
+                val headerArgb = DanmakuLayout.scaleArgbAlpha(rawHeaderArgb, safeStyle.opacity)
+                val bodyArgb = DanmakuLayout.scaleArgbAlpha(rawBodyArgb, safeStyle.opacity)
 
                 // Header rectangle (Layer 1)
                 out.append("Dialogue: 1,").append(startStr).append(',').append(endStr)
@@ -282,25 +331,41 @@ object DanmakuExport {
                 val userLabel = SuperChatLogic.ellipsizeText(
                     sc.user.ifBlank { "观众" },
                     maxWidth = (cardWidth - bodyPadX * 2 - 54f * scale).coerceAtLeast(24f),
-                ) { s -> estimateTextWidth(s, fontSize) }
+                ) { s -> estimateTextWidth(s, fontSizePx) }
                 val headerText = escapeAss("$userLabel  ${SuperChatLogic.formatPrice(sc.price)}")
                 out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
                     .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
-                    .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(cardTop + (headerH - fontSize) * 0.45f))
-                    .append(")\\fs").append(fontSize).append("\\b1\\c&HFFFFFF&}")
+                    .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(cardTop + (headerH - fontSizePx) * 0.45f))
+                    .append(")\\fs").append(fontSize).append("\\b1\\c&HFFFFFF&\\1a").append(textAlphaTag).append('}')
                     .append(headerText).append('\n')
 
                 // Body text (Layer 2)
-                val bodyText = escapeAss(lines.joinToString("\n")).replace("\n", "\\N")
+                val bodyText = lines.joinToString("\\N") { escapeAss(it) }
                 out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
                     .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
                     .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(headerBottom + bodyPadY * 0.8f))
-                    .append(")\\fs").append(fontSize).append("\\b0\\c&HF6F6F6&}")
+                    .append(")\\fs").append(fontSize).append("\\b0\\c&HF6F6F6&\\1a").append(textAlphaTag).append('}')
                     .append(bodyText).append('\n')
 
                 cursorBottom = cardTop - cardGap
             }
         }
+    }
+
+    /** 先按显式换行分行，再按卡片宽度折行；ASS 和 Skia 使用相同的两行上限。 */
+    internal fun wrapSuperChatBody(text: String, maxWidth: Float, measure: (String) -> Float): List<String> {
+        val lines = ArrayList<String>(2)
+        for (line in text.lineSequence()) {
+            val remainingLines = 2 - lines.size
+            if (remainingLines == 0) break
+            if (line.isBlank()) {
+                lines += ""
+            } else {
+                lines += SuperChatLogic.wrapText(line, maxWidth, remainingLines, measure)
+                    .ifEmpty { listOf(line.take(24)) }
+            }
+        }
+        return lines
     }
 
     internal fun assAlphaTag(argb: Int): String {
@@ -349,7 +414,10 @@ object DanmakuExport {
         return out.toString()
     }
 
-    internal fun estimateTextWidth(text: String, fontSize: Int): Float {
+    internal fun estimateTextWidth(text: String, fontSize: Int): Float =
+        estimateTextWidth(text, fontSize.toFloat())
+
+    internal fun estimateTextWidth(text: String, fontSizePx: Float): Float {
         var units = 0f
         for (ch in text) {
             units += when {
@@ -358,7 +426,7 @@ object DanmakuExport {
                 else -> 0.55f
             }
         }
-        return units * fontSize
+        return units * fontSizePx
     }
 
     private fun isWide(ch: Char): Boolean {

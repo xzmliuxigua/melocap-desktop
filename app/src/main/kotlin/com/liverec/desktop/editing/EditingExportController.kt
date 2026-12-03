@@ -3,7 +3,12 @@ package com.liverec.desktop.editing
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.SubtitleStyleConfig
@@ -16,7 +21,6 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.SessionMediaTimeline
 import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingStorage
-import com.liverec.desktop.ui.player.sliceDanmakuForClip
 import com.liverec.desktop.translate.BuiltInSubtitleEngine
 import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.translate.formatSrt
@@ -73,12 +77,16 @@ data class QuickClipExportRequest(
     val burnSubtitles: Boolean = false,
     val autoRecognizeSubtitles: Boolean = false,
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    val danmakuStyle: DanmakuStyleConfig? = null,
+    val danmakuFilter: DanmakuFilterConfig? = null,
     val videoWidth: Int = 1920,
     val videoHeight: Int = 1080,
     val configSnapshot: MonitorConfig = MonitorConfig(),
     val ffmpegPath: String = FFmpegEngine.resolveFfmpegPath(),
     /** 可选导出目录覆盖，默认使用 [ExportLibrary.root]（主要供单测隔离落盘目录）。 */
     val exportRoot: File? = null,
+    /** 弹幕已在整场时间轴上过滤，切片后不得再次折叠或限流。 */
+    val danmakuPreFiltered: Boolean = false,
 )
 
 internal fun formatQuickClipSummary(request: QuickClipExportRequest): String {
@@ -211,6 +219,77 @@ object EditingExportController {
         _jobs.value.firstOrNull { it.projectId == projectId && it.phase == ExportPhase.RUNNING }
 
     /**
+     * 解析本次导出使用的弹幕样式：优先显式覆盖，否则默认继承 `MonitorHost.config.value.danmakuStyle`
+     *（无全局宿主或调用方在 `configSnapshot` 显式指定自定义样式时使用快照值）。
+     */
+    internal fun resolveDanmakuStyle(
+        explicit: DanmakuStyleConfig? = null,
+        configSnapshot: MonitorConfig? = null,
+    ): DanmakuStyleConfig {
+        if (explicit != null) return explicit.sanitized()
+        val live = MonitorHost.currentConfigOrNull()?.danmakuStyle
+        val snapshot = configSnapshot?.danmakuStyle
+        return when {
+            live != null && (snapshot == null || snapshot == DanmakuStyleConfig()) -> live.sanitized()
+            snapshot != null -> snapshot.sanitized()
+            else -> DanmakuStyleConfig()
+        }
+    }
+
+    /**
+     * 解析本次导出使用的弹幕过滤配置：优先显式覆盖，否则默认继承 `MonitorHost.config.value.danmakuFilter`
+     *（无全局宿主或调用方在 `configSnapshot` 显式指定自定义过滤规则时使用快照值）。
+     */
+    internal fun resolveDanmakuFilter(
+        explicit: DanmakuFilterConfig? = null,
+        configSnapshot: MonitorConfig? = null,
+    ): DanmakuFilterConfig {
+        if (explicit != null) return explicit.sanitized()
+        val live = MonitorHost.currentConfigOrNull()?.danmakuFilter
+        val snapshot = configSnapshot?.danmakuFilter
+        return when {
+            live != null && (snapshot == null || snapshot == DanmakuFilterConfig()) -> live.sanitized()
+            snapshot != null -> snapshot.sanitized()
+            else -> DanmakuFilterConfig()
+        }
+    }
+
+    /** 按实际 `travelMillis` 回溯切片弹幕与 SC（不做内容过滤，交给下游 `DanmakuOverlaySpec` 统一单次过滤）。 */
+    internal fun sliceDanmakuForQuickClip(
+        danmaku: List<DanmakuItem>,
+        startMs: Long,
+        endMs: Long,
+        includeNormal: Boolean,
+        includeSuperChat: Boolean,
+        travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
+    ): List<DanmakuItem> {
+        val safeTravel = travelMillis.coerceAtLeast(1_000L)
+        val leadWindowStart = startMs - safeTravel
+        return danmaku.mapNotNull { item ->
+            if (item.kind == DanmakuKind.SUPER_CHAT) {
+                if (!includeSuperChat) {
+                    null
+                } else {
+                    val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
+                    if (effEnd <= startMs || item.atMillis >= endMs) {
+                        null
+                    } else {
+                        val cs = maxOf(item.atMillis, startMs) - startMs
+                        val ce = minOf(effEnd, endMs) - startMs
+                        item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1L))
+                    }
+                }
+            } else {
+                if (includeNormal && item.atMillis > leadWindowStart && item.atMillis < endMs) {
+                    item.copy(atMillis = item.atMillis - startMs)
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    /**
      * 开始导出。同一个项目已经在导出时直接返回那个任务。
      *
      * @return 新建或已有的任务 id；[plan] 不可导时 `null`
@@ -221,9 +300,18 @@ object EditingExportController {
         plan: ExportPlan,
         filmsDir: File,
         burnDanmaku: Boolean = false,
+        danmakuStyle: DanmakuStyleConfig? = null,
+        danmakuFilter: DanmakuFilterConfig? = null,
+        subtitleModeOverride: String? = null,
+        explicitSubtitles: List<SubtitleCue>? = null,
     ): String? {
         if (plan !is ExportPlan.Ready) return null
         val snapshot = plan.copy(slices = plan.slices.toList())
+        val configSnapshot = MonitorHost.currentConfigOrNull()
+        val resolvedDanmakuStyle = resolveDanmakuStyle(danmakuStyle, configSnapshot)
+        val resolvedDanmakuFilter = resolveDanmakuFilter(danmakuFilter, configSnapshot)
+        val effectiveSubtitleMode = subtitleModeOverride ?: (configSnapshot?.subtitleExportMode ?: "soft")
+        val subtitlesSnapshot = explicitSubtitles?.toList()
 
         val id: String
         val output: File
@@ -240,29 +328,36 @@ object EditingExportController {
                 releaseOutput(output)
                 return null
             }
-            val subtitleTag = if (burnDanmaku) "剪辑成片 · 含弹幕烧录" else "剪辑成片"
+            val subtitleTags = buildList {
+                add("剪辑成片")
+                if (burnDanmaku) add("含弹幕烧录")
+                if (effectiveSubtitleMode == "burn" && !subtitlesSnapshot.isNullOrEmpty()) add("含字幕烧录")
+            }
             val job = ExportJob(
                 id = id,
                 projectId = projectId,
                 projectName = projectName,
                 message = "准备导出成片…",
                 output = output,
-                subtitle = subtitleTag,
+                subtitle = subtitleTags.joinToString(" · "),
             )
             _jobs.update { it + job }
 
             handle = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val config = runCatching { MonitorHost.store.config.value }.getOrNull()
+                    val config = configSnapshot ?: MonitorHost.currentConfigOrNull()
                     val outcome = FilmExporter.export(
                         plan = snapshot,
                         output = output,
                         ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) }
                             ?: FFmpegEngine.resolveFfmpegPath(),
                         hardwareAcceleration = config?.hardwareAcceleration ?: "auto",
-                        subtitleMode = config?.subtitleExportMode ?: "soft",
+                        subtitleMode = effectiveSubtitleMode,
                         subtitleStyle = config?.subtitleStyle,
                         burnDanmaku = burnDanmaku,
+                        danmakuStyle = resolvedDanmakuStyle,
+                        danmakuFilter = resolvedDanmakuFilter,
+                        explicitSubtitles = subtitlesSnapshot,
                         onStage = { stage -> mutate(id) { it.copy(message = stage) } },
                         onProgress = { p -> mutate(id) { it.copy(progress = p) } },
                     )
@@ -361,7 +456,12 @@ object EditingExportController {
         field(request.title); field(request.ffmpegPath); field(request.configSnapshot.hardwareAcceleration)
         field(request.files.size); request.files.forEach { field(canonicalPathOf(it)) }
         field(request.ranges.size); request.ranges.forEach { field(it.startMillis); field(it.endMillis) }
-        field(request.burnDanmaku); field(request.burnSuperChat); field(request.burnSubtitles); field(request.autoRecognizeSubtitles)
+        field(request.burnDanmaku); field(request.burnSuperChat); field(request.danmakuPreFiltered)
+        field(request.burnSubtitles); field(request.autoRecognizeSubtitles)
+        if (request.burnDanmaku || request.burnSuperChat) {
+            field(resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot))
+            field(resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot))
+        }
         if (request.burnSubtitles || request.autoRecognizeSubtitles) field(request.subtitleStyle)
         if (request.autoRecognizeSubtitles) with(request.configSnapshot) {
             // 只把识别/翻译快照喂给摘要，密钥和字幕正文不进入任务 ID 或日志。
@@ -398,9 +498,16 @@ object EditingExportController {
         val session = request.sessionDir?.takeIf { dir ->
             standaloneSubtitleTarget(dir, effectiveFiles) == null && isRecordingSessionDir(dir, request.exportRoot ?: ExportLibrary.root())
         }
+        val resolvedStyle = resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot)
+        val resolvedFilter = resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot)
         return enqueueQuickClip(request.copy(
-            sessionDir = session, files = effectiveFiles, ranges = request.ranges.toList(),
-            existingSubtitles = request.existingSubtitles.toList(), danmaku = request.danmaku.toList(),
+            sessionDir = session,
+            files = effectiveFiles,
+            ranges = request.ranges.toList(),
+            existingSubtitles = request.existingSubtitles.toList(),
+            danmaku = request.danmaku.toList(),
+            danmakuStyle = resolvedStyle,
+            danmakuFilter = resolvedFilter,
         ))
     }
 
@@ -599,30 +706,37 @@ object EditingExportController {
                     val effectiveBurnSub = (request.burnSubtitles || recognizeThisRange) && clipSubtitles.isNotEmpty()
                     val encodeStart = if (recognizeThisRange) 0.44f else 0.05f
 
-                    // 2) 截取切片时间轴上的弹幕 / SC（带表情时走 Skia 透明叠层，无表情时由 FilmExporter 回退 ASS）
-                    val danmakuOverlay = if (request.burnDanmaku || request.burnSuperChat) {
+                    // 2) 截取切片时间轴上的弹幕 / SC（携带实时解析的 danmakuStyle + danmakuFilter，由 FilmExporter 统一单次过滤并 1:1 压制）
+                    val resolvedDanmakuStyle = resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot)
+                    val resolvedDanmakuFilter = resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot)
+                    val effectiveBurnNormal = request.burnDanmaku && resolvedDanmakuStyle.showNormal
+                    val effectiveBurnSc = request.burnSuperChat && resolvedDanmakuStyle.showSuperChat
+                    val danmakuOverlay = if (effectiveBurnNormal || effectiveBurnSc) {
                         mutate(id) {
                             it.copy(
                                 progress = rangeProgress(encodeStart),
                                 message = "${prefix}准备弹幕/SC 烧录轨…",
                             )
                         }
-                        val filtered = sliceDanmakuForClip(
+                        val sliced = sliceDanmakuForQuickClip(
                             danmaku = request.danmaku,
                             startMs = range.startMillis,
                             endMs = range.endMillis,
-                            includeNormal = request.burnDanmaku,
-                            includeSuperChat = request.burnSuperChat,
+                            includeNormal = effectiveBurnNormal,
+                            includeSuperChat = effectiveBurnSc,
+                            travelMillis = DanmakuLayout.travelMillisFor(resolvedDanmakuStyle.speedFactor),
                         )
                         DanmakuOverlaySpec(
-                            items = filtered,
-                            includeNormal = request.burnDanmaku,
-                            includeSuperChat = request.burnSuperChat,
+                            items = sliced,
+                            includeNormal = effectiveBurnNormal,
+                            includeSuperChat = effectiveBurnSc,
+                            style = resolvedDanmakuStyle,
+                            filter = if (request.danmakuPreFiltered) null else resolvedDanmakuFilter,
                         )
                     } else null
 
                     // 3) 仅按实际命中的切片数与烧录开关决定是否重编码
-                    val needTranscode = request.burnDanmaku || request.burnSuperChat || effectiveBurnSub || slices.size > 1
+                    val needTranscode = danmakuOverlay != null || effectiveBurnSub || slices.size > 1
                     val ok = if (needTranscode) {
                         val duration = slices.sumOf { it.durationMillis }
                         val plan = ExportPlan.Ready(slices, emptyList(), duration, 0L)
@@ -638,6 +752,8 @@ object EditingExportController {
                             hardwareAcceleration = request.configSnapshot.hardwareAcceleration,
                             subtitleMode = subMode,
                             burnDanmakuOverlay = danmakuOverlay,
+                            danmakuStyle = resolvedDanmakuStyle,
+                            danmakuFilter = resolvedDanmakuFilter,
                             subtitleStyle = if (effectiveBurnSub) request.subtitleStyle else null,
                             explicitSubtitles = clipSubtitles,
                             onStage = { stage ->

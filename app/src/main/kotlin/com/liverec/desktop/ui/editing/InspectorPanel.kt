@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -160,6 +161,9 @@ fun InspectorPanel(
     onSplit: (() -> Unit)? = null,
     onMoveLeft: (() -> Unit)? = null,
     onMoveRight: (() -> Unit)? = null,
+    subtitleRecognizing: Boolean = false,
+    selectedSegmentHasSubtitles: Boolean = false,
+    onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
 ) {
     val segment = segments.getOrNull(selectedIndex)
     val scrollState = rememberScrollState()
@@ -231,6 +235,9 @@ fun InspectorPanel(
                             onMoveLeft = onMoveLeft,
                             onMoveRight = onMoveRight,
                             onTextEditingChange = onTextEditingChange,
+                            subtitleRecognizing = subtitleRecognizing,
+                            selectedSegmentHasSubtitles = selectedSegmentHasSubtitles,
+                            onRecognizeSegmentSubtitles = onRecognizeSegmentSubtitles,
                         )
                     }
                 }
@@ -296,6 +303,9 @@ private fun SegmentDetails(
     onMoveLeft: (() -> Unit)?,
     onMoveRight: (() -> Unit)?,
     onTextEditingChange: (Boolean) -> Unit,
+    subtitleRecognizing: Boolean = false,
+    selectedSegmentHasSubtitles: Boolean = false,
+    onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
 ) {
     // 元信息卡：把「片段 + 类型」「成片时长 + 起点」在常规两两并列展示，大幅减少竖向高度占用
     InspectorCardGroup {
@@ -524,6 +534,47 @@ private fun SegmentDetails(
                                         onVideoAudioSpeedChangeById(segment.id, segment.volume, segment.muted, preset)
                                     }
                                 },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onRecognizeSegmentSubtitles != null) {
+                InspectorCardGroup {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (selectedSegmentHasSubtitles) "已有字幕" else "未识别",
+                            color = if (selectedSegmentHasSubtitles) EditorColors.Accent else EditorColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        InspectorMiniAction(
+                            icon = Icons.Default.Subtitles,
+                            label = if (subtitleRecognizing) "识别中…" else "识别当前片段",
+                            tooltip = "直连内置语音引擎识别第 ${index + 1} 段（${timecode(segment.durationMillis)}），保留其余段已有字幕",
+                            enabled = !subtitleRecognizing,
+                            onClick = { onRecognizeSegmentSubtitles(segment.id, false) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (selectedSegmentHasSubtitles) {
+                            InspectorMiniAction(
+                                icon = Icons.Default.Refresh,
+                                label = "重识",
+                                tooltip = "忽略缓存，重新识别第 ${index + 1} 段字幕",
+                                enabled = !subtitleRecognizing,
+                                onClick = { onRecognizeSegmentSubtitles(segment.id, true) },
+                                modifier = Modifier.width(64.dp),
                             )
                         }
                     }

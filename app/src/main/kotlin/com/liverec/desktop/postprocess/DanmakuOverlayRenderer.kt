@@ -2,6 +2,7 @@ package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
@@ -9,6 +10,9 @@ import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
+import kotlin.math.roundToInt
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ColorAlphaType
@@ -43,6 +47,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.ceil
 import kotlin.math.min
@@ -55,9 +60,18 @@ data class DanmakuOverlaySpec(
     val items: List<DanmakuItem>,
     val includeNormal: Boolean = true,
     val includeSuperChat: Boolean = false,
+    val style: DanmakuStyleConfig = DanmakuStyleConfig(),
+    val filter: DanmakuFilterConfig? = null,
 ) {
+    val effectiveStyle: DanmakuStyleConfig get() = style.sanitized()
+    val effectiveIncludeNormal: Boolean get() = includeNormal && effectiveStyle.showNormal
+    val effectiveIncludeSuperChat: Boolean get() = includeSuperChat && effectiveStyle.showSuperChat
+
+    fun resolvedItems(): List<DanmakuItem> =
+        if (filter != null) DanmakuFilter.apply(items, filter) else items
+
     fun hasAnyEmotes(): Boolean =
-        includeNormal && items.any { it.kind != DanmakuKind.SUPER_CHAT && it.emotes.isNotEmpty() }
+        effectiveIncludeNormal && resolvedItems().any { it.kind != DanmakuKind.SUPER_CHAT && it.emotes.isNotEmpty() }
 }
 
 /**
@@ -66,7 +80,7 @@ data class DanmakuOverlaySpec(
  * ## 对齐移动端 `DanmakuCanvasOverlay` 并适配桌面 FFmpeg 管线
  * - 复用同一份 [DanmakuTrack] 切段与排轨规则，支持行内小表情、装扮表情、房间大表情与 `(xN)` 折叠后缀；
  * - 使用 Skia `ParagraphBuilder` 自动完成中/日/韩/符号系统字体回退，杜绝单字体 `drawString` 的豆腐块；
- * - 滑动窗口级单条弹幕位图缓存：一条弹幕停留 8 秒（30fps 下 240 帧），仅首次入屏时排版描边贴图 1 次，
+ * - 滑动窗口级单条弹幕位图缓存：一条弹幕停留一个滚动周期（30fps 下约 240 帧），仅首次入屏时排版描边贴图 1 次，
  *   后续帧直接 `drawImage` 搬运，离屏立即释放原生句柄，兼顾高吞吐与低内存；
  * - 无可见弹幕与 SC 的空帧直接复用共享全零块写出，零绘图、零大块 GC 分配。
  */
@@ -77,16 +91,34 @@ internal class DanmakuOverlayRenderer(
     private val emoteImages: Map<String, SkiaImage>,
     val includeNormal: Boolean = true,
     val includeSuperChat: Boolean = false,
+    style: DanmakuStyleConfig = DanmakuStyleConfig(),
+    filter: DanmakuFilterConfig? = null,
 ) : AutoCloseable {
+
+    val appliedStyle: DanmakuStyleConfig = style.sanitized()
+    val effectiveIncludeNormal: Boolean = includeNormal && appliedStyle.showNormal
+    val effectiveIncludeSuperChat: Boolean = includeSuperChat && appliedStyle.showSuperChat
+
+    private val preparedItems: List<DanmakuItem> =
+        if (filter != null) DanmakuFilter.apply(items, filter) else items
 
     private val safeVideoWidth = videoWidth.coerceAtLeast(2)
     private val safeVideoHeight = videoHeight.coerceAtLeast(2)
-    private val fontSize = DanmakuLayout.fontSizeFor(safeVideoHeight).toFloat()
-    private val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
-    private val topMargin = fontSize
-    private val outline = fontSize * DanmakuLayout.OUTLINE_SPACING
+    internal val fontSize = DanmakuLayout.fontSizeFor(safeVideoHeight.toFloat(), appliedStyle.fontScale)
+    internal val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
+    internal val topMargin = DanmakuLayout.topMarginFor(fontSize)
+    internal val outline = DanmakuLayout.outlineWidthFor(fontSize)
     private val spritePad = ceil(outline * 2f + 2f)
-    private val laneCount = DanmakuLayout.laneCountFor(safeVideoHeight.toFloat(), laneHeight)
+    internal val laneCount = DanmakuLayout.laneCountFor(
+        videoHeightPx = safeVideoHeight.toFloat(),
+        laneHeightPx = laneHeight,
+        areaRatio = appliedStyle.areaRatio,
+        topMarginPx = topMargin,
+    )
+    internal val travelMillis = DanmakuLayout.travelMillisFor(appliedStyle.speedFactor)
+    internal val opacityAlphaByte: Int = (appliedStyle.opacity * 255f).roundToInt().coerceIn(0, 255)
+    internal val outlineAlphaByte: Int =
+        (appliedStyle.opacity * DanmakuLayout.OUTLINE_ALPHA_FACTOR * 255f).roundToInt().coerceIn(0, 255)
 
     private val fontCollection: FontCollection = FontCollection().apply {
         setDefaultFontManager(FontMgr.default)
@@ -107,14 +139,20 @@ internal class DanmakuOverlayRenderer(
         mode = PaintMode.STROKE
         strokeWidth = outline * 2f
         strokeJoin = PaintStrokeJoin.ROUND
-        color = 0xD9000000.toInt()
+        color = BASE_OUTLINE_ARGB
     }
     private val fillPaint = Paint().apply {
         isAntiAlias = true
         mode = PaintMode.FILL
     }
+    // 缓存 sprite 内绘入表情图时使用满不透明，待整条弹幕/SC 合成到帧画布时由 imagePaint 一次性应用 style.opacity，
+    // 既杜绝双重 alpha 折减，也消除半透明下内描边透黑、文字/表情交界处叠色增浓以及 SC 标题/底色互渗。
+    private val spriteEmotePaint = Paint().apply {
+        isAntiAlias = true
+    }
     private val imagePaint = Paint().apply {
         isAntiAlias = true
+        alpha = opacityAlphaByte
     }
     private val scBgPaint = Paint().apply {
         isAntiAlias = true
@@ -124,8 +162,8 @@ internal class DanmakuOverlayRenderer(
     private val textWidthCache = HashMap<String, Float>()
     private val sampleLineHeight: Float = measureParagraph("汉", fontSize, mediumFontStyle).second.coerceAtLeast(fontSize)
 
-    internal val track: DanmakuTrack? = if (includeNormal) {
-        val scrolling = items.filter { it.kind != DanmakuKind.SUPER_CHAT }
+    internal val track: DanmakuTrack? = if (effectiveIncludeNormal) {
+        val scrolling = preparedItems.filter { it.kind != DanmakuKind.SUPER_CHAT }
         DanmakuTrack.build(
             source = scrolling,
             laneCount = laneCount,
@@ -134,13 +172,14 @@ internal class DanmakuOverlayRenderer(
             measure = ::measureDanmakuTextWidth,
             emoteAspects = EmoteImages.aspectsOfSkia(emoteImages),
             laneHeightPx = laneHeight,
+            travelMillis = travelMillis,
         )
     } else {
         null
     }
 
-    private val scItems: List<DanmakuItem> = if (includeSuperChat) {
-        items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }.sortedBy { it.atMillis }
+    private val scItems: List<DanmakuItem> = if (effectiveIncludeSuperChat) {
+        preparedItems.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }.sortedBy { it.atMillis }
     } else {
         emptyList()
     }
@@ -151,7 +190,7 @@ internal class DanmakuOverlayRenderer(
      * 无 SC 时只需覆盖顶部滚动弹幕条带高度，减少 15%~20% 透明帧传输带宽；
      * 含 SC 时覆盖全画幅以绘制左下角悬浮卡片。
      */
-    val overlayHeight: Int = if (includeSuperChat && scItems.isNotEmpty()) {
+    val overlayHeight: Int = if (effectiveIncludeSuperChat && scItems.isNotEmpty()) {
         evenCeil(safeVideoHeight, safeVideoHeight)
     } else {
         val band = ceil(topMargin + laneCount * laneHeight + sampleLineHeight + spritePad * 2f).toInt()
@@ -189,11 +228,6 @@ internal class DanmakuOverlayRenderer(
     fun emoteStatsReport(aspectCount: Int): String =
         track?.emoteStats?.report(aspectCount) ?: "未启用滚动弹幕"
 
-    /** 重置滑动窗口缓存（用于编码器降级重试从首帧重播）。 */
-    fun resetForReplay() {
-        clearSprites()
-    }
-
     /**
      * 渲染 [nowMillis] 时刻的透明叠层帧。
      * @return `true` 表示本帧有可见内容已绘制到内部位图；`false` 表示整帧完全透明（调用方可直接输出全零字节）。
@@ -201,7 +235,7 @@ internal class DanmakuOverlayRenderer(
     fun renderFrame(nowMillis: Long): Boolean {
         check(!closed) { "DanmakuOverlayRenderer already closed" }
 
-        val activeSc = if (includeSuperChat && scItems.isNotEmpty()) {
+        val activeSc = if (effectiveIncludeSuperChat && scItems.isNotEmpty()) {
             SuperChatLogic.activeSuperChats(scItems, nowMillis, maxCount = 3)
         } else {
             emptyList()
@@ -210,7 +244,7 @@ internal class DanmakuOverlayRenderer(
         val currentTrack = track
         var hasVisibleDanmaku = false
         if (currentTrack != null) {
-            val from = nowMillis - DanmakuLayout.TRAVEL_MILLIS
+            val from = nowMillis - travelMillis
             currentTrack.forEachVisible(from, nowMillis) {
                 hasVisibleDanmaku = true
             }
@@ -225,7 +259,7 @@ internal class DanmakuOverlayRenderer(
 
         if (currentTrack != null && hasVisibleDanmaku) {
             evictExpiredSprites(nowMillis)
-            val from = nowMillis - DanmakuLayout.TRAVEL_MILLIS
+            val from = nowMillis - travelMillis
             currentTrack.forEachVisible(from, nowMillis) { i ->
                 val x = currentTrack.xAt(i, nowMillis, 0f, safeVideoWidth.toFloat())
                 val y = topMargin + currentTrack.laneAt(i) * laneHeight
@@ -303,7 +337,7 @@ internal class DanmakuOverlayRenderer(
                             } else {
                                 SamplingMode.MITCHELL
                             }
-                            canvas.drawImageRect(emote, src, dst, sampling, imagePaint, true)
+                            canvas.drawImageRect(emote, src, dst, sampling, spriteEmotePaint, true)
                         } else {
                             drawOutlinedText(canvas, seg.fallbackText, segX, spritePad + textYOffset, argb)
                         }
@@ -328,65 +362,78 @@ internal class DanmakuOverlayRenderer(
     }
 
     private fun drawSuperChatCards(canvas: Canvas, active: List<DanmakuItem>) {
-        val scale = (minOf(safeVideoWidth, safeVideoHeight) / 720f).coerceIn(0.6f, 2.5f)
-        val cardWidth = (240f * scale).coerceAtMost(safeVideoWidth * 0.9f)
-        val xLeft = safeVideoWidth * 0.025f
-        val yBottomStart = safeVideoHeight * 0.96f
-        val cardGap = 6f * scale
-        val headerH = 22f * scale
-        val bodyPadX = 8f * scale
-        val bodyPadY = 6f * scale
-        val corner = 7f * scale
-        val cardFontSize = (11.5f * scale).coerceAtLeast(10f)
-        val lineHeight = cardFontSize * 1.32f
+        val metrics = DanmakuLayout.superChatMetricsFor(
+            videoWidthPx = safeVideoWidth.toFloat(),
+            videoHeightPx = safeVideoHeight.toFloat(),
+            fontScale = appliedStyle.fontScale,
+        )
+        val scale = metrics.scale
+        val cardWidth = metrics.cardWidth
+        val xLeft = metrics.xLeft
+        val yBottomStart = metrics.yBottomStart
+        val cardGap = metrics.cardGap
+        val headerH = metrics.headerHeight
+        val bodyPadX = metrics.bodyPadX
+        val bodyPadY = metrics.bodyPadY
+        val corner = metrics.cornerRadius
+        val cardFontSize = metrics.fontSizePx
+        val lineHeight = metrics.lineHeightPx
 
+        // active 按时间升序；从底边往上绘制时先放最新的卡片。
         var cursorBottom = yBottomStart
         for (sc in active.asReversed()) {
             val maxBodyW = (cardWidth - bodyPadX * 2f).coerceAtLeast(24f)
-            val wrapped = SuperChatLogic.wrapText(sc.text, maxBodyW, maxLines = 2) { s ->
+            val lines = DanmakuExport.wrapSuperChatBody(sc.text, maxBodyW) { s ->
                 measureParagraph(s, cardFontSize, normalFontStyle).first
             }
-            val lines = if (wrapped.isEmpty()) listOf(sc.text.take(24)) else wrapped
             val bodyH = lines.size * lineHeight + bodyPadY * 2f
             val totalH = headerH + bodyH
             val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
             val headerBottom = cardTop + headerH
 
             val (headerArgb, bodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
+            val cardBounds = Rect.makeXYWH(xLeft, cardTop, cardWidth, totalH)
 
-            // 卡片圆角底色（正文区颜色）
-            scBgPaint.color = bodyArgb
-            canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner), scBgPaint)
-
-            // 顶部标题栏（仅裁出上半区圆角）
-            canvas.save()
-            canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
-            scBgPaint.color = headerArgb
-            canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
-            canvas.restore()
-
-            // 用户名 + 价格
+            // 用户名 + 价格先完成测宽（避免在 saveLayer 内额外状态切换）
             val priceText = SuperChatLogic.formatPrice(sc.price)
             val priceW = measureParagraph(priceText, cardFontSize, boldFontStyle).first
             val maxUserW = (cardWidth - bodyPadX * 2f - priceW - 8f * scale).coerceAtLeast(24f)
             val userText = SuperChatLogic.ellipsizeText(sc.user.ifBlank { "观众" }, maxUserW) { s ->
                 measureParagraph(s, cardFontSize, boldFontStyle).first
             }
-            val headerTextY = cardTop + ((headerH - cardFontSize * 1.2f) * 0.5f).coerceAtLeast(1f)
-            fillPaint.color = 0xFFFFFFFF.toInt()
-            buildParagraph(userText, cardFontSize, boldFontStyle, fillPaint).use { it.paint(canvas, xLeft + bodyPadX, headerTextY) }
-            buildParagraph(priceText, cardFontSize, boldFontStyle, fillPaint).use {
-                it.paint(canvas, xLeft + cardWidth - bodyPadX - priceW, headerTextY)
-            }
 
-            // 正文多行
-            fillPaint.color = 0xFFF6F6F6.toInt()
-            var lineY = headerBottom + bodyPadY * 0.85f
-            for (line in lines) {
-                buildParagraph(line, cardFontSize, normalFontStyle, fillPaint).use {
-                    it.paint(canvas, xLeft + bodyPadX, lineY)
+            // 整张 SC 卡片通过 saveLayer 统一应用一次 style.opacity，避免标题/正文底色与文字叠层产生二次透色
+            canvas.saveLayer(cardBounds, imagePaint)
+            try {
+                // 卡片圆角底色（正文区颜色）
+                scBgPaint.color = bodyArgb
+                canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner), scBgPaint)
+
+                // 顶部标题栏（仅裁出上半区圆角）
+                canvas.save()
+                canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
+                scBgPaint.color = headerArgb
+                canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
+                canvas.restore()
+
+                val headerTextY = cardTop + ((headerH - cardFontSize * 1.2f) * 0.5f).coerceAtLeast(1f)
+                fillPaint.color = 0xFFFFFFFF.toInt()
+                buildParagraph(userText, cardFontSize, boldFontStyle, fillPaint).use { it.paint(canvas, xLeft + bodyPadX, headerTextY) }
+                buildParagraph(priceText, cardFontSize, boldFontStyle, fillPaint).use {
+                    it.paint(canvas, xLeft + cardWidth - bodyPadX - priceW, headerTextY)
                 }
-                lineY += lineHeight
+
+                // 正文多行
+                fillPaint.color = 0xFFF6F6F6.toInt()
+                var lineY = headerBottom + bodyPadY * 0.85f
+                for (line in lines) {
+                    buildParagraph(line, cardFontSize, normalFontStyle, fillPaint).use {
+                        it.paint(canvas, xLeft + bodyPadX, lineY)
+                    }
+                    lineY += lineHeight
+                }
+            } finally {
+                canvas.restore()
             }
 
             cursorBottom = cardTop - cardGap
@@ -439,7 +486,7 @@ internal class DanmakuOverlayRenderer(
         while (iter.hasNext()) {
             val (idx, sprite) = iter.next()
             val start = currentTrack.timeAt(idx)
-            if (nowMillis > start + DanmakuLayout.TRAVEL_MILLIS || nowMillis < start - 1_000L) {
+            if (nowMillis > start + travelMillis || nowMillis < start - 1_000L) {
                 runCatching { sprite.image.close() }
                 iter.remove()
             }
@@ -459,6 +506,7 @@ internal class DanmakuOverlayRenderer(
         runCatching { frameBitmap.close() }
         runCatching { strokePaint.close() }
         runCatching { fillPaint.close() }
+        runCatching { spriteEmotePaint.close() }
         runCatching { imagePaint.close() }
         runCatching { scBgPaint.close() }
         runCatching { fontCollection.close() }
@@ -466,6 +514,8 @@ internal class DanmakuOverlayRenderer(
 
     companion object {
         private const val OPAQUE = 0xFF shl 24
+        private val BASE_OUTLINE_ARGB =
+            ((DanmakuLayout.OUTLINE_ALPHA_FACTOR * 255f).roundToInt().coerceIn(0, 255)) shl 24
         private const val STREAM_CHUNK_BYTES = 256 * 1024
         private val DOWNSCALE_SAMPLING: SamplingMode = FilterMipmap(FilterMode.LINEAR, MipmapMode.LINEAR)
 
@@ -484,6 +534,27 @@ internal class DanmakuOverlayRenderer(
     }
 }
 
+/** 推流线程与调用方共用的资源所有权令牌，确保 renderer 和表情图只被释放一次。 */
+internal class DanmakuOverlayResourceOwner(
+    private val resources: List<AutoCloseable>,
+) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        var failure: Throwable? = null
+        resources.forEach { resource ->
+            try {
+                resource.close()
+            } catch (t: Throwable) {
+                val previous = failure
+                if (previous == null) failure = t else previous.addSuppressed(t)
+            }
+        }
+        failure?.let { throw it }
+    }
+}
+
 /**
  * 单次 FFmpeg 压制尝试的回环 TCP 透明帧推流会话。
  *
@@ -495,6 +566,7 @@ internal class DanmakuOverlayStreamSession(
     private val renderer: DanmakuOverlayRenderer,
     durationMillis: Long,
     videoFps: Double,
+    private val resourceOwner: DanmakuOverlayResourceOwner,
 ) : AutoCloseable {
 
     val overlayFps: Double = DanmakuOverlayRenderer.overlayFpsFor(videoFps)
@@ -516,17 +588,7 @@ internal class DanmakuOverlayStreamSession(
     var streamFailure: Throwable? = null
         private set
 
-    @Volatile
-    private var deferredCloseAction: (() -> Unit)? = null
-
     private val worker: Thread
-
-    init {
-        renderer.resetForReplay()
-        worker = thread(isDaemon = true, name = "ffmpeg-danmaku-overlay-$port") {
-            runLoop()
-        }
-    }
 
     /** 供 FFmpeg 拼接在 `-i` 列表中的原始 BGRA 透明流输入参数。 */
     val inputArgs: List<String> = listOf(
@@ -536,6 +598,20 @@ internal class DanmakuOverlayStreamSession(
         "-framerate", DanmakuOverlayRenderer.formatOverlayFps(overlayFps),
         "-i", "tcp://127.0.0.1:$port",
     )
+
+    init {
+        worker = try {
+            thread(isDaemon = true, name = "ffmpeg-danmaku-overlay-$port") { runLoop() }
+        } catch (t: Throwable) {
+            // 启动失败时调用方仍持有 Skia 资源；这里负责关闭已绑定的监听端口。
+            try {
+                server.close()
+            } catch (e: IOException) {
+                t.addSuppressed(e)
+            }
+            throw t
+        }
+    }
 
     /** 构造 FFmpeg `overlay` 滤镜片段（显式指定 Skia 预乘 alpha 与 EOF 透传）。 */
     fun overlayFilter(baseLabel: String, overlayInputIndex: Int, outLabel: String): String =
@@ -576,9 +652,10 @@ internal class DanmakuOverlayStreamSession(
         } finally {
             runCatching { accepted?.close() }
             runCatching { server.close() }
-            deferredCloseAction?.let { action ->
-                deferredCloseAction = null
-                runCatching { action() }
+            try {
+                resourceOwner.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "弹幕叠层资源清理失败：${t.message}", t)
             }
         }
     }
@@ -591,23 +668,11 @@ internal class DanmakuOverlayStreamSession(
         runCatching { server.close() }
     }
 
-    /** 关停推流并等待后台工作线程退出；仅当返回 `true` 时调用方可安全复用或销毁 [renderer]。 */
+    /** 关停推流并等待工作线程清理资源；超时返回 `false`，资源仍归工作线程所有。 */
     fun closeAndAwait(timeoutMs: Long = 5_000L): Boolean {
         requestStop()
         runCatching { worker.join(timeoutMs.coerceAtLeast(1L)) }
         return !worker.isAlive
-    }
-
-    /**
-     * 若工作线程因极端卡顿仍未退出，把 [action]（释放 Skia 资源）转交给推流线程自身退出时执行，
-     * 杜绝调用方提前 `close()` 导致并发 UAF。
-     */
-    fun deferRendererCleanup(action: () -> Unit) {
-        deferredCloseAction = action
-        if (!worker.isAlive) {
-            deferredCloseAction = null
-            runCatching { action() }
-        }
     }
 
     override fun close() {

@@ -4,12 +4,15 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.DanmakuOverlayRenderer
+import com.liverec.desktop.postprocess.DanmakuOverlayResourceOwner
 import com.liverec.desktop.postprocess.DanmakuOverlaySpec
 import com.liverec.desktop.postprocess.DanmakuOverlayStreamSession
 import com.liverec.desktop.postprocess.FFmpegEngine
@@ -322,6 +325,8 @@ object FilmExporter {
         burnDanmakuOverlay: DanmakuOverlaySpec? = null,
         subtitleStyle: SubtitleStyleConfig? = null,
         burnDanmaku: Boolean = false,
+        danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
+        danmakuFilter: DanmakuFilterConfig? = null,
         onStage: (String) -> Unit = {},
         explicitSubtitles: List<com.liverec.desktop.translate.SubtitleCue>? = null,
     ): FilmOutcome = withContext(Dispatchers.IO) {
@@ -341,7 +346,7 @@ object FilmExporter {
         var styledAssFile: File? = null
         var generatedDanmakuFile: File? = null
         var loadedEmotes: com.liverec.desktop.danmaku.LoadedSkiaEmotes? = null
-        var overlayRenderer: DanmakuOverlayRenderer? = null
+        var pendingOverlayResources: DanmakuOverlayResourceOwner? = null
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
@@ -373,38 +378,24 @@ object FilmExporter {
                 onStage("准备弹幕/字幕烧录轨")
             }
 
-            // 优先从结构化弹幕走 Skia 透明叠层（支持 B站 行内小表情/房间大表情），多项目剪辑同样先投影切片弹幕
-            val resolvedOverlaySpec: DanmakuOverlaySpec? = burnDanmakuOverlay ?: if (burnDanmaku && burnDanmakuFile == null) {
-                val projected = projectSliceDanmakuItems(
-                    slices = plan.slices,
-                    durationOf = { part -> MediaProbe.probe(part, ffmpegBin).durationMillis },
-                    includeNormal = true,
-                    includeSuperChat = true,
-                )
-                if (projected.isNotEmpty()) DanmakuOverlaySpec(projected, includeNormal = true, includeSuperChat = true) else null
-            } else null
+            // 优先从结构化弹幕走 Skia 透明叠层（支持 B站 行内小表情/房间大表情），多项目剪辑同样先投影切片弹幕。
+            // 统一在此处按 danmakuStyle + danmakuFilter 解析一次，并将下游 spec.filter 置空以杜绝二次过滤。
+            val resolvedOverlaySpec: DanmakuOverlaySpec? = resolveFilmDanmakuOverlaySpec(
+                burnDanmakuOverlay = burnDanmakuOverlay,
+                burnDanmaku = burnDanmaku,
+                burnDanmakuFile = burnDanmakuFile,
+                slices = plan.slices,
+                danmakuStyle = danmakuStyle,
+                danmakuFilter = danmakuFilter,
+                durationOf = { part -> MediaProbe.probe(part, ffmpegBin).durationMillis },
+            )
 
             if (resolvedOverlaySpec != null && resolvedOverlaySpec.hasAnyEmotes() && plan.filmMillis > 0L) {
                 loadedEmotes = EmoteImages.preloadSkia(resolvedOverlaySpec.items)
             }
 
             val useSkiaDanmakuOverlay = resolvedOverlaySpec != null &&
-                loadedEmotes != null &&
-                loadedEmotes.images.isNotEmpty() &&
-                plan.filmMillis > 0L
-
-            if (useSkiaDanmakuOverlay) {
-                overlayRenderer = DanmakuOverlayRenderer(
-                    videoWidth = canvas.width,
-                    videoHeight = canvas.height,
-                    items = resolvedOverlaySpec!!.items,
-                    emoteImages = loadedEmotes!!.images,
-                    includeNormal = resolvedOverlaySpec.includeNormal,
-                    includeSuperChat = resolvedOverlaySpec.includeSuperChat,
-                ).also {
-                    AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${it.emoteStatsReport(loadedEmotes.images.size)}")
-                }
-            }
+                loadedEmotes?.images?.isNotEmpty() == true && plan.filmMillis > 0L
 
             val effectiveDanmakuFile: File? = when {
                 useSkiaDanmakuOverlay -> null
@@ -419,31 +410,14 @@ object FilmExporter {
                             width = canvas.width,
                             height = canvas.height,
                             title = output.nameWithoutExtension,
-                            includeNormal = resolvedOverlaySpec.includeNormal,
-                            includeSuperChat = resolvedOverlaySpec.includeSuperChat,
+                            includeNormal = resolvedOverlaySpec.effectiveIncludeNormal,
+                            includeSuperChat = resolvedOverlaySpec.effectiveIncludeSuperChat,
+                            style = resolvedOverlaySpec.effectiveStyle,
+                            filter = null,
                         ),
                         Charsets.UTF_8,
                     )
                     tmpDanmaku
-                }
-                burnDanmaku -> {
-                    val tmpDanmaku = File.createTempFile("liverec-film-danmaku-", ".ass").also {
-                        generatedDanmakuFile = it
-                    }
-                    val produced = exportSyncedDanmakuAss(
-                        slices = plan.slices,
-                        width = canvas.width,
-                        height = canvas.height,
-                        outFile = tmpDanmaku,
-                        ffmpegBin = ffmpegBin,
-                    )
-                    if (produced != null) {
-                        produced
-                    } else {
-                        tmpDanmaku.delete()
-                        generatedDanmakuFile = null
-                        null
-                    }
                 }
                 else -> null
             }
@@ -518,9 +492,28 @@ object FilmExporter {
                 } else {
                     onStage("使用 ${encoder.displayName} 编码导出")
                 }
-                val activeRenderer = overlayRenderer
-                val overlaySession = activeRenderer?.let {
-                    DanmakuOverlayStreamSession(it, plan.filmMillis, canvas.fps)
+                val overlaySession = if (useSkiaDanmakuOverlay) {
+                    val spec = checkNotNull(resolvedOverlaySpec)
+                    val emotes = loadedEmotes ?: EmoteImages.preloadSkia(spec.items).also { loadedEmotes = it }
+                    val renderer = DanmakuOverlayRenderer(
+                        videoWidth = canvas.width,
+                        videoHeight = canvas.height,
+                        items = spec.items,
+                        emoteImages = emotes.images,
+                        includeNormal = spec.effectiveIncludeNormal,
+                        includeSuperChat = spec.effectiveIncludeSuperChat,
+                        style = spec.effectiveStyle,
+                    )
+                    val resources = DanmakuOverlayResourceOwner(listOf(renderer, emotes))
+                    pendingOverlayResources = resources
+                    loadedEmotes = null
+                    AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${renderer.emoteStatsReport(emotes.images.size)}")
+                    val session = DanmakuOverlayStreamSession(renderer, plan.filmMillis, canvas.fps, resources)
+                    // 线程启动成功后，renderer 和表情图均由推流线程释放。
+                    pendingOverlayResources = null
+                    session
+                } else {
+                    null
                 }
                 var abortRetryOnStuckWorker = false
                 val okOrTimeout = try {
@@ -565,8 +558,7 @@ object FilmExporter {
                     if (overlaySession != null && !overlaySession.closeAndAwait(5_000L)) {
                         AppLog.w(TAG, "切片弹幕叠层推流线程超时未退出，中止重试以保护 Skia 资源")
                         abortRetryOnStuckWorker = true
-                        overlayRenderer = null
-                        overlaySession.deferRendererCleanup { activeRenderer.close() }
+                        // 推流线程仍持有资源所有权，会在自身 finally 中释放 renderer 和表情图。
                     }
                 }
                 if (okOrTimeout == null) {
@@ -580,7 +572,7 @@ object FilmExporter {
                     AppLog.w(TAG, "切片弹幕叠层推流存在异常，拒绝产出缺弹幕成片：${streamErr.message}")
                     false
                 } else {
-                    okOrTimeout
+                    okOrTimeout && !abortRetryOnStuckWorker
                 }
 
                 if (exportOk && tmp.exists() && tmp.length() > 0L) {
@@ -622,8 +614,11 @@ object FilmExporter {
             AppLog.e(TAG, "导出成片异常：${e.message}", e)
             return@withContext FilmOutcome.Failed(e.message ?: "未知异常")
         } finally {
-            overlayRenderer?.close()
-            loadedEmotes?.close()
+            try {
+                (pendingOverlayResources ?: loadedEmotes)?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "弹幕叠层资源清理失败：${t.message}", t)
+            }
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这一句收尾
             if (tmp.exists()) tmp.delete()
             if (filterFile.exists()) filterFile.delete()
@@ -631,6 +626,66 @@ object FilmExporter {
             styledAssFile?.delete()
             generatedDanmakuFile?.delete()
         }
+    }
+
+    /**
+     * 统一解析导出用弹幕规格并仅执行一次过滤，确保 Skia 叠层与 ASS 回退路径均与预览 1:1 对齐且绝不二次过滤。
+     */
+    internal fun resolveFilmDanmakuOverlaySpec(
+        burnDanmakuOverlay: DanmakuOverlaySpec?,
+        burnDanmaku: Boolean,
+        burnDanmakuFile: File?,
+        slices: List<ExportSlice>,
+        danmakuStyle: DanmakuStyleConfig,
+        danmakuFilter: DanmakuFilterConfig?,
+        durationOf: (File) -> Long,
+        sessionDirOf: (File) -> File? = ::defaultDanmakuSessionDirOf,
+        reader: (File) -> List<com.liverec.desktop.danmaku.DanmakuItem> = { dir ->
+            if (com.liverec.desktop.danmaku.DanmakuStore.hasDanmaku(dir)) {
+                com.liverec.desktop.danmaku.DanmakuStore.read(dir)
+            } else {
+                emptyList()
+            }
+        },
+    ): DanmakuOverlaySpec? {
+        if (burnDanmakuOverlay != null) {
+            val cleanStyle = burnDanmakuOverlay.effectiveStyle
+            val incNormal = burnDanmakuOverlay.effectiveIncludeNormal
+            val incSc = burnDanmakuOverlay.effectiveIncludeSuperChat
+            if (!incNormal && !incSc) return null
+            val resolvedItems = burnDanmakuOverlay.resolvedItems()
+            if (resolvedItems.isEmpty()) return null
+            return DanmakuOverlaySpec(
+                items = resolvedItems,
+                includeNormal = incNormal,
+                includeSuperChat = incSc,
+                style = cleanStyle,
+                filter = null,
+            )
+        }
+        if (burnDanmaku && burnDanmakuFile == null) {
+            val cleanStyle = danmakuStyle.sanitized()
+            if (!cleanStyle.showNormal && !cleanStyle.showSuperChat) return null
+            val projected = projectSliceDanmakuItems(
+                slices = slices,
+                sessionDirOf = sessionDirOf,
+                reader = reader,
+                durationOf = durationOf,
+                includeNormal = cleanStyle.showNormal,
+                includeSuperChat = cleanStyle.showSuperChat,
+                style = cleanStyle,
+                filter = danmakuFilter,
+            )
+            if (projected.isEmpty()) return null
+            return DanmakuOverlaySpec(
+                items = projected,
+                includeNormal = cleanStyle.showNormal,
+                includeSuperChat = cleanStyle.showSuperChat,
+                style = cleanStyle,
+                filter = null,
+            )
+        }
+        return null
     }
 
     /** 开工前检查目标分区可用空间，避免重编码 99% 时才因磁盘满失败。 */

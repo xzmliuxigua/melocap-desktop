@@ -95,6 +95,138 @@ data class SubtitleStyleConfig(
     )
 }
 
+/**
+ * 弹幕统一视觉样式配置（预览、ASS 导出与 Skia 硬压制共用同一套比例公式与渲染参数）。
+ */
+data class DanmakuStyleConfig(
+    val fontScale: Float = DEFAULT_FONT_SCALE,
+    val opacity: Float = DEFAULT_OPACITY,
+    val areaRatio: Float = DEFAULT_AREA_RATIO,
+    val speedFactor: Float = DEFAULT_SPEED_FACTOR,
+    val showNormal: Boolean = true,
+    val showSuperChat: Boolean = true,
+) {
+    fun sanitized(): DanmakuStyleConfig = copy(
+        fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
+        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
+        areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
+        speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
+    )
+
+    companion object {
+        const val MIN_FONT_SCALE = 0.6f
+        const val MAX_FONT_SCALE = 1.8f
+        const val DEFAULT_FONT_SCALE = 1.0f
+
+        const val MIN_OPACITY = 0.2f
+        const val MAX_OPACITY = 1.0f
+        const val DEFAULT_OPACITY = 0.85f
+
+        const val MIN_AREA_RATIO = 0.25f
+        const val MAX_AREA_RATIO = 1.0f
+        const val DEFAULT_AREA_RATIO = 0.8f
+
+        const val MIN_SPEED_FACTOR = 0.6f
+        const val MAX_SPEED_FACTOR = 1.6f
+        const val DEFAULT_SPEED_FACTOR = 1.0f
+    }
+}
+
+/**
+ * 弹幕统一过滤规则配置（播放器预览、剪辑导出、ASS 生成与 Skia 硬压制共用）。
+ */
+data class DanmakuFilterConfig(
+    val blockedKeywords: List<String> = emptyList(),
+    val blockedRegexes: List<String> = emptyList(),
+    val blockedUsers: List<String> = emptyList(),
+    val collapseDuplicates: Boolean = true,
+    val duplicateWindowMillis: Long = DEFAULT_DUPLICATE_WINDOW_MILLIS,
+    val allowChat: Boolean = true,
+    val allowGift: Boolean = true,
+    val allowSuperChat: Boolean = true,
+    val allowMember: Boolean = true,
+    val allowOther: Boolean = true,
+    val filterEmoteOnly: Boolean = false,
+    val filterSymbolOnly: Boolean = false,
+    val minTextLength: Int = 0,
+    val maxTextLength: Int = 0,
+    val maxPerSecond: Int = 0,
+) {
+    fun sanitized(): DanmakuFilterConfig {
+        val cleanMin = minTextLength.coerceIn(0, MAX_TEXT_LENGTH_LIMIT)
+        val rawMax = maxTextLength.coerceIn(0, MAX_TEXT_LENGTH_LIMIT)
+        val cleanMax = if (rawMax in 1 until cleanMin) cleanMin else rawMax
+        return copy(
+            blockedKeywords = normalizeRules(blockedKeywords, MAX_RULE_COUNT, MAX_KEYWORD_LENGTH),
+            blockedRegexes = normalizeRegexRules(blockedRegexes, MAX_RULE_COUNT),
+            blockedUsers = normalizeRules(blockedUsers, MAX_RULE_COUNT, MAX_USER_LENGTH),
+            duplicateWindowMillis = duplicateWindowMillis.coerceIn(MIN_DUPLICATE_WINDOW_MILLIS, MAX_DUPLICATE_WINDOW_MILLIS),
+            minTextLength = cleanMin,
+            maxTextLength = cleanMax,
+            maxPerSecond = maxPerSecond.coerceIn(0, MAX_PER_SECOND_LIMIT),
+        )
+    }
+
+    companion object {
+        const val MIN_DUPLICATE_WINDOW_MILLIS = 500L
+        const val MAX_DUPLICATE_WINDOW_MILLIS = 15_000L
+        const val DEFAULT_DUPLICATE_WINDOW_MILLIS = 3_000L
+
+        const val MAX_RULE_COUNT = 200
+        const val MAX_KEYWORD_LENGTH = 128
+        const val MAX_REGEX_LENGTH = 128
+        const val MAX_USER_LENGTH = 128
+        const val MAX_TEXT_LENGTH_LIMIT = 500
+        const val MAX_PER_SECOND_LIMIT = 500
+
+        /** 按换行或中英文逗号拆分规则列表，去空白并去重保序。 */
+        fun parseRuleList(raw: String): List<String> =
+            raw.split('\n', '\r', ',', '，')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+
+        /** 正则列表按行拆分（保留 `{m,n}` 量词中的逗号），去空白并去重保序。 */
+        fun parseRegexList(raw: String): List<String> =
+            raw.split('\n', '\r')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+
+        private fun normalizeRules(rules: List<String>, maxCount: Int, maxLength: Int): List<String> {
+            if (rules.isEmpty()) return emptyList()
+            val out = ArrayList<String>(rules.size.coerceAtMost(maxCount))
+            val seen = HashSet<String>()
+            for (rule in rules) {
+                val trimmed = rule.trim()
+                if (trimmed.isEmpty()) continue
+                val clipped = if (trimmed.length > maxLength) trimmed.substring(0, maxLength) else trimmed
+                if (seen.add(clipped)) {
+                    out += clipped
+                    if (out.size >= maxCount) break
+                }
+            }
+            return out
+        }
+
+        // 正则不做截断（避免把长正则拦腰截成另一条误伤正则），超长正则交由 DanmakuFilter 编译阶段安全忽略
+        private fun normalizeRegexRules(rules: List<String>, maxCount: Int): List<String> {
+            if (rules.isEmpty()) return emptyList()
+            val out = ArrayList<String>(rules.size.coerceAtMost(maxCount))
+            val seen = HashSet<String>()
+            for (rule in rules) {
+                val trimmed = rule.trim()
+                if (trimmed.isEmpty()) continue
+                if (seen.add(trimmed)) {
+                    out += trimmed
+                    if (out.size >= maxCount) break
+                }
+            }
+            return out
+        }
+    }
+}
+
 /** 支持的全局语音识别源语言列表（兼容手机端空串与桌面端 auto）。 */
 val SUBTITLE_LANGUAGES: List<Pair<String, String>> = listOf(
     "auto" to "自动识别",
@@ -258,6 +390,8 @@ data class MonitorConfig(
     val minGiftPriceRmb: Int = 1,           // 最低礼物价值门槛（元）
     val recordDanmakuSuperChat: Boolean = true, // 醒目留言录制（默认开）
     val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
+    val danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
+    val danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
 ) {
     fun sanitized(): MonitorConfig = copy(
         aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
@@ -277,6 +411,8 @@ data class MonitorConfig(
         subtitleModelMode = if (subtitleModelMode == "override") "override" else "follow",
         subtitleModel = subtitleModel.sanitized(),
         subtitleStyle = subtitleStyle.sanitized(),
+        danmakuStyle = danmakuStyle.sanitized(),
+        danmakuFilter = danmakuFilter.sanitized(),
         cleanup = cleanup.copy(
             maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
             maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
@@ -307,10 +443,8 @@ data class MonitorConfig(
             return File(userHome, "LiveRecRecordings").absolutePath
         }
 
-        fun defaultFfmpegPath(): String {
-            val candidate = File("""C:\ffmpeg\ffmpeg-8.1.2-essentials_build\bin\ffmpeg.exe""")
-            return if (candidate.exists()) candidate.absolutePath else "ffmpeg"
-        }
+        fun defaultFfmpegPath(): String =
+            com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath("")
     }
 }
 

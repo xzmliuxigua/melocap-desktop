@@ -23,8 +23,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.player.formatDanmakuStyleBrief
 import com.liverec.desktop.translate.formatStyleSummary
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.DesktopGhostButton
@@ -34,6 +37,7 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 /**
  * 挑几段切片的状态机与界面组件，与移动端 E:\AI\record\app\src\main\java\com\liverec\ui\ClipPicker.kt 100% 对齐。
@@ -484,6 +488,38 @@ fun ClipMarkBar(
 }
 
 /**
+ * 生成切片确认弹窗中「烧录弹幕」下方展示的实时样式与过滤摘要。
+ * 返回 `(样式主摘要, 可选过滤规则副摘要)`。
+ */
+internal fun formatClipDanmakuBurnSummary(
+    style: DanmakuStyleConfig,
+    filter: DanmakuFilterConfig,
+): Pair<String, String?> {
+    val cleanStyle = style.sanitized()
+    val cleanFilter = filter.sanitized()
+    val styleLine = "同步当前弹幕样式：${formatDanmakuStyleBrief(cleanStyle)} · 与预览 1:1 一致"
+    val filterParts = buildList {
+        if (cleanFilter.collapseDuplicates) {
+            val sec = String.format(Locale.ROOT, "%.1fs", cleanFilter.duplicateWindowMillis / 1000.0)
+            add("去重合并($sec)")
+        }
+        if (cleanFilter.blockedKeywords.isNotEmpty()) add("关键词 ${cleanFilter.blockedKeywords.size} 项")
+        if (cleanFilter.blockedRegexes.isNotEmpty()) add("正则 ${cleanFilter.blockedRegexes.size} 条")
+        if (cleanFilter.blockedUsers.isNotEmpty()) add("屏蔽用户 ${cleanFilter.blockedUsers.size} 个")
+        if (cleanFilter.filterEmoteOnly) add("屏蔽纯表情")
+        if (cleanFilter.filterSymbolOnly) add("屏蔽纯符号")
+        if (cleanFilter.minTextLength > 0 || cleanFilter.maxTextLength > 0) {
+            val minLabel = if (cleanFilter.minTextLength > 0) "${cleanFilter.minTextLength}" else "不限"
+            val maxLabel = if (cleanFilter.maxTextLength > 0) "${cleanFilter.maxTextLength}" else "不限"
+            add("字数 $minLabel~$maxLabel")
+        }
+        if (cleanFilter.maxPerSecond > 0) add("限流 ${cleanFilter.maxPerSecond} 条/秒（SC 豁免）")
+    }
+    val filterLine = filterParts.takeIf { it.isNotEmpty() }?.let { "已同步过滤规则：${it.joinToString(" · ")}" }
+    return styleLine to filterLine
+}
+
+/**
  * 挑完切片后的确认弹窗，支持勾选烧录弹幕/SC、烧录已有字幕或自动识别所选片段字幕并烧录，
  * 勾选字幕烧录后可直接调整字幕样式与画面位置。
  */
@@ -508,15 +544,18 @@ fun ClipConfirmDialog(
     subtitleEngineHint: String? = null,
     onAutoRecognizeSubtitlesChange: (Boolean) -> Unit = {},
     subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
+    danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     isRecordingSession: Boolean = true,
     onAdjustSubtitleStyle: (() -> Unit)? = null,
     onOpenSubtitleConfig: (() -> Unit)? = null,
 ) {
     val totalDuration = ranges.sumOf { (it.endMillis - it.startMillis).coerceAtLeast(0L) }
+    val effectiveBurnDanmaku = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat)
     val effectiveBurnExistingSub = burnSubtitles && hasSubtitles
     val effectiveAutoRecognizeSub = autoRecognizeSubtitles && !hasSubtitles && canAutoRecognizeSubtitles
     val effectiveBurnSub = effectiveBurnExistingSub || effectiveAutoRecognizeSub
-    val needReencode = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat) || effectiveBurnSub
+    val needReencode = effectiveBurnDanmaku || effectiveBurnSub
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
@@ -617,6 +656,38 @@ fun ClipConfirmDialog(
                     fontSize = 12.sp,
                     color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                 )
+            }
+
+            if (effectiveBurnDanmaku) {
+                val (styleLine, filterLine) = remember(danmakuStyle, danmakuFilter) {
+                    formatClipDanmakuBurnSummary(danmakuStyle, danmakuFilter)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 28.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.72f))
+                        .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = styleLine,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TabularNumberStyle,
+                        color = AppleColors.LabelPrimary,
+                    )
+                    if (filterLine != null) {
+                        Text(
+                            text = filterLine,
+                            fontSize = 10.5.sp,
+                            style = TabularNumberStyle,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                }
             }
 
             if (hasSubtitles) {

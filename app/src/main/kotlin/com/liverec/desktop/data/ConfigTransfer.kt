@@ -45,7 +45,7 @@ internal object ConfigTransfer {
                 }
                 // 附带手机端兼容别名键，保证跨端双向导出互通
                 put("recordSuperChat", config.recordDanmakuSuperChat)
-                put("collapseSimilarDanmaku", config.filterDuplicateDanmaku)
+                put("collapseSimilarDanmaku", config.danmakuFilter.collapseDuplicates)
                 put("aiActiveProfileId", config.activeAiProfileId)
                 put("aiVisionProfileId", config.visionAiProfileId)
             }
@@ -86,7 +86,12 @@ internal object ConfigTransfer {
         val decoded = imported.config ?: return local
         val cRaw = raw.optJSONObject("cleanup")
         val hasSuperChatKey = raw.has("recordDanmakuSuperChat") || raw.has("recordSuperChat") || raw.has("recordSc")
-        val hasDuplicateKey = raw.has("filterDuplicateDanmaku") || raw.has("collapseSimilarDanmaku")
+        val importedFilter = raw.optJSONObject("danmakuFilter")
+        val resolvedCollapseDuplicates = when {
+            importedFilter?.has("collapseDuplicates") == true -> decoded.danmakuFilter.collapseDuplicates
+            raw.has("filterDuplicateDanmaku") || raw.has("collapseSimilarDanmaku") -> decoded.filterDuplicateDanmaku
+            else -> local.danmakuFilter.collapseDuplicates
+        }
         val hasOverrideFields = SUBTITLE_OVERRIDE_FIELDS.any { raw.optString(it).isNotBlank() }
         return local.copy(
             pollIntervalSeconds = if (raw.has("pollIntervalSeconds")) decoded.pollIntervalSeconds else local.pollIntervalSeconds,
@@ -100,7 +105,7 @@ internal object ConfigTransfer {
             recordDanmakuGift = if (raw.has("recordDanmakuGift")) decoded.recordDanmakuGift else local.recordDanmakuGift,
             minGiftPriceRmb = if (raw.has("minGiftPriceRmb")) decoded.minGiftPriceRmb else local.minGiftPriceRmb,
             recordDanmakuSuperChat = if (hasSuperChatKey) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
-            filterDuplicateDanmaku = if (hasDuplicateKey) decoded.filterDuplicateDanmaku else local.filterDuplicateDanmaku,
+            filterDuplicateDanmaku = resolvedCollapseDuplicates,
             autoSubtitle = if (raw.has("autoSubtitle")) decoded.autoSubtitle else local.autoSubtitle,
             subtitleModuleEnabled = if (raw.has("subtitleModuleEnabled")) decoded.subtitleModuleEnabled else local.subtitleModuleEnabled,
             subtitleEngineMode = if (raw.has("subtitleEngineMode")) decoded.subtitleEngineMode else local.subtitleEngineMode,
@@ -127,6 +132,12 @@ internal object ConfigTransfer {
             subtitleRecognizeOnly = if (raw.has("subtitleRecognizeOnly")) decoded.subtitleRecognizeOnly else local.subtitleRecognizeOnly,
             subtitleModel = if (raw.has("subtitleModel")) decoded.subtitleModel else local.subtitleModel,
             subtitleStyle = if (raw.has("subtitleStyle")) decoded.subtitleStyle else local.subtitleStyle,
+            danmakuStyle = if (raw.has("danmakuStyle")) decoded.danmakuStyle else local.danmakuStyle,
+            danmakuFilter = if (raw.has("danmakuFilter")) {
+                decoded.danmakuFilter.copy(collapseDuplicates = resolvedCollapseDuplicates)
+            } else {
+                local.danmakuFilter.copy(collapseDuplicates = resolvedCollapseDuplicates)
+            },
             cleanup = if (cRaw != null) {
                 local.cleanup.copy(
                     enabled = local.cleanup.enabled,

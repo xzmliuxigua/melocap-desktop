@@ -38,10 +38,12 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -96,10 +98,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.player.PlaybackAbRepeat
 import com.liverec.desktop.player.PlaybackBookmark
+import com.liverec.desktop.player.countActiveDanmakuFilters
 import com.liverec.desktop.player.findNearestBookmarkInPixels
+import com.liverec.desktop.player.formatDanmakuStyleBrief
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
@@ -896,6 +902,72 @@ fun PlayerBookmarkTriggerButton(
     }
 }
 
+/**
+ * 播放器顶栏弹幕快捷控制组：
+ * - 左侧按钮一键开关弹幕，悬浮 Tooltip 实时汇报当前字号/透明度/区域/速度与过滤命中数；
+ * - 右侧快捷按钮直达弹幕样式与过滤抽屉，存在自定义过滤规则时显示醒目小圆点徽标。
+ */
+@Composable
+fun PlayerDanmakuQuickControls(
+    enabled: Boolean,
+    style: DanmakuStyleConfig,
+    filter: DanmakuFilterConfig,
+    filteredCount: Int,
+    rawCount: Int,
+    onToggleEnabled: () -> Unit,
+    onOpenDanmakuSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeFilterCount = remember(filter) { countActiveDanmakuFilters(filter) }
+    val styleBrief = remember(style) { formatDanmakuStyleBrief(style) }
+    val toggleTooltip = buildString {
+        append(if (enabled) "关闭弹幕" else "开启弹幕")
+        append(" · ")
+        append(styleBrief)
+        if (rawCount > 0) {
+            append(" · 显示 $filteredCount/$rawCount 条")
+        }
+    }
+    val settingsTooltip = buildString {
+        append("弹幕样式与过滤（$styleBrief")
+        if (activeFilterCount > 0) append(" · 已启用 $activeFilterCount 项过滤")
+        append("）")
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PlayerIconButton(
+            icon = Icons.Default.ClosedCaption,
+            onClick = onToggleEnabled,
+            active = enabled,
+            contentDescription = toggleTooltip,
+            modifier = Modifier.testTag("player-danmaku-toggle"),
+        )
+        Box {
+            PlayerIconButton(
+                icon = Icons.Default.Tune,
+                onClick = onOpenDanmakuSettings,
+                active = activeFilterCount > 0,
+                contentDescription = settingsTooltip,
+                modifier = Modifier.testTag("player-danmaku-settings-trigger"),
+            )
+            if (activeFilterCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 4.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(EditorColors.Accent),
+                )
+            }
+        }
+    }
+}
+
 /** 带文字的胶囊按钮（倍速、AB、步长这类需要显示当前值的）。 */
 @Composable
 fun PlayerPillButton(
@@ -904,6 +976,7 @@ fun PlayerPillButton(
     modifier: Modifier = Modifier,
     active: Boolean = false,
     enabled: Boolean = true,
+    tooltip: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -922,34 +995,36 @@ fun PlayerPillButton(
         else -> Color.White.copy(alpha = 0.88f)
     }
     val pillShape = RoundedCornerShape(8.dp)
-    Box(
-        modifier = modifier
-            .height(26.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
-            .clip(pillShape)
-            .background(bg)
-            .border(
-                width = 0.6.dp,
-                color = if (active) EditorColors.Accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
-                shape = pillShape,
+    AppTooltip(text = tooltip.orEmpty()) {
+        Box(
+            modifier = modifier
+                .height(26.dp)
+                .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
+                .clip(pillShape)
+                .background(bg)
+                .border(
+                    width = 0.6.dp,
+                    color = if (active) EditorColors.Accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                    shape = pillShape,
+                )
+                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    onClick = onClick,
+                )
+                .padding(horizontal = 9.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                fontSize = 11.sp,
+                style = TabularNumberStyle,
+                fontWeight = FontWeight.Medium,
+                color = fg,
             )
-            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                onClick = onClick,
-            )
-            .padding(horizontal = 9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            fontSize = 11.sp,
-            style = TabularNumberStyle,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-        )
+        }
     }
 }
 

@@ -196,6 +196,7 @@ internal class DanmakuTrack private constructor(
     private val segOffset: FloatArray,
     val dropped: Int,
     val emoteStats: EmoteStats,
+    val travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
 ) {
     /** 弹幕条数（不含空文本的那些）。 */
     val size: Int get() = times.size
@@ -216,7 +217,7 @@ internal class DanmakuTrack private constructor(
         itemX + segOffset[segFrom[index] + s]
 
     fun xAt(index: Int, nowMillis: Long, viewLeftPx: Float, viewWidthPx: Float): Float {
-        val progress = (nowMillis - times[index]).toFloat() / DanmakuLayout.TRAVEL_MILLIS
+        val progress = (nowMillis - times[index]).toFloat() / travelMillis.toFloat()
         return viewLeftPx + viewWidthPx - progress * (viewWidthPx + widths[index])
     }
 
@@ -423,6 +424,7 @@ internal class DanmakuTrack private constructor(
             measure: (String) -> Float = awtRuler(textSizePx),
             emoteAspects: Map<String, Float> = emptyMap(),
             laneHeightPx: Float = textSizePx * DanmakuLayout.LANE_SPACING,
+            travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
         ): DanmakuTrack {
             val sorted = source.filter { it.text.isNotEmpty() }.sortedBy { it.atMillis }
             val size = sorted.size
@@ -492,6 +494,7 @@ internal class DanmakuTrack private constructor(
                 laneSpans[i] = laneSpanFor(maxHeight, laneHeightPx, laneCount)
             }
 
+            val safeTravelMillis = travelMillis.coerceAtLeast(1L)
             val lanes = assignLanesWithSpans(
                 times = times,
                 widths = widths,
@@ -499,6 +502,7 @@ internal class DanmakuTrack private constructor(
                 laneCount = laneCount,
                 viewWidthPx = viewWidthPx,
                 gapPx = textSizePx * DanmakuLayout.GAP_EM,
+                travelMillis = safeTravelMillis,
             )
             val dropped = lanes.count { it == DanmakuLayout.NO_LANE }
 
@@ -516,6 +520,7 @@ internal class DanmakuTrack private constructor(
                 segOffset,
                 dropped,
                 emoteStats,
+                safeTravelMillis,
             )
         }
 

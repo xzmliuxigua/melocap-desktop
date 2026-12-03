@@ -1,10 +1,13 @@
 package com.liverec.desktop.editing
 
 import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
@@ -126,7 +129,8 @@ internal fun defaultDanmakuSessionDirOf(file: File): File? {
 }
 
 /**
- * 将最终导出切片列表 [slices] 对应的录播弹幕与 SC 重映射到成片时间轴（精确支持分段偏移、已删段空洞与倍速）。
+ * 将最终导出切片列表 [slices] 对应的录播弹幕与 SC 重映射到成片时间轴（精确支持分段偏移、已删段空洞与倍速），
+ * 并按可选 [style] / [filter] 执行显示开关与统一过滤。
  */
 internal fun projectSliceDanmakuItems(
     slices: List<ExportSlice>,
@@ -139,38 +143,52 @@ internal fun projectSliceDanmakuItems(
     },
     includeNormal: Boolean = true,
     includeSuperChat: Boolean = true,
+    style: DanmakuStyleConfig? = null,
+    filter: DanmakuFilterConfig? = null,
 ): List<DanmakuItem> {
-    if (slices.isEmpty() || (!includeNormal && !includeSuperChat)) return emptyList()
+    val safeStyle = style?.sanitized()
+    val effectiveNormal = includeNormal && (safeStyle?.showNormal ?: true)
+    val effectiveSuperChat = includeSuperChat && (safeStyle?.showSuperChat ?: true)
+    if (slices.isEmpty() || (!effectiveNormal && !effectiveSuperChat)) return emptyList()
 
     val itemCache = HashMap<String, List<DanmakuItem>>()
     val flvOriginsCache = HashMap<String, Map<String, Long>>()
     val timelineCache = HashMap<String, com.liverec.desktop.postprocess.MediaTimelineMap?>()
     val out = ArrayList<DanmakuItem>()
+    // 用场次路径和原始行号区分同文、同时间的独立留言。
+    val projectedSuperChats = LinkedHashMap<Pair<String, Int>, MutableList<DanmakuItem>>()
 
     for (slice in slices) {
         if (slice.isStill || slice.sourceDurationMillis <= 0L) continue
         val dir = sessionDirOf(slice.file) ?: continue
-        val items = itemCache.getOrPut(dir.absolutePath) { reader(dir) }
+        val sourceKey = dir.absolutePath
+        val items = itemCache.getOrPut(sourceKey) { reader(dir) }
         if (items.isEmpty()) continue
 
         val speed = sanitizeSpeed(slice.speed)
-        val intervals = resolveSourceIntervals(slice, dir, speed, flvOriginsCache, timelineCache, durationOf)
+        val intervals = resolveSourceIntervals(slice, dir, flvOriginsCache, timelineCache, durationOf)
         if (intervals.isEmpty()) continue
+        val sliceEnd = slice.atMillis + slice.durationMillis
 
-        for ((srcStart, srcEnd, outAt) in intervals) {
+        for ((srcStart, srcEnd, offsetInSlice) in intervals) {
             if (srcEnd <= srcStart) continue
-            for (item in items) {
+            val outAt = slice.atMillis + scaledOffsetMillis(offsetInSlice, speed)
+            for ((index, item) in items.withIndex()) {
                 if (item.kind == DanmakuKind.SUPER_CHAT) {
-                    if (!includeSuperChat) continue
+                    if (!effectiveSuperChat) continue
                     val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
                     if (effEnd <= srcStart || item.atMillis >= srcEnd) continue
                     val cs = maxOf(item.atMillis, srcStart)
                     val ce = minOf(effEnd, srcEnd)
-                    val newAt = outAt + scaledOffsetMillis(cs - srcStart, speed)
-                    val newHold = scaledDurationMillis(ce - cs, speed).coerceAtLeast(1_000L)
-                    out += item.copy(atMillis = newAt, holdMillis = newHold)
+                    if (ce <= cs) continue
+                    // 从同一个切片起点换算两个端点，避免倍速取整在接缝处漏掉 1ms。
+                    val newAt = slice.atMillis + scaledOffsetMillis(offsetInSlice + (cs - srcStart), speed)
+                    val newEnd = minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(offsetInSlice + (ce - srcStart), speed))
+                    if (newEnd <= newAt) continue
+                    projectedSuperChats.getOrPut(sourceKey to index) { ArrayList() } +=
+                        item.copy(atMillis = newAt, holdMillis = newEnd - newAt)
                 } else {
-                    if (!includeNormal) continue
+                    if (!effectiveNormal) continue
                     if (item.atMillis < srcStart || item.atMillis >= srcEnd) continue
                     val newAt = outAt + scaledOffsetMillis(item.atMillis - srcStart, speed)
                     out += item.copy(atMillis = newAt)
@@ -179,13 +197,31 @@ internal fun projectSliceDanmakuItems(
         }
     }
 
-    return out.sortedBy { it.atMillis }
+    for (projections in projectedSuperChats.values) {
+        val ordered = projections.sortedBy { it.atMillis }
+        var current = ordered.firstOrNull() ?: continue
+        for (index in 1 until ordered.size) {
+            val next = ordered[index]
+            val currentEnd = current.atMillis + current.holdMillis
+            if (next.atMillis <= currentEnd) {
+                val mergedEnd = maxOf(currentEnd, next.atMillis + next.holdMillis)
+                current = current.copy(holdMillis = mergedEnd - current.atMillis)
+            } else {
+                out += current
+                current = next
+            }
+        }
+        out += current
+    }
+
+    val sorted = out.sortedBy { it.atMillis }
+    return if (filter != null) DanmakuFilter.apply(sorted, filter) else sorted
 }
 
+/** 每项为源场次起止时间和未应用倍速的切片内偏移。 */
 private fun resolveSourceIntervals(
     slice: ExportSlice,
     sessionDir: File,
-    speed: Float,
     flvOriginsCache: MutableMap<String, Map<String, Long>>,
     timelineCache: MutableMap<String, com.liverec.desktop.postprocess.MediaTimelineMap?>,
     durationOf: (File) -> Long,
@@ -195,7 +231,7 @@ private fun resolveSourceIntervals(
             buildFlvSegmentOrigins(sessionDir, durationOf)
         }
         val origin = origins[slice.file.name] ?: return emptyList()
-        return listOf(Triple(origin + slice.inMillis, origin + slice.outMillis, slice.atMillis))
+        return listOf(Triple(origin + slice.inMillis, origin + slice.outMillis, 0L))
     }
 
     val timeline = timelineCache.getOrPut(slice.file.absolutePath) {
@@ -211,13 +247,12 @@ private fun resolveSourceIntervals(
             val srcStart = span.sourceStartMillis + (mStart - span.mediaStartMillis)
             val srcEnd = minOf(span.sourceStartMillis + (mEnd - span.mediaStartMillis), span.sourceEndMillis)
             if (srcEnd <= srcStart) continue
-            val outAt = slice.atMillis + scaledOffsetMillis(mStart - slice.inMillis, speed)
-            result += Triple(srcStart, srcEnd, outAt)
+            result += Triple(srcStart, srcEnd, mStart - slice.inMillis)
         }
         return result
     }
 
-    return listOf(Triple(slice.inMillis, slice.outMillis, slice.atMillis))
+    return listOf(Triple(slice.inMillis, slice.outMillis, 0L))
 }
 
 private fun buildFlvSegmentOrigins(
@@ -262,13 +297,18 @@ fun exportSyncedDanmakuAss(
     includeNormal: Boolean = true,
     includeSuperChat: Boolean = true,
     ffmpegBin: String = resolveConfiguredDanmakuFfmpegPath(),
+    style: DanmakuStyleConfig = DanmakuStyleConfig(),
+    filter: DanmakuFilterConfig? = null,
 ): File? {
+    val safeStyle = style.sanitized()
     val items = projectSliceDanmakuItems(
         slices = slices,
         sessionDirOf = sessionDirOf,
         durationOf = { part -> MediaProbe.probe(part, ffmpegBin).durationMillis },
         includeNormal = includeNormal,
         includeSuperChat = includeSuperChat,
+        style = safeStyle,
+        filter = filter,
     )
     if (items.isEmpty()) return null
 
@@ -279,6 +319,7 @@ fun exportSyncedDanmakuAss(
         title = title,
         includeNormal = includeNormal,
         includeSuperChat = includeSuperChat,
+        style = safeStyle,
     )
     outFile.absoluteFile.parentFile?.mkdirs()
     outFile.writeText(assText, Charsets.UTF_8)

@@ -88,6 +88,89 @@ import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
+/** 剪辑工作台左栏模式：素材库 | 智能剪口播（共享完整左栏高度）。 */
+enum class EditorLeftPanelMode(val label: String) {
+    MATERIALS("素材库"),
+    SPEECH_CUT("剪口播"),
+}
+
+/** 左栏顶部「素材库 | 剪口播」紧凑模式切换条。 */
+@Composable
+fun EditorLeftPanelModeSwitch(
+    mode: EditorLeftPanelMode,
+    onModeChange: (EditorLeftPanelMode) -> Unit,
+    subtitleCount: Int = 0,
+    recognizing: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(EditorColors.Track)
+            .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditorLeftPanelMode.entries.forEach { entry ->
+            val selected = entry == mode
+            val interaction = remember(entry) { MutableInteractionSource() }
+            val hovered by interaction.collectIsHoveredAsState()
+            val bg = when {
+                selected -> EditorColors.Accent
+                hovered -> EditorColors.Hover
+                else -> Color.Transparent
+            }
+            val ink = when {
+                selected -> EditorColors.OnAccent
+                hovered -> EditorColors.TextPrimary
+                else -> EditorColors.TextSecondary
+            }
+            val label = when {
+                entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> "剪口播…"
+                entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> "剪口播 ($subtitleCount)"
+                else -> entry.label
+            }
+            val tooltip = when (entry) {
+                EditorLeftPanelMode.MATERIALS -> "浏览录播场次、本地视频与图片素材"
+                EditorLeftPanelMode.SPEECH_CUT -> "剪映同款智能剪口播：识别字幕、一键去气口与水词"
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                AppTooltip(tooltip) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .desktopPressScale(interaction, targetScale = 0.97f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(bg)
+                            .hoverable(interaction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onModeChange(entry) },
+                            )
+                            .padding(horizontal = 6.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = ink,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            style = TabularNumberStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * 左栏素材库：三个等分短标签 + 搜索过滤 + 异步导入进度 + 卡片网格。
  *
@@ -118,6 +201,7 @@ fun MaterialLibraryPanel(
     onTextEditingChange: (Boolean) -> Unit = {},
     selectedTab: MaterialTab? = null,
     onTabChange: ((MaterialTab) -> Unit)? = null,
+    embedded: Boolean = false,
 ) {
     var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
     val tab = selectedTab ?: internalTab
@@ -134,13 +218,7 @@ fun MaterialLibraryPanel(
         onDispose { currentOnTextEditingChange(false) }
     }
 
-    Surface(
-        color = EditorColors.Panel,
-        shape = AppDimens.RadiusCard,
-        modifier = modifier
-            .fillMaxSize()
-            .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
-    ) {
+    val panelContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier.fillMaxSize().padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -349,6 +427,22 @@ fun MaterialLibraryPanel(
                     )
                 }
             }
+        }
+    }
+
+    if (embedded) {
+        Box(modifier = modifier.fillMaxSize()) {
+            panelContent()
+        }
+    } else {
+        Surface(
+            color = EditorColors.Panel,
+            shape = AppDimens.RadiusCard,
+            modifier = modifier
+                .fillMaxSize()
+                .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+        ) {
+            panelContent()
         }
     }
 }

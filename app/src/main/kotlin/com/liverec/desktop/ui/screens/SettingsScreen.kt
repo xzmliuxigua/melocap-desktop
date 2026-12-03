@@ -40,6 +40,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +50,17 @@ import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.danmaku.DanmakuFilter
+import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
+import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
+import com.liverec.desktop.player.DANMAKU_FONT_SCALE_PRESETS
+import com.liverec.desktop.player.DANMAKU_MAX_PER_SECOND_PRESETS
+import com.liverec.desktop.player.DANMAKU_OPACITY_PRESETS
+import com.liverec.desktop.player.DANMAKU_SPEED_PRESETS
+import com.liverec.desktop.player.countActiveDanmakuFilters
+import com.liverec.desktop.player.formatDanmakuAreaReadout
+import com.liverec.desktop.player.formatDanmakuScaleFactor
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.DesktopPageHeader
@@ -95,7 +107,10 @@ import kotlinx.coroutines.withContext
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
+import java.util.Locale
 import javax.swing.JFileChooser
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 enum class SettingsTab(val title: String, val icon: ImageVector) {
     RECORDING("录制与并发", Icons.Default.Tune),
@@ -113,12 +128,13 @@ fun SettingsScreen(
     onOpenUsage: () -> Unit = {},
     configFlow: StateFlow<MonitorConfig>? = null,
     streamersFlow: StateFlow<List<Streamer>>? = null,
+    initialTab: SettingsTab = SettingsTab.RECORDING,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val config by (configFlow ?: MonitorHost.config).collectAsState()
     val credentialRevision by Credentials.revision.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(SettingsTab.RECORDING) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
     var showBilibiliQrDialog by remember { mutableStateOf(false) }
     var showManualCookieDialog by remember { mutableStateOf<PlatformId?>(null) }
@@ -154,7 +170,7 @@ fun SettingsScreen(
             val activeTab = selectedTab
             val tabDescription = when (activeTab) {
                 SettingsTab.RECORDING -> "录制调度、分段与并发额度"
-                SettingsTab.DANMAKU -> "普通弹幕、礼物门槛与醒目留言"
+                SettingsTab.DANMAKU -> "弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则"
                 SettingsTab.SUBTITLE -> "内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存"
                 SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
                 SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
@@ -627,9 +643,32 @@ private fun RecordingSettingsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DanmakuSettingsTab(config: MonitorConfig) {
-    SettingsSection(title = "弹幕与礼物", icon = Icons.Default.Forum) {
+internal fun DanmakuSettingsTab(
+    config: MonitorConfig,
+    onUpdateConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = { transform ->
+        MonitorHost.store.updateConfig(transform)
+    },
+) {
+    val safeStyle = remember(config.danmakuStyle) { config.danmakuStyle.sanitized() }
+    val safeFilter = remember(config.danmakuFilter) { config.danmakuFilter.sanitized() }
+    val updateStyle: (DanmakuStyleConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        onUpdateConfig { it.copy(danmakuStyle = clean) }
+    }
+    val updateFilter: (DanmakuFilterConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        onUpdateConfig {
+            it.copy(
+                danmakuFilter = clean,
+                filterDuplicateDanmaku = clean.collapseDuplicates,
+            )
+        }
+    }
+
+    // ---- 卡片 1：弹幕录制与礼物 ----
+    SettingsSection(title = "弹幕录制与礼物", icon = Icons.Default.Forum) {
         // 默认弹幕抓取
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -647,7 +686,7 @@ private fun DanmakuSettingsTab(config: MonitorConfig) {
             DesktopSwitch(
                 checked = config.recordDanmaku,
                 onCheckedChange = { v ->
-                    MonitorHost.store.updateConfig { it.copy(recordDanmaku = v) }
+                    onUpdateConfig { it.copy(recordDanmaku = v) }
                 },
             )
         }
@@ -677,7 +716,7 @@ private fun DanmakuSettingsTab(config: MonitorConfig) {
                     DesktopSwitch(
                         checked = config.recordDanmakuSuperChat,
                         onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(recordDanmakuSuperChat = v) }
+                            onUpdateConfig { it.copy(recordDanmakuSuperChat = v) }
                         },
                     )
                 }
@@ -701,7 +740,7 @@ private fun DanmakuSettingsTab(config: MonitorConfig) {
                     DesktopSwitch(
                         checked = config.recordDanmakuGift,
                         onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(recordDanmakuGift = v) }
+                            onUpdateConfig { it.copy(recordDanmakuGift = v) }
                         },
                     )
                 }
@@ -732,7 +771,7 @@ private fun DanmakuSettingsTab(config: MonitorConfig) {
                                     DesktopFilterPill(
                                         selected = config.minGiftPriceRmb == price,
                                         onClick = {
-                                            MonitorHost.store.updateConfig { it.copy(minGiftPriceRmb = price) }
+                                            onUpdateConfig { it.copy(minGiftPriceRmb = price) }
                                         },
                                         label = if (price == 0) "全收" else "≥${price}元",
                                     )
@@ -741,33 +780,631 @@ private fun DanmakuSettingsTab(config: MonitorConfig) {
                         }
                     }
                 }
+            }
+        }
+    }
 
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+    // ---- 卡片 2：弹幕视觉样式（预览与烧录 1:1 同步） ----
+    SettingsSection(title = "弹幕视觉样式（预览与烧录 1:1 同步）", icon = Icons.Default.Tune) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "播放器实时预览、剪辑工作台与硬压制导出共用同一套比例公式，720p / 1080p / 4K 观感 1:1 一致",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.LabelSecondary,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            )
+            if (safeStyle != DanmakuStyleConfig()) {
+                DesktopSecondaryButton(
+                    onClick = { updateStyle(DanmakuStyleConfig()) },
+                    modifier = Modifier.testTag("settings-danmaku-style-reset"),
+                ) {
+                    Text("恢复默认样式")
+                }
+            }
+        }
 
-                // 弹幕刷屏去重与折叠
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 字号大小
+        val fontPct = (safeStyle.fontScale * 100f).roundToInt()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("字号大小", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "$fontPct% (${formatDanmakuScaleFactor(safeStyle.fontScale)})",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.Accent,
+                )
+            }
+            SettingsDanmakuSlider(
+                value = safeStyle.fontScale,
+                valueRange = DanmakuStyleConfig.MIN_FONT_SCALE..DanmakuStyleConfig.MAX_FONT_SCALE,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
+                    updateStyle(safeStyle.copy(fontScale = stepped))
+                },
+                modifier = Modifier.testTag("settings-danmaku-font-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DANMAKU_FONT_SCALE_PRESETS.forEach { (scale, label) ->
+                    DesktopFilterPill(
+                        selected = abs(safeStyle.fontScale - scale) < 0.025f,
+                        onClick = { updateStyle(safeStyle.copy(fontScale = scale)) },
+                        label = label,
+                        modifier = Modifier.testTag("settings-danmaku-font-$label"),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 不透明度
+        val opacityPct = (safeStyle.opacity * 100f).roundToInt()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("弹幕不透明度", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "$opacityPct%",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.Accent,
+                )
+            }
+            SettingsDanmakuSlider(
+                value = safeStyle.opacity,
+                valueRange = DanmakuStyleConfig.MIN_OPACITY..DanmakuStyleConfig.MAX_OPACITY,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_OPACITY, DanmakuStyleConfig.MAX_OPACITY)
+                    updateStyle(safeStyle.copy(opacity = stepped))
+                },
+                modifier = Modifier.testTag("settings-danmaku-opacity-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DANMAKU_OPACITY_PRESETS.forEach { (alpha, label) ->
+                    DesktopFilterPill(
+                        selected = abs(safeStyle.opacity - alpha) < 0.025f,
+                        onClick = { updateStyle(safeStyle.copy(opacity = alpha)) },
+                        label = label,
+                        modifier = Modifier.testTag("settings-danmaku-opacity-$label"),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 显示区域
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("弹幕显示区域", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "当前占用画面上方 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}",
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DANMAKU_AREA_PRESETS.forEach { (ratio, label) ->
+                    DesktopFilterPill(
+                        selected = abs(safeStyle.areaRatio - ratio) < 0.025f,
+                        onClick = { updateStyle(safeStyle.copy(areaRatio = ratio)) },
+                        label = label,
+                        modifier = Modifier.testTag("settings-danmaku-area-$label"),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 滚动速度
+        val travelSec = String.format(Locale.ROOT, "%.1f 秒", DanmakuLayout.travelMillisFor(safeStyle.speedFactor) / 1000.0)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("弹幕滚动速度", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 滚屏 $travelSec",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.Accent,
+                )
+            }
+            SettingsDanmakuSlider(
+                value = safeStyle.speedFactor,
+                valueRange = DanmakuStyleConfig.MIN_SPEED_FACTOR..DanmakuStyleConfig.MAX_SPEED_FACTOR,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_SPEED_FACTOR, DanmakuStyleConfig.MAX_SPEED_FACTOR)
+                    updateStyle(safeStyle.copy(speedFactor = stepped))
+                },
+                modifier = Modifier.testTag("settings-danmaku-speed-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DANMAKU_SPEED_PRESETS.forEach { (speed, label) ->
+                    DesktopFilterPill(
+                        selected = abs(safeStyle.speedFactor - speed) < 0.025f,
+                        onClick = { updateStyle(safeStyle.copy(speedFactor = speed)) },
+                        label = label,
+                        modifier = Modifier.testTag("settings-danmaku-speed-$label"),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 常规弹幕 & SC 开关
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("显示常规滚动弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "同步控制播放器预览与弹幕硬压制中的普通滚动弹幕轨",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = safeStyle.showNormal,
+                onCheckedChange = { updateStyle(safeStyle.copy(showNormal = it)) },
+                modifier = Modifier.testTag("settings-danmaku-show-normal"),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("显示醒目留言（SC 悬浮卡）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "同步控制左下角分层 SC 卡片在预览与压制画面中的显示",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = safeStyle.showSuperChat,
+                onCheckedChange = { updateStyle(safeStyle.copy(showSuperChat = it)) },
+                modifier = Modifier.testTag("settings-danmaku-show-sc"),
+            )
+        }
+    }
+
+    // ---- 卡片 3：弹幕过滤与密度限流 ----
+    val activeFilterCount = remember(safeFilter) { countActiveDanmakuFilters(safeFilter) }
+    SettingsSection(
+        title = if (activeFilterCount > 0) "弹幕过滤与密度限流（已启用 $activeFilterCount 项）" else "弹幕过滤与密度限流",
+        icon = Icons.Default.FilterList,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "过滤规则实时作用于播放器画面、高能弹幕密度条、剪辑预览及硬压制导出",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.LabelSecondary,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            )
+            if (safeFilter != DanmakuFilterConfig()) {
+                DesktopSecondaryButton(
+                    onClick = { updateFilter(DanmakuFilterConfig()) },
+                    modifier = Modifier.testTag("settings-danmaku-filter-reset"),
+                ) {
+                    Text("重置过滤规则")
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 允许显示类型
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("允许显示的弹幕类型", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DesktopFilterPill(
+                    selected = safeFilter.allowChat,
+                    onClick = { updateFilter(safeFilter.copy(allowChat = !safeFilter.allowChat)) },
+                    label = "普通聊天",
+                )
+                DesktopFilterPill(
+                    selected = safeFilter.allowGift,
+                    onClick = { updateFilter(safeFilter.copy(allowGift = !safeFilter.allowGift)) },
+                    label = "送礼打赏",
+                )
+                DesktopFilterPill(
+                    selected = safeFilter.allowSuperChat,
+                    onClick = { updateFilter(safeFilter.copy(allowSuperChat = !safeFilter.allowSuperChat)) },
+                    label = "醒目留言 SC",
+                )
+                DesktopFilterPill(
+                    selected = safeFilter.allowMember,
+                    onClick = { updateFilter(safeFilter.copy(allowMember = !safeFilter.allowMember)) },
+                    label = "舰长/会员",
+                )
+                DesktopFilterPill(
+                    selected = safeFilter.allowOther,
+                    onClick = { updateFilter(safeFilter.copy(allowOther = !safeFilter.allowOther)) },
+                    label = "其他类型",
+                )
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 关键词屏蔽
+        var keywordsDraft by remember { mutableStateOf(safeFilter.blockedKeywords.joinToString(", ")) }
+        LaunchedEffect(safeFilter.blockedKeywords) {
+            if (DanmakuFilter.parseKeywords(keywordsDraft) != safeFilter.blockedKeywords) {
+                keywordsDraft = safeFilter.blockedKeywords.joinToString(", ")
+            }
+        }
+        DesktopTextField(
+            value = keywordsDraft,
+            onValueChange = { raw ->
+                keywordsDraft = raw
+                updateFilter(safeFilter.copy(blockedKeywords = DanmakuFilter.parseKeywords(raw)))
+            },
+            label = "关键词屏蔽（中英文逗号或换行分隔，不区分大小写）",
+            placeholder = "例如：剧透, 广告, 刷屏词",
+            supportingText = if (safeFilter.blockedKeywords.isNotEmpty()) {
+                "当前已启用 ${safeFilter.blockedKeywords.size} 个屏蔽关键词"
+            } else null,
+            singleLine = false,
+            minLines = 2,
+            maxLines = 4,
+            fieldModifier = Modifier.testTag("settings-danmaku-keyword-input"),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        // 正则表达式屏蔽 + 实时合法性/ReDoS 提醒
+        var regexDraft by remember { mutableStateOf(safeFilter.blockedRegexes.joinToString("\n")) }
+        LaunchedEffect(safeFilter.blockedRegexes) {
+            if (DanmakuFilter.parseRegexes(regexDraft) != safeFilter.blockedRegexes) {
+                regexDraft = safeFilter.blockedRegexes.joinToString("\n")
+            }
+        }
+        val parsedRegexes = remember(regexDraft) { DanmakuFilter.parseRegexes(regexDraft) }
+        val invalidRegexes = remember(parsedRegexes) { DanmakuFilter.findInvalidRegexes(parsedRegexes) }
+        DesktopTextField(
+            value = regexDraft,
+            onValueChange = { raw ->
+                regexDraft = raw
+                updateFilter(safeFilter.copy(blockedRegexes = DanmakuFilter.parseRegexes(raw)))
+            },
+            label = "正则表达式屏蔽（每行一条，支持 {m,n} 量词，自动拦截高危 ReDoS 正则）",
+            placeholder = "例如：^打卡\\d+$\n免费领.*福利",
+            isError = invalidRegexes.isNotEmpty(),
+            supportingText = when {
+                invalidRegexes.isNotEmpty() ->
+                    "无效或存在 ReDoS 风险的正则（已安全忽略）：${invalidRegexes.joinToString("、")}"
+                parsedRegexes.isNotEmpty() ->
+                    "当前已生效 ${parsedRegexes.size} 条正则规则"
+                else -> null
+            },
+            singleLine = false,
+            minLines = 2,
+            maxLines = 4,
+            fieldModifier = Modifier.testTag("settings-danmaku-regex-input"),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (invalidRegexes.isNotEmpty()) {
+            Text(
+                text = "请修正以上 ${invalidRegexes.size} 条无效正则，其余合法规则仍正常生效。",
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.DangerText,
+                modifier = Modifier.testTag("settings-danmaku-regex-error"),
+            )
+        }
+
+        // 屏蔽用户 / UID
+        var usersDraft by remember { mutableStateOf(safeFilter.blockedUsers.joinToString(", ")) }
+        LaunchedEffect(safeFilter.blockedUsers) {
+            if (DanmakuFilter.parseUsers(usersDraft) != safeFilter.blockedUsers) {
+                usersDraft = safeFilter.blockedUsers.joinToString(", ")
+            }
+        }
+        DesktopTextField(
+            value = usersDraft,
+            onValueChange = { raw ->
+                usersDraft = raw
+                updateFilter(safeFilter.copy(blockedUsers = DanmakuFilter.parseUsers(raw)))
+            },
+            label = "屏蔽用户 / UID（逗号或换行分隔，支持用户名、纯数字 UID 或 uid:12345）",
+            placeholder = "例如：刷屏小号, 123456, uid:998877",
+            supportingText = if (safeFilter.blockedUsers.isNotEmpty()) {
+                "当前已屏蔽 ${safeFilter.blockedUsers.size} 个用户或 UID"
+            } else null,
+            singleLine = true,
+            fieldModifier = Modifier.testTag("settings-danmaku-user-input"),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 弹幕刷屏去重与折叠 + 时间窗（同步旧字段 filterDuplicateDanmaku）
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("弹幕刷屏去重与折叠 (xN)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "合并时间窗内连续重复的普通弹幕并标注 (xN)；礼物与 SC 单独保留",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = safeFilter.collapseDuplicates,
+                onCheckedChange = { v ->
+                    updateFilter(safeFilter.copy(collapseDuplicates = v))
+                },
+                modifier = Modifier.testTag("settings-danmaku-collapse-switch"),
+            )
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = safeFilter.collapseDuplicates,
+            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val windowSec = String.format(Locale.ROOT, "%.1f 秒", safeFilter.duplicateWindowMillis / 1000.0)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("弹幕刷屏去重与折叠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            "导出时合并重复普通弹幕；礼物与 SC 单独保留",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = AppleColors.LabelSecondary,
+                    Text("重复弹幕合并时间窗", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = windowSec,
+                        style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleColors.Accent,
+                    )
+                }
+                SettingsDanmakuSlider(
+                    value = safeFilter.duplicateWindowMillis.toFloat(),
+                    valueRange = DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS.toFloat()..DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = (((raw / 500f).roundToInt()) * 500L)
+                            .coerceIn(DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS, DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS)
+                        updateFilter(safeFilter.copy(duplicateWindowMillis = snapped))
+                    },
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.forEach { ms ->
+                        DesktopFilterPill(
+                            selected = safeFilter.duplicateWindowMillis == ms,
+                            onClick = { updateFilter(safeFilter.copy(duplicateWindowMillis = ms)) },
+                            label = "${ms / 1000L} 秒",
                         )
                     }
-                    DesktopSwitch(
-                        checked = config.filterDuplicateDanmaku,
-                        onCheckedChange = { v ->
-                            MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
-                        },
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 屏蔽纯表情 / 纯符号
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("屏蔽纯表情弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "过滤仅由平台表情包、[表情] 或纯 Unicode Emoji 组成且不含正文的弹幕",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = safeFilter.filterEmoteOnly,
+                onCheckedChange = { updateFilter(safeFilter.copy(filterEmoteOnly = it)) },
+                modifier = Modifier.testTag("settings-danmaku-emote-only"),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("屏蔽纯符号弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    "过滤 ???、...、！！！ 等纯标点空白刷屏；保留 666、www、哈哈 等含字母数字或汉字的弹幕",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = safeFilter.filterSymbolOnly,
+                onCheckedChange = { updateFilter(safeFilter.copy(filterSymbolOnly = it)) },
+                modifier = Modifier.testTag("settings-danmaku-symbol-only"),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 字数范围限制
+        var minLenDraft by remember { mutableStateOf(if (safeFilter.minTextLength > 0) safeFilter.minTextLength.toString() else "") }
+        var maxLenDraft by remember { mutableStateOf(if (safeFilter.maxTextLength > 0) safeFilter.maxTextLength.toString() else "") }
+        LaunchedEffect(safeFilter.minTextLength) {
+            val parsed = minLenDraft.toIntOrNull() ?: 0
+            if (parsed != safeFilter.minTextLength) {
+                minLenDraft = if (safeFilter.minTextLength > 0) safeFilter.minTextLength.toString() else ""
+            }
+        }
+        LaunchedEffect(safeFilter.maxTextLength) {
+            val parsed = maxLenDraft.toIntOrNull() ?: 0
+            if (parsed != safeFilter.maxTextLength) {
+                maxLenDraft = if (safeFilter.maxTextLength > 0) safeFilter.maxTextLength.toString() else ""
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("字数范围限制（0 或留空表示不限）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DesktopTextField(
+                    value = minLenDraft,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        minLenDraft = digits
+                        val v = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
+                        updateFilter(safeFilter.copy(minTextLength = v))
+                    },
+                    label = "最小字数",
+                    placeholder = "不限 (0)",
+                    textStyle = TabularNumberStyle,
+                    fieldModifier = Modifier.testTag("settings-danmaku-min-len"),
+                    modifier = Modifier.weight(1f),
+                )
+                DesktopTextField(
+                    value = maxLenDraft,
+                    onValueChange = { raw ->
+                        val digits = raw.filter { it.isDigit() }.take(3)
+                        maxLenDraft = digits
+                        val v = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
+                        updateFilter(safeFilter.copy(maxTextLength = v))
+                    },
+                    label = "最大字数",
+                    placeholder = "不限 (0)",
+                    textStyle = TabularNumberStyle,
+                    fieldModifier = Modifier.testTag("settings-danmaku-max-len"),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 每秒弹幕密度上限（SC 豁免）
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("每秒弹幕密度上限", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "限制高能时刻每秒普通弹幕最大条数以防画面被遮满；醒目留言（SC）豁免限流",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                Text(
+                    text = if (safeFilter.maxPerSecond <= 0) "不限" else "${safeFilter.maxPerSecond} 条/秒",
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.Accent,
+                )
+            }
+            SettingsDanmakuSlider(
+                value = safeFilter.maxPerSecond.coerceAtMost(100).toFloat(),
+                valueRange = 0f..100f,
+                onValueChange = { raw ->
+                    updateFilter(safeFilter.copy(maxPerSecond = raw.roundToInt().coerceIn(0, 100)))
+                },
+                modifier = Modifier.testTag("settings-danmaku-rate-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DANMAKU_MAX_PER_SECOND_PRESETS.forEach { limit ->
+                    val label = if (limit == 0) "不限" else "${limit}条/秒"
+                    DesktopFilterPill(
+                        selected = safeFilter.maxPerSecond == limit,
+                        onClick = { updateFilter(safeFilter.copy(maxPerSecond = limit)) },
+                        label = label,
+                        modifier = Modifier.testTag("settings-danmaku-rate-$limit"),
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDanmakuSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Slider(
+        value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        colors = SliderDefaults.colors(
+            thumbColor = AppleColors.Accent,
+            activeTrackColor = AppleColors.Accent,
+            inactiveTrackColor = AppleColors.SurfaceElevated,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(30.dp),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

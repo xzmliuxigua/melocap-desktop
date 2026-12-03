@@ -1,8 +1,12 @@
 package com.liverec.desktop.player
 
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MarkerSource
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 播放器状态机的全部档位与数据结构。
@@ -144,14 +148,121 @@ enum class DanmakuOpacity(val alpha: Float, val label: String, val description: 
     OPACITY_100(1.0f, "100%", "不透明"),
     OPACITY_75(0.75f, "75%", "清晰"),
     OPACITY_50(0.50f, "50%", "半透明"),
-    OPACITY_25(0.25f, "25%", "微弱"),
+    OPACITY_25(0.25f, "25%", "微弱");
+
+    companion object {
+        fun nearestFor(alpha: Float): DanmakuOpacity =
+            entries.minByOrNull { abs(it.alpha - alpha) } ?: OPACITY_100
+    }
 }
 
 /** 弹幕占用画面高度（对齐移动端 `DanmakuArea`）。 */
 enum class DanmakuArea(val ratio: Float, val label: String, val description: String) {
     FULL(0.8f, "满屏", "80% 满屏"),
     HALF(0.5f, "半屏", "50% 半屏"),
-    QUARTER(0.25f, "1/4 屏", "25% 顶栏"),
+    QUARTER(0.25f, "1/4 屏", "25% 顶栏");
+
+    companion object {
+        fun nearestFor(ratio: Float): DanmakuArea =
+            entries.minByOrNull { abs(it.ratio - ratio) } ?: FULL
+    }
+}
+
+/** 弹幕显示区域快捷档位（播放器设置与全局设置共用）。 */
+val DANMAKU_AREA_PRESETS: List<Pair<Float, String>> = listOf(
+    0.25f to "1/4",
+    0.50f to "半屏",
+    0.75f to "3/4",
+    1.00f to "满屏",
+)
+
+/** 弹幕字号缩放快捷档位（均在 [DanmakuStyleConfig.MIN_FONT_SCALE]..[DanmakuStyleConfig.MAX_FONT_SCALE] 内）。 */
+val DANMAKU_FONT_SCALE_PRESETS: List<Pair<Float, String>> = listOf(
+    0.75f to "0.75x",
+    1.00f to "1.0x",
+    1.25f to "1.25x",
+    1.50f to "1.5x",
+    1.80f to "1.8x",
+)
+
+/** 弹幕不透明度快捷档位（均在 [DanmakuStyleConfig.MIN_OPACITY]..[DanmakuStyleConfig.MAX_OPACITY] 内）。 */
+val DANMAKU_OPACITY_PRESETS: List<Pair<Float, String>> = listOf(
+    0.30f to "30%",
+    0.50f to "50%",
+    0.75f to "75%",
+    0.85f to "85%",
+    1.00f to "100%",
+)
+
+/** 弹幕滚动速度快捷档位（均在 [DanmakuStyleConfig.MIN_SPEED_FACTOR]..[DanmakuStyleConfig.MAX_SPEED_FACTOR] 内）。 */
+val DANMAKU_SPEED_PRESETS: List<Pair<Float, String>> = listOf(
+    0.60f to "0.6x",
+    0.80f to "0.8x",
+    1.00f to "1.0x",
+    1.25f to "1.25x",
+    1.60f to "1.6x",
+)
+
+/** 重复弹幕合并窗口快捷档位（毫秒）。 */
+val DANMAKU_DUPLICATE_WINDOW_PRESETS_MS: List<Long> = listOf(
+    1_000L,
+    3_000L,
+    5_000L,
+    10_000L,
+    15_000L,
+)
+
+/** 每秒弹幕密度上限快捷档位（0 = 不限）。 */
+val DANMAKU_MAX_PER_SECOND_PRESETS: List<Int> = listOf(0, 5, 10, 20, 40, 80)
+
+fun formatDanmakuAreaLabel(areaRatio: Float): String = when {
+    abs(areaRatio - 0.25f) < 0.02f -> "1/4"
+    abs(areaRatio - 0.50f) < 0.02f -> "半屏"
+    abs(areaRatio - 0.75f) < 0.02f -> "3/4"
+    abs(areaRatio - 1.00f) < 0.02f -> "满屏"
+    else -> "${(areaRatio * 100f).roundToInt()}%"
+}
+
+/** 区域读数文案：命中快捷档位时显示 `50% · 半屏`，非快捷档位时显示 `80%`（避免 `80% (80%)` 重复）。 */
+fun formatDanmakuAreaReadout(areaRatio: Float): String {
+    val pct = "${(areaRatio * 100f).roundToInt()}%"
+    val label = formatDanmakuAreaLabel(areaRatio)
+    return if (label == pct) pct else "$pct · $label"
+}
+
+fun formatDanmakuScaleFactor(scale: Float): String {
+    val hundredths = (scale * 100f).roundToInt()
+    return when {
+        hundredths % 100 == 0 -> "${hundredths / 100}.0x"
+        hundredths % 10 == 0 -> String.format(Locale.ROOT, "%.1fx", hundredths / 100.0)
+        else -> String.format(Locale.ROOT, "%.2fx", hundredths / 100.0)
+    }
+}
+
+fun formatDanmakuStyleBrief(style: DanmakuStyleConfig): String {
+    val clean = style.sanitized()
+    val fontPct = (clean.fontScale * 100f).roundToInt()
+    val opacityPct = (clean.opacity * 100f).roundToInt()
+    val areaLabel = formatDanmakuAreaLabel(clean.areaRatio)
+    val speedLabel = formatDanmakuScaleFactor(clean.speedFactor)
+    return "字号 $fontPct% · 透明度 $opacityPct% · 区域 $areaLabel · 速度 $speedLabel"
+}
+
+/** 统计当前启用的自定义弹幕过滤项数量（用于快捷徽标与提示）。 */
+fun countActiveDanmakuFilters(filter: DanmakuFilterConfig): Int {
+    val clean = filter.sanitized()
+    var count = 0
+    if (clean.blockedKeywords.isNotEmpty()) count++
+    if (clean.blockedRegexes.isNotEmpty()) count++
+    if (clean.blockedUsers.isNotEmpty()) count++
+    if (clean.filterEmoteOnly) count++
+    if (clean.filterSymbolOnly) count++
+    if (clean.minTextLength > 0 || clean.maxTextLength > 0) count++
+    if (clean.maxPerSecond > 0) count++
+    if (!clean.allowChat || !clean.allowGift || !clean.allowSuperChat || !clean.allowMember || !clean.allowOther) {
+        count++
+    }
+    return count
 }
 
 /** 睡眠定时（对齐移动端 `PlaybackSleepTimer`）。 */

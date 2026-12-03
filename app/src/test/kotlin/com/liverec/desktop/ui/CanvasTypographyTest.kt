@@ -14,6 +14,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
 import com.liverec.desktop.player.MediaInfo
@@ -87,8 +88,8 @@ class CanvasTypographyTest {
             }
         }) { scene, dark, scale ->
             scene.capture(typographyCaptureName("player-danmaku", dark, scale))
-            // Player font sizes at these two frame heights: 360px -> 12px, 540px -> 16px.
-            val fontPx = if (scale == 1f) 12f else 16f
+            // Use the player's proportional size: 11.25px at 1x, 16.875px at 1.5x.
+            val fontPx = DanmakuLayout.fontSizeFor(360f * scale, 1.0f)
             // At half travel this fixture is positioned using TextMeasurer's measured width.
             // Match the player's horizontal raster phase for thin glyphs.
             val reference = referenceInk(640, 44, scale, lightInk = true) {

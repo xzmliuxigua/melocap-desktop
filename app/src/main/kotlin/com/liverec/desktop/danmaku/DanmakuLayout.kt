@@ -1,5 +1,28 @@
 package com.liverec.desktop.danmaku
 
+import com.liverec.desktop.data.DanmakuStyleConfig
+import java.util.Locale
+import kotlin.math.round
+import kotlin.math.roundToInt
+
+/**
+ * 醒目留言（SC）卡片相对视频画幅的统一比例几何参数（预览、ASS 与 Skia 硬压制共用）。
+ */
+data class SuperChatMetrics(
+    val scale: Float,
+    val cardWidth: Float,
+    val xLeft: Float,
+    val yBottomStart: Float,
+    val bottomMargin: Float,
+    val cardGap: Float,
+    val headerHeight: Float,
+    val bodyPadX: Float,
+    val bodyPadY: Float,
+    val cornerRadius: Float,
+    val fontSizePx: Float,
+    val lineHeightPx: Float,
+)
+
 /**
  * 弹幕轨道分配：决定每条弹幕占哪一行。
  *
@@ -35,6 +58,15 @@ object DanmakuLayout {
 
     /** 描边宽度，单位是字号 */
     const val OUTLINE_SPACING = 0.10f
+
+    /** 描边透明度相对弹幕主透明度的系数（预览与烧录共用）。 */
+    const val OUTLINE_ALPHA_FACTOR = 0.85f
+
+    /** ASS 阴影背景透明度相对弹幕主透明度的系数。 */
+    const val BACK_ALPHA_FACTOR = 0.50f
+
+    /** 防止极小视口出现 0px 字号的最小保护下限。 */
+    const val MIN_FONT_SIZE_PX = 4f
 
     private const val MIN_HOLD_MILLIS = 300L
 
@@ -107,12 +139,121 @@ object DanmakuLayout {
         return curHeadAtPrevExit >= clearGap - 1e-3
     }
 
-    /** 按画面高度定字号：1080 得 33、720 得 22 */
-    fun fontSizeFor(frameHeightPx: Int): Int = (frameHeightPx / 32).coerceIn(12, 64)
+    /**
+     * 预览与烧录共用的统一比例字号公式：`videoHeightPx / 32f * safeScale`。
+     *
+     * 不做 `12..64` 硬夹断，确保小窗口预览视频区 `dh` 与 1080p/4K 硬压制
+     * 具有完全一致的「字号 / 视频高度」比例（`safeScale / 32f`）。
+     */
+    fun fontSizeFor(
+        videoHeightPx: Float,
+        fontScale: Float = DanmakuStyleConfig.DEFAULT_FONT_SCALE,
+    ): Float {
+        if (!videoHeightPx.isFinite() || videoHeightPx <= 0f) return MIN_FONT_SIZE_PX
+        val safeScale = fontScale.takeIf { it.isFinite() }
+            ?.coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
+            ?: DanmakuStyleConfig.DEFAULT_FONT_SCALE
+        return (videoHeightPx / 32f * safeScale).coerceAtLeast(MIN_FONT_SIZE_PX)
+    }
 
-    /** 按画面高度能放下几条轨道 */
-    fun laneCountFor(frameHeightPx: Float, laneHeightPx: Float): Int {
-        if (laneHeightPx <= 0f) return 1
-        return ((frameHeightPx * LANE_AREA_RATIO) / laneHeightPx).toInt().coerceIn(1, MAX_LANES)
+    /** 保留原单参整数重载向后兼容，按统一比例公式四舍五入取整（1080→34、720→23）。 */
+    fun fontSizeFor(frameHeightPx: Int): Int =
+        fontSizeFor(frameHeightPx, DanmakuStyleConfig.DEFAULT_FONT_SCALE)
+
+    /** 按视频画面高度与字号倍率计算整数像素字号（用于 ASS `Fontsize` 等整数字段）。 */
+    fun fontSizeFor(videoHeightPx: Int, fontScale: Float): Int {
+        if (videoHeightPx <= 0) return MIN_FONT_SIZE_PX.toInt()
+        return fontSizeFor(videoHeightPx.toFloat(), fontScale)
+            .roundToInt()
+            .coerceAtLeast(MIN_FONT_SIZE_PX.toInt())
+    }
+
+    /** 滚动弹幕顶部留白（像素），预览、ASS 与 Skia 硬压制共用。 */
+    fun topMarginFor(fontSizePx: Float): Float =
+        if (fontSizePx.isFinite() && fontSizePx > 0f) fontSizePx else 0f
+
+    /** 描边单侧外扩宽度（像素），预览、ASS 与 Skia 硬压制共用。 */
+    fun outlineWidthFor(fontSizePx: Float): Float =
+        if (fontSizePx.isFinite() && fontSizePx > 0f) fontSizePx * OUTLINE_SPACING else 0f
+
+    /**
+     * 按视频画面高度、单轨行高与弹幕区域占比计算可用轨道数（保留双参默认兼容）。
+     *
+     * 默认扣除顶部留白 `laneHeightPx / LANE_SPACING`（即 1 倍字高），确保 `areaRatio = 1.0f`
+     * 或大字号下末轨底边也不会越出画面，且任意缩放分辨率下轨道数严格一致。
+     */
+    fun laneCountFor(
+        videoHeightPx: Float,
+        laneHeightPx: Float,
+        areaRatio: Float = LANE_AREA_RATIO,
+        topMarginPx: Float = laneHeightPx / LANE_SPACING,
+    ): Int {
+        if (!videoHeightPx.isFinite() || videoHeightPx <= 0f || !laneHeightPx.isFinite() || laneHeightPx <= 0f) {
+            return 1
+        }
+        val safeArea = areaRatio.takeIf { it.isFinite() }
+            ?.coerceIn(DanmakuStyleConfig.MIN_AREA_RATIO, DanmakuStyleConfig.MAX_AREA_RATIO)
+            ?: LANE_AREA_RATIO
+        val safeTop = topMarginPx.takeIf { it.isFinite() && it >= 0f } ?: 0f
+        val usableHeight = (videoHeightPx * safeArea - safeTop).coerceAtLeast(laneHeightPx)
+        return (usableHeight / laneHeightPx).toInt().coerceIn(1, MAX_LANES)
+    }
+
+    /** 按滚动速度倍率计算单条弹幕横穿画面的总耗时（毫秒）：倍率越大速度越快、耗时越短。 */
+    fun travelMillisFor(speedFactor: Float = DanmakuStyleConfig.DEFAULT_SPEED_FACTOR): Long {
+        val safeSpeed = speedFactor.takeIf { it.isFinite() }
+            ?.coerceIn(DanmakuStyleConfig.MIN_SPEED_FACTOR, DanmakuStyleConfig.MAX_SPEED_FACTOR)
+            ?: DanmakuStyleConfig.DEFAULT_SPEED_FACTOR
+        return round(TRAVEL_MILLIS / safeSpeed.toDouble()).toLong().coerceAtLeast(1_000L)
+    }
+
+    /**
+     * 将不透明度 `[0f, 1f]` 转为 ASS 两位大写十六进制透明字节：
+     * `1.0f`（完全不透明）→ `"00"`，`0.0f`（完全透明）→ `"FF"`。
+     */
+    fun assAlphaHex(opacity: Float): String {
+        val safeOpacity = opacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            ?: DanmakuStyleConfig.DEFAULT_OPACITY
+        val transparency = round((1.0 - safeOpacity.toDouble()) * 255.0).toInt().coerceIn(0, 255)
+        return "%02X".format(Locale.ROOT, transparency)
+    }
+
+    /** 按不透明度缩放 0xAARRGGBB 色彩的 Alpha 通道（保留原 RGB 与基准透明比例）。 */
+    fun scaleArgbAlpha(argb: Int, opacity: Float): Int {
+        val safeOpacity = opacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+            ?: DanmakuStyleConfig.DEFAULT_OPACITY
+        val baseAlpha = (argb ushr 24) and 0xFF
+        val scaledAlpha = round(baseAlpha * safeOpacity.toDouble()).toInt().coerceIn(0, 255)
+        return (scaledAlpha shl 24) or (argb and 0x00FFFFFF)
+    }
+
+    /** 计算醒目留言（SC）卡片相对视频画幅与 `fontScale` 的统一比例尺寸。 */
+    fun superChatMetricsFor(
+        videoWidthPx: Float,
+        videoHeightPx: Float,
+        fontScale: Float = DanmakuStyleConfig.DEFAULT_FONT_SCALE,
+    ): SuperChatMetrics {
+        val safeW = videoWidthPx.takeIf { it.isFinite() && it > 0f } ?: 1280f
+        val safeH = videoHeightPx.takeIf { it.isFinite() && it > 0f } ?: 720f
+        val safeFontScale = fontScale.takeIf { it.isFinite() }
+            ?.coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
+            ?: DanmakuStyleConfig.DEFAULT_FONT_SCALE
+        val baseScale = (minOf(safeW, safeH) / 720f).coerceIn(0.25f, 3.0f)
+        val scale = baseScale * safeFontScale
+        val fontSize = (11.5f * scale).coerceAtLeast(MIN_FONT_SIZE_PX)
+        return SuperChatMetrics(
+            scale = scale,
+            cardWidth = (240f * scale).coerceAtMost(safeW * 0.9f),
+            xLeft = safeW * 0.025f,
+            yBottomStart = safeH * 0.96f,
+            bottomMargin = safeH * 0.04f,
+            cardGap = 6f * scale,
+            headerHeight = 22f * scale,
+            bodyPadX = 8f * scale,
+            bodyPadY = 6f * scale,
+            cornerRadius = 7f * scale,
+            fontSizePx = fontSize,
+            lineHeightPx = fontSize * 1.32f,
+        )
     }
 }

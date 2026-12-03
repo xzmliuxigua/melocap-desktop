@@ -83,10 +83,23 @@ internal object ConfigCodec {
         put("recordDanmakuGift", config.recordDanmakuGift)
         put("minGiftPriceRmb", config.minGiftPriceRmb)
         put("recordDanmakuSuperChat", config.recordDanmakuSuperChat)
-        put("filterDuplicateDanmaku", config.filterDuplicateDanmaku)
+        put("filterDuplicateDanmaku", config.danmakuFilter.collapseDuplicates)
+        encodeDanmakuStyle(this, config.danmakuStyle)
+        encodeDanmakuFilter(this, config.danmakuFilter)
     }
 
-    fun decodeConfig(json: JSONObject) = MonitorConfig(
+    fun decodeConfig(json: JSONObject): MonitorConfig {
+        val filterJson = json.optJSONObject("danmakuFilter")
+        val decodedFilterDuplicate = when {
+            filterJson?.has("collapseDuplicates") == true ->
+                filterJson.optBoolean("collapseDuplicates", DanmakuFilterConfig().collapseDuplicates)
+            json.has("filterDuplicateDanmaku") ->
+                json.optBoolean("filterDuplicateDanmaku", DanmakuFilterConfig().collapseDuplicates)
+            json.has("collapseSimilarDanmaku") ->
+                json.optBoolean("collapseSimilarDanmaku", DanmakuFilterConfig().collapseDuplicates)
+            else -> DanmakuFilterConfig().collapseDuplicates
+        }
+        return MonitorConfig(
         aiProfiles = json.optJSONArray("aiProfiles")?.let { array -> (0 until array.length()).mapNotNull { i ->
             array.optJSONObject(i)?.let { p -> AiProfile(
                 id = p.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
@@ -174,11 +187,14 @@ internal object ConfigCodec {
             json.has("recordSuperChat") -> json.optBoolean("recordSuperChat", true)
             else -> json.optBoolean("recordSc", true)
         },
-        filterDuplicateDanmaku = when {
-            json.has("filterDuplicateDanmaku") -> json.optBoolean("filterDuplicateDanmaku", true)
-            else -> json.optBoolean("collapseSimilarDanmaku", true)
-        },
+        filterDuplicateDanmaku = decodedFilterDuplicate,
+        danmakuStyle = decodeDanmakuStyle(json.optJSONObject("danmakuStyle")),
+        danmakuFilter = decodeDanmakuFilter(
+            json = filterJson,
+            legacyCollapseDuplicates = decodedFilterDuplicate,
+        ),
     ).sanitized()
+    }
 
     private fun modelMode(json: JSONObject): String {
         if (json.has("subtitleModelMode")) return if (json.optString("subtitleModelMode") == "override") "override" else "follow"
@@ -332,6 +348,96 @@ internal object ConfigCodec {
             bgOpacityPercent = json.optInt("bgOpacityPercent", 65),
             hasShadow = json.optBoolean("hasShadow", true),
         ).sanitized()
+    }
+
+    internal fun encodeDanmakuStyle(root: JSONObject, style: DanmakuStyleConfig) {
+        val clean = style.sanitized()
+        root.put(
+            "danmakuStyle",
+            JSONObject().apply {
+                put("fontScale", kotlin.math.round(clean.fontScale * 1000.0) / 1000.0)
+                put("opacity", kotlin.math.round(clean.opacity * 1000.0) / 1000.0)
+                put("areaRatio", kotlin.math.round(clean.areaRatio * 1000.0) / 1000.0)
+                put("speedFactor", kotlin.math.round(clean.speedFactor * 1000.0) / 1000.0)
+                put("showNormal", clean.showNormal)
+                put("showSuperChat", clean.showSuperChat)
+            },
+        )
+    }
+
+    internal fun decodeDanmakuStyle(json: JSONObject?): DanmakuStyleConfig {
+        if (json == null) return DanmakuStyleConfig()
+        return DanmakuStyleConfig(
+            fontScale = json.optDouble("fontScale", DanmakuStyleConfig.DEFAULT_FONT_SCALE.toDouble()).toFloat(),
+            opacity = json.optDouble("opacity", DanmakuStyleConfig.DEFAULT_OPACITY.toDouble()).toFloat(),
+            areaRatio = json.optDouble("areaRatio", DanmakuStyleConfig.DEFAULT_AREA_RATIO.toDouble()).toFloat(),
+            speedFactor = json.optDouble("speedFactor", DanmakuStyleConfig.DEFAULT_SPEED_FACTOR.toDouble()).toFloat(),
+            showNormal = json.optBoolean("showNormal", true),
+            showSuperChat = json.optBoolean("showSuperChat", true),
+        ).sanitized()
+    }
+
+    internal fun encodeDanmakuFilter(root: JSONObject, filter: DanmakuFilterConfig) {
+        val clean = filter.sanitized()
+        root.put(
+            "danmakuFilter",
+            JSONObject().apply {
+                put("blockedKeywords", JSONArray(clean.blockedKeywords))
+                put("blockedRegexes", JSONArray(clean.blockedRegexes))
+                put("blockedUsers", JSONArray(clean.blockedUsers))
+                put("collapseDuplicates", clean.collapseDuplicates)
+                put("duplicateWindowMillis", clean.duplicateWindowMillis)
+                put("allowChat", clean.allowChat)
+                put("allowGift", clean.allowGift)
+                put("allowSuperChat", clean.allowSuperChat)
+                put("allowMember", clean.allowMember)
+                put("allowOther", clean.allowOther)
+                put("filterEmoteOnly", clean.filterEmoteOnly)
+                put("filterSymbolOnly", clean.filterSymbolOnly)
+                put("minTextLength", clean.minTextLength)
+                put("maxTextLength", clean.maxTextLength)
+                put("maxPerSecond", clean.maxPerSecond)
+            },
+        )
+    }
+
+    internal fun decodeDanmakuFilter(
+        json: JSONObject?,
+        legacyCollapseDuplicates: Boolean = true,
+    ): DanmakuFilterConfig {
+        if (json == null) {
+            return DanmakuFilterConfig(collapseDuplicates = legacyCollapseDuplicates).sanitized()
+        }
+        return DanmakuFilterConfig(
+            blockedKeywords = decodeStringList(json.optJSONArray("blockedKeywords")),
+            blockedRegexes = decodeStringList(json.optJSONArray("blockedRegexes")),
+            blockedUsers = decodeStringList(json.optJSONArray("blockedUsers")),
+            collapseDuplicates = json.optBoolean("collapseDuplicates", legacyCollapseDuplicates),
+            duplicateWindowMillis = json.optLong(
+                "duplicateWindowMillis",
+                DanmakuFilterConfig.DEFAULT_DUPLICATE_WINDOW_MILLIS,
+            ),
+            allowChat = json.optBoolean("allowChat", true),
+            allowGift = json.optBoolean("allowGift", true),
+            allowSuperChat = json.optBoolean("allowSuperChat", true),
+            allowMember = json.optBoolean("allowMember", true),
+            allowOther = json.optBoolean("allowOther", true),
+            filterEmoteOnly = json.optBoolean("filterEmoteOnly", false),
+            filterSymbolOnly = json.optBoolean("filterSymbolOnly", false),
+            minTextLength = json.optInt("minTextLength", 0),
+            maxTextLength = json.optInt("maxTextLength", 0),
+            maxPerSecond = json.optInt("maxPerSecond", 0),
+        ).sanitized()
+    }
+
+    private fun decodeStringList(array: JSONArray?): List<String> {
+        if (array == null || array.length() == 0) return emptyList()
+        val out = ArrayList<String>(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.optString(i, "").trim()
+            if (value.isNotEmpty()) out += value
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ 主播

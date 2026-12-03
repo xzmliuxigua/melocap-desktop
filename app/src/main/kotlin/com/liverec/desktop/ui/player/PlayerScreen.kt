@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -49,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -78,8 +78,10 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowState
 import com.liverec.desktop.core.AppLog
 import androidx.compose.ui.graphics.ImageBitmap
+import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.WindowCaptionButtons
@@ -87,12 +89,17 @@ import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.data.SessionMeta
+import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
 import com.liverec.desktop.player.MediaInfo
+import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.player.PLAYBACK_SPEED_PRESETS
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackController
@@ -116,6 +123,8 @@ import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.editing.QuickClipExportRequest
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.postprocess.MediaTimelineMap
+import com.liverec.desktop.postprocess.SessionMediaTimeline
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.translate.BuiltInSubtitleRuntime
 import com.liverec.desktop.translate.BuiltInSubtitleState
@@ -123,6 +132,7 @@ import com.liverec.desktop.translate.BuiltInSubtitleStatus
 import com.liverec.desktop.translate.SubtitleStorageUsage
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -186,8 +196,21 @@ fun PlayerScreen(
     var warm by remember { mutableStateOf(PlaybackWarmFilter.OFF) }
     var resizeMode by remember { mutableStateOf(PlaybackResizeMode.FIT) }
     var danmakuOn by remember(sessionDir) { mutableStateOf(config.autoLoadDanmaku) }
-    var danmakuOpacity by remember { mutableStateOf(DanmakuOpacity.OPACITY_100) }
-    var danmakuArea by remember { mutableStateOf(DanmakuArea.FULL) }
+    val danmakuStyle = remember(config.danmakuStyle) { config.danmakuStyle.sanitized() }
+    val danmakuFilter = remember(config.danmakuFilter) { config.danmakuFilter.sanitized() }
+    val updateDanmakuStyle: (DanmakuStyleConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+    }
+    val updateDanmakuFilter: (DanmakuFilterConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        MonitorHost.store.updateConfig {
+            it.copy(
+                danmakuFilter = clean,
+                filterDuplicateDanmaku = clean.collapseDuplicates,
+            )
+        }
+    }
     var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
     var nudgeStep by remember { mutableStateOf(PlaybackNudgeStep.DEFAULT) }
     var sleepTimer by remember { mutableStateOf(PlaybackSleepTimer.OFF) }
@@ -217,6 +240,7 @@ fun PlayerScreen(
         }
     }
     var settingsOpen by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableStateOf(PlayerSettingsTab.DANMAKU) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
     // 弹幕密度条展开状态。
@@ -289,33 +313,45 @@ fun PlayerScreen(
     )
 
     // ---- 弹幕 ----
-    var rawDanmaku by remember(sessionDir) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
-    val danmaku = remember(rawDanmaku, config.filterDuplicateDanmaku) {
-        if (config.filterDuplicateDanmaku) {
-            com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawDanmaku)
-        } else {
-            rawDanmaku
+    var loadedDanmaku by remember(controller) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    val rawDanmaku = loadedDanmaku
+    val danmaku by key(controller) {
+        produceState(initialValue = emptyList<DanmakuItem>(), key1 = rawDanmaku, key2 = danmakuFilter) {
+            value = withContext(Dispatchers.Default) { DanmakuFilter.apply(rawDanmaku, danmakuFilter) }
         }
     }
     // 表情图：url -> 位图。先毫秒级推本地缓存，再增量补齐网络下载，避免单个慢链拖死整场。
-    var emoteBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(sessionDir) {
+    var emoteBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    LaunchedEffect(controller) {
         val dir = sessionDir
         if (dir == null) {
-            rawDanmaku = emptyList()
-            emoteBitmaps = emptyMap()
             danmakuOn = false
             return@LaunchedEffect
         }
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
-            }.getOrElse { e ->
-                AppLog.w("PlayerScreen", "读弹幕失败：${e.message}")
-                emptyList()
+        val loaded = try {
+            withContext(Dispatchers.IO) {
+                val source = DanmakuStore.read(dir)
+                if (source.isEmpty()) return@withContext source
+
+                // 与 QuickClip 一样使用播放器探测后实际接受的文件顺序。
+                val playback = controller.state.first { it.segmentCount > 0 || it.phase == PlaybackPhase.FAILED }
+                if (playback.segmentCount == 0) return@withContext emptyList()
+                val playable = controller.files
+                val mergedTimeline = playable.singleOrNull()?.let(SessionMediaTimeline::read)
+                if (mergedTimeline != null) return@withContext mergedTimeline.mapDanmakuToMedia(source)
+
+                val meta = SessionMetaStore.read(dir) ?: return@withContext source
+                remapSegmentDanmakuForPlayback(source, playable, meta) { file ->
+                    MediaProbe.probeCancellable(file, ffmpegPath).durationMillis
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("PlayerScreen", "读弹幕失败：${e.message}")
+            emptyList()
         }
-        rawDanmaku = loaded
+        loadedDanmaku = loaded
         if (loaded.isEmpty()) danmakuOn = false
 
         if (loaded.any { it.emotes.isNotEmpty() }) {
@@ -323,7 +359,7 @@ fun PlayerScreen(
                 EmoteImages.preloadProgressive(loaded) { snapshot ->
                     emoteBitmaps = snapshot
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLog.w("PlayerScreen", "加载弹幕表情失败：${e.message}")
@@ -561,8 +597,7 @@ fun PlayerScreen(
                 danmaku = danmaku,
                 emoteBitmaps = emoteBitmaps,
                 danmakuEnabled = danmakuOn,
-                danmakuOpacity = danmakuOpacity,
-                danmakuArea = danmakuArea,
+                danmakuStyle = danmakuStyle,
                 mirror = mirror,
                 rotation = rotation,
                 zoom = zoom,
@@ -571,19 +606,6 @@ fun PlayerScreen(
                 resizeMode = resizeMode,
                 modifier = Modifier.fillMaxSize(),
             )
-
-            if (danmakuOn && danmaku.any { it.kind == DanmakuKind.SUPER_CHAT }) {
-                SuperChatOverlay(
-                    items = danmaku,
-                    videoWidth = state.media.width,
-                    videoHeight = state.media.height,
-                    positionMillis = state.positionMillis,
-                    resizeMode = resizeMode,
-                    rotation = rotation,
-                    zoom = zoom,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
 
             val showStaticSubtitle = config.subtitleEnabled && !subtitleAdjusting && subtitleCues.isNotEmpty()
             if (showStaticSubtitle) {
@@ -801,12 +823,18 @@ fun PlayerScreen(
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
-                            if (danmaku.isNotEmpty()) {
-                                PlayerIconButton(
-                                    icon = Icons.Default.ClosedCaption,
-                                    onClick = { danmakuOn = !danmakuOn },
-                                    active = danmakuOn,
-                                    contentDescription = if (danmakuOn) "关闭弹幕" else "开启弹幕",
+                            if (rawDanmaku.isNotEmpty()) {
+                                PlayerDanmakuQuickControls(
+                                    enabled = danmakuOn,
+                                    style = danmakuStyle,
+                                    filter = danmakuFilter,
+                                    filteredCount = danmaku.size,
+                                    rawCount = rawDanmaku.size,
+                                    onToggleEnabled = { danmakuOn = !danmakuOn },
+                                    onOpenDanmakuSettings = {
+                                        settingsInitialTab = PlayerSettingsTab.DANMAKU
+                                        settingsOpen = true
+                                    },
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
@@ -819,7 +847,10 @@ fun PlayerScreen(
                             Spacer(modifier = Modifier.width(4.dp))
                             PlayerIconButton(
                                 icon = Icons.Default.Settings,
-                                onClick = { settingsOpen = true },
+                                onClick = {
+                                    settingsInitialTab = PlayerSettingsTab.PLAYBACK
+                                    settingsOpen = true
+                                },
                                 contentDescription = "播放设置",
                             )
                             if (!fullscreen && LocalWindowChromeActions.current != null) {
@@ -930,11 +961,11 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.weight(1f))
 
                         // 弹幕密度下拉图。没弹幕时不出现，否则点了也是一片空白。
-                        if (danmaku.isNotEmpty()) {
+                        if (rawDanmaku.isNotEmpty()) {
                             PlayerIconButton(
                                 icon = Icons.Default.BarChart,
                                 onClick = { densityOpen = !densityOpen },
-                                contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度",
+                                contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度（已同步过滤）",
                                 active = densityOpen,
                             )
                         }
@@ -1091,6 +1122,8 @@ fun PlayerScreen(
                 subtitleEngineHint = subtitleEngineState.message,
                 onAutoRecognizeSubtitlesChange = { clipAutoRecognizeSubtitles = it },
                 subtitleStyle = config.subtitleStyle,
+                danmakuStyle = danmakuStyle,
+                danmakuFilter = danmakuFilter,
                 isRecordingSession = sessionDir != null,
                 onAdjustSubtitleStyle = {
                     controller.pause()
@@ -1112,19 +1145,22 @@ fun PlayerScreen(
                         val burnScSnapshot = clipBurnSuperChat && hasSuperChat
                         val burnSubSnapshot = clipBurnSubtitles && hasSubtitles
                         val autoRecognizeSnapshot = !hasSubtitles && clipAutoRecognizeSubtitles && subtitleEngineState.ready
+                        // 传入已对齐播放坐标、但尚未过滤的弹幕，由导出端按同一份预览配置过滤一次。
                         val jobId = EditingExportController.startQuickClip(
                             QuickClipExportRequest(
                                 title = title,
                                 sessionDir = sessionDir,
                                 files = controller.files.toList(),
                                 ranges = rangesSnapshot,
-                                danmaku = danmaku,
+                                danmaku = rawDanmaku,
                                 existingSubtitles = subtitleCues,
                                 burnDanmaku = burnNormalSnapshot,
                                 burnSuperChat = burnScSnapshot,
                                 burnSubtitles = burnSubSnapshot,
                                 autoRecognizeSubtitles = autoRecognizeSnapshot,
                                 subtitleStyle = config.subtitleStyle.sanitized(),
+                                danmakuStyle = danmakuStyle,
+                                danmakuFilter = danmakuFilter,
                                 videoWidth = state.media.width.takeIf { it > 0 } ?: 1920,
                                 videoHeight = state.media.height.takeIf { it > 0 } ?: 1080,
                                 configSnapshot = config,
@@ -1260,8 +1296,8 @@ fun PlayerScreen(
                     totalSegments = state.segmentCount.coerceAtLeast(1),
                     danmakuTotal = danmaku.size,
                     danmakuEnabled = danmakuOn,
-                    danmakuOpacity = danmakuOpacity,
-                    danmakuArea = danmakuArea,
+                    danmakuOpacity = DanmakuOpacity.nearestFor(danmakuStyle.opacity),
+                    danmakuArea = DanmakuArea.nearestFor(danmakuStyle.areaRatio),
                     subtitleTotal = subtitleCues.size,
                     subtitleEnabled = config.subtitleEnabled,
                 ),
@@ -1279,9 +1315,8 @@ fun PlayerScreen(
                 night = night,
                 warm = warm,
                 danmakuOn = danmakuOn,
-                danmakuOpacity = danmakuOpacity,
-                danmakuArea = danmakuArea,
-                filterDuplicate = config.filterDuplicateDanmaku,
+                danmakuStyle = danmakuStyle,
+                danmakuFilter = danmakuFilter,
                 timeDisplay = timeDisplay,
                 nudgeStep = nudgeStep,
                 sleepTimer = sleepTimer,
@@ -1293,11 +1328,8 @@ fun PlayerScreen(
                 onNight = { night = it },
                 onWarm = { warm = it },
                 onDanmakuOn = { danmakuOn = it },
-                onDanmakuOpacity = { danmakuOpacity = it },
-                onDanmakuArea = { danmakuArea = it },
-                onFilterDuplicateChange = { v ->
-                    MonitorHost.store.updateConfig { it.copy(filterDuplicateDanmaku = v) }
-                },
+                onDanmakuStyleChange = updateDanmakuStyle,
+                onDanmakuFilterChange = updateDanmakuFilter,
                 onTimeDisplay = { timeDisplay = it },
                 onNudgeStep = { nudgeStep = it },
                 onSleepTimer = { sleepTimer = it },
@@ -1310,6 +1342,9 @@ fun PlayerScreen(
                     subtitleAdjusting = true
                 },
                 onOpenMediaInfo = { mediaInfoOpen = true },
+                initialTab = settingsInitialTab,
+                filteredDanmakuCount = danmaku.size,
+                rawDanmakuCount = rawDanmaku.size,
             )
         }
     }
@@ -1348,8 +1383,7 @@ private fun PlayerVideoLayer(
     danmaku: List<DanmakuItem>,
     emoteBitmaps: Map<String, ImageBitmap>,
     danmakuEnabled: Boolean,
-    danmakuOpacity: DanmakuOpacity,
-    danmakuArea: DanmakuArea,
+    danmakuStyle: DanmakuStyleConfig,
     mirror: PlaybackMirrorMode,
     rotation: PlaybackRotation,
     zoom: PlaybackZoomLevel,
@@ -1366,8 +1400,7 @@ private fun PlayerVideoLayer(
         danmaku = danmaku,
         emoteBitmaps = emoteBitmaps,
         danmakuEnabled = danmakuEnabled,
-        danmakuOpacity = danmakuOpacity,
-        danmakuArea = danmakuArea,
+        danmakuStyle = danmakuStyle,
         mirror = mirror,
         rotation = rotation,
         zoom = zoom,
@@ -1376,6 +1409,21 @@ private fun PlayerVideoLayer(
         resizeMode = resizeMode,
         modifier = modifier,
     )
+    if (danmakuEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {
+        // 分段切换时媒体信息可能先于新帧到达，SC 与视频必须使用同一帧的宽高。
+        SuperChatOverlay(
+            items = danmaku,
+            videoWidth = frame?.width ?: media.width,
+            videoHeight = frame?.height ?: media.height,
+            positionMillis = positionMillis,
+            resizeMode = resizeMode,
+            rotation = rotation,
+            zoom = zoom,
+            style = danmakuStyle,
+            modifier = modifier,
+            mirror = mirror,
+        )
+    }
 }
 
 @Composable
@@ -1385,9 +1433,35 @@ internal fun PlayerAiHighlightsAction(onClick: () -> Unit) {
         onClick = { if (availability.enabled) onClick() }, enabled = availability.enabled)
 }
 
+/** 分段表提供原始起点；播放与切片按实际探测时长累计媒体起点。 */
+internal suspend fun remapSegmentDanmakuForPlayback(
+    items: List<DanmakuItem>,
+    files: List<File>,
+    meta: SessionMeta,
+    durationOf: suspend (File) -> Long,
+): List<DanmakuItem> {
+    val source = SessionMediaTimeline.buildForSegments(meta, files) { 0L }
+    if (source.spans.size != files.size) return items // 老录制或未知文件缺少可靠的源时间轴。
+
+    var mediaStart = 0L
+    val spans = source.spans.mapIndexed { index, span ->
+        val duration = durationOf(files[index])
+        if (duration <= 0L) return items
+        val mediaEnd = mediaStart + duration
+        span.copy(
+            sourceEndMillis = span.sourceStartMillis + minOf(span.sourceDurationMillis, duration),
+            mediaStartMillis = mediaStart,
+            mediaEndMillis = mediaEnd,
+        ).also { mediaStart = mediaEnd }
+    }
+    val timeline = MediaTimelineMap(spans)
+    val coverageChanged = spans.size != meta.segments.size || timeline.sourceEndMillis != source.sourceEndMillis
+    return if (timeline.hasGaps || coverageChanged) timeline.mapDanmakuToMedia(items) else items
+}
+
 /**
  * 截取切片区间 `[startMs, endMs)` 内的弹幕并重映射时间轴到以 0 起算。
- * 普通弹幕额外回溯 `TRAVEL_MILLIS`，保留切入瞬间已在屏幕上滚动但尚未离开画面的弹幕。
+ * 普通弹幕额外回溯 [travelMillis]，保留切入瞬间已在屏幕上滚动但尚未离开画面的弹幕。
  */
 internal fun sliceDanmakuForClip(
     danmaku: List<DanmakuItem>,
@@ -1395,8 +1469,9 @@ internal fun sliceDanmakuForClip(
     endMs: Long,
     includeNormal: Boolean,
     includeSuperChat: Boolean,
+    travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
 ): List<DanmakuItem> {
-    val leadWindowStart = startMs - com.liverec.desktop.danmaku.DanmakuLayout.TRAVEL_MILLIS
+    val leadWindowStart = startMs - travelMillis.coerceAtLeast(1L)
     return danmaku.mapNotNull { item ->
         if (item.kind == DanmakuKind.SUPER_CHAT) {
             if (!includeSuperChat) {
