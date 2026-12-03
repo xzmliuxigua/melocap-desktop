@@ -149,10 +149,10 @@ object DesktopUtils {
     }
 
     private fun startDetached(vararg cmd: String) {
-        ProcessBuilder(*cmd)
-            .redirectInput(ProcessBuilder.Redirect.DISCARD)
+        val process = ProcessBuilder(*cmd)
             .redirectOutput(ProcessBuilder.Redirect.DISCARD)
             .redirectError(ProcessBuilder.Redirect.DISCARD)
             .start()
+        runCatching { process.outputStream.close() }
     }
 }

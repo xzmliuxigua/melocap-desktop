@@ -30,14 +30,40 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.liverec.desktop.MainKt"
+        jvmArgs += listOf("-Dfile.encoding=UTF-8")
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
             packageName = "MeloCap"
             packageVersion = "1.0.0"
+            description = "西瓜录制 MeloCap - 跨平台直播录制、弹幕管理与智能剪辑桌面端"
+            vendor = "MeloCap"
+
+            modules(
+                "java.desktop",
+                "java.instrument",
+                "java.logging",
+                "java.management",
+                "java.naming",
+                "java.net.http",
+                "java.sql",
+                "java.xml",
+                "jdk.charsets",
+                "jdk.crypto.ec",
+                "jdk.crypto.mscapi",
+                "jdk.localedata",
+                "jdk.unsupported",
+                "jdk.zipfs",
+            )
 
             windows {
                 menuGroup = "MeloCap"
+                iconFile.set(rootProject.file("packaging/melocap.ico"))
+                dirChooser = true
+                perUserInstall = true
+                shortcut = true
+                menu = true
+                upgradeUuid = "A8F3D2C1-6B4E-4C9A-9E12-7F5D3A8C1B4E"
             }
         }
     }

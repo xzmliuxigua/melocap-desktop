@@ -1,0 +1,285 @@
+﻿#requires -Version 5.1
+# 本文件必须保存为 UTF-8 with BOM，供 Windows PowerShell 5.1 正确读取中文。
+[CmdletBinding()]
+param(
+    [string]$Version = "1.0.0",
+    [string]$JavaHome = "E:\AI\toolchain\jdk",
+    [string]$InnoCompiler = "E:\AI\toolchain\inno-setup\ISCC.exe",
+    [string]$FfmpegSourceDir = "",
+    [switch]$SkipGradleBuild,
+    [string]$WorkDir = "E:\AI\toolchain\_melocap_build"
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$ProjectRoot = Split-Path -Parent $PSScriptRoot
+$DistDir = Join-Path $ProjectRoot "dist"
+$InstallerScript = Join-Path $PSScriptRoot "MeloCap.iss"
+$IconPath = Join-Path $PSScriptRoot "melocap.ico"
+$LicensePath = Join-Path $PSScriptRoot "FFmpeg-LICENSE.txt"
+
+function Assert-RequiredFile {
+    param([string]$Path, [string]$Label)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw ("缺少{0}：{1}" -f $Label, $Path)
+    }
+}
+
+function Test-PathWithinDirectory {
+    param([string]$Path, [string]$Directory)
+    $Prefix = $Directory.TrimEnd('\') + '\'
+    return ($Path.TrimEnd('\') + '\').StartsWith($Prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-PlainDirectoryPath {
+    param([string]$Path, [string]$Label)
+    for ($Current = $Path; $Current; $Current = [System.IO.Path]::GetDirectoryName($Current)) {
+        try {
+            $Item = Get-Item -LiteralPath $Current -Force -ErrorAction Stop
+        }
+        catch [System.Management.Automation.ItemNotFoundException] {
+            # 尚未创建的目录是允许的，但仍需检查其上级目录。
+            continue
+        }
+        if (-not $Item.PSIsContainer -or ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw ("{0}必须使用普通目录，不能使用文件、目录联接或符号链接：{1}" -f $Label, $Current)
+        }
+    }
+}
+
+function Get-GitValue {
+    param([string[]]$Arguments)
+    $Lines = @(& $GitExe -C $ProjectRoot @Arguments)
+    if ($LASTEXITCODE -ne 0) {
+        throw ("读取 Git 信息失败（退出码：{0}，命令：git {1}）。" -f $LASTEXITCODE, ($Arguments -join " "))
+    }
+    return ($Lines -join "`n").Trim()
+}
+
+try {
+    # Inno Setup 的四段数字版本中，每段都必须在 0..65535 范围内。
+    $VersionError = "Version 必须是三段数字版本号，每段不超过 65535，例如 1.0.0。"
+    if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z') {
+        throw $VersionError
+    }
+    foreach ($Part in $Version.Split('.')) {
+        if ([int]$Part -gt 65535) {
+            throw $VersionError
+        }
+    }
+    $InstallerName = "MeloCap-Setup-$Version-x64.exe"
+    $InstallerPath = Join-Path $DistDir $InstallerName
+    $JarName = "MeloCap-windows-x64-$Version.jar"
+    $UberJarPath = Join-Path $ProjectRoot "app\build\compose\jars\$JarName"
+
+    if ([string]::IsNullOrWhiteSpace($WorkDir) -or $WorkDir -match '[^\x20-\x7E]') {
+        throw "WorkDir 必须是非空的纯 ASCII 路径，不得包含中文、全角字符或控制字符：$WorkDir"
+    }
+    $WorkDir = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)).TrimEnd('\')
+    if ($WorkDir -match '[^\x20-\x7E]') {
+        throw "WorkDir 解析后不是纯 ASCII 路径，请指定独立的英文工作目录：$WorkDir"
+    }
+    if ($WorkDir -notmatch '\A[A-Za-z]:\\' -or (Test-PathWithinDirectory -Path $ProjectRoot -Directory $WorkDir)) {
+        throw "WorkDir 必须是独立的本地工作目录，不能是盘符根目录或包含项目根目录：$WorkDir"
+    }
+
+    $InputDir = Join-Path $WorkDir "input"
+    $RuntimeDir = Join-Path $WorkDir "runtime"
+    $AppImageRoot = Join-Path $WorkDir "app-image"
+    $AppImageDir = Join-Path $AppImageRoot "MeloCap"
+    $StageDir = Join-Path $WorkDir "stage\MeloCap"
+    $InnoDir = Join-Path $WorkDir "inno"
+    $OutDir = Join-Path $WorkDir "out"
+    $WorkSubdirs = @($InputDir, $RuntimeDir, $AppImageRoot, $StageDir, $InnoDir, $OutDir)
+    $InputJar = Join-Path $InputDir $JarName
+    $WorkIcon = Join-Path $InnoDir "melocap.ico"
+    $WorkInstallerScript = Join-Path $InnoDir "MeloCap.iss"
+    $WorkInstallerPath = Join-Path $OutDir $InstallerName
+
+    Assert-RequiredFile -Path (Join-Path $JavaHome "bin\java.exe") -Label "Java 运行程序"
+    Assert-RequiredFile -Path (Join-Path $JavaHome "bin\jlink.exe") -Label "jlink 工具"
+    Assert-RequiredFile -Path (Join-Path $JavaHome "bin\jpackage.exe") -Label "jpackage 工具"
+    Assert-RequiredFile -Path $InnoCompiler -Label "Inno Setup 编译器"
+    Assert-RequiredFile -Path $IconPath -Label "安装程序图标"
+    Assert-RequiredFile -Path $LicensePath -Label "FFmpeg 许可证"
+    Assert-RequiredFile -Path $InstallerScript -Label "Inno Setup 脚本"
+    $JavaHome = (Resolve-Path -LiteralPath $JavaHome).ProviderPath
+    $InnoCompiler = (Resolve-Path -LiteralPath $InnoCompiler).ProviderPath
+
+    if ([string]::IsNullOrWhiteSpace($FfmpegSourceDir)) {
+        $Candidates = @(
+            (Join-Path $ProjectRoot "packaging\ffmpeg"),
+            (Join-Path $ProjectRoot "LiveRecDesktop-1.0.0-windows-x64-20261120-fonts-exe-portable"),
+            "C:\ffmpeg\ffmpeg-8.1.2-essentials_build\bin",
+            "C:\ffmpeg\bin"
+        )
+        foreach ($Candidate in $Candidates) {
+            $HasFfmpeg = Test-Path -LiteralPath (Join-Path $Candidate "ffmpeg.exe") -PathType Leaf
+            $HasFfprobe = Test-Path -LiteralPath (Join-Path $Candidate "ffprobe.exe") -PathType Leaf
+            if ($HasFfmpeg -and $HasFfprobe) {
+                $FfmpegSourceDir = $Candidate
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($FfmpegSourceDir)) {
+            throw ("找不到同时包含 ffmpeg.exe 和 ffprobe.exe 的目录。已依次检查：{0}。请使用 -FfmpegSourceDir 指定完整目录。" -f ($Candidates -join "；"))
+        }
+    }
+    elseif (-not [System.IO.Path]::IsPathRooted($FfmpegSourceDir)) {
+        $FfmpegSourceDir = Join-Path $ProjectRoot $FfmpegSourceDir
+    }
+
+    $FfmpegSourceDir = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $FfmpegSourceDir).ProviderPath)
+    if (Test-PathWithinDirectory -Path $FfmpegSourceDir -Directory $WorkDir) {
+        throw "FFmpeg 来源目录不能等于 WorkDir 或位于其下，请使用 -FfmpegSourceDir 指定独立的来源目录：$FfmpegSourceDir"
+    }
+    # 不允许通过目录联接或符号链接间接引用即将清理的文件。
+    Assert-PlainDirectoryPath -Path $FfmpegSourceDir -Label "FFmpeg 来源目录"
+    foreach ($Name in @("ffmpeg.exe", "ffprobe.exe")) {
+        $SourceFile = Join-Path $FfmpegSourceDir $Name
+        Assert-RequiredFile -Path $SourceFile -Label $Name
+        if ((Get-Item -LiteralPath $SourceFile -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "FFmpeg 来源必须使用实际文件，不能使用符号链接：$SourceFile"
+        }
+    }
+
+    foreach ($Dir in $WorkSubdirs) {
+        Assert-PlainDirectoryPath -Path $Dir -Label "打包工作目录"
+        if ((Test-PathWithinDirectory -Path $JavaHome -Directory $Dir) -or
+            (Test-PathWithinDirectory -Path $InnoCompiler -Directory $Dir)) {
+            throw "待清理的打包目录不能包含 JDK 或 Inno Setup 编译器：$Dir"
+        }
+    }
+
+    if (-not $SkipGradleBuild) {
+        Assert-RequiredFile -Path (Join-Path $ProjectRoot "gradlew.bat") -Label "Gradle 启动脚本"
+        $PreviousJavaHome = $env:JAVA_HOME
+        Push-Location -LiteralPath $ProjectRoot
+        try {
+            $env:JAVA_HOME = $JavaHome
+            Write-Host "正在构建 MeloCap UberJar……"
+            & .\gradlew.bat :app:packageUberJarForCurrentOS --console=plain
+            if ($LASTEXITCODE -ne 0) {
+                throw ("Gradle 构建失败（退出码：{0}）。" -f $LASTEXITCODE)
+            }
+        }
+        finally {
+            $env:JAVA_HOME = $PreviousJavaHome
+            Pop-Location
+        }
+    }
+
+    Assert-RequiredFile -Path $UberJarPath -Label "UberJar（请先构建，或取消 -SkipGradleBuild）"
+    $GitExe = (Get-Command git -CommandType Application -ErrorAction Stop).Source
+    $GitBranch = Get-GitValue -Arguments @("rev-parse", "--abbrev-ref", "HEAD")
+    $GitHead = Get-GitValue -Arguments @("rev-parse", "HEAD")
+    $GitStatus = Get-GitValue -Arguments @("status", "--porcelain")
+
+    # 仅清理列出的子目录；Directory.Delete 不递归进入其中的重解析点。
+    Write-Host ("正在重建打包工作目录：{0}" -f $WorkDir)
+    foreach ($Dir in $WorkSubdirs) {
+        if (Test-Path -LiteralPath $Dir -PathType Container) {
+            [System.IO.Directory]::Delete($Dir, $true)
+        }
+        # jlink 要求 --output 不存在，由它自行创建 runtime。
+        if ($Dir -ne $RuntimeDir) {
+            [void][System.IO.Directory]::CreateDirectory($Dir)
+        }
+    }
+    Copy-Item -LiteralPath $UberJarPath -Destination $InputJar -Force
+    Copy-Item -LiteralPath $IconPath -Destination $WorkIcon -Force
+    Copy-Item -LiteralPath $InstallerScript -Destination $WorkInstallerScript -Force
+
+    $RuntimeModules = @(
+        "java.base", "java.desktop", "java.instrument", "java.logging", "java.management",
+        "java.naming", "java.net.http", "java.sql", "java.xml", "jdk.charsets", "jdk.crypto.ec",
+        "jdk.crypto.mscapi", "jdk.localedata", "jdk.unsupported", "jdk.zipfs"
+    )
+    $JlinkArgs = @(
+        "--add-modules", ($RuntimeModules -join ',')
+        "--strip-debug", "--no-header-files", "--no-man-pages", "--strip-native-commands"
+        "--output", $RuntimeDir
+    )
+    $JpackageArgs = @(
+        "--type", "app-image", "--name", "MeloCap", "--app-version", $Version
+        "--vendor", "MeloCap", "--description", "MeloCap Desktop"
+        "--input", $InputDir, "--main-jar", $JarName, "--main-class", "com.liverec.desktop.MainKt"
+        "--runtime-image", $RuntimeDir, "--icon", $WorkIcon
+        "--java-options", "-Dfile.encoding=UTF-8"
+        "--java-options", "-Dcompose.application.configure.swing.globals=true"
+        "--dest", $AppImageRoot
+    )
+
+    # 直接传参；原生打包工具的工作目录和文件参数均使用 ASCII 路径。
+    Push-Location -LiteralPath $WorkDir
+    try {
+        Write-Host "正在生成 Java 运行时……"
+        & "$JavaHome\bin\jlink.exe" @JlinkArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw ("jlink 生成运行时失败（退出码：{0}）。" -f $LASTEXITCODE)
+        }
+
+        Write-Host "正在生成 MeloCap 应用镜像……"
+        & "$JavaHome\bin\jpackage.exe" @JpackageArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw ("jpackage 生成应用镜像失败（退出码：{0}）。" -f $LASTEXITCODE)
+        }
+        Assert-RequiredFile -Path (Join-Path $AppImageDir "MeloCap.exe") -Label "应用镜像启动程序"
+
+        Write-Host ("正在准备安装文件：{0}" -f $StageDir)
+        foreach ($Item in (Get-ChildItem -LiteralPath $AppImageDir -Force)) {
+            Copy-Item -LiteralPath $Item.FullName -Destination $StageDir -Recurse -Force
+        }
+        Copy-Item -LiteralPath (Join-Path $FfmpegSourceDir "ffmpeg.exe") -Destination $StageDir -Force
+        Copy-Item -LiteralPath (Join-Path $FfmpegSourceDir "ffprobe.exe") -Destination $StageDir -Force
+        Copy-Item -LiteralPath $LicensePath -Destination (Join-Path $StageDir "FFmpeg-LICENSE.txt") -Force
+        $StageJar = Join-Path $StageDir "app\$JarName"
+        Assert-RequiredFile -Path $StageJar -Label "待打包的 UberJar"
+
+        $BuildInfo = [ordered]@{
+            product = "MeloCap"
+            version = $Version
+            built_at = [DateTimeOffset]::UtcNow.ToString("o")
+            git_branch = $GitBranch
+            git_head = $GitHead
+            dirty = -not [string]::IsNullOrWhiteSpace($GitStatus)
+            exe_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "MeloCap.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            jar_sha256 = (Get-FileHash -LiteralPath $StageJar -Algorithm SHA256).Hash.ToLowerInvariant()
+            ffmpeg_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffmpeg.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            ffprobe_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffprobe.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            runtime_modules = $RuntimeModules
+        }
+        $Utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
+        $BuildInfoJson = ($BuildInfo | ConvertTo-Json -Depth 3) + "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $StageDir "build-info.json"), $BuildInfoJson, $Utf8WithoutBom)
+
+        Write-Host "正在生成中文单文件安装包……"
+        & $InnoCompiler "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $WorkInstallerScript
+        if ($LASTEXITCODE -ne 0) {
+            throw ("Inno Setup 编译失败（退出码：{0}）。" -f $LASTEXITCODE)
+        }
+        Assert-RequiredFile -Path $WorkInstallerPath -Label "安装包输出文件"
+    }
+    finally {
+        Pop-Location
+    }
+
+    [void][System.IO.Directory]::CreateDirectory($DistDir)
+    Copy-Item -LiteralPath $WorkInstallerPath -Destination $InstallerPath -Force
+    $InstallerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ChecksumPath = $InstallerPath + ".sha256"
+    $ChecksumText = "{0}  {1}`r`n" -f $InstallerHash, $InstallerName
+    [System.IO.File]::WriteAllText($ChecksumPath, $ChecksumText, [System.Text.Encoding]::ASCII)
+    $InstallerSize = (Get-Item -LiteralPath $InstallerPath).Length / 1MB
+
+    Write-Host "安装包打包完成。"
+    Write-Host ("完整路径：{0}" -f $InstallerPath)
+    Write-Host ("体积：{0:N2} MB" -f $InstallerSize)
+    Write-Host ("SHA-256：{0}" -f $InstallerHash)
+    Write-Host ("校验文件：{0}" -f $ChecksumPath)
+}
+catch {
+    [Console]::Error.WriteLine(("安装包打包失败：{0}" -f $_.Exception.Message))
+    exit 1
+}

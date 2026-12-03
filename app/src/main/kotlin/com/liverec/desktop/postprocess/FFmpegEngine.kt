@@ -76,30 +76,105 @@ object FFmpegEngine {
     private val progressOnlyPattern = Pattern.compile("""^\s*(?:frame=|size=).*time=.*(?:bitrate=|speed=)""")
     private const val STDERR_TAIL_LINES = 20
 
-    fun resolveFfmpegPath(configuredPath: String = ""): String {
-        if (configuredPath.isNotBlank()) {
-            val file = File(configuredPath)
-            if (file.exists() && file.canExecute()) return file.absolutePath
+    /** 按安装目录、Compose 资源目录、当前进程、代码位置与工作目录的顺序发现随包工具目录。 */
+    internal fun discoverBundledToolDirs(): List<File> {
+        val directories = linkedSetOf<File>()
+
+        fun addDirectory(directory: File?) {
+            if (directory?.isDirectory == true) {
+                directories += directory.absoluteFile.toPath().normalize().toFile()
+            }
         }
 
-        val candidates = listOf(
-            """C:\ffmpeg\ffmpeg-8.1.2-essentials_build\bin\ffmpeg.exe""",
-            """C:\ffmpeg\bin\ffmpeg.exe""",
-            """C:\Program Files\ffmpeg\bin\ffmpeg.exe""",
-        )
-        for (c in candidates) {
-            val file = File(c)
-            if (file.exists()) return file.absolutePath
+        fun addLauncherDirectories(launcher: File?) {
+            val parent = launcher?.absoluteFile?.parentFile ?: return
+            addDirectory(parent)
+            addDirectory(File(parent, "app"))
+            addDirectory(File(parent, "bin"))
+        }
+
+        fun propertyFile(name: String): File? = System.getProperty(name)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it).absoluteFile }
+
+        addLauncherDirectories(propertyFile("jpackage.app-path"))
+
+        val resourcesDir = propertyFile("compose.application.resources.dir")
+        addDirectory(resourcesDir)
+        addDirectory(resourcesDir?.parentFile)
+        addDirectory(resourcesDir?.parentFile?.parentFile)
+
+        val processCommand = runCatching {
+            ProcessHandle.current().info().command().orElse(null)
+        }.onFailure {
+            AppLog.w(TAG, "读取当前程序路径失败：${it.message}", it)
+        }.getOrNull()
+        addLauncherDirectories(processCommand?.takeIf { it.isNotBlank() }?.let { File(it) })
+
+        val codeSourceFile = runCatching {
+            FFmpegEngine::class.java.protectionDomain?.codeSource?.location?.toURI()?.let { File(it) }
+        }.onFailure {
+            AppLog.w(TAG, "读取应用代码目录失败：${it.message}", it)
+        }.getOrNull()
+        val codeDir = codeSourceFile?.let { if (it.isDirectory) it else it.absoluteFile.parentFile }
+        addDirectory(codeDir)
+        addDirectory(codeDir?.parentFile)
+
+        val workingDir = propertyFile("user.dir")
+        addDirectory(workingDir)
+        addDirectory(workingDir?.let { File(it, "bin") })
+
+        return directories.toList()
+    }
+
+    fun resolveFfmpegPath(configuredPath: String = ""): String = resolveFfmpegPath(
+        configuredPath,
+        discoverBundledToolDirs(),
+        listOf(
+            File("""C:\ffmpeg\ffmpeg-8.1.2-essentials_build\bin\ffmpeg.exe"""),
+            File("""C:\ffmpeg\bin\ffmpeg.exe"""),
+            File("""C:\Program Files\ffmpeg\bin\ffmpeg.exe"""),
+        ),
+    )
+
+    internal fun resolveFfmpegPath(
+        configuredPath: String,
+        bundledDirs: List<File>,
+        systemCandidates: List<File>,
+    ): String {
+        if (configuredPath.isNotBlank()) {
+            val file = File(configuredPath)
+            if (file.isFile && file.canExecute()) return file.absolutePath
+        }
+
+        val toolNames = if (System.getProperty("os.name", "").startsWith("Windows", ignoreCase = true)) {
+            listOf("ffmpeg.exe")
+        } else {
+            listOf("ffmpeg.exe", "ffmpeg")
+        }
+        for (directory in bundledDirs) {
+            for (name in toolNames) {
+                val file = File(directory, name)
+                if (file.isFile) return file.absolutePath
+            }
+        }
+        for (file in systemCandidates) {
+            if (file.isFile) return file.absolutePath
         }
 
         return "ffmpeg"
     }
 
-    fun resolveFfprobePath(ffmpegPath: String): String {
-        val ffmpegFile = File(ffmpegPath)
-        if (ffmpegFile.isAbsolute) {
-            val probeCandidate = File(ffmpegFile.parentFile, "ffprobe.exe")
-            if (probeCandidate.exists()) return probeCandidate.absolutePath
+    fun resolveFfprobePath(ffmpegPath: String): String =
+        resolveFfprobePath(ffmpegPath, discoverBundledToolDirs())
+
+    internal fun resolveFfprobePath(ffmpegPath: String, bundledDirs: List<File>): String {
+        val directories = listOfNotNull(File(ffmpegPath).parentFile) + bundledDirs
+        for (directory in directories) {
+            for (name in listOf("ffprobe.exe", "ffprobe")) {
+                val file = File(directory, name)
+                if (file.isFile) return file.absolutePath
+            }
         }
         return "ffprobe"
     }
