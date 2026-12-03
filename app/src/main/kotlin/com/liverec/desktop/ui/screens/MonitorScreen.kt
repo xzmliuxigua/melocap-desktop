@@ -3,9 +3,6 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -63,6 +60,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
@@ -74,6 +72,10 @@ import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.recorder.RoomOverrides
+import com.liverec.desktop.replay.ReplayController
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySession
+import com.liverec.desktop.replay.selectHotkeyTarget
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.components.*
@@ -91,21 +93,31 @@ import com.sun.jna.ptr.IntByReference
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import kotlinx.coroutines.flow.StateFlow
 
 internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
     Start("立即录制"), Stop("停止录制"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
+    SaveReplay("保存即时回放"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
+    ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
+    OpenSavedReplay("打开最近保存的回放"), OpenExports("前往导出作品"),
 }
 
 @Composable
-fun MonitorScreen(onRequestPlay: ((PlaybackRequest) -> Unit)? = null) {
+fun MonitorScreen(
+    onRequestPlay: ((PlaybackRequest) -> Unit)? = null,
+    hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
+) {
     val streamers by MonitorHost.streamers.collectAsState()
     val isMonitoring by MonitorHost.running.collectAsState()
     val statuses by MonitorHost.statuses.collectAsState()
     val sessions by RecordingController.sessions.collectAsState()
+    val replaySessions by ReplayController.sessions.collectAsState()
+    val pinnedReplayKey by ReplayController.pinnedTargetKey.collectAsState()
     val directory by RoomDirectory.entries.collectAsState()
     val config by MonitorHost.config.collectAsState()
+    val hotkeyStatus = hotkeyStatusFlow?.collectAsState()?.value
     val coroutineScope = rememberCoroutineScope()
 
     var showAddDialog by remember { mutableStateOf(false) }
@@ -165,6 +177,9 @@ fun MonitorScreen(onRequestPlay: ((PlaybackRequest) -> Unit)? = null) {
             streamers = streamers,
             statuses = statuses,
             activeSessions = sessions,
+            replaySessions = replaySessions,
+            pinnedReplayKey = pinnedReplayKey,
+            hotkeyStatus = hotkeyStatus,
             directory = directory,
             config = config,
             isMonitoring = isMonitoring,
@@ -197,21 +212,98 @@ fun MonitorScreen(onRequestPlay: ((PlaybackRequest) -> Unit)? = null) {
                         }
                     }
                     MonitorRoomAction.Check -> MonitorHost.checkNow(streamer.id)
-                    MonitorRoomAction.Start -> RecordingController.start(
-                        platform = streamer.platform,
-                        roomInput = streamer.roomId,
-                        key = streamer.sessionKey,
-                        streamerId = streamer.id,
-                        displayName = streamer.label,
-                        quality = streamer.quality,
-                        perRoomSegmentMinutes = streamer.segmentMinutes,
-                        perRoomRecordDanmaku = streamer.recordDanmaku,
-                        overrides = RoomOverrides.of(streamer),
-                    )
-                    MonitorRoomAction.Stop, MonitorRoomAction.Pause -> MonitorHost.pauseAutoRecord(streamer.id)
-                    // 卡片菜单通过绑定的 RecordingSession 直接提交，不按房间回查另一场录制。
+                    MonitorRoomAction.Start -> {
+                        val replay = ReplayController.session(streamer.sessionKey)
+                        if (replay != null || MonitorHost.statuses.value[streamer.id]?.phase == MonitorPhase.REPLAY_BUFFERING) {
+                            val text = if (replay?.phase == ReplayPhase.STOPPING) "回放缓冲正在收尾，请稍后再开始录制"
+                            else "请先停止该主播的回放缓冲，再开始完整录制"
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, text)
+                        } else {
+                            RecordingController.start(
+                                platform = streamer.platform,
+                                roomInput = streamer.roomId,
+                                key = streamer.sessionKey,
+                                streamerId = streamer.id,
+                                displayName = streamer.label,
+                                quality = streamer.quality,
+                                perRoomSegmentMinutes = streamer.segmentMinutes,
+                                perRoomRecordDanmaku = streamer.recordDanmaku,
+                                overrides = RoomOverrides.of(streamer),
+                            )
+                        }
+                    }
+                    MonitorRoomAction.Stop -> {
+                        if (streamer.liveMode == LiveTriggerMode.FULL_RECORD) {
+                            MonitorHost.pauseAutoRecord(streamer.id)
+                        } else {
+                            RecordingController.stop(streamer.sessionKey)
+                        }
+                        if (streamer.legacyMonitorSessionKey != streamer.sessionKey) {
+                            RecordingController.stop(streamer.legacyMonitorSessionKey)
+                        }
+                    }
+                    // 打点由卡片或检视器绑定当前 RecordingSession 提交，不按房间回查另一场录制。
                     MonitorRoomAction.Mark -> Unit
-                    MonitorRoomAction.Resume -> MonitorHost.resumeAutoRecord(streamer.id)
+                    MonitorRoomAction.Pause -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.WATCH_ONLY)
+                    MonitorRoomAction.Resume -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.FULL_RECORD)
+                    MonitorRoomAction.SaveReplay -> ReplayController.saveReplay(streamer.sessionKey, viaHotkey = false)
+                    MonitorRoomAction.StartReplay -> {
+                        val recording = RecordingController.session(streamer.sessionKey)
+                            ?: RecordingController.session(streamer.legacyMonitorSessionKey)
+                        val phase = MonitorHost.statuses.value[streamer.id]?.phase
+                        val replay = ReplayController.session(streamer.sessionKey)
+                        feedback = when {
+                            recording != null || phase == MonitorPhase.RECORDING -> FeedbackMessage(
+                                DesktopFeedbackTone.Warning,
+                                "该主播正在完整录制中，请先停止录制后再开启即时回放",
+                            )
+                            replay != null || phase == MonitorPhase.REPLAY_BUFFERING -> FeedbackMessage(
+                                DesktopFeedbackTone.Info,
+                                if (replay?.phase == ReplayPhase.STOPPING) "回放缓冲正在收尾，请稍后再试" else "该主播已在准备或进行回放缓冲",
+                            )
+                            ReplayController.start(
+                                platform = streamer.platform,
+                                roomInput = streamer.roomId,
+                                key = streamer.sessionKey,
+                                streamerId = streamer.id,
+                                displayName = streamer.recordName,
+                                automatic = false,
+                                quality = streamer.quality,
+                                perRoomReplayDurationSeconds = streamer.replayDurationSeconds,
+                                perRoomRecordDanmaku = streamer.recordDanmaku,
+                                overrides = RoomOverrides.of(streamer),
+                            ) -> FeedbackMessage(DesktopFeedbackTone.Info, "正在为「${streamer.label}」开启即时回放")
+                            else -> FeedbackMessage(DesktopFeedbackTone.Warning, "暂时无法开启即时回放，请稍后再试")
+                        }
+                    }
+                    MonitorRoomAction.StopReplay -> {
+                        val replay = ReplayController.session(streamer.sessionKey)
+                        val scheduled = MonitorHost.statuses.value[streamer.id]?.phase == MonitorPhase.REPLAY_BUFFERING
+                        val liveMode = MonitorHost.streamers.value.firstOrNull { it.id == streamer.id }?.liveMode
+                        when {
+                            replay?.phase == ReplayPhase.STOPPING -> Unit
+                            liveMode == LiveTriggerMode.INSTANT_REPLAY && (replay?.automatic ?: scheduled) -> {
+                                MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.WATCH_ONLY)
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已切换为仅检测提醒，不再自动开启回放缓冲")
+                            }
+                            replay != null -> {
+                                ReplayController.stop(streamer.sessionKey)
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在停止「${streamer.label}」的回放缓冲")
+                            }
+                            else -> Unit
+                        }
+                    }
+                    MonitorRoomAction.ToggleReplayPin -> ReplayController.togglePinnedTarget(streamer.sessionKey)
+                    MonitorRoomAction.SetModeReplay -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.INSTANT_REPLAY)
+                    MonitorRoomAction.OpenSavedReplay -> {
+                        val file = ReplayController.session(streamer.sessionKey)?.lastSavedFile
+                        if (file?.isFile == true) {
+                            DesktopUtils.openFile(file)
+                        } else {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "找不到最近保存的回放文件，请到「导出作品」查看")
+                        }
+                    }
+                    MonitorRoomAction.OpenExports -> onNavRequested?.invoke(NavItem.EXPORT)
                     MonitorRoomAction.Edit -> editingStreamer = streamer
                     MonitorRoomAction.Remove -> streamerToDelete = streamer
                 }
@@ -221,6 +313,7 @@ fun MonitorScreen(onRequestPlay: ((PlaybackRequest) -> Unit)? = null) {
             onAddMarker = ::handleAddMarker,
             onRenameMarker = ::handleRenameMarker,
             onRemoveMarker = ::handleRemoveMarker,
+            onReplayTargetSelected = ReplayController::setSelectedTarget,
         )
 
         if (showAddDialog) AddStreamerDialog(onDismissRequest = { showAddDialog = false })
@@ -325,10 +418,11 @@ private val monitorStatusFilters = listOf(MonitorStatusFilter("全部"), Monitor
     MonitorUiStatus.entries.map { MonitorStatusFilter(if (it == MonitorUiStatus.Recording) "录制（含准备）" else it.label, it) }
 
 private val MonitorPhase.isLive: Boolean
-    get() = this == MonitorPhase.RECORDING || this == MonitorPhase.WATCH_ONLY || this == MonitorPhase.QUEUED
+    get() = this == MonitorPhase.RECORDING || this == MonitorPhase.REPLAY_BUFFERING ||
+        this == MonitorPhase.WATCH_ONLY || this == MonitorPhase.QUEUED
 
 private val MonitorRowModel.isLive: Boolean
-    get() = activeRecording || roomStatus.phase.isLive
+    get() = activeRecording || activeReplay || roomStatus.phase.isLive
 
 internal val MonitorRowModel.isLiveRoom: Boolean
     get() = isLive
@@ -354,6 +448,10 @@ internal fun MonitorWorkbench(
     onAddMarker: (RecordingSession) -> Unit = {},
     onRenameMarker: (RecordingSession, String, String) -> Unit = { _, _, _ -> },
     onRemoveMarker: (RecordingSession, String) -> Unit = { _, _ -> },
+    replaySessions: List<ReplaySession> = emptyList(),
+    pinnedReplayKey: String? = null,
+    hotkeyStatus: HotkeyStatus? = null,
+    onReplayTargetSelected: (String?) -> Unit = {},
 ) {
     var statusFilter by remember { mutableStateOf(monitorStatusFilters.first()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -365,18 +463,28 @@ internal fun MonitorWorkbench(
 
     val sessionsByKey = remember(activeSessions) { activeSessions.associateBy { it.key } }
     val sessionKeys = sessionsByKey.keys
+    val replaySessionsByKey = remember(replaySessions) { replaySessions.associateBy { it.key } }
+    // 停止后可以继续保存已捕获的快照，但该会话不再计入缓冲。
+    val replayByKey = remember(replaySessionsByKey) { replaySessionsByKey.filterValues { it.phase != ReplayPhase.STOPPING } }
+    val bufferingReplayKeys = remember(replayByKey) { replayByKey.filterValues { it.phase == ReplayPhase.BUFFERING }.keys }
     val directoryText = remember(streamers, directory, statuses) {
         monitorDirectoryTextByStreamerId(streamers, directory, nowMillis = System.currentTimeMillis())
     }
-    val rows = remember(streamers, statuses, sessionKeys, directoryText) {
-        stableMonitorRows(streamers, statuses, sessionKeys, directoryText)
+    val rows = remember(streamers, statuses, sessionKeys, directoryText, replayByKey.keys) {
+        stableMonitorRows(streamers, statuses, sessionKeys, directoryText, activeReplayKeys = replayByKey.keys)
     }
-    val visibleRows = remember(rows, statusFilter) {
-        val scope = if (statusFilter.liveOnly) rows.filter { it.isLive } else rows
+    val visibleRows = remember(rows, statusFilter, bufferingReplayKeys) {
+        val scope = when {
+            statusFilter.liveOnly -> rows.filter { it.isLive }
+            statusFilter.status == MonitorUiStatus.ReplayBuffering -> rows.filter { it.streamer.sessionKey in bufferingReplayKeys }
+            else -> rows
+        }
         filterMonitorRows(scope, query = "", platform = null, status = statusFilter.status)
     }
     fun sessionFor(row: MonitorRowModel): RecordingSession? =
         sessionsByKey[row.streamer.sessionKey] ?: sessionsByKey[row.streamer.legacyMonitorSessionKey]
+    fun replayFor(row: MonitorRowModel): ReplaySession? =
+        replaySessionsByKey[row.streamer.sessionKey]?.takeUnless { row.activeRecording && it.phase == ReplayPhase.STOPPING }
 
     val attention = remember(rows) {
         rows.filter { it.uiStatus in monitorAttentionStatuses }
@@ -384,6 +492,18 @@ internal fun MonitorWorkbench(
     val overlayRoomId = (overlay as? MonitorOverlay.Room)?.streamerId
     val overlayRow = rows.firstOrNull { it.streamer.id == overlayRoomId }
     val selectedRow = rows.firstOrNull { it.streamer.id == selectedId }
+    val selectedReplayKey = (overlayRow ?: selectedRow)?.streamer?.sessionKey
+    LaunchedEffect(selectedReplayKey) {
+        onReplayTargetSelected(selectedReplayKey)
+    }
+    val hotkeyTargetKey = remember(replaySessions, pinnedReplayKey, selectedReplayKey) {
+        selectHotkeyTarget(replaySessions, pinnedReplayKey, selectedReplayKey)?.key
+    }
+    val hotkeyLabel = (hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
+    fun openRoom(id: String, wide: Boolean) {
+        selectedId = id
+        if (wide) showInspector = true else overlay = MonitorOverlay.Room(id)
+    }
     fun dismissOverlay() {
         restoreFocusTo = overlay
         overlay = null
@@ -522,6 +642,7 @@ internal fun MonitorWorkbench(
                             ) {
                                 items(visibleRows, key = { it.streamer.id }) { row ->
                                     val streamer = row.streamer
+                                    val replay = replayFor(row)
                                     val cardLabel = roomLabelsOf(
                                         streamer.platform.key,
                                         streamer.roomId,
@@ -536,21 +657,21 @@ internal fun MonitorWorkbench(
                                             entry = directory[streamer.sessionKey],
                                             session = activeSession,
                                             allowMotion = allowRecordingPulse,
-                                            selected = wide && showInspector && streamer.id == selectedRow?.streamer?.id,
+                                            selected = wide && showInspector && streamer.id == selectedId,
                                             restoreFocus = restoreRoomId == streamer.id,
                                             onFocusRestored = { restoreFocusTo = null },
-                                            onDetails = {
-                                                if (wide) {
-                                                    selectedId = streamer.id
-                                                    showInspector = true
+                                            onDetails = { openRoom(streamer.id, wide) },
+                                            onAction = { action ->
+                                                if (action == MonitorRoomAction.Mark) {
+                                                    activeSession?.let(onAddMarker)
                                                 } else {
-                                                    overlay = MonitorOverlay.Room(streamer.id)
+                                                    onRoomAction(streamer, action)
                                                 }
                                             },
-                                            onAction = { action ->
-                                                if (action == MonitorRoomAction.Mark && activeSession != null) onAddMarker(activeSession)
-                                                else if (action != MonitorRoomAction.Mark) onRoomAction(streamer, action)
-                                            },
+                                            replaySession = replay,
+                                            isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                            hotkeyLabel = hotkeyLabel,
+                                            isReplayPinned = streamer.sessionKey == pinnedReplayKey,
                                         )
                                         if (activeSession != null && activeSession.phase == Phase.RECORDING) {
                                             Box(
@@ -575,7 +696,8 @@ internal fun MonitorWorkbench(
                     MonitorBottomStatusDock(
                         totalCount = streamers.size,
                         liveCount = rows.count { it.isLive },
-                        recordingCount = activeSessions.size,
+                        recordingCount = activeSessions.count { it.phase == Phase.RECORDING || it.phase == Phase.PREPARING },
+                        replayCount = bufferingReplayKeys.size,
                         queuedCount = statuses.values.count { it.phase == MonitorPhase.QUEUED },
                         attentionCount = attention.size,
                         concurrencyLabel = if (config.maxConcurrentRecordings == 0) "不限并发" else "上限 ${config.maxConcurrentRecordings} 路",
@@ -584,8 +706,8 @@ internal fun MonitorWorkbench(
                         attentionFocus = attentionFocus,
                         onSelectFilter = { statusFilter = it },
                         onAttentionClick = {
+                            selectedId = null
                             if (wide) {
-                                selectedId = null
                                 showInspector = true
                             } else {
                                 overlay = MonitorOverlay.Attention
@@ -643,16 +765,23 @@ internal fun MonitorWorkbench(
                                     onRemoveMarker = onRemoveMarker,
                                 )
                             } else {
+                                val streamer = inspectorRow.streamer
                                 MonitorRoomDetail(
-                                    inspectorRow,
-                                    directory,
-                                    sessionFor(inspectorRow),
-                                    { onRoomAction(inspectorRow.streamer, it) },
+                                    row = inspectorRow,
+                                    directory = directory,
+                                    session = sessionFor(inspectorRow),
+                                    onAction = { onRoomAction(streamer, it) },
                                     onClose = { selectedId = null },
                                     modifier = panelModifier,
                                     onAddMarker = onAddMarker,
                                     onRenameMarker = onRenameMarker,
                                     onRemoveMarker = onRemoveMarker,
+                                    config = config,
+                                    replaySession = replayFor(inspectorRow),
+                                    isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                    hotkeyLabel = hotkeyLabel,
+                                    isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                                    allowReplayPulse = allowRecordingPulse,
                                 )
                             }
                         }
@@ -672,13 +801,24 @@ internal fun MonitorWorkbench(
                 )
             }
             is MonitorOverlay.Room -> if (overlayRow != null) {
+                val streamer = overlayRow.streamer
                 MonitorDetailDialog("主播详情", ::dismissOverlay) {
                     MonitorRoomDetail(
-                        overlayRow, directory, sessionFor(overlayRow), { onRoomAction(overlayRow.streamer, it) },
-                        onClose = null, modifier = Modifier.fillMaxWidth().weight(1f),
+                        row = overlayRow,
+                        directory = directory,
+                        session = sessionFor(overlayRow),
+                        onAction = { onRoomAction(streamer, it) },
+                        onClose = null,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
                         onAddMarker = onAddMarker,
                         onRenameMarker = onRenameMarker,
                         onRemoveMarker = onRemoveMarker,
+                        config = config,
+                        replaySession = replayFor(overlayRow),
+                        isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                        hotkeyLabel = hotkeyLabel,
+                        isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                        allowReplayPulse = allowRecordingPulse,
                     )
                 }
             }
@@ -692,6 +832,7 @@ private fun MonitorBottomStatusDock(
     totalCount: Int,
     liveCount: Int,
     recordingCount: Int,
+    replayCount: Int,
     queuedCount: Int,
     attentionCount: Int,
     concurrencyLabel: String,
@@ -703,7 +844,8 @@ private fun MonitorBottomStatusDock(
 ) {
     val allFilter = monitorStatusFilters.first()
     val liveFilter = monitorStatusFilters[1]
-    val recFilter = monitorStatusFilters.firstOrNull { it.status == MonitorUiStatus.Recording } ?: allFilter
+    val recFilter = monitorStatusFilters.first { it.status == MonitorUiStatus.Recording }
+    val replayFilter = monitorStatusFilters.first { it.status == MonitorUiStatus.ReplayBuffering }
     val dockShape = RoundedCornerShape(12.dp)
 
     WindowDragHandleArea(modifier = Modifier.fillMaxWidth()) {
@@ -764,6 +906,27 @@ private fun MonitorBottomStatusDock(
                     maxLines = 1,
                 )
                 Text("· $concurrencyLabel", fontSize = 11.sp, style = TabularNumberStyle, color = AppleColors.LabelTertiary, maxLines = 1)
+            }
+
+            MonitorDockDivider()
+
+            AppTooltip("筛选回放缓冲中") {
+                MonitorDockSegment(
+                    selected = statusFilter == replayFilter,
+                    selectedBg = StatusColors.InfoBg,
+                    onClick = { onSelectFilter(if (statusFilter == replayFilter) allFilter else replayFilter) },
+                    modifier = Modifier.testTag("monitor-kpi-replay"),
+                ) {
+                    PulsingDot(color = StatusColors.Info, size = 5.dp, pulsing = replayCount > 0 && allowRecordingPulse)
+                    Text(
+                        "回放缓冲 $replayCount 路",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TabularNumberStyle,
+                        color = AppleColors.LabelPrimary,
+                        maxLines = 1,
+                    )
+                }
             }
 
             MonitorDockDivider()
@@ -849,13 +1012,51 @@ private fun MonitorDockSegment(
     )
 }
 
-internal fun monitorActions(row: MonitorRowModel): List<MonitorRoomAction> = listOfNotNull(
-    MonitorRoomAction.Open, MonitorRoomAction.Copy, MonitorRoomAction.Check,
-    if (row.activeRecording) MonitorRoomAction.Mark else null,
-    if (row.activeRecording) MonitorRoomAction.Stop else MonitorRoomAction.Start,
-    if (row.streamer.autoRecord) MonitorRoomAction.Pause else MonitorRoomAction.Resume,
-    MonitorRoomAction.Edit, MonitorRoomAction.Remove,
-)
+internal fun MonitorRowModel.canStartReplay(replaySession: ReplaySession?): Boolean =
+    replaySession == null && !activeRecording && !activeReplay &&
+        uiStatus != MonitorUiStatus.Recording && uiStatus != MonitorUiStatus.ReplayBuffering
+
+internal fun monitorLiveModeActions(streamer: Streamer): List<MonitorRoomAction> = buildList {
+    if (streamer.liveMode != LiveTriggerMode.FULL_RECORD) add(MonitorRoomAction.Resume)
+    if (streamer.liveMode != LiveTriggerMode.INSTANT_REPLAY) add(MonitorRoomAction.SetModeReplay)
+    if (streamer.liveMode != LiveTriggerMode.WATCH_ONLY) add(MonitorRoomAction.Pause)
+}
+
+internal fun monitorActions(
+    row: MonitorRowModel,
+    replaySession: ReplaySession? = null,
+    isReplayPinned: Boolean = false,
+): List<MonitorRoomAction> = buildList {
+    add(MonitorRoomAction.Open)
+    add(MonitorRoomAction.Copy)
+    add(MonitorRoomAction.Check)
+    when {
+        replaySession != null -> {
+            if (replaySession.canSaveFromUi) add(MonitorRoomAction.SaveReplay)
+            if (replaySession.phase != ReplayPhase.STOPPING) add(MonitorRoomAction.StopReplay)
+        }
+        row.activeRecording -> {
+            add(MonitorRoomAction.Mark)
+            add(MonitorRoomAction.Stop)
+        }
+        row.uiStatus == MonitorUiStatus.ReplayBuffering -> add(MonitorRoomAction.StopReplay)
+        else -> {
+            add(MonitorRoomAction.Start)
+            if (row.canStartReplay(replaySession)) add(MonitorRoomAction.StartReplay)
+        }
+    }
+    if (replaySession?.phase == ReplayPhase.BUFFERING || isReplayPinned) add(MonitorRoomAction.ToggleReplayPin)
+    addAll(monitorLiveModeActions(row.streamer))
+    add(MonitorRoomAction.Edit)
+    add(MonitorRoomAction.Remove)
+}
+
+internal fun monitorActionLabel(action: MonitorRoomAction, replaySession: ReplaySession?, isReplayPinned: Boolean): String =
+    when (action) {
+        MonitorRoomAction.SaveReplay -> replaySession?.let { "保存最近 ${formatReplayDurationLabel(it.targetWindowSeconds)}回放" } ?: action.label
+        MonitorRoomAction.ToggleReplayPin -> if (isReplayPinned) "取消热键目标" else "设为热键目标"
+        else -> action.label
+    }
 
 @Composable
 private fun LiveCardMarkPill(
@@ -970,12 +1171,18 @@ data class StreamerBadge(
     val isProtected: Boolean = false,
 )
 
-internal fun streamerBadgesOf(streamer: Streamer): List<StreamerBadge> = buildList {
+internal fun streamerBadgesOf(streamer: Streamer, includeLiveMode: Boolean = true): List<StreamerBadge> = buildList {
     if (streamer.keepForever) {
         add(StreamerBadge("永久保留", active = true, isProtected = true))
     }
-    val autoText = if (streamer.autoRecord) "自动录制" else "仅检测提醒"
-    add(StreamerBadge(autoText, active = streamer.autoRecord))
+    if (includeLiveMode) {
+        val badge = when {
+            streamer.isInstantReplay -> StreamerBadge(LiveTriggerMode.INSTANT_REPLAY.displayName, active = true)
+            streamer.autoRecord -> StreamerBadge("自动录制", active = true)
+            else -> StreamerBadge("仅检测提醒")
+        }
+        add(badge)
+    }
 
     val segText = when (streamer.segmentMinutes) {
         SEGMENT_INHERIT -> "分段:默认"
@@ -1011,8 +1218,8 @@ internal fun streamerBadgesOf(streamer: Streamer): List<StreamerBadge> = buildLi
 }
 
 /** Keep every user override visible without repeating inherited defaults. */
-internal fun compactDisplayBadgesOf(streamer: Streamer): List<StreamerBadge> {
-    val allDefault = streamer.autoRecord &&
+internal fun compactDisplayBadgesOf(streamer: Streamer, includeLiveMode: Boolean = true): List<StreamerBadge> {
+    val allDefault = streamer.autoRecord && !streamer.isInstantReplay &&
         !streamer.keepForever &&
         streamer.segmentMinutes == SEGMENT_INHERIT &&
         streamer.recordDanmaku == DANMAKU_INHERIT &&
@@ -1020,9 +1227,9 @@ internal fun compactDisplayBadgesOf(streamer: Streamer): List<StreamerBadge> {
         streamer.recordDanmakuSuperChat == INHERIT_SWITCH &&
         streamer.autoConvertToMp4 == INHERIT_SWITCH
     if (allDefault) {
-        return listOf(StreamerBadge("自动录 · 默认策略", active = true))
+        return if (includeLiveMode) listOf(StreamerBadge("自动录 · 默认策略", active = true)) else emptyList()
     }
-    return streamerBadgesOf(streamer).filter { badge ->
+    return streamerBadgesOf(streamer, includeLiveMode).filter { badge ->
         badge.text != "分段:默认" && badge.text != "弹幕:默认"
     }
 }

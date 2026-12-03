@@ -105,7 +105,11 @@ class MonitorStore(val file: File = defaultFile()) {
     }
 
     fun setAutoRecord(id: String, autoRecord: Boolean) {
-        updateStreamer(id) { it.copy(autoRecord = autoRecord) }
+        setLiveMode(id, if (autoRecord) LiveTriggerMode.FULL_RECORD else LiveTriggerMode.WATCH_ONLY)
+    }
+
+    fun setLiveMode(id: String, mode: LiveTriggerMode) {
+        updateStreamer(id) { it.withLiveMode(mode) }
     }
 
     fun markLive(id: String, atMillis: Long, startAtMillis: Long = 0L) {

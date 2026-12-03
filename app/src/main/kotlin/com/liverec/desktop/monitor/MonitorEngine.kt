@@ -1,6 +1,8 @@
 package com.liverec.desktop.monitor
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.LiveTriggerMode
+import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LivePlatform
@@ -39,6 +41,7 @@ enum class MonitorPhase {
     WAITING,
     CHECKING,
     RECORDING,
+    REPLAY_BUFFERING,
     QUEUED,
     WATCH_ONLY,
     BACKOFF,
@@ -54,6 +57,11 @@ interface RecordingDriver {
     val canRecord: Boolean
     suspend fun record(streamer: Streamer)
     fun stop(sessionKey: String)
+
+    val activeReplayCount: Int get() = 0
+    fun isBuffering(sessionKey: String): Boolean = false
+    suspend fun bufferReplay(streamer: Streamer) {}
+    fun stopReplay(sessionKey: String) {}
 }
 
 /**
@@ -73,9 +81,14 @@ class MonitorEngine(
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
-    private val dispatched: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val dispatchedKeys = ConcurrentHashMap<String, String>()
-    private val knownKeys = ConcurrentHashMap<String, String>()
+    private data class DispatchedSession(val sessionKey: String, val mode: LiveTriggerMode) {
+        fun matches(streamer: Streamer?): Boolean =
+            streamer != null && streamer.enabled && streamer.sessionKey == sessionKey && streamer.liveMode == mode
+    }
+
+    // 按主播 id 登记派发，在驱动公布会话之前也要占用一个并发额度。
+    private val dispatchedKeys = ConcurrentHashMap<String, DispatchedSession>()
+    private var knownModes: Map<String, LiveTriggerMode> = emptyMap()
     private val directoryFetchActive = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private var recordScope: CoroutineScope? = null
@@ -99,7 +112,6 @@ class MonitorEngine(
             while (currentCoroutineContext().isActive) {
                 syncStatuses()
                 stopRecordingsForInactiveStreamers()
-                rememberKeys()
 
                 val due = pickNextDue()
                 if (due == null) {
@@ -124,14 +136,12 @@ class MonitorEngine(
         } catch (e: Exception) {
             AppLog.e(TAG, "监控循环异常退出：${e.message}", e)
         } finally {
-            knownKeys.entries.filter { it.value in dispatched }.forEach { (key, id) ->
-                stopIfRecording(id, key, key)
-            }
-
+            val sessions = ArrayList(dispatchedKeys.values)
+            sessions.forEach { (key, mode) -> stopSession(key, mode, key) }
             recordings.cancel()
             recordScope = null
-            dispatched.clear()
             dispatchedKeys.clear()
+            knownModes = emptyMap()
             _running.value = false
             AppLog.i(TAG, "自动监控停止")
         }
@@ -139,11 +149,12 @@ class MonitorEngine(
 
     private fun pickNextDue(): Streamer? {
         val now = clock()
+        val reservedKeys = dispatchedKeys.values.mapTo(mutableSetOf()) { it.sessionKey }
         return store.streamers.value
             .asSequence()
             .filter { it.enabled }
-            .filterNot { it.id in dispatched }
-            .filterNot { driver.isRecording(it.sessionKey) }
+            .filterNot { dispatchedKeys.containsKey(it.id) || it.sessionKey in reservedKeys }
+            .filterNot { driver.isRecording(it.sessionKey) || driver.isBuffering(it.sessionKey) }
             .filter { status(it.id).nextCheckAtMillis <= now }
             .minByOrNull { status(it.id).nextCheckAtMillis }
     }
@@ -194,7 +205,7 @@ class MonitorEngine(
     private fun onLive(streamer: Streamer, liveStartAtMillis: Long) {
         store.markLive(streamer.id, clock(), liveStartAtMillis)
 
-        if (!streamer.autoRecord) {
+        if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY) {
             update(streamer.id) {
                 it.copy(
                     phase = MonitorPhase.WATCH_ONLY,
@@ -208,11 +219,17 @@ class MonitorEngine(
         }
 
         val max = store.config.value.maxConcurrentRecordings
-        if (max != 0 && inFlight() >= max) {
+        val used = if (max == MonitorConfig.UNLIMITED_CONCURRENCY) 0 else inFlight()
+        val queueNote = when {
+            max != MonitorConfig.UNLIMITED_CONCURRENCY && used >= max -> "已开播，但并发额度已满（$used/$max）"
+            !driver.canRecord -> "已开播，但当前条件不允许录制"
+            else -> null
+        }
+        if (queueNote != null) {
             update(streamer.id) {
                 it.copy(
                     phase = MonitorPhase.QUEUED,
-                    note = "已开播，但并发额度已满（${inFlight()}/$max）",
+                    note = queueNote,
                     consecutiveFailures = 0,
                     lastError = null,
                 )
@@ -221,54 +238,84 @@ class MonitorEngine(
             return
         }
 
-        if (!driver.canRecord) {
-            update(streamer.id) {
-                it.copy(
-                    phase = MonitorPhase.QUEUED,
-                    note = "已开播，但当前条件不允许录制",
-                    consecutiveFailures = 0,
-                    lastError = null,
-                )
-            }
-            scheduleInterval(streamer.id)
-            return
+        when (streamer.liveMode) {
+            LiveTriggerMode.FULL_RECORD -> dispatchRecording(streamer)
+            LiveTriggerMode.INSTANT_REPLAY -> dispatchReplay(streamer)
+            LiveTriggerMode.WATCH_ONLY -> Unit // 已在上面处理
         }
-
-        dispatchRecording(streamer)
     }
 
-    private fun dispatchRecording(streamer: Streamer) {
+    private fun dispatchRecording(streamer: Streamer) =
+        dispatchSession(streamer, MonitorPhase.RECORDING, "录制", driver::record)
+
+    private fun dispatchReplay(streamer: Streamer) =
+        dispatchSession(streamer, MonitorPhase.REPLAY_BUFFERING, "回放缓冲", driver::bufferReplay)
+
+    private fun dispatchSession(
+        streamer: Streamer,
+        phase: MonitorPhase,
+        action: String,
+        runSession: suspend (Streamer) -> Unit,
+    ) {
         val scope = recordScope ?: return
-        dispatched += streamer.id
-        dispatchedKeys[streamer.id] = streamer.sessionKey
-        update(streamer.id) { it.copy(phase = MonitorPhase.RECORDING, note = null, lastError = null) }
-        AppLog.i(TAG, "${streamer.label} 开播，开始录制")
+        val session = DispatchedSession(streamer.sessionKey, streamer.liveMode)
+        dispatchedKeys[streamer.id] = session
+        update(streamer.id) { it.copy(phase = phase, note = null, lastError = null) }
+        AppLog.i(TAG, "${streamer.label} 开播，开始$action")
 
         scope.launch {
-            val startedAt = clock()
             try {
-                driver.record(streamer)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLog.w(TAG, "${streamer.label} 录制异常：${e.message}", e)
+                // 派发后协程可能尚未执行，先确认房间仍需要这一类会话。
+                if (!session.matches(store.find(streamer.id))) {
+                    resetAfterConfigChange(streamer.id)
+                    return@launch
+                }
+                val startedAt = clock()
+                try {
+                    runSession(streamer)
+                } catch (e: CancellationException) {
+                    if (!scope.isActive) {
+                        // 停止请求可能早于驱动登记：取消时补停仍由驱动持有的同类会话。
+                        val stillActive = when (session.mode) {
+                            LiveTriggerMode.FULL_RECORD -> driver.isRecording(session.sessionKey)
+                            LiveTriggerMode.INSTANT_REPLAY -> driver.isBuffering(session.sessionKey)
+                            LiveTriggerMode.WATCH_ONLY -> false
+                        }
+                        if (stillActive) stopSession(session.sessionKey, session.mode, streamer.label)
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "${streamer.label} ${action}异常：${e.message}", e)
+                }
+
+                val lasted = clock() - startedAt
+                val latest = store.find(streamer.id)
+                if (session.mode == LiveTriggerMode.FULL_RECORD && latest?.sessionKey == session.sessionKey) {
+                    store.markRecorded(streamer.id, startedAt)
+                }
+                AppLog.i(TAG, "${streamer.label} ${action}结束，持续 ${lasted / 1000} 秒")
+
+                if (!session.matches(latest)) {
+                    resetAfterConfigChange(streamer.id)
+                } else if (lasted < MIN_SESSION_MILLIS) {
+                    val failures = bumpFailure(streamer.id, "${action}只持续了 ${lasted / 1000} 秒就结束")
+                    schedule(streamer.id, backoffMillis(store.config.value.pollIntervalSeconds * 1000L, failures))
+                } else {
+                    resetFailures(streamer.id)
+                    update(streamer.id) { it.copy(phase = MonitorPhase.WAITING, note = "确认是否已下播…") }
+                    schedule(streamer.id, FAST_RECHECK_MILLIS)
+                }
             } finally {
-                dispatchedKeys.remove(streamer.id)
-                dispatched -= streamer.id
+                dispatchedKeys.remove(streamer.id, session)
             }
+        }
+    }
 
-            val lasted = clock() - startedAt
-            store.markRecorded(streamer.id, startedAt)
-            AppLog.i(TAG, "${streamer.label} 录制结束，持续 ${lasted / 1000} 秒")
-
-            if (lasted < MIN_SESSION_MILLIS) {
-                val failures = bumpFailure(streamer.id, "录制只持续了 ${lasted / 1000} 秒就结束")
-                schedule(streamer.id, backoffMillis(store.config.value.pollIntervalSeconds * 1000L, failures))
-            } else {
-                resetFailures(streamer.id)
-                update(streamer.id) { it.copy(phase = MonitorPhase.WAITING, note = "确认是否已下播…") }
-                schedule(streamer.id, FAST_RECHECK_MILLIS)
-            }
+    private fun resetAfterConfigChange(streamerId: String) {
+        // 切换模式不是失败；新模式应立即复查，已移除的房间不再创建状态。
+        _statuses.update { current ->
+            val previous = current[streamerId] ?: return@update current
+            current + (streamerId to RoomStatus(streamerId, lastCheckAtMillis = previous.lastCheckAtMillis))
         }
     }
 
@@ -311,8 +358,10 @@ class MonitorEngine(
     // ------------------------------------------------------------------ 状态维护
 
     private fun inFlight(): Int {
-        val uncountedDispatched = dispatchedKeys.count { (_, sessionKey) -> !driver.isRecording(sessionKey) }
-        return driver.activeCount + uncountedDispatched
+        val uncountedDispatched = dispatchedKeys.values.count { (key) ->
+            !driver.isRecording(key) && !driver.isBuffering(key)
+        }
+        return driver.activeCount + driver.activeReplayCount + uncountedDispatched
     }
 
     private fun bumpFailure(streamerId: String, reason: String): Int {
@@ -343,36 +392,52 @@ class MonitorEngine(
 
     private fun syncStatuses() {
         val ids = store.streamers.value.map { it.id }.toSet()
-        val current = _statuses.value
-        if (current.keys == ids) return
-
-        _statuses.value = buildMap {
-            ids.forEach { id -> put(id, current[id] ?: RoomStatus(id, nextCheckAtMillis = 0L)) }
+        _statuses.update { current ->
+            if (current.keys == ids) current else ids.associateWith { current[it] ?: RoomStatus(it) }
         }
-    }
-
-    private fun rememberKeys() {
-        store.streamers.value.forEach { knownKeys[it.sessionKey] = it.id }
     }
 
     private fun stopRecordingsForInactiveStreamers() {
-        store.streamers.value.forEach { streamer ->
-            if (!streamer.enabled) stopIfRecording(streamer.id, streamer.sessionKey, streamer.label)
-        }
-        val presentIds = store.streamers.value.map { it.id }.toSet()
-        knownKeys.entries.toList().forEach { (key, streamerId) ->
-            if (streamerId !in presentIds) {
-                stopIfRecording(streamerId, key, key)
-                knownKeys.remove(key)
+        val current = store.streamers.value
+        val streamersById = current.associateBy { it.id }
+        val streamersByKey = current.associateBy { it.sessionKey }
+        val dispatched = dispatchedKeys.entries.associateBy { it.value.sessionKey }
+        for (key in knownModes.keys + streamersByKey.keys + dispatched.keys) {
+            val owned = dispatched[key]
+            if (owned != null) {
+                val streamer = streamersById[owned.key]
+                val session = owned.value
+                if (!session.matches(streamer)) stopSession(key, session.mode, streamer?.label ?: key)
+                continue
+            }
+
+            // 手动录制可以发生在仅监听房间；未派发的会话只在房间失效或原模式被切走时停止。
+            val streamer = streamersByKey[key]
+            val inactive = streamer?.enabled != true
+            val changedFrom = knownModes[key]?.takeIf { it != streamer?.liveMode }
+            val label = streamer?.label ?: key
+            if ((inactive || changedFrom == LiveTriggerMode.FULL_RECORD) && driver.isRecording(key)) {
+                stopSession(key, LiveTriggerMode.FULL_RECORD, label)
+            }
+            if ((inactive || changedFrom == LiveTriggerMode.INSTANT_REPLAY) && driver.isBuffering(key)) {
+                stopSession(key, LiveTriggerMode.INSTANT_REPLAY, label)
             }
         }
+        knownModes = streamersByKey.mapValues { (_, streamer) -> streamer.liveMode }
     }
 
-    private fun stopIfRecording(streamerId: String, sessionKey: String, label: String): Boolean {
-        if (!driver.isRecording(sessionKey) && streamerId !in dispatched) return false
-        AppLog.i(TAG, "$label 已不在监控中，停止其录制")
-        driver.stop(sessionKey)
-        return true
+    private fun stopSession(sessionKey: String, mode: LiveTriggerMode, label: String) {
+        try {
+            when (mode) {
+                LiveTriggerMode.FULL_RECORD -> driver.stop(sessionKey)
+                LiveTriggerMode.INSTANT_REPLAY -> driver.stopReplay(sessionKey)
+                LiveTriggerMode.WATCH_ONLY -> return
+            }
+            AppLog.i(TAG, "停止${mode.displayName}：$label")
+        } catch (e: Exception) {
+            // 单个驱动无法停止时，仍要向其他会话发出停止请求。
+            AppLog.w(TAG, "$label 停止${mode.displayName}失败：${e.message}", e)
+        }
     }
 
     private fun update(streamerId: String, transform: (RoomStatus) -> RoomStatus) {

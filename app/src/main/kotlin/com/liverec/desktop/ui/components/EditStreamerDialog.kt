@@ -10,15 +10,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,18 +58,37 @@ private fun StreamerToggleRow(
 }
 
 @Composable
+internal fun StreamerDanmakuToggle(
+    mode: LiveTriggerMode,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    StreamerToggleRow(
+        label = "录制直播弹幕",
+        hint = if (mode == LiveTriggerMode.INSTANT_REPLAY) {
+            "保存回放时附带同期 ASS 弹幕"
+        } else {
+            "实时保存弹幕流，分段结束自动生成 ASS / XML"
+        },
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+    )
+}
+
+@Composable
 fun EditStreamerDialog(
     streamer: Streamer,
     onDismissRequest: () -> Unit,
 ) {
     val initialGlobal = remember(streamer.id) { MonitorHost.config.value }
     var displayName by remember(streamer.id) { mutableStateOf(streamer.displayName) }
-    var autoRecord by remember(streamer.id) { mutableStateOf(streamer.autoRecord) }
+    var liveMode by remember(streamer.id) { mutableStateOf(streamer.liveMode) }
     var selectedQuality by remember(streamer.id) { mutableStateOf(streamer.quality) }
     var segmentMinutes by remember(streamer.id) {
         mutableStateOf(effectiveSegmentMinutes(streamer.segmentMinutes, initialGlobal.segmentMinutes))
     }
     var segmentTouched by remember(streamer.id) { mutableStateOf(false) }
+    var replayDurationSeconds by remember(streamer.id) { mutableIntStateOf(streamer.replayDurationSeconds) }
     var recordDanmaku by remember(streamer.id) {
         mutableStateOf(effectiveRecordDanmaku(streamer.recordDanmaku, initialGlobal.recordDanmaku))
     }
@@ -103,7 +117,6 @@ fun EditStreamerDialog(
     val segmentChoices = remember(segmentMinutes) {
         (MonitorConfig.SEGMENT_MINUTE_CHOICES + segmentMinutes).distinct()
     }
-    val triggerModes = remember { listOf(true, false) }
     val scrollState = rememberScrollState()
 
     val scope = rememberCoroutineScope()
@@ -121,16 +134,16 @@ fun EditStreamerDialog(
             DesktopPrimaryButton(
                 onClick = {
                     MonitorHost.store.upsert(
-                        streamer.copy(
+                        streamer.withLiveMode(liveMode).copy(
                             displayName = displayName.trim(),
                             quality = selectedQuality,
                             segmentMinutes = if (segmentTouched) segmentMinutes else streamer.segmentMinutes,
+                            replayDurationSeconds = replayDurationSeconds,
                             recordDanmaku = if (danmakuTouched) {
                                 if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
                             } else {
                                 streamer.recordDanmaku
                             },
-                            autoRecord = autoRecord,
                             autoConvertToMp4 = if (mp4Touched) {
                                 if (autoConvertToMp4) SWITCH_ON else SWITCH_OFF
                             } else {
@@ -201,75 +214,81 @@ fun EditStreamerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                    // 画质偏好
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "录制画质偏好",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelSecondary,
-                        )
-                        DesktopDropdown(
-                            options = qualityChoices,
-                            selected = selectedQuality,
-                            labelFor = { code ->
-                                qualityOptions.firstOrNull { it.code == code }?.label
-                                    ?: if (code == QUALITY_AUTO) "最高画质 (默认)" else "档位 $code"
-                            },
-                            onSelect = { selectedQuality = it },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    // 画质探测：直接问平台「这个房间现在到底给到哪一档」
-                    DesktopSecondaryButton(
-                        enabled = !probing,
-                        onClick = {
-                            probing = true
-                            probe = null
-                            scope.launch {
-                                try {
-                                    probe = withContext(Dispatchers.IO) {
-                                        probeQuality(platform, streamer.roomId, selectedQuality)
-                                    }
-                                } finally {
-                                    probing = false
-                                }
-                            }
+                // 画质偏好
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "录制画质偏好",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleColors.LabelSecondary,
+                    )
+                    DesktopDropdown(
+                        options = qualityChoices,
+                        selected = selectedQuality,
+                        labelFor = { code ->
+                            qualityOptions.firstOrNull { it.code == code }?.label
+                                ?: if (code == QUALITY_AUTO) "最高画质 (默认)" else "档位 $code"
                         },
-                        modifier = Modifier.fillMaxWidth().height(34.dp),
-                    ) {
+                        onSelect = { selectedQuality = it },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                // 画质探测：直接问平台「这个房间现在到底给到哪一档」
+                DesktopSecondaryButton(
+                    enabled = !probing,
+                    onClick = {
+                        probing = true
+                        probe = null
+                        scope.launch {
+                            try {
+                                probe = withContext(Dispatchers.IO) {
+                                    probeQuality(platform, streamer.roomId, selectedQuality)
+                                }
+                            } finally {
+                                probing = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                ) {
+                    Text(
+                        if (probing) "正在问平台…" else "测一下这个房间现在给什么画质",
+                        fontSize = 12.sp,
+                        color = AppleColors.LabelPrimary,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = probe != null,
+                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                ) {
+                    probe?.let { result ->
                         Text(
-                            if (probing) "正在问平台…" else "测一下这个房间现在给什么画质",
-                            fontSize = 12.sp,
-                            color = AppleColors.LabelPrimary,
+                            text = qualityProbeText(
+                                requested = selectedQuality,
+                                requestedLabel = qualityOptions.labelOf(selectedQuality),
+                                probe = result,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when (result) {
+                                is QualityProbe.Failed -> MaterialTheme.colorScheme.error
+                                QualityProbe.Offline -> MaterialTheme.colorScheme.outline
+                                is QualityProbe.Ok -> MaterialTheme.colorScheme.onSurface
+                            },
                         )
                     }
+                }
 
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = probe != null,
-                        enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-                        exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
-                    ) {
-                        probe?.let { result ->
-                            Text(
-                                text = qualityProbeText(
-                                    requested = selectedQuality,
-                                    requestedLabel = qualityOptions.labelOf(selectedQuality),
-                                    probe = result,
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = when (result) {
-                                    is QualityProbe.Failed -> MaterialTheme.colorScheme.error
-                                    QualityProbe.Offline -> MaterialTheme.colorScheme.outline
-                                    is QualityProbe.Ok -> MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        }
-                    }
+                StreamerLiveModeControl(
+                    mode = liveMode,
+                    replayDurationSeconds = effectiveReplayDurationSeconds(replayDurationSeconds, initialGlobal.replayDurationSeconds),
+                    onSelect = { liveMode = it },
+                )
 
-                    // 分段时长
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when (liveMode) {
+                    LiveTriggerMode.FULL_RECORD -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "录制分段时长",
                             fontSize = 12.sp,
@@ -287,11 +306,17 @@ fun EditStreamerDialog(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    LiveTriggerMode.INSTANT_REPLAY -> StreamerReplayDurationControl(
+                        selected = replayDurationSeconds,
+                        globalDurationSeconds = initialGlobal.replayDurationSeconds,
+                        onSelect = { replayDurationSeconds = it },
+                    )
+                    LiveTriggerMode.WATCH_ONLY -> Unit
+                }
 
-                    // 弹幕录制
-                    StreamerToggleRow(
-                        label = "录制直播弹幕",
-                        hint = "实时保存弹幕流，分段结束自动生成 ASS / XML",
+                if (liveMode != LiveTriggerMode.WATCH_ONLY) {
+                    StreamerDanmakuToggle(
+                        mode = liveMode,
                         checked = recordDanmaku,
                         onCheckedChange = {
                             recordDanmaku = it
@@ -299,7 +324,7 @@ fun EditStreamerDialog(
                         },
                     )
 
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = recordDanmaku,
                         enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
                         exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
@@ -325,8 +350,10 @@ fun EditStreamerDialog(
                             )
                         }
                     }
+                }
 
-                    // 录制完后的自动处理（房间级）
+                if (liveMode == LiveTriggerMode.FULL_RECORD) {
+                    HorizontalDivider(color = AppleColors.HairlineBorder)
                     Text("录制后处理", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     StreamerToggleRow(
                         label = "录完自动转封装 MP4",
@@ -346,54 +373,18 @@ fun EditStreamerDialog(
                             deleteSourceTouched = true
                         },
                     )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // 监控触发模式：自动录制 vs 仅检测开播
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("开播触发动作", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        DesktopSegmentedControl(
-                            options = triggerModes,
-                            selected = autoRecord,
-                            labelFor = { if (it) "自动录制" else "仅检测提醒" },
-                            iconFor = { if (it) Icons.Default.Check else Icons.Default.NotificationsActive },
-                            onSelect = { autoRecord = it },
-                            fillWidth = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = if (autoRecord) "开播后后台自动抓取视频流并分段落盘" else "持续检测开播状态，开播时发出桌面提示，不自动启动录制",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    // 免清理保护 / 永久保留
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("免清理保护 / 永久保留", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "开启后，磁盘自动清理策略（按容量或按天数）将永久豁免本主播的录像，绝不自动删除",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            DesktopSwitch(
-                                checked = keepForever,
-                                onCheckedChange = { keepForever = it },
-                            )
-                        }
-                    }
                 }
-                AppVerticalScrollbar(
-                    scrollState = scrollState,
-                    modifier = Modifier.align(Alignment.CenterEnd),
+                StreamerToggleRow(
+                    label = "免清理保护 / 永久保留",
+                    hint = "开启后，磁盘自动清理策略（按容量或按天数）将永久豁免本主播的录像，绝不自动删除",
+                    checked = keepForever,
+                    onCheckedChange = { keepForever = it },
                 )
+            }
+            AppVerticalScrollbar(
+                scrollState = scrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
         }
     }
 }

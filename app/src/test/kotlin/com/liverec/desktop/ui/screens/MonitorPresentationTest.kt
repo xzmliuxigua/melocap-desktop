@@ -1,5 +1,9 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Schedule
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
@@ -8,6 +12,7 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.components.DesktopStatusTone
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +26,7 @@ class MonitorPresentationTest {
             MonitorPhase.WAITING to MonitorUiStatus.Unknown,
             MonitorPhase.CHECKING to MonitorUiStatus.Checking,
             MonitorPhase.RECORDING to MonitorUiStatus.Recording,
+            MonitorPhase.REPLAY_BUFFERING to MonitorUiStatus.ReplayBuffering,
             MonitorPhase.QUEUED to MonitorUiStatus.Queued,
             MonitorPhase.WATCH_ONLY to MonitorUiStatus.WatchOnly,
             MonitorPhase.BACKOFF to MonitorUiStatus.Backoff,
@@ -31,6 +37,8 @@ class MonitorPresentationTest {
             val room = RoomStatus("a", phase)
             assertEquals(phase.name, status, monitorUiStatus(phase, false, room))
             assertEquals(phase.name, MonitorUiStatus.Recording, monitorUiStatus(phase, true, room))
+            assertEquals(phase.name, MonitorUiStatus.ReplayBuffering, monitorUiStatus(phase, false, room, true))
+            assertEquals(phase.name, MonitorUiStatus.Recording, monitorUiStatus(phase, true, room, true))
         }
     }
 
@@ -70,6 +78,107 @@ class MonitorPresentationTest {
         val recording = stableMonitorRows(listOf(s), statuses, setOf(s.sessionKey)).single()
         assertTrue(recording.activeRecording)
         assertEquals("录制中", recording.presentedStatus().label)
+    }
+
+    @Test
+    fun `replay phase presents preparation until a replay session is active`() {
+        val s = streamer("a")
+        val room = RoomStatus(s.id, MonitorPhase.REPLAY_BUFFERING, note = "等待首个视频包")
+        val statuses = mapOf(s.id to room)
+        val preparing = stableMonitorRows(listOf(s), statuses, emptySet()).single()
+        assertEquals(MonitorUiStatus.ReplayBuffering, preparing.uiStatus)
+        assertFalse(preparing.activeReplay)
+        assertFalse(preparing.activeRecording)
+        val preparingBadge = preparing.presentedStatus()
+        assertEquals("准备回放", preparingBadge.label)
+        assertEquals(DesktopStatusTone.Info, preparingBadge.tone)
+        assertEquals(Icons.Default.Schedule, preparingBadge.icon)
+        assertEquals(room.note, preparingBadge.detail)
+
+        val buffering = stableMonitorRows(
+            listOf(s), statuses, emptySet(), activeReplayKeys = setOf(s.sessionKey),
+        ).single()
+        assertEquals(MonitorUiStatus.ReplayBuffering, buffering.uiStatus)
+        assertTrue(buffering.activeReplay)
+        assertFalse(buffering.activeRecording)
+        val bufferingBadge = buffering.presentedStatus()
+        assertEquals("回放缓冲中", bufferingBadge.label)
+        assertEquals(DesktopStatusTone.Info, bufferingBadge.tone)
+        assertEquals(Icons.Default.History, bufferingBadge.icon)
+        assertEquals(room.note, bufferingBadge.detail)
+    }
+
+    @Test
+    fun `active replay overrides stale waiting and queued phases and marks previous diagnostics`() {
+        val s = streamer("a")
+        for (phase in listOf(MonitorPhase.WAITING, MonitorPhase.QUEUED)) {
+            val note = if (phase == MonitorPhase.WAITING) "未开播" else "等待空闲录制槽位"
+            val room = RoomStatus(s.id, phase, lastError = "连接超时", note = note, rateLimited = true)
+            val row = stableMonitorRows(
+                listOf(s), mapOf(s.id to room), emptySet(), activeReplayKeys = setOf(s.sessionKey),
+            ).single()
+            assertTrue(row.activeReplay)
+            assertFalse(row.activeRecording)
+            assertEquals(phase.name, MonitorUiStatus.ReplayBuffering, row.uiStatus)
+            val badge = row.presentedStatus()
+            assertEquals("回放缓冲中", badge.label)
+            assertEquals(DesktopStatusTone.Info, badge.tone)
+            assertEquals(Icons.Default.History, badge.icon)
+            assertEquals("上次检测：连接超时\n$note\n平台限流", badge.detail)
+        }
+    }
+
+    @Test
+    fun `active replay without diagnostics leaves detail absent for stale phases`() {
+        val s = streamer("a")
+        val row = stableMonitorRows(
+            listOf(s), emptyMap(), emptySet(), activeReplayKeys = setOf(s.sessionKey),
+        ).single()
+        assertEquals(MonitorUiStatus.ReplayBuffering, row.uiStatus)
+        assertNull(row.presentedStatus().detail)
+    }
+
+    @Test
+    fun `full recording takes priority when recording and replay sessions are both active`() {
+        val s = streamer("a")
+        for (phase in MonitorPhase.entries) {
+            val row = stableMonitorRows(
+                listOf(s),
+                mapOf(s.id to RoomStatus(s.id, phase)),
+                setOf(s.sessionKey),
+                activeReplayKeys = setOf(s.sessionKey),
+            ).single()
+            assertTrue(row.activeRecording)
+            assertTrue(row.activeReplay)
+            assertEquals(phase.name, MonitorUiStatus.Recording, row.uiStatus)
+            val badge = row.presentedStatus()
+            assertEquals("录制中", badge.label)
+            assertEquals(DesktopStatusTone.Critical, badge.tone)
+            assertEquals(Icons.Default.FiberManualRecord, badge.icon)
+        }
+    }
+
+    @Test
+    fun `replay sessions match current and legacy keys while preserving row order and directory search`() {
+        val a = streamer("z")
+        val b = streamer("a", PlatformId.DOUYIN)
+        val c = streamer("m", PlatformId.HUYA)
+        val rows = stableMonitorRows(
+            listOf(a, b, c),
+            emptyMap(),
+            emptySet(),
+            mapOf(a.id to "回放目录信息"),
+            setOf(a.sessionKey, "DOUYIN:12345"),
+        )
+        assertEquals(listOf("z", "a", "m"), rows.map { it.streamer.id })
+        assertEquals(listOf(true, true, false), rows.map { it.activeReplay })
+        assertTrue(rows.none { it.activeRecording })
+        assertEquals(
+            listOf(MonitorUiStatus.ReplayBuffering, MonitorUiStatus.ReplayBuffering, MonitorUiStatus.Unknown),
+            rows.map { it.uiStatus },
+        )
+        assertEquals(listOf("z", "a"), filterMonitorRows(rows, "", null, MonitorUiStatus.ReplayBuffering).map { it.streamer.id })
+        assertEquals(listOf("z"), filterMonitorRows(rows, "回放目录信息", null, null).map { it.streamer.id })
     }
 
     @Test

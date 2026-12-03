@@ -3,8 +3,11 @@ package com.liverec.desktop.export
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.Closeable
@@ -56,9 +59,10 @@ internal object MediaPathLeases {
 /**
  * 导出作品库。
  *
- * 两类产物汇到同一个目录：
+ * 三类产物汇到同一个目录：
  * - **高光切片**（从录播里无损切出来的），文件名是 `源直播时刻_主播名.mp4`；
- * - **剪辑成片**（剪辑专区导出的），文件名是 `导出时刻.mp4`。
+ * - **剪辑成片**（剪辑专区导出的），文件名是 `导出时刻.mp4`；
+ * - **即时回放**，文件名是 `源直播时刻_主播名_回放.mp4`，纯音频用 `.m4a`。
  *
  * 存在录制根目录的**兄弟目录**，不能放进录制根目录：放进去的话
  * `RecordingStorage.sessions()` 会把它当成一场假录制，`RecordingCleaner` 还会真的去删。
@@ -72,8 +76,26 @@ object ExportLibrary {
     /** 每次归档或删除作品后递增，供「导出作品」页自动刷新列表。 */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
+    private val _updates = MutableSharedFlow<File>(extraBufferCapacity = 16)
+    /** 切片或回放归档后通知新作品路径。 */
+    val updates: SharedFlow<File> = _updates.asSharedFlow()
+
+    private val SUPPORTED_EXPORT_EXTENSIONS = setOf(
+        "mp4", "m4v", "mkv", "flv", "ts", "mov", "webm", "avi",
+        "m4a", "mp3", "aac", "flac", "ogg", "opus", "wav",
+    )
+    private val replayLabelSuffix = Regex("(?:^|_)回放(?:_[0-9]+)?$")
+
+    internal fun isSupportedExportFile(file: File): Boolean =
+        file.isFile && !file.name.startsWith(".") && file.extension.lowercase(Locale.ROOT) in SUPPORTED_EXPORT_EXTENSIONS
+
     internal fun notifyChanged() {
         _revision.update { it + 1L }
+    }
+
+    private fun notifyPublished(target: File) {
+        notifyChanged()
+        _updates.tryEmit(target)
     }
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File {
@@ -100,7 +122,7 @@ object ExportLibrary {
      */
     fun items(rootDir: File = root()): List<Item> {
         if (!rootDir.isDirectory) return emptyList()
-        return rootDir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+        return rootDir.listFiles(::isSupportedExportFile)
             ?.mapNotNull { parse(it) }
             ?.sortedByDescending { it.atMillis }
             ?: emptyList()
@@ -186,7 +208,7 @@ object ExportLibrary {
             val target = moveClipUnique(source, captions, rootDir, "${stamp}_$safeName")
                 ?: error("同名冲突过多，无法归档")
             AppLog.i(TAG, "切片归档：${source.name} -> ${target.name}")
-            notifyChanged()
+            notifyPublished(target)
             target
         }.getOrElse { e ->
             AppLog.w(TAG, "切片归档失败：${source.absolutePath}（${e.message}）", e)
@@ -205,17 +227,29 @@ object ExportLibrary {
         rootDir: File,
         baseName: String,
         commit: (File, File) -> Unit = { from, to -> Files.move(from.toPath(), to.toPath()); Unit },
+    ): File? = moveExportUnique(source, captions, rootDir, baseName, extension = "mp4", commit = commit)
+
+    private fun moveExportUnique(
+        source: File,
+        captions: File?,
+        rootDir: File,
+        baseName: String,
+        extension: String,
+        assSource: File? = null,
+        commit: (File, File) -> Unit = { from, to -> Files.move(from.toPath(), to.toPath()); Unit },
     ): File? {
-        check(source.isFile) { "待归档视频不存在：${source.absolutePath}" }
+        check(source.isFile) { "待归档媒体不存在：${source.absolutePath}" }
         check(captions == null || captions.isFile) { "伴生字幕不可读：${captions?.absolutePath}" }
         check(rootDir.isDirectory || rootDir.mkdirs() || rootDir.isDirectory) { "无法创建导出目录：${rootDir.absolutePath}" }
         val sameStore = Files.getFileStore(source.toPath()) == Files.getFileStore(rootDir.toPath())
         for (attempt in 1..MAX_UNIQUE_ATTEMPTS) {
             val suffix = if (attempt == 1) "" else "_$attempt"
-            val candidateVideo = File(rootDir, "$baseName$suffix.mp4")
-            val candidateSrt = File(rootDir, "$baseName$suffix.srt")
+            val candidateVideo = File(rootDir, "$baseName$suffix.$extension")
+            val candidateSrt = subtitleFileFor(candidateVideo)
+            val candidateAss = assFileFor(candidateVideo)
             if (stemOccupied(candidateVideo)) continue
-            val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(candidateVideo, candidateSrt)) ?: continue
+            val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(candidateVideo, candidateSrt, candidateAss))
+                ?: continue
             try {
                 if (stemOccupied(candidateVideo)) continue
                 var srtPublished = false
@@ -234,6 +268,7 @@ object ExportLibrary {
                 }
                 if (!sameStore && !source.delete()) AppLog.w(TAG, "归档成功，源视频副本未移除：${source.absolutePath}")
                 if (captions != null && !captions.delete()) AppLog.w(TAG, "归档成功，源字幕副本未移除：${captions.absolutePath}")
+                if (assSource != null) publishReplayAss(assSource, candidateAss, commit)
                 return candidateVideo
             } catch (_: FileAlreadyExistsException) {
                 continue
@@ -259,6 +294,53 @@ object ExportLibrary {
                 stage.delete()
                 root.delete() // 仅移除空目录
             }
+        }
+    }
+
+    /**
+     * 归档即时回放，并尽力将同名弹幕 ASS 一并移入作品库。
+     * 视频使用不覆盖的唯一原子移动；弹幕移动失败只记告警，不影响视频归档。
+     */
+    fun importReplay(
+        source: File,
+        sourceStartedAtMillis: Long,
+        anchorName: String,
+        extension: String = ".mp4",
+        assSource: File? = null,
+        rootDir: File = root(),
+        zone: TimeZone = TimeZone.getDefault(),
+    ): File? {
+        if (!source.isFile || source.length() <= 0L) return null
+        val safeName = sanitize(anchorName.ifBlank { "未知主播" })
+        val stamp = stampOf(sourceStartedAtMillis, zone)
+        val ext = extension.trim().lowercase(Locale.ROOT).ifBlank { ".mp4" }.removePrefix(".")
+
+        return runCatching {
+            require(ext in SUPPORTED_EXPORT_EXTENSIONS) { "不支持的回放扩展名：$extension" }
+            val target = moveExportUnique(source, null, rootDir, "${stamp}_${safeName}_回放", ext, assSource)
+                ?: error("同名冲突过多，无法归档")
+            AppLog.i(TAG, "回放归档：${source.name} -> ${target.name}")
+            notifyPublished(target)
+            target
+        }.getOrElse { e ->
+            AppLog.w(TAG, "回放归档失败：${source.absolutePath}（${e.message}）", e)
+            null
+        }
+    }
+
+    private fun publishReplayAss(source: File, target: File, commit: (File, File) -> Unit) {
+        try {
+            if (!source.isFile || source.length() <= 0L) return
+            if (Files.getFileStore(source.toPath()) == Files.getFileStore(target.parentFile.toPath())) {
+                commit(source, target)
+            } else {
+                commitCopy(source, target, commit)
+                if (!source.delete() && source.exists()) {
+                    AppLog.w(TAG, "弹幕已复制到作品库，但原文件未能删除：${source.absolutePath}")
+                }
+            }
+        } catch (e: Exception) {
+            AppLog.w(TAG, "回放已归档，弹幕归档失败：${source.name}（${e.message}）", e)
         }
     }
 
@@ -379,12 +461,28 @@ object ExportLibrary {
     /** 包括尚不存在的字幕路径，供读源、写字幕和实际删除共用。 */
     internal fun mediaAndSubtitleFiles(video: File): List<File> = listOf(video, subtitleFileFor(video))
 
+    /** 不同格式的同名作品也会共用字幕/弹幕路径，归档时必须一起避让。 */
     internal fun stemOccupied(video: File): Boolean =
         Files.exists(video.toPath(), LinkOption.NOFOLLOW_LINKS) ||
-            Files.exists(subtitleFileFor(video).toPath(), LinkOption.NOFOLLOW_LINKS)
+            Files.exists(subtitleFileFor(video).toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            Files.exists(assFileFor(video).toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            SUPPORTED_EXPORT_EXTENSIONS.any { ext ->
+                ext != video.extension && Files.exists(
+                    File(video.parentFile, "${video.nameWithoutExtension}.$ext").toPath(),
+                    LinkOption.NOFOLLOW_LINKS,
+                )
+            }
 
     fun hasSubtitle(item: Item): Boolean =
         subtitleFileFor(item.file).let { it.isFile && it.length() > 0L }
+
+    fun assFileFor(videoFile: File): File =
+        File(videoFile.parentFile, "${videoFile.nameWithoutExtension}.ass")
+
+    fun hasDanmaku(item: Item): Boolean =
+        assFileFor(item.file).let { it.isFile && it.length() > 0L }
+
+    fun isReplayItem(item: Item): Boolean = replayLabelSuffix.containsMatchIn(item.label)
 
     /**
      * 安全删除一份导出作品及其配套同名字幕/时间线/缩略图缓存。
@@ -408,7 +506,7 @@ object ExportLibrary {
         isExportBusy: (File) -> Boolean,
     ): DeleteOutcome {
         val video = item.file
-        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, mediaAndSubtitleFiles(video))
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, mediaAndSubtitleFiles(video) + assFileFor(video))
             ?: return DeleteOutcome(false, 0L, "作品正在用于剪辑导出、字幕或其他文件操作，请稍后重试")
         return lease.use { deleteUnderLease(video, isSubtitleBusy, isExportBusy) }
     }
@@ -435,12 +533,20 @@ object ExportLibrary {
             }
             freed += len
         }
-        val sidecars = listOfNotNull(
-            parent?.let { File(it, "$base.srt") },
-            parent?.let { File(it, "$base.ass") },
-            parent?.let { File(it, "${video.name}.timeline.json") },
-            File(cacheDir, "$base.jpg"),
-        )
+        val hasSiblingWithSameStem = parent?.listFiles()?.any { sibling ->
+            sibling.name != video.name && isSupportedExportFile(sibling) &&
+                sibling.nameWithoutExtension.equals(base, ignoreCase = true)
+        } == true
+        val sidecars = buildList {
+            parent?.let { add(File(it, "${video.name}.timeline.json")) }
+            if (!hasSiblingWithSameStem) {
+                parent?.let {
+                    add(subtitleFileFor(video))
+                    add(assFileFor(video))
+                }
+                add(File(cacheDir, "$base.jpg"))
+            }
+        }
         sidecars.forEach { side ->
             if (side.isFile) {
                 val len = side.length()

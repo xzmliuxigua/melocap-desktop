@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,10 +19,88 @@ import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+@Composable
+internal fun StreamerLiveModeControl(
+    mode: LiveTriggerMode,
+    replayDurationSeconds: Int,
+    onSelect: (LiveTriggerMode) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "开播触发动作",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = AppleColors.LabelSecondary,
+        )
+        DesktopSegmentedControl(
+            options = LiveTriggerMode.entries,
+            selected = mode,
+            labelFor = {
+                when (it) {
+                    LiveTriggerMode.FULL_RECORD -> "自动录制"
+                    LiveTriggerMode.INSTANT_REPLAY -> "即时回放"
+                    LiveTriggerMode.WATCH_ONLY -> "仅检测提醒"
+                }
+            },
+            iconFor = {
+                when (it) {
+                    LiveTriggerMode.FULL_RECORD -> Icons.Default.Check
+                    LiveTriggerMode.INSTANT_REPLAY -> Icons.Default.Replay
+                    LiveTriggerMode.WATCH_ONLY -> Icons.Default.NotificationsActive
+                }
+            },
+            onSelect = onSelect,
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            text = when (mode) {
+                LiveTriggerMode.FULL_RECORD -> "开播后自动录制整场直播，按分段设置保存"
+                LiveTriggerMode.INSTANT_REPLAY -> "后台滚动缓存最近 ${formatReplayDurationLabel(replayDurationSeconds)}，可一键或按热键保存"
+                LiveTriggerMode.WATCH_ONLY -> "仅检测开播并提醒，不录制或缓存"
+            },
+            fontSize = 11.sp,
+            style = TabularNumberStyle,
+            color = AppleColors.LabelSecondary,
+        )
+    }
+}
+
+@Composable
+internal fun StreamerReplayDurationControl(
+    selected: Int,
+    globalDurationSeconds: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val choices = remember(selected) {
+        (listOf(REPLAY_DURATION_INHERIT) + MonitorConfig.REPLAY_DURATION_CHOICES + selected).distinct()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "回放缓冲时长",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = AppleColors.LabelSecondary,
+        )
+        ProvideTextStyle(LocalTextStyle.current.merge(TabularNumberStyle)) {
+            DesktopDropdown(
+                options = choices,
+                selected = selected,
+                labelFor = {
+                    formatReplayDurationLabel(it, inheritLabel = "跟随全局默认（${formatReplayDurationLabel(globalDurationSeconds)}）")
+                },
+                onSelect = onSelect,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
 
 @Composable
 fun AddStreamerDialog(
@@ -45,9 +124,10 @@ fun AddStreamerDialog(
     }
     var roomInput by remember(initialRoomInput) { mutableStateOf(initialRoomInput) }
     var displayName by remember { mutableStateOf("") }
-    var autoRecord by remember { mutableStateOf(true) }
+    var liveMode by remember { mutableStateOf(LiveTriggerMode.FULL_RECORD) }
     var segmentMinutes by remember { mutableStateOf(sanitizeSegmentMinutes(initialGlobal.segmentMinutes)) }
     var segmentTouched by remember { mutableStateOf(false) }
+    var replayDurationSeconds by remember { mutableIntStateOf(REPLAY_DURATION_INHERIT) }
     var recordDanmaku by remember { mutableStateOf(initialGlobal.recordDanmaku) }
     var danmakuTouched by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -57,7 +137,6 @@ fun AddStreamerDialog(
     val segmentChoices = remember(segmentMinutes) {
         (MonitorConfig.SEGMENT_MINUTE_CHOICES + segmentMinutes).distinct()
     }
-    val triggerModes = remember { listOf(true, false) }
 
     DesktopModalDialog(
         onDismissRequest = { if (!isAdding) onDismissRequest() },
@@ -89,7 +168,9 @@ fun AddStreamerDialog(
                                 roomInput = trimmed,
                                 roomId = normalizedId,
                                 displayName = displayName.trim(),
-                                autoRecord = autoRecord,
+                                liveMode = liveMode,
+                                autoRecord = liveMode == LiveTriggerMode.FULL_RECORD,
+                                replayDurationSeconds = replayDurationSeconds,
                                 segmentMinutes = if (segmentTouched) segmentMinutes else SEGMENT_INHERIT,
                                 recordDanmaku = if (danmakuTouched) {
                                     if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
@@ -197,65 +278,42 @@ fun AddStreamerDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // 监控触发模式：自动录制 vs 仅检测开播
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "开播触发动作",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelSecondary,
-                    )
-                    DesktopSegmentedControl(
-                        options = triggerModes,
-                        selected = autoRecord,
-                        labelFor = { if (it) "自动录制" else "仅检测提醒" },
-                        iconFor = { if (it) Icons.Default.Check else Icons.Default.NotificationsActive },
-                        onSelect = { autoRecord = it },
-                        fillWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        text = if (autoRecord) "开播后后台自动抓取视频流并分段落盘" else "持续检测开播状态，开播时发出桌面提示，不自动启动录制",
-                        fontSize = 11.sp,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
+                StreamerLiveModeControl(
+                    mode = liveMode,
+                    replayDurationSeconds = effectiveReplayDurationSeconds(replayDurationSeconds, initialGlobal.replayDurationSeconds),
+                    onSelect = { liveMode = it },
+                )
 
-                // 分段时长
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "录制分段时长",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AppleColors.LabelSecondary,
-                    )
-                    DesktopDropdown(
-                        options = segmentChoices,
-                        selected = segmentMinutes,
-                        labelFor = { mins -> formatSegmentMinutesLabel(mins) },
-                        onSelect = {
-                            segmentMinutes = it
-                            segmentTouched = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                // 弹幕录制
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("录制直播弹幕", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
+                when (liveMode) {
+                    LiveTriggerMode.FULL_RECORD -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "实时保存弹幕流，分段结束自动生成 ASS / XML",
-                            fontSize = 11.sp,
+                            text = "录制分段时长",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             color = AppleColors.LabelSecondary,
                         )
+                        DesktopDropdown(
+                            options = segmentChoices,
+                            selected = segmentMinutes,
+                            labelFor = { mins -> formatSegmentMinutesLabel(mins) },
+                            onSelect = {
+                                segmentMinutes = it
+                                segmentTouched = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    DesktopSwitch(
+                    LiveTriggerMode.INSTANT_REPLAY -> StreamerReplayDurationControl(
+                        selected = replayDurationSeconds,
+                        globalDurationSeconds = initialGlobal.replayDurationSeconds,
+                        onSelect = { replayDurationSeconds = it },
+                    )
+                    LiveTriggerMode.WATCH_ONLY -> Unit
+                }
+
+                if (liveMode != LiveTriggerMode.WATCH_ONLY) {
+                    StreamerDanmakuToggle(
+                        mode = liveMode,
                         checked = recordDanmaku,
                         onCheckedChange = {
                             recordDanmaku = it

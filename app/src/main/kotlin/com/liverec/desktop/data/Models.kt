@@ -10,11 +10,23 @@ const val SEGMENT_NEVER = -2
 const val DANMAKU_INHERIT = -1
 const val DANMAKU_OFF = 0
 const val DANMAKU_ON = 1
+const val REPLAY_DURATION_INHERIT = -1
 
 /** 房间级开关的「跟随全局」哨兵值。 */
 const val INHERIT_SWITCH = -1
 const val SWITCH_OFF = 0
 const val SWITCH_ON = 1
+
+enum class LiveTriggerMode(val id: String, val displayName: String) {
+    FULL_RECORD("full_record", "自动完整录制"),
+    INSTANT_REPLAY("instant_replay", "即时回放缓冲"),
+    WATCH_ONLY("watch_only", "仅检测提醒");
+
+    companion object {
+        fun fromId(id: String?): LiveTriggerMode? =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+    }
+}
 
 data class Streamer(
     val id: String,
@@ -41,12 +53,26 @@ data class Streamer(
     val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
     /** 豁免自动清理策略，永久保留本主播录像。 */
     val keepForever: Boolean = false,
+    val liveMode: LiveTriggerMode = if (autoRecord) LiveTriggerMode.FULL_RECORD else LiveTriggerMode.WATCH_ONLY,
+    val replayDurationSeconds: Int = REPLAY_DURATION_INHERIT,
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
     val sessionKey: String get() = "${platform.key}:$roomId"
+    val isInstantReplay: Boolean get() = liveMode == LiveTriggerMode.INSTANT_REPLAY
+
+    fun withLiveMode(mode: LiveTriggerMode): Streamer =
+        copy(liveMode = mode, autoRecord = mode == LiveTriggerMode.FULL_RECORD)
 
     fun sanitized(): Streamer = copy(
+        // 兼容旧调用 copy(autoRecord = ...)：非回放模式以旧开关为准，新调用用 withLiveMode 同步两者。
+        liveMode = when {
+            isInstantReplay -> LiveTriggerMode.INSTANT_REPLAY
+            autoRecord -> LiveTriggerMode.FULL_RECORD
+            else -> LiveTriggerMode.WATCH_ONLY
+        },
+        autoRecord = !isInstantReplay && autoRecord,
+        replayDurationSeconds = sanitizePerRoomReplayDurationSeconds(replayDurationSeconds),
         quality = sanitizeQuality(platform, quality),
         segmentMinutes = sanitizePerRoomSegmentMinutes(segmentMinutes),
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
@@ -392,6 +418,12 @@ data class MonitorConfig(
     val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
     val danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     val danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
+
+    // 即时回放：房间可覆写时长，容量上限为 0 表示不限制，热键只在本机生效。
+    val replayDurationSeconds: Int = DEFAULT_REPLAY_DURATION_SECONDS,
+    val replayMaxBufferBytes: Long = DEFAULT_REPLAY_MAX_BUFFER_BYTES,
+    val replayHotkeyEnabled: Boolean = true,
+    val replayHotkey: String = DEFAULT_REPLAY_HOTKEY,
 ) {
     fun sanitized(): MonitorConfig = copy(
         aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
@@ -400,6 +432,9 @@ data class MonitorConfig(
         maxConcurrentRecordings = sanitizeConcurrency(maxConcurrentRecordings, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_RECORDINGS),
         maxConcurrentConversions = sanitizeConcurrency(maxConcurrentConversions, MAX_CONVERSION_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_CONVERSIONS),
         segmentMinutes = sanitizeSegmentMinutes(segmentMinutes),
+        replayDurationSeconds = sanitizeReplayDurationSeconds(replayDurationSeconds),
+        replayMaxBufferBytes = replayMaxBufferBytes.coerceAtLeast(0L),
+        replayHotkey = replayHotkey.trim().ifBlank { DEFAULT_REPLAY_HOTKEY },
         subtitleEngineMode = if (subtitleEngineMode == "cloud") "cloud" else "local",
         subtitleAsrApiUrl = subtitleAsrApiUrl.trim(),
         subtitleAsrApiKey = subtitleAsrApiKey.trim(),
@@ -438,6 +473,18 @@ data class MonitorConfig(
 
         val SEGMENT_MINUTE_CHOICES = listOf(5, 10, 30, 60, 120, SEGMENT_NEVER)
 
+        const val MIN_REPLAY_DURATION_SECONDS = 30
+        const val MAX_REPLAY_DURATION_SECONDS = 1200
+        const val DEFAULT_REPLAY_DURATION_SECONDS = 300
+
+        val REPLAY_DURATION_CHOICES = listOf(30, 60, 120, 180, 300, 600, 900, 1200)
+
+        const val DEFAULT_REPLAY_MAX_BUFFER_BYTES = 2L * CleanupPolicy.GB
+
+        val REPLAY_BUFFER_SIZE_CHOICES = listOf(1L * CleanupPolicy.GB, 2L * CleanupPolicy.GB, 4L * CleanupPolicy.GB, 8L * CleanupPolicy.GB, 0L)
+
+        const val DEFAULT_REPLAY_HOTKEY = "Alt+F10"
+
         fun defaultRecordingRoot(): String {
             val userHome = System.getProperty("user.home") ?: "C:"
             return File(userHome, "LiveRecRecordings").absolutePath
@@ -445,6 +492,25 @@ data class MonitorConfig(
 
         fun defaultFfmpegPath(): String =
             com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath("")
+    }
+}
+
+fun sanitizeReplayDurationSeconds(seconds: Int): Int =
+    seconds.coerceIn(MonitorConfig.MIN_REPLAY_DURATION_SECONDS, MonitorConfig.MAX_REPLAY_DURATION_SECONDS)
+
+fun sanitizePerRoomReplayDurationSeconds(seconds: Int): Int =
+    if (seconds == REPLAY_DURATION_INHERIT) REPLAY_DURATION_INHERIT else sanitizeReplayDurationSeconds(seconds)
+
+fun effectiveReplayDurationSeconds(perRoom: Int, global: Int): Int =
+    sanitizeReplayDurationSeconds(if (perRoom == REPLAY_DURATION_INHERIT) global else perRoom)
+
+fun formatReplayDurationLabel(seconds: Int, inheritLabel: String = "跟随全局默认"): String {
+    if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
+    val clean = sanitizeReplayDurationSeconds(seconds)
+    return when {
+        clean < 60 -> "$clean 秒"
+        clean % 60 == 0 -> "${clean / 60} 分钟"
+        else -> "${clean / 60} 分 ${clean % 60} 秒"
     }
 }
 

@@ -4,6 +4,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.SleepGuard
 import com.liverec.desktop.core.shouldPreventSleep
 import com.liverec.desktop.data.AvatarCache
+import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.PlaybackHistoryStore
@@ -11,9 +12,15 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.recorder.RoomOverrides
+import com.liverec.desktop.replay.ReplayController
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplayStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -64,19 +72,20 @@ object MonitorHost {
     val wanted: StateFlow<Boolean> = _wanted.asStateFlow()
 
     private val shutdownRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var replayStartupCleanupJob: Job? = null
     private var wantedCollectorJob: Job? = null
     private var runnerJob: Job? = null
     private var mirrorJob: Job? = null
     private var currentEngine: MonitorEngine? = null
 
-    /** 开播事件回调，供系统托盘或 Windows 通知弹窗使用 */
+    /** 派发开播录制或即时回放缓冲时的回调，供系统托盘通知使用。 */
     var onLiveDetected: ((Streamer) -> Unit)? = null
 
     /**
      * 「只监控、不自动录」的房间开播回调。
      *
-     * 与 [onLiveDetected] 分开：那个只在真正发起录制时触发（`Driver.record`），
-     * 而只监控的房间永远不会走到那一步。去重与撤销由 [liveAlerts] 记账。
+     * 与 [onLiveDetected] 分开：只监控的房间不会自动开启录制或回放缓冲。
+     * 去重与撤销由 [liveAlerts] 记账。
      */
     var onWatchOnlyLive: ((Streamer) -> Unit)? = null
 
@@ -101,6 +110,7 @@ object MonitorHost {
         }
         ConversionController.ensureRegistered()
 
+        val ffmpegPath = { FFmpegEngine.resolveFfmpegPath(storeInstance.config.value.ffmpegPath) }
         // 配置 RecordingController 的分段与弹幕全局偏好
         RecordingController.configure(
             segmentMinutes = { storeInstance.config.value.segmentMinutes },
@@ -112,12 +122,41 @@ object MonitorHost {
             minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
             filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
-            ffmpegPath = {
-                com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath(
-                    storeInstance.config.value.ffmpegPath,
-                )
-            },
+            ffmpegPath = ffmpegPath,
         )
+        ReplayController.configure(
+            replayDurationSeconds = { storeInstance.config.value.replayDurationSeconds },
+            replayMaxBufferBytes = { storeInstance.config.value.replayMaxBufferBytes },
+            recordDanmaku = { storeInstance.config.value.recordDanmaku },
+            recordDanmakuGift = { storeInstance.config.value.recordDanmakuGift },
+            minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
+            recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
+            filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
+            ffmpegPath = ffmpegPath,
+        )
+
+        replayStartupCleanupJob = scope.launch(Dispatchers.IO) {
+            runCatching { ReplayStorage.cleanupStaleBuffers(activeDirs = ReplayController.activeBufferDirs()) }
+                .onSuccess { if (it > 0) AppLog.i(TAG, "已清理 $it 个残留的即时回放临时目录") }
+                .onFailure { AppLog.w(TAG, "清理残留即时回放目录失败：${it.message}", it) }
+        }
+
+        // 覆盖项按会话键索引；房间资料或其他设置的变化不必重新裁剪缓冲区。
+        scope.launch(Dispatchers.IO) {
+            combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
+                Triple(
+                    cfg.replayDurationSeconds,
+                    cfg.replayMaxBufferBytes,
+                    streamers.associate { it.sessionKey to it.replayDurationSeconds },
+                )
+            }.distinctUntilChanged().collect { (durationSeconds, maxBufferBytes, perRoomDurationByKey) ->
+                ReplayController.applyConfigUpdate(
+                    globalDurationSeconds = durationSeconds,
+                    maxBufferBytes = maxBufferBytes,
+                    perRoomDurationByKey = perRoomDurationByKey,
+                )
+            }
+        }
 
         // 注册自动清理的主播永久保留解析器
         RecordingCleaner.registerKeepForeverResolver { summary ->
@@ -141,19 +180,18 @@ object MonitorHost {
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
 
-        // 录制中阻止系统睡眠。两个输入都变时重算：用户可能在录制中途关掉这个开关，
-        // 也可能把配置改回开着而录制还在跑。不做计数：只看「现在该不该持有保护」。
+        // 录制或回放缓冲活跃时按配置阻止睡眠；会话和防休眠开关都可能随时变化。
         scope.launch {
             combine(
                 storeInstance.config,
                 RecordingController.sessions,
-            ) { cfg, sessions ->
-                cfg.preventSleepWhileRecording to sessions.count {
-                    it.phase == com.liverec.desktop.recorder.Phase.PREPARING ||
-                        it.phase == com.liverec.desktop.recorder.Phase.RECORDING
-                }
-            }.collect { (enabled, active) ->
-                SleepGuard.setPreventSleep(shouldPreventSleep(enabled, active))
+                ReplayController.sessions,
+            ) { cfg, sessions, replaySessions ->
+                val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
+                val replayCount = replaySessions.count { it.phase == ReplayPhase.PREPARING || it.phase == ReplayPhase.BUFFERING }
+                shouldPreventSleep(cfg.preventSleepWhileRecording, recordingCount + replayCount)
+            }.collect { preventSleep ->
+                SleepGuard.setPreventSleep(preventSleep)
             }
         }
 
@@ -181,9 +219,12 @@ object MonitorHost {
                 _statuses,
                 storeInstance.streamers,
                 RecordingController.sessions,
-            ) { statuses, streamers, sessions ->
-                Triple(statuses, streamers, sessions.mapTo(mutableSetOf()) { it.key })
-            }.collect { (statuses, streamers, recordingKeys) ->
+                ReplayController.sessions,
+            ) { statuses, streamers, sessions, replaySessions ->
+                val recordingKeys = sessions.mapTo(mutableSetOf()) { it.key }
+                replaySessions.mapTo(recordingKeys) { it.key }
+                Triple(statuses, streamers.filter { it.liveMode == LiveTriggerMode.WATCH_ONLY }, recordingKeys)
+            }.distinctUntilChanged().collect { (statuses, streamers, recordingKeys) ->
                 val result = liveAlerts(
                     notified = liveAlertState.notified,
                     streamers = streamers,
@@ -250,7 +291,11 @@ object MonitorHost {
             currentEngine = engine
             val mirror = scope.launch { engine.statuses.collect { _statuses.value = it } }
             mirrorJob = mirror
-            val runner = scope.launch { engine.run() }
+            val runner = scope.launch {
+                // 上次异常退出的目录清理完，再允许自动调度创建新回放目录。
+                replayStartupCleanupJob?.join()
+                engine.run()
+            }
             runnerJob = runner
             _running.value = true
             runner.invokeOnCompletion {
@@ -298,7 +343,11 @@ object MonitorHost {
                         is LiveState.Living -> {
                             RoomStatus(
                                 streamerId = streamerId,
-                                phase = if (streamer.autoRecord) MonitorPhase.QUEUED else MonitorPhase.WATCH_ONLY,
+                                phase = if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY) {
+                                    MonitorPhase.WATCH_ONLY
+                                } else {
+                                    MonitorPhase.QUEUED
+                                },
                                 note = "正在直播中",
                                 lastCheckAtMillis = System.currentTimeMillis(),
                             )
@@ -341,31 +390,28 @@ object MonitorHost {
         }
     }
 
-    /**
-     * 用户在某路录制中点了「停止监控」。
-     *
-     * 必须先关掉 autoRecord 再停录制：引擎的调度循环一直在跑，如果顺序反过来，
-     * 它会趁 store 还没更新时重新看到「直播中 + 自动录制」，把刚停掉的录制又拉起来。
-     */
-    fun pauseAutoRecord(id: String) {
+    /** 先更新开播方式，再停止不匹配的会话，避免调度引擎重启刚停止的任务。 */
+    fun setLiveMode(id: String, mode: LiveTriggerMode) {
         val streamer = store.find(id) ?: return
-        store.setAutoRecord(id, false)
-        RecordingController.stop(streamer.sessionKey)
-        AppLog.i(TAG, "暂停自动录制：${streamer.label}（直播中也不会再自动开录）")
+        store.setLiveMode(id, mode)
+        if (mode != LiveTriggerMode.FULL_RECORD) RecordingController.stop(streamer.sessionKey)
+        if (mode != LiveTriggerMode.INSTANT_REPLAY) ReplayController.stop(streamer.sessionKey)
+        if (mode != LiveTriggerMode.WATCH_ONLY) checkNow(id)
+        AppLog.i(TAG, "开播处理方式：${streamer.label} · ${mode.displayName}")
     }
 
+    fun pauseAutoRecord(id: String) = setLiveMode(id, LiveTriggerMode.WATCH_ONLY)
+
     /** 恢复自动录制，并立刻补一次开播检测，免得等下一个轮询周期。 */
-    fun resumeAutoRecord(id: String) {
-        val streamer = store.find(id) ?: return
-        store.setAutoRecord(id, true)
-        checkNow(id)
-        AppLog.i(TAG, "恢复自动录制：${streamer.label}")
-    }
+    fun resumeAutoRecord(id: String) = setLiveMode(id, LiveTriggerMode.FULL_RECORD)
 
     fun removeStreamer(id: String) {
         val streamer = store.find(id)
         store.remove(id)
-        streamer?.let { RecordingController.stop(it.sessionKey) }
+        streamer?.let {
+            RecordingController.stop(it.sessionKey)
+            ReplayController.stop(it.sessionKey)
+        }
         AppLog.i(TAG, "移除监控：${streamer?.label ?: id}")
     }
 
@@ -388,17 +434,25 @@ object MonitorHost {
 
     private object Driver : RecordingDriver {
         override val activeCount: Int get() = RecordingController.activeCount
+        override val activeReplayCount: Int get() = ReplayController.activeCount
 
         override fun isRecording(sessionKey: String): Boolean =
             RecordingController.isRecording(sessionKey)
 
+        override fun isBuffering(sessionKey: String): Boolean =
+            ReplayController.isBuffering(sessionKey) || ReplayController.session(sessionKey)?.phase == ReplayPhase.PREPARING
+
         override val canRecord: Boolean get() = true
 
-        override suspend fun record(streamer: Streamer) {
+        private fun notifyLive(streamer: Streamer) {
             if (store.config.value.desktopNotificationOnLive) {
                 runCatching { onLiveDetected?.invoke(streamer) }
+                    .onFailure { AppLog.w(TAG, "开播通知失败：${it.message}", it) }
             }
+        }
 
+        override suspend fun record(streamer: Streamer) {
+            notifyLive(streamer)
             RecordingController.recordUntilDone(
                 platform = streamer.platform,
                 roomInput = streamer.roomId,
@@ -408,7 +462,7 @@ object MonitorHost {
                 quality = streamer.quality,
                 perRoomSegmentMinutes = streamer.segmentMinutes,
                 perRoomRecordDanmaku = streamer.recordDanmaku,
-                overrides = com.liverec.desktop.recorder.RoomOverrides.of(streamer),
+                overrides = RoomOverrides.of(streamer),
             )
 
             // 单场录完异步触发自动清理
@@ -421,5 +475,22 @@ object MonitorHost {
         }
 
         override fun stop(sessionKey: String) = RecordingController.stop(sessionKey)
+
+        override suspend fun bufferReplay(streamer: Streamer) {
+            notifyLive(streamer)
+            ReplayController.bufferUntilDone(
+                platform = streamer.platform,
+                roomInput = streamer.roomId,
+                key = streamer.sessionKey,
+                streamerId = streamer.id,
+                displayName = streamer.recordName,
+                perRoomReplayDurationSeconds = streamer.replayDurationSeconds,
+                perRoomRecordDanmaku = streamer.recordDanmaku,
+                quality = streamer.quality,
+                overrides = RoomOverrides.of(streamer),
+            )
+        }
+
+        override fun stopReplay(sessionKey: String) = ReplayController.stop(sessionKey)
     }
 }

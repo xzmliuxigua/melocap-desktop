@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,17 +80,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.liverec.desktop.data.MonitorConfig
-import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.data.LiveTriggerMode
+import com.liverec.desktop.data.formatReplayDurationLabel
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySession
+import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.screens.MonitorButton
 import com.liverec.desktop.ui.screens.MonitorMetric
 import com.liverec.desktop.ui.screens.MonitorRoomAction
 import com.liverec.desktop.ui.screens.MonitorRowModel
 import com.liverec.desktop.ui.screens.MonitorUiStatus
+import com.liverec.desktop.ui.screens.monitorActionLabel
 import com.liverec.desktop.ui.screens.monitorActions
 import com.liverec.desktop.ui.screens.monitorTelemetry
 import com.liverec.desktop.ui.screens.presentedStatus
@@ -124,6 +131,13 @@ internal fun PlatformPassCard(
     modifier: Modifier = Modifier,
     allowDiskAvatarLookup: Boolean = true,
     previewBitmap: ImageBitmap? = null,
+    replaySession: ReplaySession? = null,
+    isHotkeyTarget: Boolean = false,
+    hotkeyLabel: String? = null,
+    onSaveReplay: (() -> Unit)? = null,
+    onStartReplay: (() -> Unit)? = null,
+    onStopReplay: (() -> Unit)? = null,
+    isReplayPinned: Boolean = false,
 ) {
     val streamer = row.streamer
     val isDark = AppleColors.isDark
@@ -142,6 +156,10 @@ internal fun PlatformPassCard(
         markCount > 0 -> 78.dp
         else -> 62.dp
     }
+    val replayHotkey = hotkeyLabel?.takeIf { isHotkeyTarget && it.isNotBlank() }
+    val saveReplay = onSaveReplay ?: { onAction(MonitorRoomAction.SaveReplay) }
+    val startReplay = onStartReplay ?: { onAction(MonitorRoomAction.StartReplay) }
+    val stopReplay = onStopReplay ?: { onAction(MonitorRoomAction.StopReplay) }
 
     val trigger = remember(streamer.id) { FocusRequester() }
     LaunchedEffect(restoreFocus) {
@@ -197,7 +215,18 @@ internal fun PlatformPassCard(
     val cardInteraction = remember { MutableInteractionSource() }
 
     Box(modifier = modifier) {
-        ContextMenuArea(items = { monitorActions(row).map { action -> ContextMenuItem(action.label) { onAction(action) } } }) {
+        ContextMenuArea(items = {
+            monitorActions(row, replaySession, isReplayPinned).map { action ->
+                ContextMenuItem(monitorActionLabel(action, replaySession, isReplayPinned)) {
+                    when (action) {
+                        MonitorRoomAction.SaveReplay -> saveReplay()
+                        MonitorRoomAction.StartReplay -> startReplay()
+                        MonitorRoomAction.StopReplay -> stopReplay()
+                        else -> onAction(action)
+                    }
+                }
+            }
+        }) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -344,7 +373,7 @@ internal fun PlatformPassCard(
                 }
 
                 // 1D. 右下角动作区上方平台品牌水印锁（去掉分割线后自然浮在按钮上方）
-                if (!isRecording) {
+                if (!isRecording && replaySession == null) {
                     val lockupAlpha = 0.80f + glowAlpha * 0.20f
                     Row(
                         modifier = Modifier
@@ -485,87 +514,240 @@ internal fun PlatformPassCard(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (isRecording) {
-                            StatusBadgePill(
-                                text = status.label,
-                                color = StatusColors.Recording,
-                                isPulsing = allowMotion,
-                                modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
-                            )
+                        if (replaySession != null) {
+                            ReplayPassStatus(replaySession, replayHotkey, allowMotion)
+                            MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
+                            ReplayBufferProgress(replaySession, Modifier.height(3.dp))
                         } else {
-                            DesktopStatusBadge(status.copy(detail = null))
-                        }
+                            if (isRecording) {
+                                StatusBadgePill(
+                                    text = status.label,
+                                    color = StatusColors.Recording,
+                                    isPulsing = allowMotion,
+                                    modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
+                                )
+                            } else {
+                                DesktopStatusBadge(status.copy(detail = null))
+                            }
 
-                        val metricItems = listOfNotNull(telemetry.duration, telemetry.bitrate, telemetry.size)
-                        if (metricItems.isNotEmpty()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                metricItems.forEachIndexed { idx, value ->
-                                    if (idx > 0) {
-                                        Text(
-                                            "·",
-                                            fontSize = 11.sp,
-                                            lineHeight = 14.sp,
-                                            style = TabularNumberStyle,
-                                            color = AppleColors.LabelTertiary,
-                                        )
+                            val metricItems = listOfNotNull(telemetry.duration, telemetry.bitrate, telemetry.size)
+                            if (metricItems.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    metricItems.forEachIndexed { idx, value ->
+                                        if (idx > 0) {
+                                            Text(
+                                                "·",
+                                                fontSize = 11.sp,
+                                                lineHeight = 14.sp,
+                                                style = TabularNumberStyle,
+                                                color = AppleColors.LabelTertiary,
+                                            )
+                                        }
+                                        MonitorMetric(value)
                                     }
-                                    MonitorMetric(value)
                                 }
                             }
-                        }
 
-                        val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
-                            row.roomStatus.lastError.isNullOrBlank() &&
-                            !row.roomStatus.rateLimited
-                        val diagnosis = listOfNotNull(
-                            telemetry.connectionMessage,
-                            status.detail?.takeUnless { it == status.label || hideWatchOnlyNote },
-                        ).joinToString(" · ").replace('\n', '·')
-                        if (diagnosis.isNotEmpty()) {
-                            Text(
-                                text = diagnosis,
-                                fontSize = 11.sp,
-                                style = TabularNumberStyle,
-                                color = AppleColors.LabelSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
+                                row.roomStatus.lastError.isNullOrBlank() &&
+                                !row.roomStatus.rateLimited
+                            val diagnosis = listOfNotNull(
+                                telemetry.connectionMessage,
+                                status.detail?.takeUnless { it == status.label || hideWatchOnlyNote },
+                            ).joinToString(" · ").replace('\n', '·')
+                            if (diagnosis.isNotEmpty()) {
+                                Text(
+                                    text = diagnosis,
+                                    fontSize = 11.sp,
+                                    style = TabularNumberStyle,
+                                    color = AppleColors.LabelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }
 
-                // 底部动作条：以干净留白取代分割黑线，保持「在浏览器中打开」与主状态动作并排
-                val (actionLabel, action) = when {
-                    row.activeRecording -> "停止录制" to MonitorRoomAction.Stop
-                    row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> "重新检测" to MonitorRoomAction.Check
-                    row.uiStatus == MonitorUiStatus.WatchOnly -> "立即录制" to MonitorRoomAction.Start
-                    !streamer.autoRecord -> "自动录制" to MonitorRoomAction.Resume
-                    else -> "仅检测" to MonitorRoomAction.Pause
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                ) {
-                    MonitorButton(
-                        label = "在浏览器中打开",
-                        onClick = { onAction(MonitorRoomAction.Open) },
-                        ghost = true,
-                    )
-                    MonitorButton(
-                        label = actionLabel,
-                        onClick = { onAction(action) },
-                        danger = action == MonitorRoomAction.Stop,
-                        tonal = true,
-                    )
+                // 底部动作条：保留通卡的留白，回放中替换为缓冲操作。
+                if (replaySession != null) {
+                    ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay)
+                } else {
+                    val (actionLabel, action) = when {
+                        row.activeRecording -> "停止录制" to MonitorRoomAction.Stop
+                        row.uiStatus == MonitorUiStatus.ReplayBuffering -> "停止缓冲" to MonitorRoomAction.StopReplay
+                        row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> "重新检测" to MonitorRoomAction.Check
+                        row.uiStatus == MonitorUiStatus.WatchOnly -> "立即录制" to MonitorRoomAction.Start
+                        streamer.liveMode == LiveTriggerMode.WATCH_ONLY -> "自动录制" to MonitorRoomAction.Resume
+                        else -> "仅检测" to MonitorRoomAction.Pause
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    ) {
+                        MonitorButton(
+                            label = "在浏览器中打开",
+                            onClick = { onAction(MonitorRoomAction.Open) },
+                            ghost = true,
+                        )
+                        MonitorButton(
+                            label = actionLabel,
+                            onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
+                            danger = action == MonitorRoomAction.Stop,
+                            tonal = true,
+                        )
+                    }
                 }
             }
         }
         }
+    }
+}
+
+internal val ReplaySession.canSaveFromUi: Boolean
+    get() = phase == ReplayPhase.BUFFERING && !isSaving
+
+internal fun replayStopTooltip(replaySession: ReplaySession, liveMode: LiveTriggerMode): String =
+    if (replaySession.automatic && liveMode == LiveTriggerMode.INSTANT_REPLAY) "停止缓冲，并将开播策略改为仅检测提醒"
+    else "停止本次缓冲，不改变开播策略"
+
+internal fun replayBufferedDurationLabel(replaySession: ReplaySession): String {
+    val buffered = Format.formatClock(replaySession.bufferedMillis).removePrefix("00:")
+    val target = Format.formatClock(replaySession.targetWindowSeconds * 1_000L).removePrefix("00:")
+    return "$buffered / $target"
+}
+
+@Composable
+internal fun ReplayBufferProgress(replaySession: ReplaySession, modifier: Modifier = Modifier.height(4.dp)) {
+    val targetMillis = (replaySession.targetWindowSeconds * 1_000L).coerceAtLeast(1L)
+    val fraction = (replaySession.bufferedMillis.toFloat() / targetMillis).coerceIn(0f, 1f)
+    LinearProgressIndicator(
+        progress = { fraction },
+        modifier = modifier.fillMaxWidth().clip(CircleShape),
+        color = StatusColors.Info,
+        trackColor = AppleColors.SurfaceElevated,
+    )
+}
+
+@Composable
+internal fun ReplayStatusBadge(replaySession: ReplaySession, allowMotion: Boolean) {
+    StatusBadgePill(
+        text = when (replaySession.phase) {
+            ReplayPhase.PREPARING -> "准备回放"
+            ReplayPhase.BUFFERING -> "回放缓冲中"
+            ReplayPhase.STOPPING -> "回放收尾中"
+        },
+        color = StatusColors.Info,
+        isPulsing = allowMotion && replaySession.phase == ReplayPhase.BUFFERING,
+    )
+}
+
+@Composable
+internal fun ReplaySaveButton(
+    replaySession: ReplaySession,
+    hotkeyLabel: String?,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    label: String = "保存回放",
+) {
+    val duration = formatReplayDurationLabel(replaySession.targetWindowSeconds)
+    val tooltip = "最多保存最近 $duration 的回放，不中断缓冲" +
+        (hotkeyLabel?.let { "\n全局热键：$it" } ?: "")
+    AppTooltip(tooltip) {
+        DesktopPrimaryButton(
+            onClick = { onClick?.invoke() },
+            modifier = modifier,
+            enabled = replaySession.canSaveFromUi && onClick != null,
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            if (replaySession.isSaving) {
+                CircularProgressIndicator(Modifier.size(11.dp), color = LocalContentColor.current, strokeWidth = 1.5.dp)
+                Spacer(Modifier.width(5.dp))
+            }
+            Text(
+                text = if (replaySession.isSaving) "保存中…" else label,
+                style = TabularNumberStyle,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReplayPassStatus(replaySession: ReplaySession, hotkeyLabel: String?, allowMotion: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ReplayStatusBadge(replaySession, allowMotion)
+        if (hotkeyLabel != null) {
+            AppTooltip("全局热键：$hotkeyLabel", modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = hotkeyLabel,
+                    style = TabularNumberStyle,
+                    color = AppleColors.LabelSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(AppleColors.SurfaceElevated)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayPassTelemetry(replaySession: ReplaySession, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            "已缓冲 ${replayBufferedDurationLabel(replaySession)}",
+            style = TabularNumberStyle,
+            color = AppleColors.LabelPrimary,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "${Format.formatBytes(replaySession.bufferBytes)} · ${Format.formatBitrate(replaySession.kbps * 1_000L)}",
+            style = TabularNumberStyle,
+            color = AppleColors.LabelSecondary,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ReplayPassActions(
+    replaySession: ReplaySession,
+    liveMode: LiveTriggerMode,
+    hotkeyLabel: String?,
+    onSaveReplay: (() -> Unit)?,
+    onStopReplay: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+    ) {
+        if (onStopReplay != null && replaySession.phase != ReplayPhase.STOPPING) {
+            AppTooltip(replayStopTooltip(replaySession, liveMode)) {
+                MonitorButton("停止缓冲", onStopReplay)
+            }
+        }
+        ReplaySaveButton(replaySession, hotkeyLabel, onSaveReplay)
     }
 }
 
@@ -897,7 +1079,7 @@ internal fun PassAvatarBleed(
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            0.0f to Color(0x45101118),
+                            0.0f to AppleColors.WindowBackground.copy(alpha = 0.27f),
                             0.50f to visual.dominantColor.copy(alpha = 0.28f),
                             1.0f to AppleColors.CardBackground.copy(alpha = 0.96f),
                         ),
@@ -933,8 +1115,15 @@ internal fun RecordingSpotlightCard(
     onDetails: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
+    replaySession: ReplaySession? = null,
+    isHotkeyTarget: Boolean = false,
+    hotkeyLabel: String? = null,
+    onSaveReplay: (() -> Unit)? = null,
+    onStartReplay: (() -> Unit)? = null,
+    onStopReplay: (() -> Unit)? = null,
 ) {
     val streamer = row.streamer
+    val replayHotkey = hotkeyLabel?.takeIf { isHotkeyTarget && it.isNotBlank() }
     val isDark = AppleColors.isDark
     val platformAccent = PlatformBrand.accentBarOf(streamer.platform, isDark)
     val platformSecondary = PlatformBrand.secondaryAccentOf(streamer.platform, isDark)

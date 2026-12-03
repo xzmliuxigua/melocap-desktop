@@ -36,6 +36,9 @@ internal object ConfigTransfer {
                 remove("recordingRootPath")
                 remove("ffmpegPath")
                 remove("customPlayerPath")
+                // 全局热键仅保存在本机，不随跨端配置传播。
+                remove("replayHotkeyEnabled")
+                remove("replayHotkey")
                 remove("subtitleAsrApiKey")
                 remove("subtitleTranslateApiKey")
                 optJSONArray("aiProfiles")?.let { arr ->
@@ -98,6 +101,8 @@ internal object ConfigTransfer {
             maxConcurrentRecordings = if (raw.has("maxConcurrentRecordings")) decoded.maxConcurrentRecordings else local.maxConcurrentRecordings,
             maxConcurrentConversions = if (raw.has("maxConcurrentConversions")) decoded.maxConcurrentConversions else local.maxConcurrentConversions,
             segmentMinutes = if (raw.has("segmentMinutes")) decoded.segmentMinutes else local.segmentMinutes,
+            replayDurationSeconds = if (raw.has("replayDurationSeconds")) decoded.replayDurationSeconds else local.replayDurationSeconds,
+            replayMaxBufferBytes = if (raw.has("replayMaxBufferBytes")) decoded.replayMaxBufferBytes else local.replayMaxBufferBytes,
             recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
             autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
             // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关

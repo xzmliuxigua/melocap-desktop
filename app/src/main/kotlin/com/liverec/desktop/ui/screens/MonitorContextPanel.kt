@@ -1,7 +1,5 @@
 package com.liverec.desktop.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -28,6 +26,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Tune
@@ -67,26 +66,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.data.effectiveReplayDurationSeconds
+import com.liverec.desktop.data.formatReplayDurationLabel
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.Format
-import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopStatusBadge
 import com.liverec.desktop.ui.components.DesktopTonalButton
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.PlatformBadge
+import com.liverec.desktop.ui.components.ReplayBufferProgress
+import com.liverec.desktop.ui.components.ReplaySaveButton
+import com.liverec.desktop.ui.components.ReplayStatusBadge
 import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.replayBufferedDurationLabel
+import com.liverec.desktop.ui.components.replayStopTooltip
 import com.liverec.desktop.ui.roomLabelsOf
-import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -343,6 +350,12 @@ internal fun MonitorRoomDetail(
     onAddMarker: ((RecordingSession) -> Unit)? = null,
     onRenameMarker: ((RecordingSession, String, String) -> Unit)? = null,
     onRemoveMarker: ((RecordingSession, String) -> Unit)? = null,
+    config: MonitorConfig = MonitorConfig(),
+    replaySession: ReplaySession? = null,
+    isHotkeyTarget: Boolean = false,
+    hotkeyLabel: String? = null,
+    isReplayPinned: Boolean = false,
+    allowReplayPulse: Boolean = true,
 ) {
     val streamer = row.streamer
     val name = roomLabelsOf(streamer.platform.key, streamer.roomId, streamer.recordName, directory).main
@@ -400,9 +413,21 @@ internal fun MonitorRoomDetail(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                DesktopStatusBadge(if (presented.detail == presented.label) presented.copy(detail = null) else presented)
-                entry?.anchorName?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("主播：$it") }
-                entry?.title?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("直播标题：$it") }
+                if (replaySession == null || session != null) {
+                    DesktopStatusBadge(if (presented.detail == presented.label) presented.copy(detail = null) else presented)
+                }
+                if (replaySession != null) {
+                    MonitorReplayControls(
+                        replaySession = replaySession,
+                        liveMode = streamer.liveMode,
+                        hotkeyLabel = hotkeyLabel?.takeIf { isHotkeyTarget && it.isNotBlank() },
+                        isReplayPinned = isReplayPinned,
+                        allowReplayPulse = allowReplayPulse,
+                        onAction = onAction,
+                    )
+                }
+                (entry?.anchorName ?: replaySession?.anchorName)?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("主播：$it") }
+                (entry?.title ?: replaySession?.title)?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("直播标题：$it") }
                 telemetry.connectionMessage?.let { PanelText(it) }
                 val metrics = listOfNotNull(
                     telemetry.duration?.let { "已录时长：$it" },
@@ -486,8 +511,14 @@ internal fun MonitorRoomDetail(
             }
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
             PanelSectionLabel("单主播策略")
+            val liveMode = streamer.liveMode
+            val strategy = if (liveMode == LiveTriggerMode.INSTANT_REPLAY) {
+                val seconds = effectiveReplayDurationSeconds(streamer.replayDurationSeconds, config.replayDurationSeconds)
+                "${liveMode.displayName} · 最近 ${formatReplayDurationLabel(seconds)}"
+            } else liveMode.displayName
+            PanelText("开播策略：$strategy")
             val tileShape = RoundedCornerShape(10.dp)
-            compactDisplayBadgesOf(streamer).chunked(2).forEach { badgeRow ->
+            compactDisplayBadgesOf(streamer, includeLiveMode = false).chunked(2).forEach { badgeRow ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badgeRow.forEach { badge ->
                         Box(
@@ -519,28 +550,31 @@ internal fun MonitorRoomDetail(
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
             PanelSectionLabel("快捷操作")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val (primaryLabel, primaryAction) = if (row.activeRecording) {
-                    "停止录制" to MonitorRoomAction.Stop
-                } else {
-                    "立即录制" to MonitorRoomAction.Start
+                when {
+                    row.activeRecording -> MonitorButton(
+                        "停止录制", { onAction(MonitorRoomAction.Stop) }, Modifier.weight(1f), danger = true, tonal = true,
+                    )
+                    replaySession == null && row.uiStatus == MonitorUiStatus.ReplayBuffering -> MonitorButton(
+                        "停止回放缓冲", { onAction(MonitorRoomAction.StopReplay) }, Modifier.weight(1f),
+                    )
+                    replaySession == null -> MonitorButton(
+                        "立即录制", { onAction(MonitorRoomAction.Start) }, Modifier.weight(1f), tonal = true,
+                    )
                 }
-                MonitorButton(
-                    label = primaryLabel,
-                    onClick = { onAction(primaryAction) },
-                    modifier = Modifier.weight(1f),
-                    danger = primaryAction == MonitorRoomAction.Stop,
-                    tonal = true,
-                )
                 MonitorButton(
                     label = "立即检测开播",
                     onClick = { onAction(MonitorRoomAction.Check) },
                     modifier = Modifier.weight(1f),
                 )
             }
+            if (row.canStartReplay(replaySession)) {
+                MonitorButton(MonitorRoomAction.StartReplay.label, { onAction(MonitorRoomAction.StartReplay) }, Modifier.fillMaxWidth())
+            }
+            if (replaySession == null && isReplayPinned) {
+                MonitorButton("取消钉选热键目标", { onAction(MonitorRoomAction.ToggleReplayPin) }, Modifier.fillMaxWidth())
+            }
 
             val groupShape = RoundedCornerShape(10.dp)
-            val autoRecordAction = if (streamer.autoRecord) MonitorRoomAction.Pause else MonitorRoomAction.Resume
-            val autoRecordLabel = if (streamer.autoRecord) "设为「仅检测提醒」" else "设为「开播自动录制」"
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -548,16 +582,22 @@ internal fun MonitorRoomDetail(
                     .background(AppleColors.CardBackground)
                     .border(0.8.dp, AppleColors.HairlineBorder, groupShape),
             ) {
-                InspectorActionRow(
-                    icon = if (streamer.autoRecord) Icons.Default.Notifications else Icons.Default.PlayCircleOutline,
-                    label = autoRecordLabel,
-                    onClick = { onAction(autoRecordAction) },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    color = AppleColors.HairlineBorder.copy(alpha = 0.65f),
-                    thickness = 0.6.dp,
-                )
+                monitorLiveModeActions(streamer).forEach { action ->
+                    InspectorActionRow(
+                        icon = when (action) {
+                            MonitorRoomAction.Pause -> Icons.Default.Notifications
+                            MonitorRoomAction.SetModeReplay -> Icons.Default.History
+                            else -> Icons.Default.PlayCircleOutline
+                        },
+                        label = if (action == MonitorRoomAction.Pause) "设为「仅检测提醒」" else action.label,
+                        onClick = { onAction(action) },
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        color = AppleColors.HairlineBorder.copy(alpha = 0.65f),
+                        thickness = 0.6.dp,
+                    )
+                }
                 InspectorActionRow(
                     icon = Icons.Default.Tune,
                     label = MonitorRoomAction.Edit.label,
@@ -599,6 +639,73 @@ internal fun MonitorRoomDetail(
                     onClick = { onAction(MonitorRoomAction.Remove) },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun MonitorReplayControls(
+    replaySession: ReplaySession,
+    liveMode: LiveTriggerMode,
+    hotkeyLabel: String?,
+    isReplayPinned: Boolean,
+    allowReplayPulse: Boolean,
+    onAction: (MonitorRoomAction) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        PanelSectionLabel("即时回放")
+        ReplayStatusBadge(replaySession, allowReplayPulse)
+        MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
+        ReplayBufferProgress(replaySession)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                PanelText("缓存占用")
+                MonitorMetric(Format.formatBytes(replaySession.bufferBytes))
+            }
+            Column(Modifier.weight(1f)) {
+                PanelText("实时码率")
+                MonitorMetric(Format.formatBitrate(replaySession.kbps * 1_000L))
+            }
+        }
+        PanelText("已缓冲弹幕 ${replaySession.danmakuBufferedCount} 条")
+        replaySession.message?.takeIf { it.isNotBlank() }?.let { PanelText(it) }
+
+        ReplaySaveButton(
+            replaySession = replaySession,
+            hotkeyLabel = hotkeyLabel,
+            label = "保存最近 ${formatReplayDurationLabel(replaySession.targetWindowSeconds)}回放",
+            onClick = { onAction(MonitorRoomAction.SaveReplay) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        hotkeyLabel?.let { PanelText("全局热键：$it") }
+        if (replaySession.phase != ReplayPhase.STOPPING) {
+            AppTooltip(replayStopTooltip(replaySession, liveMode)) {
+                MonitorButton(MonitorRoomAction.StopReplay.label, { onAction(MonitorRoomAction.StopReplay) }, Modifier.fillMaxWidth())
+            }
+        }
+        if (replaySession.phase == ReplayPhase.BUFFERING || isReplayPinned) {
+            AppTooltip(if (isReplayPinned) "点击取消钉选" else "多路缓冲时，全局热键优先保存该主播的回放") {
+                MonitorButton(
+                    label = if (isReplayPinned) "已钉选为热键目标" else "钉选为全局热键目标",
+                    onClick = { onAction(MonitorRoomAction.ToggleReplayPin) },
+                    modifier = Modifier.fillMaxWidth(),
+                    tonal = isReplayPinned,
+                )
+            }
+        }
+        if (replaySession.lastSavedFile != null) {
+            MonitorButton(
+                MonitorRoomAction.OpenSavedReplay.label,
+                { onAction(MonitorRoomAction.OpenSavedReplay) },
+                Modifier.fillMaxWidth(),
+                ghost = true,
+            )
+            MonitorButton(
+                MonitorRoomAction.OpenExports.label,
+                { onAction(MonitorRoomAction.OpenExports) },
+                Modifier.fillMaxWidth(),
+                ghost = true,
+            )
         }
     }
 }

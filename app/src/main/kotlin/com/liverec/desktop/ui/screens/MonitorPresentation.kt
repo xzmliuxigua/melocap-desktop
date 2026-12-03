@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircleOutline
@@ -21,18 +22,26 @@ enum class MonitorUiStatus(val label: String) {
     Unknown("状态未知"),
     Checking("检测中"),
     Recording("录制中"),
+    ReplayBuffering("回放缓冲中"),
     Queued("排队待录制"),
     WatchOnly("仅监听"),
     Backoff("连接重试"),
     Dead("暂不可用"),
 }
 
-fun monitorUiStatus(phase: MonitorPhase, activeRecording: Boolean, roomStatus: RoomStatus): MonitorUiStatus {
+fun monitorUiStatus(
+    phase: MonitorPhase,
+    activeRecording: Boolean,
+    roomStatus: RoomStatus,
+    activeReplay: Boolean = false,
+): MonitorUiStatus {
     if (activeRecording) return MonitorUiStatus.Recording
+    if (activeReplay) return MonitorUiStatus.ReplayBuffering
     return when (phase) {
         MonitorPhase.WAITING -> if (roomStatus.note == "未开播") MonitorUiStatus.Offline else MonitorUiStatus.Unknown
         MonitorPhase.CHECKING -> MonitorUiStatus.Checking
         MonitorPhase.RECORDING -> MonitorUiStatus.Recording
+        MonitorPhase.REPLAY_BUFFERING -> MonitorUiStatus.ReplayBuffering
         MonitorPhase.QUEUED -> MonitorUiStatus.Queued
         MonitorPhase.WATCH_ONLY -> MonitorUiStatus.WatchOnly
         MonitorPhase.BACKOFF -> MonitorUiStatus.Backoff
@@ -51,6 +60,7 @@ fun monitorStatusModel(status: MonitorUiStatus, roomStatus: RoomStatus): Desktop
         MonitorUiStatus.Unknown -> DesktopStatusTone.Neutral to DesktopStatusTone.Info.icon
         MonitorUiStatus.Checking -> DesktopStatusTone.Info to Icons.Default.Refresh
         MonitorUiStatus.Recording -> DesktopStatusTone.Critical to Icons.Default.FiberManualRecord
+        MonitorUiStatus.ReplayBuffering -> DesktopStatusTone.Info to Icons.Default.History
         MonitorUiStatus.Queued -> DesktopStatusTone.Warning to Icons.Default.Schedule
         MonitorUiStatus.WatchOnly -> DesktopStatusTone.Info to Icons.Default.NotificationsNone
         MonitorUiStatus.Backoff -> DesktopStatusTone.Warning to Icons.Default.Warning
@@ -65,15 +75,20 @@ data class MonitorRowModel(
     val uiStatus: MonitorUiStatus,
     val activeRecording: Boolean,
     val searchableText: String,
+    val activeReplay: Boolean = false,
 )
 
-// The engine reserves a recording slot before the controller publishes a session.
+// The engine reserves a recording or replay slot before the controller publishes a session.
 internal fun MonitorRowModel.presentedStatus(): DesktopStatusModel {
     val model = monitorStatusModel(uiStatus, roomStatus)
     return when {
         uiStatus == MonitorUiStatus.Recording && !activeRecording ->
             model.copy(label = "准备录制", tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
+        uiStatus == MonitorUiStatus.ReplayBuffering && !activeReplay ->
+            model.copy(label = "准备回放", tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
         activeRecording && roomStatus.phase != MonitorPhase.RECORDING ->
+            model.copy(detail = model.detail?.let { "上次检测：$it" })
+        activeReplay && roomStatus.phase != MonitorPhase.REPLAY_BUFFERING ->
             model.copy(detail = model.detail?.let { "上次检测：$it" })
         else -> model
     }
@@ -95,15 +110,18 @@ fun stableMonitorRows(
     statuses: Map<String, RoomStatus>,
     activeSessionKeys: Set<String>,
     directoryTextByStreamerId: Map<String, String> = emptyMap(),
+    activeReplayKeys: Set<String> = emptySet(),
 ): List<MonitorRowModel> = streamers.map { streamer ->
     val status = statuses[streamer.id] ?: RoomStatus(streamer.id)
     val active = streamer.sessionKey in activeSessionKeys || streamer.legacyMonitorSessionKey in activeSessionKeys
+    val replay = streamer.sessionKey in activeReplayKeys || streamer.legacyMonitorSessionKey in activeReplayKeys
     MonitorRowModel(
         streamer = streamer,
         roomStatus = status,
-        uiStatus = monitorUiStatus(status.phase, active, status),
+        uiStatus = monitorUiStatus(status.phase, active, status, replay),
         activeRecording = active,
         searchableText = listOfNotNull(streamer.displayName, streamer.roomId, directoryTextByStreamerId[streamer.id]).joinToString("\n"),
+        activeReplay = replay,
     )
 }
 

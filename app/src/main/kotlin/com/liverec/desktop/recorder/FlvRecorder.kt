@@ -27,6 +27,17 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.min
 
+interface FlvTagSink {
+    /** 处理一条已完成时间戳归一化且脚本头已清理的 FLV Tag，返回写入/计费字节数。 */
+    fun onTag(tag: FlvTag, outTs: Long, wallClockMillis: Long): Long
+
+    /** 重连或原始时间戳大幅跳变导致流边界重置时回调。 */
+    fun onStreamReset(reason: String) {}
+
+    /** 拉流结束时收尾。 */
+    fun close(finalOutTs: Long) {}
+}
+
 /**
  * FLV 直播流录制器。
  *
@@ -47,7 +58,19 @@ class FlvRecorder(
     private val ffmpegBinProvider: () -> String = {
         com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
     },
+    private val tagSink: FlvTagSink? = null,
 ) {
+
+    // 保留原来以 FFmpeg provider 尾随 lambda 传参的写法。
+    constructor(
+        sessionDir: File,
+        resolve: suspend () -> StreamInfo,
+        client: OkHttpClient = Http.client,
+        segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
+        maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
+        stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
+        ffmpegBinProvider: () -> String,
+    ) : this(sessionDir, resolve, client, segmentMillis, maxSegmentBytes, stallTimeoutMillis, ffmpegBinProvider, null)
 
     private val _stats = MutableStateFlow(RecorderStats())
     val stats: StateFlow<RecorderStats> = _stats.asStateFlow()
@@ -94,6 +117,7 @@ class FlvRecorder(
     @Volatile
     private var maxOutputTs = -1L
     private var connectionOffset = 0L
+    private var hasConnectedBefore = false
     private var segmentStartOutTs = 0L
 
     private var pendingRotate = false
@@ -111,7 +135,8 @@ class FlvRecorder(
         val startedAt = System.currentTimeMillis()
         _stats.update { it.copy(startedAtMillis = startedAt, running = true) }
         lastSpeedSampleAt = startedAt
-        AppLog.i(TAG, "开始录制 → ${sessionDir.absolutePath}")
+        if (tagSink == null) AppLog.i(TAG, "开始录制 → ${sessionDir.absolutePath}")
+        else AppLog.i(TAG, "开始缓存 FLV 流")
 
         var consecutiveFailures = 0
         var deadConnections = 0
@@ -159,10 +184,19 @@ class FlvRecorder(
                 delay(wait)
             }
         } finally {
-            try {
-                onFinishing?.invoke()
-            } finally {
-                closeSegment()
+            if (tagSink == null) {
+                try {
+                    onFinishing?.invoke()
+                } finally {
+                    closeSegment()
+                }
+            } else {
+                try {
+                    tagSink.close(maxOutputTs.coerceAtLeast(0L))
+                } catch (e: Exception) {
+                    _stats.update { it.copy(lastError = e.message ?: e.javaClass.simpleName) }
+                    AppLog.w(TAG, "FLV Tag Sink 收尾失败：${e.message}", e)
+                }
             }
             val outputMillis = maxOutputTs.coerceAtLeast(0L)
             _stats.update {
@@ -340,6 +374,13 @@ class FlvRecorder(
                             _stats.update { it.copy(firstTagAtMillis = now) }
                         }
                     }
+                    if (tagSink != null) {
+                        when {
+                            jumped -> tagSink.onStreamReset("timestamp_jump")
+                            hasConnectedBefore -> tagSink.onStreamReset("reconnect")
+                        }
+                        hasConnectedBefore = true
+                    }
                     firstTagOfConnection = false
                 } else if (tag.timestamp > lastRawTs) {
                     lastRawTs = tag.timestamp
@@ -355,8 +396,17 @@ class FlvRecorder(
                 }
 
                 tagsThisConnection++
-                pulled += handleTag(tag)
-                segment?.syncIfDue()
+                if (tagSink == null) {
+                    pulled += handleTag(tag)
+                    segment?.syncIfDue()
+                } else {
+                    val normalizedTag = if (tag.isScript) Flv.sanitizeScriptTag(tag) else tag
+                    val outTs = (normalizedTag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
+                    maxOutputTs = outTs
+                    val written = tagSink.onTag(normalizedTag, outTs, now)
+                    pulled += written
+                    _stats.update { it.copy(bytesTotal = it.bytesTotal + written, outputDurationMillis = outTs) }
+                }
                 updateSpeed()
             }
         } finally {

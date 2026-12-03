@@ -50,10 +50,12 @@ fun AppFeedbackToastHost(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     autoHideMillis: Long = 3_000L,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
-    LaunchedEffect(feedback) {
+    LaunchedEffect(feedback, autoHideMillis, actionLabel) {
         if (feedback != null && feedback.tone != DesktopFeedbackTone.Error && !feedback.persistent) {
-            delay(autoHideMillis)
+            delay(if (actionLabel != null) maxOf(autoHideMillis, 5_000L) else autoHideMillis)
             onDismiss()
         }
     }
@@ -96,6 +98,20 @@ fun AppFeedbackToastHost(
                     color = AppleColors.LabelPrimary,
                     modifier = Modifier.weight(1f),
                 )
+                if (actionLabel != null && onAction != null) {
+                    TextButton(
+                        onClick = { onAction(); onDismiss() },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(28.dp),
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = current.tone.color,
+                        )
+                    }
+                }
                 TextButton(
                     onClick = onDismiss,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),

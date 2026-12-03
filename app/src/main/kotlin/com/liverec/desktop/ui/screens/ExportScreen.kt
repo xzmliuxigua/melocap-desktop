@@ -84,6 +84,7 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
@@ -127,8 +128,12 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     val zone = remember { TimeZone.getDefault() }
-    // 预览图和时长按文件缓存。挂上 refreshTrigger/exportRevision 后归档完成自动刷新。
+    // 手动刷新、作品库修订和回放归档通知都使列表与预览缓存失效。
     val mediaCache = remember(refreshTrigger, exportRevision) { mutableStateMapOf<String, ExportMedia>() }
+
+    LaunchedEffect(Unit) {
+        ExportLibrary.updates.collect { refreshTrigger++ }
+    }
 
     LaunchedEffect(refreshTrigger, exportRevision) {
         scanning = true
@@ -329,11 +334,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         onOpenExternal = {
                                             coroutineScope.launch {
                                                 withContext(Dispatchers.IO) {
-                                                    val ass = File(item.file.parentFile, "${item.file.nameWithoutExtension}.ass")
-                                                        .takeIf { it.isFile }
                                                     DesktopUtils.playVideoWithDanmaku(
                                                         videoFile = item.file,
-                                                        assFile = ass,
+                                                        assFile = ExportLibrary.assFileFor(item.file).takeIf { it.isFile && it.length() > 0L },
                                                         customPlayerPath = config.customPlayerPath,
                                                         autoLoadDanmaku = config.autoLoadDanmaku,
                                                     )
@@ -458,6 +461,17 @@ private fun ExportGridCard(
     onDelete: () -> Unit,
 ) {
     val path = item.file.absolutePath
+    val isReplay = ExportLibrary.isReplayItem(item)
+    val displayLabel = if (isReplay) {
+        if (item.label == "回放") "未知主播" else item.label.removeSuffix("_回放").ifBlank { "未知主播" }
+    } else item.label
+    val hasDanmaku by produceState(initialValue = false, key1 = path, key2 = refreshKey) {
+        value = withContext(Dispatchers.IO) { ExportLibrary.hasDanmaku(item) }
+    }
+    val itemDetails = buildList {
+        if (isReplay) add("即时回放")
+        if (hasDanmaku) add("含弹幕")
+    }
     var retry by remember(path) { mutableIntStateOf(0) }
     val onRetryThumbnail: () -> Unit = { mediaCache.remove(path); retry++ }
     val media by produceState<ExportMedia?>(
@@ -506,9 +520,14 @@ private fun ExportGridCard(
     ) {
         if (compact) {
             val openFolder: () -> Unit = { DesktopUtils.openDirectory(item.file.parentFile) }
-            MediaListItem(item.label.ifBlank { item.file.nameWithoutExtension }, item.file.name,
-                "${sessionTimeText(item.atMillis, zone)} · ${durationBadgeOf(media?.durationMillis ?: 0L)} · ${Format.formatBytes(item.sizeBytes)}" +
-                    if (hasSubtitle) " · CC" else "",
+            MediaListItem(displayLabel.ifBlank { item.file.nameWithoutExtension }, item.file.name,
+                buildList {
+                    addAll(itemDetails)
+                    add(sessionTimeText(item.atMillis, zone))
+                    add(durationBadgeOf(media?.durationMillis ?: 0L))
+                    add(Format.formatBytes(item.sizeBytes))
+                    if (hasSubtitle) add("CC")
+                }.joinToString(" · "),
                 coverBitmap, media == null || coverLoading, onPlay, openFolder, onRetryThumbnail,
                 playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolder() })
         } else Box(
@@ -583,6 +602,19 @@ private fun ExportGridCard(
                         Modifier.align(Alignment.TopStart).padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        itemDetails.forEach { detail ->
+                            Text(
+                                text = detail,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleColors.LabelPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AppleColors.CardBackground)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
                         if (!item.isPlayable) {
                             Text(
                                 text = "⚠ 空文件",
@@ -646,7 +678,7 @@ private fun ExportGridCard(
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = item.label.ifBlank { "未命名成片" },
+                            text = displayLabel.ifBlank { "未命名成片" },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,

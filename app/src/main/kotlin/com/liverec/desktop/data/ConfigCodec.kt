@@ -69,8 +69,12 @@ internal object ConfigCodec {
         put("deleteSourceAfterConvert", config.deleteSourceAfterConvert)
         put("segmentMinutes", config.segmentMinutes)
         put("recordDanmaku", config.recordDanmaku)
+        put("replayDurationSeconds", config.replayDurationSeconds)
+        put("replayMaxBufferBytes", config.replayMaxBufferBytes)
 
         // 桌面专属字段
+        put("replayHotkeyEnabled", config.replayHotkeyEnabled)
+        put("replayHotkey", config.replayHotkey)
         put("recordingRootPath", config.recordingRootPath)
         put("minimizeToTrayOnClose", config.minimizeToTrayOnClose)
         put("desktopNotificationOnLive", config.desktopNotificationOnLive)
@@ -169,8 +173,12 @@ internal object ConfigCodec {
         deleteSourceAfterConvert = json.optBoolean("deleteSourceAfterConvert", false),
         segmentMinutes = json.optInt("segmentMinutes", MonitorConfig.DEFAULT_SEGMENT_MINUTES),
         recordDanmaku = json.optBoolean("recordDanmaku", true),
+        replayDurationSeconds = json.optInt("replayDurationSeconds", MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS),
+        replayMaxBufferBytes = json.optLong("replayMaxBufferBytes", MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES),
 
         // 桌面专属字段
+        replayHotkeyEnabled = json.optBoolean("replayHotkeyEnabled", true),
+        replayHotkey = json.optString("replayHotkey", MonitorConfig.DEFAULT_REPLAY_HOTKEY),
         recordingRootPath = json.optString("recordingRootPath", MonitorConfig.defaultRecordingRoot()),
         minimizeToTrayOnClose = json.optBoolean("minimizeToTrayOnClose", true),
         desktopNotificationOnLive = json.optBoolean("desktopNotificationOnLive", true),
@@ -455,7 +463,10 @@ internal object ConfigCodec {
         put("lastRecordedAtMillis", streamer.lastRecordedAtMillis)
         put("quality", streamer.quality)
         put("segmentMinutes", streamer.segmentMinutes)
-        put("autoRecord", streamer.autoRecord)
+        // 旧端只识别 autoRecord，回放模式必须安全降级为仅检测。
+        put("autoRecord", streamer.liveMode == LiveTriggerMode.FULL_RECORD)
+        put("liveMode", streamer.liveMode.id)
+        put("replayDurationSeconds", streamer.replayDurationSeconds)
         put("recordDanmaku", streamer.recordDanmaku)
         put("autoConvertToMp4", streamer.autoConvertToMp4)
         put("deleteSourceAfterConvert", streamer.deleteSourceAfterConvert)
@@ -471,6 +482,8 @@ internal object ConfigCodec {
         val roomId = json.optString("roomId").takeIf { it.isNotBlank() } ?: return null
         val id = json.optString("id").takeIf { it.isNotBlank() }
             ?: "${platform.key}:$roomId"
+        val liveMode = LiveTriggerMode.fromId(json.optString("liveMode"))
+            ?: if (json.optBoolean("autoRecord", true)) LiveTriggerMode.FULL_RECORD else LiveTriggerMode.WATCH_ONLY
         return Streamer(
             id = id,
             platform = platform,
@@ -484,7 +497,7 @@ internal object ConfigCodec {
             lastRecordedAtMillis = json.optLong("lastRecordedAtMillis"),
             quality = json.optInt("quality", QUALITY_AUTO),
             segmentMinutes = json.optInt("segmentMinutes", SEGMENT_INHERIT),
-            autoRecord = json.optBoolean("autoRecord", true),
+            autoRecord = liveMode == LiveTriggerMode.FULL_RECORD,
             recordDanmaku = json.optInt("recordDanmaku", DANMAKU_INHERIT),
             autoConvertToMp4 = if (json.has("autoConvertToMp4")) {
                 json.optInt("autoConvertToMp4", INHERIT_SWITCH)
@@ -499,6 +512,8 @@ internal object ConfigCodec {
                 else -> json.optInt("recordSc", INHERIT_SWITCH)
             },
             keepForever = json.optBoolean("keepForever", false),
+            liveMode = liveMode,
+            replayDurationSeconds = json.optInt("replayDurationSeconds", REPLAY_DURATION_INHERIT),
         ).sanitized()
     }
 

@@ -54,7 +54,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
+import androidx.compose.ui.zIndex
 import com.liverec.desktop.core.AppVersion
+import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.data.ConfigTransfer
 import com.liverec.desktop.data.ImportedConfig
 import com.liverec.desktop.data.MergeOutcome
@@ -64,8 +66,12 @@ import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.ui.shouldShowOnboarding
 import com.liverec.desktop.playbackRequestForTarget
 import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.replay.ReplayController
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
@@ -100,6 +106,7 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -125,9 +132,15 @@ fun MainWindow(
     initialPlayback: PlaybackRequest? = null,
     windowScope: WindowScope? = null,
     onCloseWindow: (() -> Unit)? = null,
+    hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
 ) {
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
     var usageOpen by remember { mutableStateOf(false) }
+    var replaySaveEvent by remember { mutableStateOf<ReplaySaveEvent?>(null) }
+    LaunchedEffect(Unit) {
+        ReplayController.saveEvents.collect { replaySaveEvent = it }
+    }
+
     // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
     var editingProjectId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -155,20 +168,24 @@ fun MainWindow(
     val isMonitoring by MonitorHost.running.collectAsState()
 
     val sessions by RecordingController.sessions.collectAsState()
+    val replaySessions by ReplayController.sessions.collectAsState()
     val convertTasks by ConversionController.tasks.collectAsState()
     val exportJobs by EditingExportController.jobs.collectAsState()
     val subtitleJobs by SubtitleService.jobs.collectAsState()
 
     val liveCount = remember(streamers, statuses) {
         streamers.count {
-            val phase = statuses[it.id]?.phase
-            phase == MonitorPhase.RECORDING || phase == MonitorPhase.WATCH_ONLY || phase == MonitorPhase.QUEUED
+            when (statuses[it.id]?.phase) {
+                MonitorPhase.RECORDING, MonitorPhase.REPLAY_BUFFERING, MonitorPhase.WATCH_ONLY, MonitorPhase.QUEUED -> true
+                else -> false
+            }
         }
     }
-    val recordingCount = sessions.size
+    val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
+    val replayCount = replaySessions.count { it.phase == ReplayPhase.BUFFERING }
     val convertingCount = activeBackgroundTaskCount(convertTasks, exportJobs, subtitleJobs)
 
-    val totalKbps = sessions.sumOf { it.stats.kbps }
+    val totalKbps = sessions.sumOf { it.stats.kbps } + replaySessions.sumOf { it.kbps }
     val rootDir = remember(config.recordingRootPath) { RecordingStorage.root() }
     val diskSpace by produceState(initialValue = 0L to 0L, rootDir) {
         while (true) {
@@ -325,6 +342,7 @@ fun MainWindow(
                             },
                             liveBadge = liveCount,
                             recordingBadge = recordingCount,
+                            replayBadge = replayCount,
                             convertingBadge = convertingCount,
                             isMonitoring = isMonitoring,
                             totalKbps = totalKbps,
@@ -371,7 +389,10 @@ fun MainWindow(
                                     UsageScreen(onBack = { usageOpen = false })
                                 } else {
                                     when (nav) {
-                                        NavItem.MONITOR -> MonitorScreen(onRequestPlay = { playback = it })
+                                        NavItem.MONITOR -> MonitorScreen(
+                                            onRequestPlay = { playback = it },
+                                            hotkeyStatusFlow = hotkeyStatusFlow,
+                                        )
                                         NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
                                         NavItem.EDITING -> {
                                             EditingScreen(
@@ -380,7 +401,11 @@ fun MainWindow(
                                         }
                                         NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
                                         NavItem.CONVERSION -> ConversionScreen()
-                                        NavItem.SETTINGS -> SettingsScreen(onOpenUsage = { usageOpen = true })
+                                        NavItem.SETTINGS -> SettingsScreen(
+                                            onOpenUsage = { usageOpen = true },
+                                            initialTab = SettingsTab.RECORDING,
+                                            hotkeyStatusFlow = hotkeyStatusFlow,
+                                        )
                                         NavItem.ABOUT -> AboutScreen(onOpenUsage = { usageOpen = true })
                                     }
                                 }
@@ -479,6 +504,32 @@ fun MainWindow(
                     window = windowScope?.window,
                     enabled = isFloatingWindow && playback == null,
                 )
+
+                val event = replaySaveEvent
+                // 窗口级提示始终位于播放器、剪辑工作台之上；每次保存独立计时。
+                key(event) {
+                    AppFeedbackToastHost(
+                        feedback = when (event) {
+                            is ReplaySaveEvent.Saved -> FeedbackMessage(
+                                DesktopFeedbackTone.Success,
+                                "已保存「${event.label}」最近 ${Format.formatDuration(event.durationMillis)}回放",
+                            )
+                            is ReplaySaveEvent.Failed -> FeedbackMessage(
+                                DesktopFeedbackTone.Warning,
+                                "即时回放保存失败：${event.reason}",
+                            )
+                            null -> null
+                        },
+                        onDismiss = { if (replaySaveEvent === event) replaySaveEvent = null },
+                        modifier = Modifier.align(Alignment.BottomCenter).zIndex(1f),
+                        actionLabel = if (event is ReplaySaveEvent.Saved) "查看作品" else null,
+                        onAction = {
+                            selectedNav = NavItem.EXPORT
+                            usageOpen = false
+                            playback = null
+                        },
+                    )
+                }
                 }
             }
         }
@@ -500,6 +551,7 @@ internal fun MacSidebar(
     isLowDisk: Boolean,
     isDark: Boolean,
     modifier: Modifier = Modifier,
+    replayBadge: Int = 0,
 ) {
     Surface(
         modifier = modifier,
@@ -686,6 +738,7 @@ internal fun MacSidebar(
                     ) {
                         val pillBg = when {
                             recordingBadge > 0 -> StatusColors.RecordingBg
+                            replayBadge > 0 -> StatusColors.InfoBg
                             isMonitoring -> AppleColors.AccentSoft
                             else -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
                         }
@@ -698,20 +751,28 @@ internal fun MacSidebar(
                                 .background(pillBg)
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                         ) {
-                            if (recordingBadge > 0) {
-                                PulsingDot(
-                                    color = AppleColors.SystemRed,
-                                    size = 6.dp,
-                                    pulsing = true,
-                                )
+                            if (recordingBadge > 0 || replayBadge > 0) {
+                                val mixed = recordingBadge > 0 && replayBadge > 0
+                                val activityColor = if (recordingBadge > 0) StatusColors.Recording else StatusColors.Info
+                                val activityText = when {
+                                    mixed -> "录制 $recordingBadge 路 · 回放 $replayBadge 路"
+                                    recordingBadge > 0 -> "$recordingBadge 路录制中"
+                                    else -> "$replayBadge 路回放缓冲"
+                                }
+                                PulsingDot(color = activityColor, size = 6.dp, pulsing = true)
                                 val speedText = if (totalKbps > 0) "${Format.formatBytes((totalKbps * 1024L) / 8L)}/s" else ""
+                                val speedSuffix = when {
+                                    speedText.isEmpty() -> ""
+                                    mixed -> "\n总速率 · $speedText"
+                                    else -> " · $speedText"
+                                }
                                 Text(
-                                    text = "$recordingBadge 路录制中" + (if (speedText.isNotEmpty()) " · $speedText" else ""),
+                                    text = activityText + speedSuffix,
                                     fontSize = 11.sp,
                                     style = TabularNumberStyle,
-                                    color = AppleColors.DangerText,
+                                    color = if (recordingBadge > 0) AppleColors.DangerText else activityColor,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             } else {

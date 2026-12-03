@@ -111,6 +111,24 @@ import java.util.Locale
 import javax.swing.JFileChooser
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.awt.awtEventOrNull
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextOverflow
+import com.liverec.desktop.core.HotkeyParser
+import com.liverec.desktop.core.HotkeyStatus
+import java.awt.event.KeyEvent as AwtKeyEvent
 
 enum class SettingsTab(val title: String, val icon: ImageVector) {
     RECORDING("录制与并发", Icons.Default.Tune),
@@ -129,6 +147,7 @@ fun SettingsScreen(
     configFlow: StateFlow<MonitorConfig>? = null,
     streamersFlow: StateFlow<List<Streamer>>? = null,
     initialTab: SettingsTab = SettingsTab.RECORDING,
+    hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val config by (configFlow ?: MonitorHost.config).collectAsState()
@@ -169,7 +188,7 @@ fun SettingsScreen(
             val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
             val activeTab = selectedTab
             val tabDescription = when (activeTab) {
-                SettingsTab.RECORDING -> "录制调度、分段与并发额度"
+                SettingsTab.RECORDING -> "录制调度、分段、并发与即时回放"
                 SettingsTab.DANMAKU -> "弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则"
                 SettingsTab.SUBTITLE -> "内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存"
                 SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
@@ -298,7 +317,10 @@ fun SettingsScreen(
                                 failureMessage?.let { SettingsFeedbackPanel(it, { failureMessage = null }) }
 
                                 when (tab) {
-                                    SettingsTab.RECORDING -> RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
+                                    SettingsTab.RECORDING -> {
+                                        RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
+                                        InstantReplaySettings(config = config, hotkeyStatusFlow = hotkeyStatusFlow)
+                                    }
                                     SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
                                     SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
                                     SettingsTab.AI -> com.liverec.desktop.ui.components.AiModelSettings()
@@ -641,6 +663,217 @@ private fun RecordingSettingsTab(
             )
         }
     }
+}
+
+@Composable
+private fun InstantReplaySettings(
+    config: MonitorConfig,
+    hotkeyStatusFlow: StateFlow<HotkeyStatus>?,
+) {
+    val hotkeyStatus = hotkeyStatusFlow?.collectAsState()?.value
+        ?: if (config.replayHotkeyEnabled) null else HotkeyStatus.Disabled
+
+    SettingsSection(title = "即时回放（ShadowPlay 模式）", icon = Icons.Default.Replay) {
+        ReplaySettingRow(
+            label = "默认回溯时长",
+            description = "没有单独设置缓冲时长的主播使用此值",
+        ) {
+            DesktopDropdown(
+                options = MonitorConfig.REPLAY_DURATION_CHOICES,
+                selected = config.replayDurationSeconds,
+                labelFor = { formatReplayDurationLabel(it) },
+                onSelect = { seconds ->
+                    MonitorHost.store.updateConfig { it.copy(replayDurationSeconds = seconds) }
+                },
+                modifier = Modifier.width(144.dp),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        ReplaySettingRow(
+            label = "单路缓冲占用上限",
+            description = "每路直播单独计算，达到上限时优先清理最早的缓存片段",
+        ) {
+            DesktopDropdown(
+                options = MonitorConfig.REPLAY_BUFFER_SIZE_CHOICES,
+                selected = config.replayMaxBufferBytes,
+                labelFor = { if (it == 0L) "不限制" else Format.formatBytes(it) },
+                onSelect = { bytes ->
+                    MonitorHost.store.updateConfig { it.copy(replayMaxBufferBytes = bytes) }
+                },
+                modifier = Modifier.width(144.dp),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        ReplaySettingRow(
+            label = "Windows 全局快捷键",
+            description = "开启后，西瓜录制不在前台时也能按快捷键保存回放",
+        ) {
+            DesktopSwitch(
+                checked = config.replayHotkeyEnabled,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig { it.copy(replayHotkeyEnabled = enabled) }
+                },
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReplayHotkeyRecorder(config.replayHotkey)
+            ReplayHotkeyStatusBadge(hotkeyStatus)
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Text(
+            text = "缓存独立存放在录制目录同级的 LiveRecReplayBuffer，退出时自动清理。保存的回放会自动归档至「导出作品」。",
+            style = MaterialTheme.typography.bodySmall,
+            color = AppleColors.LabelSecondary,
+        )
+    }
+}
+
+@Composable
+private fun ReplaySettingRow(
+    label: String,
+    description: String,
+    control: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+        }
+        ProvideTextStyle(LocalTextStyle.current.merge(TabularNumberStyle), content = control)
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ReplayHotkeyRecorder(hotkey: String) {
+    val focusRequester = remember { FocusRequester() }
+    val displayText = remember(hotkey) { HotkeyParser.parse(hotkey)?.displayText ?: hotkey }
+    var capturing by remember { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    var invalidInput by remember { mutableStateOf(false) }
+
+    fun stopCapture() {
+        capturing = false
+        invalidInput = false
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("全局保存快捷键", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = AppDimens.HeightControlMedium)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { focus ->
+                        fieldFocused = focus.isFocused
+                        if (!fieldFocused) stopCapture()
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (!capturing) return@onPreviewKeyEvent false
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent true
+
+                        // Compose Desktop 将原始 AWT 事件包在 nativeEvent 内，需通过桥接取出。
+                        val awtEvent = event.awtEventOrNull
+                        val keyCode = awtEvent?.keyCode ?: event.key.nativeKeyCode
+                        when (keyCode) {
+                            AwtKeyEvent.VK_ESCAPE -> stopCapture()
+                            AwtKeyEvent.VK_CONTROL, AwtKeyEvent.VK_ALT, AwtKeyEvent.VK_SHIFT,
+                            AwtKeyEvent.VK_META, AwtKeyEvent.VK_WINDOWS, AwtKeyEvent.VK_ALT_GRAPH -> invalidInput = false
+                            else -> {
+                                val spec = if (awtEvent != null) {
+                                    HotkeyParser.fromAwtKeyEvent(awtEvent.keyCode, awtEvent.modifiersEx)
+                                } else {
+                                    HotkeyParser.fromComposeKey(
+                                        keyCode = keyCode,
+                                        isCtrl = event.isCtrlPressed,
+                                        isAlt = event.isAltPressed,
+                                        isShift = event.isShiftPressed,
+                                        isMeta = event.isMetaPressed,
+                                    )
+                                }
+                                if (spec == null) {
+                                    invalidInput = true
+                                } else {
+                                    stopCapture()
+                                    MonitorHost.store.updateConfig { it.copy(replayHotkey = spec.displayText) }
+                                }
+                            }
+                        }
+                        true
+                    }
+                    .focusable()
+                    .clip(AppDimens.RadiusControl)
+                    .background(AppleColors.SurfaceElevated)
+                    .border(
+                        0.9.dp,
+                        if (fieldFocused) AppleColors.Accent else AppleColors.HairlineBorder,
+                        AppDimens.RadiusControl,
+                    )
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = if (capturing) "等待按键…" else displayText,
+                    style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                    color = if (capturing) AppleColors.Accent else AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            DesktopSecondaryButton(onClick = {
+                invalidInput = false
+                capturing = true
+                focusRequester.requestFocus()
+            }) {
+                Text("重新录入")
+            }
+            DesktopSecondaryButton(onClick = {
+                stopCapture()
+                MonitorHost.store.updateConfig { it.copy(replayHotkey = MonitorConfig.DEFAULT_REPLAY_HOTKEY) }
+            }) {
+                Text("恢复默认 (${MonitorConfig.DEFAULT_REPLAY_HOTKEY})", style = LocalTextStyle.current.merge(TabularNumberStyle))
+            }
+        }
+        if (capturing) {
+            Text(
+                text = if (invalidInput) "此按键不可用，请尝试 Ctrl、Alt、Shift 或 Win 加字母。按 Esc 取消"
+                else "请直接按下组合键，按 Esc 取消",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (invalidInput) AppleColors.DangerText else AppleColors.LabelSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReplayHotkeyStatusBadge(status: HotkeyStatus?) {
+    val (label, tone, detail) = when (status) {
+        is HotkeyStatus.Registered -> Triple("全局快捷键已生效 (${status.spec.displayText})", DesktopStatusTone.Good, null)
+        is HotkeyStatus.Conflict -> Triple("全局快捷键冲突", DesktopStatusTone.Warning, status.reason)
+        is HotkeyStatus.Invalid -> Triple("全局快捷键无效", DesktopStatusTone.Critical, status.reason)
+        HotkeyStatus.Disabled -> Triple("已关闭全局快捷键", DesktopStatusTone.Neutral, null)
+        is HotkeyStatus.Unsupported -> Triple("全局快捷键不可用", DesktopStatusTone.Neutral, status.reason)
+        null -> Triple("暂未获取全局快捷键状态", DesktopStatusTone.Neutral, null)
+    }
+    DesktopStatusBadge(DesktopStatusModel(label = label, tone = tone, icon = tone.icon, detail = detail))
 }
 
 @OptIn(ExperimentalLayoutApi::class)

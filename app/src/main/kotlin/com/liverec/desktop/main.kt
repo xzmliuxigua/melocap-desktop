@@ -1,29 +1,42 @@
 package com.liverec.desktop
 
 import androidx.compose.runtime.*
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.*
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
+import com.liverec.desktop.core.GlobalHotkeyManager
+import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
-import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.replay.ReplayController
+import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySaveEvent
+import com.liverec.desktop.replay.ReplayStorage
+import com.liverec.desktop.ui.AwtTray
+import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.MainWindow
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.TrayMenuEntry
+import com.liverec.desktop.ui.alert.LiveAlertPopupManager
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
-import java.awt.Graphics2D
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
+import com.liverec.desktop.ui.theme.StatusColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
@@ -55,38 +68,57 @@ private fun bringFrameToFront(frame: java.awt.Frame) {
     }
 }
 
-private fun finishBackendShutdown() {
+private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     if (!shutdownExecuted.compareAndSet(false, true)) return
-    AppLog.i(TAG, "正在安全退出，收尾活跃录制与监控调度…")
-    // 0. 第一时间停止视频号监听并还原 Windows 系统代理，绝不因后续耗时步骤或强杀遗留代理
+    AppLog.i(TAG, "正在安全退出，收尾录制、即时回放与监控调度…")
+    // 第一时间停止视频号监听并还原 Windows 系统代理，避免后续收尾遗留代理。
     runCatching { com.liverec.desktop.sniffer.ChannelsSnifferService.shutdownAndRestoreProxy() }
+        .onFailure { AppLog.w(TAG, "退出时还原系统代理失败：${it.message}", it) }
+    runCatching { hotkeyManager.close() }
+        .onFailure { AppLog.w(TAG, "关闭全局快捷键失败：${it.message}", it) }
     runCatching {
         kotlinx.coroutines.runBlocking {
-            // 1. 先停监控，阻断退场阶段继续派发新录制
-            MonitorHost.shutdown()
-            // 2. 抑制停录回调触发新的自动转封装
+            // 先阻止新任务，再停止调度；停录回调也不再派发自动转封装。
+            ReplayController.beginShutdown()
             RecordingController.beginShutdown()
-            // 3. 等待活跃录制原子段尾与弹幕落盘
+            MonitorHost.shutdown()
+
+            // 并行等待录制段尾落盘与回放缓冲收尾。
+            val replayShutdown = launch(Dispatchers.IO) {
+                runCatching {
+                    ReplayController.stopAllAndJoin(timeoutMillis = 5_000L)
+                    val exportsFinished = withTimeoutOrNull(2_000L) {
+                        while (ReplayController.hasActiveExports) kotlinx.coroutines.delay(50L)
+                        true
+                    } ?: false
+                    if (exportsFinished) {
+                        ReplayStorage.cleanupStaleBuffers(activeDirs = ReplayController.activeBufferDirs())
+                    } else {
+                        // trackedActiveDirs 会保护正在使用的导出工作目录，留待下次启动清理。
+                        AppLog.w(TAG, "仍有即时回放正在保存，临时目录留待下次启动清理")
+                    }
+                }.onFailure { AppLog.w(TAG, "收尾即时回放失败：${it.message}", it) }
+            }
             RecordingController.stopAllAndJoin(4_500L)
-            // 4. 取消进行中的转码、剪辑导出与快速挑段任务
+            replayShutdown.join()
+
+            // 取消进行中的转码、剪辑导出与快速挑段任务。
             ConversionController.cancelAll()
             com.liverec.desktop.ui.player.cancelQuickClipExports()
             if (!com.liverec.desktop.editing.EditingExportController.shutdownAndJoin(5_000L)) {
                 AppLog.w(TAG, "剪辑任务退出等待超时，残余临时文件将在下次启动时检查")
             }
-            // 5. 关闭字幕队列并持久化状态
+            // 关闭字幕队列并持久化状态。
             com.liverec.desktop.translate.SubtitleService.shutdown()
             MonitorHost.shutdownAndFlush(2_000L)
         }
-    }
+    }.onFailure { AppLog.w(TAG, "退出收尾失败：${it.message}", it) }
     kotlinx.coroutines.runBlocking {
         runCatching { com.liverec.desktop.data.SessionMarkerStore.flushAll(3000L) }
-            .onFailure { AppLog.w(TAG, "退出时保存播放标记失败：${it.message}") }
+            .onFailure { AppLog.w(TAG, "退出时保存播放标记失败：${it.message}", it) }
     }
     runCatching {
-        SwingUtilities.invokeLater {
-            com.liverec.desktop.ui.alert.LiveAlertPopupManager.dismissAll()
-        }
+        SwingUtilities.invokeLater { LiveAlertPopupManager.dismissAll() }
     }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }
     runCatching { ipcServerSocket?.close() }
@@ -200,9 +232,12 @@ fun main(args: Array<String>) {
         start()
     }
 
-    // 4. 注册 JVM 退出钩子保证分段原子收尾
+    // 4. 全局快捷键不依赖窗口是否显示；退出钩子也要负责注销。
+    val hotkeyManager = GlobalHotkeyManager(onTriggered = {
+        ReplayController.saveActiveTargetReplay(viaHotkey = true)
+    })
     Runtime.getRuntime().addShutdownHook(Thread {
-        finishBackendShutdown()
+        finishBackendShutdown(hotkeyManager)
     })
 
     // 4.5 先应用系统 LookAndFeel 再统一覆写带中文字形的 UIManager 字体，
@@ -231,6 +266,7 @@ fun main(args: Array<String>) {
     // 5. 启动 Compose Desktop 应用程序
     application {
         var isOpen by remember { mutableStateOf(true) }
+        var isExiting by remember { mutableStateOf(false) }
         var bringToFrontNonce by remember { mutableStateOf(0) }
         var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
@@ -241,25 +277,41 @@ fun main(args: Array<String>) {
             position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
         )
         val activateMainWindow: () -> Unit = {
-            isOpen = true
-            windowState.isMinimized = false
-            bringToFrontNonce++
-            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
-            mainWindowRef?.let(::bringFrameToFront)
+            if (!isExiting) {
+                isOpen = true
+                windowState.isMinimized = false
+                bringToFrontNonce++
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                mainWindowRef?.let(::bringFrameToFront)
+            }
         }
 
         val config by MonitorHost.config.collectAsState()
         val isMonitoring by MonitorHost.running.collectAsState()
         val sessions by RecordingController.sessions.collectAsState()
+        val replaySessions by ReplayController.sessions.collectAsState()
+        val hotkeyStatus by hotkeyManager.status.collectAsState()
+        val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
+        // 只按可保存会话的键和名称更新菜单，缓冲时长和码率刷新不触发重绘。
+        val replayTargets = replaySessions.filter { it.phase == ReplayPhase.BUFFERING }.map { it.key to it.label }
 
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
-        val awtTray = remember { com.liverec.desktop.ui.AwtTray(
-            com.liverec.desktop.ui.AwtTray.watermelonMultiResolutionIcon(),
-            "西瓜录制 MeloCap",
-            onActivate = activateMainWindow,
-        ) }
-        var pendingUpdateInfo by remember { mutableStateOf<com.liverec.desktop.core.RemoteUpdateInfo?>(null) }
+        val awtTray = remember {
+            AwtTray(AwtTray.watermelonMultiResolutionIcon(), "西瓜录制 MeloCap", onActivate = activateMainWindow)
+        }
+        val requestExit: () -> Unit = {
+            if (!isExiting) {
+                isExiting = true
+                isOpen = false
+                awtTray.remove()
+                kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
+                    finishBackendShutdown(hotkeyManager)
+                    exitApplication()
+                }
+            }
+        }
+        var pendingUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
         LaunchedEffect(Unit) {
@@ -290,23 +342,26 @@ fun main(args: Array<String>) {
             MonitorHost.onLiveDetected = { streamer ->
                 if (MonitorHost.store.config.value.desktopNotificationOnLive) {
                     val title = "【开播通知】${streamer.displayName.ifBlank { streamer.roomId }}"
-                    val desc = if (streamer.autoRecord) "已触发自动开录流…" else "开播中，未设置自动录制"
+                    val desc = when (streamer.liveMode) {
+                        LiveTriggerMode.FULL_RECORD -> "已触发自动开录流…"
+                        LiveTriggerMode.INSTANT_REPLAY -> "已开启即时回放缓冲…"
+                        LiveTriggerMode.WATCH_ONLY -> "开播中，未设置自动录制"
+                    }
                     awtTray.notify(title, desc)
                 }
             }
 
-            // 这些房间已经不该再挂着开播通知了：清掉「用户已点 ×」的场次记账。
-            // 否则抖音/虎牙/斗鱼/快手（开播时间恒为 0）点过一次就永不再提醒，
-            // B 站每场新增的键也会一直堆着。
+            // 撤下已不适用的开播卡片（包括改为即时回放的房间）。dismiss 在 EDT 上写入记账，
+            // 因此清除记账也排到 EDT，避免旧场次阻挡下一场提醒。
             MonitorHost.onAlertsSettled = { streamerIds ->
-                com.liverec.desktop.ui.alert.LiveAlertPopupManager.forgetDismissals(streamerIds)
+                streamerIds.mapNotNull(MonitorHost.store::find).forEach(LiveAlertPopupManager::dismiss)
+                SwingUtilities.invokeLater { LiveAlertPopupManager.forgetDismissals(streamerIds) }
             }
 
-            // 只监控房间的开播提醒。与上面分开：那个只在真正发起录制时触发，
-            // 而只监控的房间永远不会走到那一步。去重与撤销由 MonitorHost 里的 liveAlerts 记账。
+            // 只监控的房间不会自动开始录制或回放，提醒的去重与撤销由 MonitorHost 记账。
             MonitorHost.onWatchOnlyLive = { streamer ->
                 // 1. 在所有屏幕的右下方同时弹出悬浮卡片
-                com.liverec.desktop.ui.alert.LiveAlertPopupManager.showAlertOnAllScreens(streamer)
+                LiveAlertPopupManager.showAlertOnAllScreens(streamer)
 
                 // 2. Windows 系统托盘气泡通知
                 if (MonitorHost.store.config.value.desktopNotificationOnLive) {
@@ -315,43 +370,82 @@ fun main(args: Array<String>) {
             }
         }
 
-        LaunchedEffect(sessions.size, isMonitoring, config.themeMode) {
+        LaunchedEffect(recordingCount, replayTargets, hotkeyStatus, isMonitoring, config.themeMode) {
+            if (isExiting || shutdownExecuted.get()) return@LaunchedEffect
+            val replayCount = replayTargets.size
             val trayStatusText = when {
-                sessions.isNotEmpty() -> "正在录制 · ${sessions.size} 路"
+                recordingCount > 0 && replayCount > 0 -> "录制 $recordingCount 路 · 回放 $replayCount 路"
+                recordingCount > 0 -> "正在录制 · $recordingCount 路"
+                replayCount > 0 -> "回放缓冲 · $replayCount 路"
                 isMonitoring -> "自动调度中 · 待机"
                 else -> "调度已暂停"
             }
             val trayStatusColor = when {
-                sessions.isNotEmpty() -> java.awt.Color(0xFF, 0x45, 0x3A)
+                recordingCount > 0 -> java.awt.Color(StatusColors.Recording.toArgb(), true)
+                replayCount > 0 -> java.awt.Color(StatusColors.Info.toArgb(), true)
                 isMonitoring -> java.awt.Color(0x24, 0x8A, 0x3D)
-                else -> java.awt.Color(0x8E, 0x8E, 0x93)
+                else -> java.awt.Color(StatusColors.Offline.toArgb(), true)
             }
+            val hotkeyLabel = (hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
             awtTray.update(
-                tooltip = "西瓜录制 MeloCap" + if (sessions.isNotEmpty()) " (${sessions.size} 路录制中)" else "",
+                tooltip = "西瓜录制 MeloCap · $trayStatusText",
                 statusText = trayStatusText,
                 statusColor = trayStatusColor,
                 isDark = config.themeMode != "light",
-                items = listOf(
-                    com.liverec.desktop.ui.TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow),
-                    com.liverec.desktop.ui.TrayMenuEntry.Action(
-                        if (isMonitoring) "暂停监控" else "启动监控",
-                        onClick = { if (isMonitoring) MonitorHost.stop() else MonitorHost.start() },
-                    ),
-                    com.liverec.desktop.ui.TrayMenuEntry.Separator,
-                    com.liverec.desktop.ui.TrayMenuEntry.Action(
-                        "退出程序",
-                        danger = true,
-                        onClick = {
-                            isOpen = false
-                            awtTray.remove()
-                            kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
-                                finishBackendShutdown()
-                                exitApplication()
+                items = buildList {
+                    add(TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow))
+                    add(TrayMenuEntry.Action(if (isMonitoring) "暂停监控" else "启动监控") {
+                        if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
+                    })
+                    if (replayCount > 0) {
+                        add(TrayMenuEntry.Separator)
+                        val saveLabel = hotkeyLabel?.let { "保存即时回放 ($it)" } ?: "保存即时回放"
+                        add(TrayMenuEntry.Action(saveLabel) {
+                            ReplayController.saveActiveTargetReplay(viaHotkey = false)
+                        })
+                        if (replayCount >= 2) {
+                            replayTargets.forEach { (key, label) ->
+                                add(TrayMenuEntry.Action("保存回放：$label") {
+                                    ReplayController.saveReplay(key, viaHotkey = false)
+                                })
                             }
-                        },
-                    ),
-                ),
+                            add(TrayMenuEntry.Action("保存全部回放") {
+                                ReplayController.saveAllReplays(viaHotkey = false)
+                            })
+                        }
+                    }
+                    add(TrayMenuEntry.Separator)
+                    add(TrayMenuEntry.Action("退出程序", danger = true, onClick = requestExit))
+                },
             )
+        }
+
+        LaunchedEffect(awtTray, windowState) {
+            ReplayController.saveEvents.collect { event ->
+                when (event) {
+                    is ReplaySaveEvent.Saved -> {
+                        if (isOpen && !windowState.isMinimized && !event.viaHotkey) return@collect
+                        awtTray.notify(
+                            "即时回放已保存",
+                            "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}",
+                        )
+                    }
+                    is ReplaySaveEvent.Failed -> {
+                        if (!event.viaHotkey) return@collect
+                        awtTray.notify("即时回放保存失败", event.reason)
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(hotkeyManager) {
+            MonitorHost.config
+                .map { it.replayHotkeyEnabled to it.replayHotkey }
+                .distinctUntilChanged()
+                .collect { (enabled, hotkey) ->
+                    // 注册线程首次启动可能需要等待，不能阻塞窗口。
+                    withContext(Dispatchers.IO) { hotkeyManager.update(enabled, hotkey) }
+                }
         }
 
         DisposableEffect(Unit) {
@@ -364,12 +458,7 @@ fun main(args: Array<String>) {
                 com.liverec.desktop.sniffer.ChannelsSnifferService.stopListening()
                 isOpen = false
             } else {
-                isOpen = false
-                awtTray.remove()
-                kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-Exit") {
-                    finishBackendShutdown()
-                    exitApplication()
-                }
+                requestExit()
             }
         }
 
@@ -426,6 +515,7 @@ fun main(args: Array<String>) {
                 initialPlayback = startupPlayback,
                 windowScope = this,
                 onCloseWindow = closeWindowAction,
+                hotkeyStatusFlow = hotkeyManager.status,
             )
 
             if (isOpen) {
