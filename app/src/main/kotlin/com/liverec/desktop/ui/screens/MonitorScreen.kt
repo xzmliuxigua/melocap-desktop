@@ -78,6 +78,7 @@ import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.onNavRequested
+import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -98,7 +99,7 @@ internal enum class MonitorRoomAction(val label: String) {
 }
 
 @Composable
-fun MonitorScreen() {
+fun MonitorScreen(onRequestPlay: ((PlaybackRequest) -> Unit)? = null) {
     val streamers by MonitorHost.streamers.collectAsState()
     val isMonitoring by MonitorHost.running.collectAsState()
     val statuses by MonitorHost.statuses.collectAsState()
@@ -238,6 +239,21 @@ fun MonitorScreen() {
             ResourceSnifferDialog(
                 initialTab = snifferInitialTab,
                 onDismissRequest = { showSnifferDialog = false },
+                onPlayDownloaded = { file ->
+                    val play = onRequestPlay
+                    if (play != null) {
+                        play(
+                            PlaybackRequest(
+                                files = listOf(file),
+                                sessionDir = null,
+                                title = file.nameWithoutExtension.ifBlank { file.name },
+                                subtitle = "嗅探下载文件",
+                            ),
+                        )
+                    } else {
+                        DesktopUtils.openFile(file)
+                    }
+                },
                 onStartChannelsRecord = { streamUrl, customName ->
                     val roomId = com.liverec.desktop.platform.channels.ChannelsPlatform.urlToRoomId(streamUrl)
                     val label = customName?.takeIf { it.isNotBlank() } ?: "视频号直播"

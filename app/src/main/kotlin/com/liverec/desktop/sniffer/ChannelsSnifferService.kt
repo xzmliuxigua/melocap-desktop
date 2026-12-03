@@ -415,37 +415,41 @@ object ChannelsSnifferService {
         }
     }
 
-    internal fun decodeThumbnailBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
-        val raw = SkiaImage.makeFromEncoded(bytes)
-        try {
-            val w = raw.width
-            val h = raw.height
-            if (w <= 0 || h <= 0) return@runCatching null
-            // 防解压炸弹（如超小 PNG 解码出 20000x20000 耗尽本地内存）
-            if (w > MAX_DECODE_SIDE_PX || h > MAX_DECODE_SIDE_PX || w.toLong() * h.toLong() > MAX_DECODE_PIXELS) {
-                return@runCatching null
-            }
-            if (w <= MAX_THUMB_PX && h <= MAX_THUMB_PX) {
-                return@runCatching raw.toComposeImageBitmap()
-            }
-            val scale = MAX_THUMB_PX.toFloat() / maxOf(w, h).toFloat()
-            val dstW = (w * scale).roundToInt().coerceIn(1, MAX_THUMB_PX)
-            val dstH = (h * scale).roundToInt().coerceIn(1, MAX_THUMB_PX)
-            Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
-                surface.canvas.drawImageRect(
-                    raw,
-                    Rect.makeWH(w.toFloat(), h.toFloat()),
-                    Rect.makeWH(dstW.toFloat(), dstH.toFloat()),
-                    SamplingMode.MITCHELL,
-                    null,
-                    true,
-                )
-                surface.makeImageSnapshot().use { resized ->
-                    resized.toComposeImageBitmap()
+    internal fun decodeThumbnailBitmap(bytes: ByteArray): ImageBitmap? {
+        val skiaThumbnail = runCatching {
+            val raw = SkiaImage.makeFromEncoded(bytes)
+            try {
+                val w = raw.width
+                val h = raw.height
+                if (w <= 0 || h <= 0) return@runCatching null
+                // 防解压炸弹（如超小 PNG 解码出 20000x20000 耗尽本地内存）
+                if (w > MAX_DECODE_SIDE_PX || h > MAX_DECODE_SIDE_PX || w.toLong() * h.toLong() > MAX_DECODE_PIXELS) {
+                    return@runCatching null
                 }
+                if (w <= MAX_THUMB_PX && h <= MAX_THUMB_PX) {
+                    return@runCatching raw.toComposeImageBitmap()
+                }
+                val scale = MAX_THUMB_PX.toFloat() / maxOf(w, h).toFloat()
+                val dstW = (w * scale).roundToInt().coerceIn(1, MAX_THUMB_PX)
+                val dstH = (h * scale).roundToInt().coerceIn(1, MAX_THUMB_PX)
+                Surface.makeRasterN32Premul(dstW, dstH).use { surface ->
+                    surface.canvas.drawImageRect(
+                        raw,
+                        Rect.makeWH(w.toFloat(), h.toFloat()),
+                        Rect.makeWH(dstW.toFloat(), dstH.toFloat()),
+                        SamplingMode.MITCHELL,
+                        null,
+                        true,
+                    )
+                    surface.makeImageSnapshot().use { resized ->
+                        resized.toComposeImageBitmap()
+                    }
+                }
+            } finally {
+                raw.close()
             }
-        } finally {
-            raw.close()
-        }
-    }.getOrNull()
+        }.getOrNull()
+        if (skiaThumbnail != null || detectIsoBmffImageFormat(bytes) == null) return skiaThumbnail
+        return SnifferImageRepository.shared.decodeInlineThumbnail(bytes, MAX_THUMB_PX)
+    }
 }

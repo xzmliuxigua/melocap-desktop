@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -71,6 +73,8 @@ import com.liverec.desktop.sniffer.SnifferClassifier
 import com.liverec.desktop.sniffer.SnifferDownloadManager
 import com.liverec.desktop.sniffer.SnifferDownloadPhase
 import com.liverec.desktop.sniffer.SnifferDownloadTask
+import com.liverec.desktop.sniffer.SnifferImageRepository
+import com.liverec.desktop.sniffer.SnifferPreviewSession
 import com.liverec.desktop.sniffer.SnifferResourceKind
 import com.liverec.desktop.sniffer.SnifferSizeFilter
 import com.liverec.desktop.sniffer.WebPageSnifferEngine
@@ -99,6 +103,21 @@ enum class SnifferDialogTab(val label: String) {
     DOWNLOAD_QUEUE("下载任务"),
     DIRECT_DOWNLOAD("粘贴直链"),
 }
+
+private data class SnifferLightboxRequest(
+    val images: List<CapturedResource>,
+    val initialIndex: Int,
+    val thumbnails: Map<String, ImageBitmap>,
+    val extraLocalFiles: Map<String, File> = emptyMap(),
+)
+
+private data class SnifferMediaPreviewRequest(
+    val resource: CapturedResource,
+    val localFile: File?,
+)
+
+private val SnifferDownloadTask.isActive: Boolean
+    get() = phase == SnifferDownloadPhase.QUEUED || phase == SnifferDownloadPhase.RUNNING
 
 /**
  * 全能资源嗅探工作台弹窗：
@@ -144,6 +163,11 @@ fun ResourceSnifferDialog(
     var customAnchorName by remember { mutableStateOf("") }
     var toastFeedback by remember { mutableStateOf<String?>(null) }
 
+    // --- 内置预览浮层状态（打开预览时保持嗅探弹窗存活，关闭预览立即回到原位） ---
+    var lightboxRequest by remember { mutableStateOf<SnifferLightboxRequest?>(null) }
+    var mediaPreviewRequest by remember { mutableStateOf<SnifferMediaPreviewRequest?>(null) }
+    val previewFeedback = remember(lightboxRequest, mediaPreviewRequest) { SnifferPreviewActionFeedback() }
+
     // --- 粘贴直链状态 ---
     var urlInput by remember { mutableStateOf("") }
     var isProbing by remember { mutableStateOf(false) }
@@ -186,11 +210,10 @@ fun ResourceSnifferDialog(
         }
     }
 
-    val activeTaskCount = remember(downloadTasks) {
-        downloadTasks.count { it.phase == SnifferDownloadPhase.QUEUED || it.phase == SnifferDownloadPhase.RUNNING }
-    }
-    val finishedTaskCount = remember(downloadTasks) {
-        downloadTasks.count { it.phase != SnifferDownloadPhase.QUEUED && it.phase != SnifferDownloadPhase.RUNNING }
+    val activeTaskCount = remember(downloadTasks) { downloadTasks.count { it.isActive } }
+    val finishedTaskCount = downloadTasks.size - activeTaskCount
+    val downloadingDedupKeys = remember(downloadTasks) {
+        downloadTasks.filter { it.isActive }.mapTo(HashSet()) { it.resource.dedupKey }
     }
     val effectiveSaveRoot = remember(customSaveDir) { downloadManager.effectiveRootDir() }
 
@@ -200,6 +223,65 @@ fun ResourceSnifferDialog(
             map.putIfAbsent(t.resource.dedupKey, t)
         }
         map
+    }
+
+    val completedFilesByDedupKey = remember(downloadTasks) {
+        val map = HashMap<String, File>()
+        for (t in downloadTasks) {
+            if (t.phase == SnifferDownloadPhase.COMPLETED) {
+                val file = t.outputFile?.takeIf { it.isFile }
+                if (file != null) {
+                    map.putIfAbsent(t.resource.dedupKey, file)
+                }
+            }
+        }
+        map
+    }
+
+    fun copyResourceUrl(resource: CapturedResource, fromPreview: Boolean = false) {
+        val copied = runCatching {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(resource.url), null)
+        }.isSuccess
+        val message = if (copied) "已复制" else "复制失败，请重试"
+        toastFeedback = if (copied) "$message ${resource.formatBadge} 链接" else message
+        if (fromPreview) previewFeedback.show(resource.dedupKey, message)
+    }
+
+    fun enqueuePreviewDownload(resource: CapturedResource) {
+        // 点击时读队列的最新状态，覆盖双击快于界面刷新的情况。
+        val alreadyQueued = downloadManager.tasks.value.any { it.isActive && it.resource.dedupKey == resource.dedupKey }
+        val message = if (alreadyQueued) {
+            "已在下载队列中"
+        } else {
+            downloadManager.enqueue(resource)
+            "已加入下载队列"
+        }
+        toastFeedback = if (alreadyQueued) message else "$message：${resource.suggestedFilename}"
+        previewFeedback.show(resource.dedupKey, message)
+    }
+
+    fun openImagePreview(
+        imageList: List<CapturedResource>,
+        target: CapturedResource,
+        thumbs: Map<String, ImageBitmap>,
+        explicitFile: File? = null,
+    ) {
+        val frozen = imageList.toList().ifEmpty { listOf(target) }
+        val idx = frozen.indexOfFirst { it.dedupKey == target.dedupKey }.coerceAtLeast(0)
+        val extra = explicitFile?.takeIf { it.isFile }?.let { mapOf(target.dedupKey to it) } ?: emptyMap()
+        mediaPreviewRequest = null
+        lightboxRequest = SnifferLightboxRequest(
+            images = frozen,
+            initialIndex = idx,
+            thumbnails = thumbs,
+            extraLocalFiles = extra,
+        )
+    }
+
+    fun openMediaPreview(resource: CapturedResource, explicitFile: File? = null) {
+        val local = explicitFile?.takeIf { it.isFile } ?: completedFilesByDedupKey[resource.dedupKey]
+        lightboxRequest = null
+        mediaPreviewRequest = SnifferMediaPreviewRequest(resource = resource, localFile = local)
     }
 
     fun chooseSaveDirectory() {
@@ -310,16 +392,22 @@ fun ResourceSnifferDialog(
 
     DesktopModalDialog(
         onDismissRequest = {
-            ChannelsSnifferService.stopListening()
-            WebPageSnifferService.stopSniff()
-            onDismissRequest()
+            when {
+                lightboxRequest != null -> lightboxRequest = null
+                mediaPreviewRequest != null -> mediaPreviewRequest = null
+                else -> {
+                    ChannelsSnifferService.stopListening()
+                    WebPageSnifferService.stopSniff()
+                    onDismissRequest()
+                }
+            }
         },
         title = "全能资源嗅探工作台",
         subtitle = "支持「指定单个网页」零代理精准抓包，也保留「实时嗅探」供电脑版微信视频号直播一键抓流开录",
         width = 960.dp,
         maxHeight = 680.dp,
         showCloseButton = true,
-        dismissOnClickOutside = !anySniffRunning,
+        dismissOnClickOutside = !anySniffRunning && lightboxRequest == null && mediaPreviewRequest == null,
         extraFooterStart = {
             AppTooltip("当前保存根目录：${effectiveSaveRoot.absolutePath}") {
                 Row(
@@ -603,6 +691,11 @@ fun ResourceSnifferDialog(
                                     )
                                 }
                             },
+                            onLoginAndResniff = {
+                                if (!webPageState.running && !webPageState.clearingProfile && webPageUrlInput.isNotBlank()) {
+                                    WebPageSnifferService.loginAndResniff(webPageUrlInput)
+                                }
+                            },
                             onPasteClipboard = {
                                 val raw = runCatching {
                                     Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
@@ -644,13 +737,14 @@ fun ResourceSnifferDialog(
                             onBatchDownload = { batch ->
                                 handleBatchDownload(batch) { webSelectedKeys = emptySet() }
                             },
-                            onCopyUrl = { resource ->
-                                runCatching {
-                                    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(resource.url), null)
-                                    toastFeedback = "已复制 ${resource.formatBadge} 链接"
-                                }
-                            },
+                            onCopyUrl = { copyResourceUrl(it) },
                             onOpenDownloadedDir = ::handleOpenDownloadedDir,
+                            onPreviewImage = { imageList, target ->
+                                openImagePreview(imageList, target, webPageThumbnails)
+                            },
+                            onPreviewMedia = { resource ->
+                                openMediaPreview(resource)
+                            },
                         )
                     }
 
@@ -686,13 +780,14 @@ fun ResourceSnifferDialog(
                             onBatchDownload = { batch ->
                                 handleBatchDownload(batch) { liveSelectedKeys = emptySet() }
                             },
-                            onCopyUrl = { resource ->
-                                runCatching {
-                                    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(resource.url), null)
-                                    toastFeedback = "已复制 ${resource.formatBadge} 链接"
-                                }
-                            },
+                            onCopyUrl = { copyResourceUrl(it) },
                             onOpenDownloadedDir = ::handleOpenDownloadedDir,
+                            onPreviewImage = { imageList, target ->
+                                openImagePreview(imageList, target, proxyThumbnails)
+                            },
+                            onPreviewMedia = { resource ->
+                                openMediaPreview(resource)
+                            },
                         )
                     }
 
@@ -715,6 +810,17 @@ fun ResourceSnifferDialog(
                             },
                             onOpenFile = { DesktopUtils.openFile(it) },
                             onOpenDir = { DesktopUtils.openDirectory(it, createIfMissing = true) },
+                            onPreviewImage = { resource, file ->
+                                openImagePreview(
+                                    imageList = listOf(resource),
+                                    target = resource,
+                                    thumbs = webPageThumbnails + proxyThumbnails,
+                                    explicitFile = file,
+                                )
+                            },
+                            onPreviewMedia = { resource, file ->
+                                openMediaPreview(resource, explicitFile = file)
+                            },
                         )
                     }
 
@@ -752,11 +858,58 @@ fun ResourceSnifferDialog(
                                     probeIsError = res == null
                                 }
                             },
+                            onPreviewProbed = { resource ->
+                                if (resource.kind == SnifferResourceKind.IMAGE) {
+                                    openImagePreview(listOf(resource), resource, emptyMap())
+                                } else if (SnifferPreviewSession.isMediaPreviewable(resource.kind)) {
+                                    openMediaPreview(resource)
+                                }
+                            },
                         )
                     }
                 }
             }
         }
+    }
+
+    lightboxRequest?.let { req ->
+        SnifferImageLightboxDialog(
+            images = req.images,
+            initialIndex = req.initialIndex,
+            preCapturedThumbnails = req.thumbnails,
+            localFilesByDedupKey = if (req.extraLocalFiles.isEmpty()) {
+                completedFilesByDedupKey
+            } else {
+                completedFilesByDedupKey + req.extraLocalFiles
+            },
+            onDismissRequest = { lightboxRequest = null },
+            onCopyUrl = { copyResourceUrl(it, fromPreview = true) },
+            onDownload = { enqueuePreviewDownload(it) },
+            downloadingDedupKeys = downloadingDedupKeys,
+            actionFeedback = previewFeedback,
+        )
+    }
+
+    mediaPreviewRequest?.let { req ->
+        SnifferMediaPreviewDialog(
+            resource = req.resource,
+            localFile = req.localFile,
+            onDismissRequest = { mediaPreviewRequest = null },
+            onCopyUrl = { copyResourceUrl(it, fromPreview = true) },
+            onDownload = { enqueuePreviewDownload(it) },
+            isDownloading = req.resource.dedupKey in downloadingDedupKeys,
+            actionFeedback = previewFeedback,
+            onOpenFullPlayer = onPlayDownloaded?.let { playCb ->
+                { file ->
+                    mediaPreviewRequest = null
+                    ChannelsSnifferService.stopListening()
+                    WebPageSnifferService.stopSniff()
+                    playCb(file)
+                    onDismissRequest()
+                }
+            },
+            onOpenDir = ::handleOpenDownloadedDir,
+        )
     }
 }
 
@@ -855,6 +1008,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
     urlInput: String,
     onUrlInputChange: (String) -> Unit,
     onSubmitUrl: () -> Unit,
+    onLoginAndResniff: () -> Unit,
     onPasteClipboard: () -> Unit,
     thumbnails: Map<String, ImageBitmap>,
     taskByDedupKey: Map<String, SnifferDownloadTask>,
@@ -875,6 +1029,8 @@ private fun ColumnScope.WebPageSnifferTabBody(
     onBatchDownload: (List<CapturedResource>) -> Unit,
     onCopyUrl: (CapturedResource) -> Unit,
     onOpenDownloadedDir: (File) -> Unit,
+    onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
+    onPreviewMedia: (CapturedResource) -> Unit,
 ) {
     // 1. 目标网页地址输入条（粘贴网址 -> 只抓此页）
     Row(
@@ -900,13 +1056,25 @@ private fun ColumnScope.WebPageSnifferTabBody(
         AppTooltip("从剪贴板一键粘贴网址") {
             DesktopSecondaryButton(
                 onClick = onPasteClipboard,
-                enabled = !state.running,
+                enabled = !state.running && !state.clearingProfile,
                 modifier = Modifier.height(34.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp),
             ) {
                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("粘贴", fontSize = 11.5.sp)
+            }
+        }
+        AppTooltip("在独立窗口打开目标网页完成登录或手动切换 1080P/4K，关闭窗口后将自动用最新登录态重抓") {
+            DesktopSecondaryButton(
+                onClick = onLoginAndResniff,
+                enabled = urlInput.isNotBlank() && !state.running && !state.clearingProfile,
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("弹窗登录并重抓", fontSize = 11.5.sp)
             }
         }
     }
@@ -926,6 +1094,16 @@ private fun ColumnScope.WebPageSnifferTabBody(
         isToast = toastFeedback != null,
         isWarn = false,
     )
+
+    val authHint = state.authStatusHint?.takeIf { it.isNotBlank() }
+    if (authHint != null) {
+        SnifferAuthStatusBar(
+            hint = authHint,
+            isGuest = state.isGuestSession,
+            showLoginAction = state.isGuestSession && urlInput.isNotBlank() && !state.running && !state.clearingProfile,
+            onLoginAndResniff = onLoginAndResniff,
+        )
+    }
 
     // 3. 统一的分类筛选、搜索、缩略图预览与批量下载区
     CapturedResourceWorkspace(
@@ -954,7 +1132,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
             "只捕获该单一网页的视频、音频、图片、直播流与文件；若该站点需要登录或滑块，可切右上角「弹窗浏览」"
         },
         idleSubtitle = "零系统代理修改、零其他网页杂音；电脑版微信视频号直播请切换到「实时嗅探」标签",
-        listMinHeight = 190.dp,
+        listMinHeight = if (authHint != null) 170.dp else 190.dp,
         listMaxHeight = 290.dp,
         onClearList = onClearList,
         onRecordLive = onRecordLive,
@@ -962,6 +1140,8 @@ private fun ColumnScope.WebPageSnifferTabBody(
         onBatchDownload = onBatchDownload,
         onCopyUrl = onCopyUrl,
         onOpenDownloadedDir = onOpenDownloadedDir,
+        onPreviewImage = onPreviewImage,
+        onPreviewMedia = onPreviewMedia,
     )
 }
 
@@ -987,6 +1167,8 @@ private fun ColumnScope.LiveSnifferTabBody(
     onBatchDownload: (List<CapturedResource>) -> Unit,
     onCopyUrl: (CapturedResource) -> Unit,
     onOpenDownloadedDir: (File) -> Unit,
+    onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
+    onPreviewMedia: (CapturedResource) -> Unit,
 ) {
     val bannerText = when {
         state.errorMessage != null -> state.errorMessage
@@ -1040,7 +1222,82 @@ private fun ColumnScope.LiveSnifferTabBody(
         onBatchDownload = onBatchDownload,
         onCopyUrl = onCopyUrl,
         onOpenDownloadedDir = onOpenDownloadedDir,
+        onPreviewImage = onPreviewImage,
+        onPreviewMedia = onPreviewMedia,
     )
+}
+
+@Composable
+private fun SnifferAuthStatusBar(
+    hint: String,
+    isGuest: Boolean,
+    showLoginAction: Boolean,
+    onLoginAndResniff: () -> Unit,
+) {
+    val cardShape = AppDimens.RadiusControl
+    val isDark = AppleColors.isDark
+    val dotColor = when {
+        isGuest -> AppleColors.SystemOrange
+        hint.startsWith("已") -> AppleColors.Accent
+        else -> AppleColors.LabelTertiary
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(
+                if (isGuest) {
+                    AppleColors.SystemOrange.copy(alpha = if (isDark) 0.13f else 0.09f)
+                } else {
+                    AppleColors.SurfaceElevated.copy(alpha = 0.72f)
+                },
+            )
+            .border(
+                0.7.dp,
+                if (isGuest) AppleColors.SystemOrange.copy(alpha = 0.36f) else AppleColors.HairlineBorder,
+                cardShape,
+            )
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = hint,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            color = if (isGuest) AppleColors.WarningText else AppleColors.LabelSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (showLoginAction) {
+            DesktopGhostButton(
+                onClick = onLoginAndResniff,
+                modifier = Modifier.height(24.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = null,
+                    tint = AppleColors.WarningText,
+                    modifier = Modifier.size(12.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "弹窗登录并重抓",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.WarningText,
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -1126,6 +1383,8 @@ private fun ColumnScope.CapturedResourceWorkspace(
     onBatchDownload: (List<CapturedResource>) -> Unit,
     onCopyUrl: (CapturedResource) -> Unit,
     onOpenDownloadedDir: (File) -> Unit,
+    onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
+    onPreviewMedia: (CapturedResource) -> Unit,
 ) {
     val cardShape = AppDimens.RadiusControl
     val countsByKind = remember(resources) {
@@ -1133,6 +1392,9 @@ private fun ColumnScope.CapturedResourceWorkspace(
     }
     val filteredResources = remember(resources, selectedKind, sizeFilter, searchQuery) {
         resources.filter { SnifferClassifier.matchesFilter(it, selectedKind, sizeFilter, searchQuery) }
+    }
+    val filteredImages = remember(filteredResources) {
+        filteredResources.filter { it.kind == SnifferResourceKind.IMAGE }
     }
     val selectedVisible = remember(filteredResources, selectedKeys) {
         filteredResources.filter { it.dedupKey in selectedKeys }
@@ -1343,6 +1605,13 @@ private fun ColumnScope.CapturedResourceWorkspace(
                             if (resource.dedupKey in next) next.remove(resource.dedupKey) else next.add(resource.dedupKey)
                             onSelectedKeysChange(next)
                         },
+                        onPreview = {
+                            if (resource.kind == SnifferResourceKind.IMAGE) {
+                                onPreviewImage(filteredImages, resource)
+                            } else if (SnifferPreviewSession.isMediaPreviewable(resource.kind)) {
+                                onPreviewMedia(resource)
+                            }
+                        },
                         onCopy = { onCopyUrl(resource) },
                         onDownload = { jump -> onDownloadResource(resource, jump) },
                         onRecordLive = { onRecordLive(resource) },
@@ -1370,6 +1639,7 @@ private fun CapturedResourceRow(
     allowChannelsDirectRecord: Boolean = true,
     timeText: String,
     onToggleSelect: () -> Unit,
+    onPreview: () -> Unit,
     onCopy: () -> Unit,
     onDownload: (jumpToQueue: Boolean) -> Unit,
     onRecordLive: () -> Unit,
@@ -1379,6 +1649,39 @@ private fun CapturedResourceRow(
     val hovered by interaction.collectIsHoveredAsState()
     val rowShape = RoundedCornerShape(10.dp)
     val kindTint = tintForKind(resource.kind)
+    val isImage = resource.kind == SnifferResourceKind.IMAGE
+    val isMediaPreviewable = SnifferPreviewSession.isMediaPreviewable(resource.kind)
+    val isPreviewable = isImage || isMediaPreviewable
+
+    val completedOutputFile = downloadTask
+        ?.takeIf { it.phase == SnifferDownloadPhase.COMPLETED }
+        ?.outputFile
+    val existingDoneFile = remember(completedOutputFile?.absolutePath, downloadTask?.phase) {
+        completedOutputFile?.takeIf { it.isFile }
+    }
+
+    var resolvedThumb by remember(resource.dedupKey, thumbnail) { mutableStateOf(thumbnail) }
+    LaunchedEffect(
+        resource.dedupKey,
+        resource.url,
+        resource.cookieHeader,
+        resource.referer,
+        thumbnail,
+        existingDoneFile?.absolutePath,
+    ) {
+        if (thumbnail != null) {
+            resolvedThumb = thumbnail
+        } else if (isImage) {
+            val localBmp = existingDoneFile?.let { file ->
+                SnifferImageRepository.shared.loadLocalImage(file, maxEdgePx = 160).getOrNull()?.bitmap
+            }
+            resolvedThumb = localBmp ?: SnifferImageRepository.shared.loadThumbnail(
+                resource = resource,
+                preCaptured = null,
+                maxEdgePx = 160,
+            )
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -1413,29 +1716,78 @@ private fun CapturedResourceRow(
         }
 
         val thumbShape = RoundedCornerShape(8.dp)
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(thumbShape)
-                .background(kindTint.copy(alpha = if (AppleColors.isDark) 0.16f else 0.11f))
-                .border(0.7.dp, kindTint.copy(alpha = 0.28f), thumbShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (thumbnail != null) {
-                Image(
-                    bitmap = thumbnail,
-                    contentDescription = resource.suggestedFilename,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = iconForKind(resource.kind),
-                    contentDescription = resource.kind.label,
-                    tint = kindTint,
-                    modifier = Modifier.size(20.dp),
-                )
+        val thumbInteraction = remember { MutableInteractionSource() }
+        val thumbHovered by thumbInteraction.collectIsHoveredAsState()
+        val thumbContent: @Composable () -> Unit = {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(thumbShape)
+                    .background(kindTint.copy(alpha = if (AppleColors.isDark) 0.16f else 0.11f))
+                    .border(
+                        width = if (isPreviewable && thumbHovered) 1.dp else 0.7.dp,
+                        color = if (isPreviewable && thumbHovered) {
+                            AppleColors.Accent.copy(alpha = 0.72f)
+                        } else {
+                            kindTint.copy(alpha = 0.28f)
+                        },
+                        shape = thumbShape,
+                    )
+                    .then(
+                        if (isPreviewable) {
+                            Modifier
+                                .hoverable(thumbInteraction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = thumbInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onPreview,
+                                )
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (resolvedThumb != null) {
+                    Image(
+                        bitmap = resolvedThumb!!,
+                        contentDescription = resource.suggestedFilename,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = iconForKind(resource.kind),
+                        contentDescription = resource.kind.label,
+                        tint = kindTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                if (isMediaPreviewable && (hovered || thumbHovered)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "内置预览播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
             }
+        }
+        if (isPreviewable) {
+            AppTooltip(if (isImage) "点击放大预览图片" else "点击内置预览播放") {
+                thumbContent()
+            }
+        } else {
+            thumbContent()
         }
 
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1453,6 +1805,18 @@ private fun CapturedResourceRow(
                         .background(kindTint.copy(alpha = if (AppleColors.isDark) 0.18f else 0.12f))
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
+                val codec = resource.codecLabel?.trim()?.takeIf {
+                    it.isNotEmpty() && !resource.formatBadge.contains(it, ignoreCase = true)
+                }
+                if (codec != null) {
+                    Text(
+                        text = codec,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                    )
+                }
                 Text(
                     text = resource.suggestedFilename,
                     fontSize = 12.5.sp,
@@ -1506,6 +1870,24 @@ private fun CapturedResourceRow(
                 }
             }
 
+            if (isPreviewable) {
+                AppTooltip(if (isImage) "放大预览图片" else "内置预览播放") {
+                    DesktopGhostButton(
+                        onClick = onPreview,
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isImage) Icons.Default.Visibility else Icons.Default.PlayArrow,
+                            contentDescription = "预览",
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text("预览", fontSize = 11.sp)
+                    }
+                }
+            }
+
             if (resource.kind == SnifferResourceKind.LIVE) {
                 if (allowChannelsDirectRecord) {
                     DesktopSecondaryButton(
@@ -1532,10 +1914,9 @@ private fun CapturedResourceRow(
                     }
                 }
             } else {
-                val doneFile = downloadTask?.takeIf { it.phase == SnifferDownloadPhase.COMPLETED }?.outputFile
-                if (doneFile != null) {
+                if (completedOutputFile != null) {
                     DesktopSecondaryButton(
-                        onClick = { onOpenDir(doneFile) },
+                        onClick = { onOpenDir(completedOutputFile) },
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 9.dp),
                     ) {
@@ -1593,6 +1974,8 @@ private fun ColumnScope.DownloadQueueTabBody(
     onPlayDownloaded: (File) -> Unit,
     onOpenFile: (File) -> Unit,
     onOpenDir: (File) -> Unit,
+    onPreviewImage: (CapturedResource, File) -> Unit,
+    onPreviewMedia: (CapturedResource, File) -> Unit,
 ) {
     val cardShape = AppDimens.RadiusControl
     val runningCount = tasks.count { it.phase == SnifferDownloadPhase.RUNNING || it.phase == SnifferDownloadPhase.QUEUED }
@@ -1683,6 +2066,8 @@ private fun ColumnScope.DownloadQueueTabBody(
                         onPlayDownloaded = onPlayDownloaded,
                         onOpenFile = onOpenFile,
                         onOpenDir = onOpenDir,
+                        onPreviewImage = onPreviewImage,
+                        onPreviewMedia = onPreviewMedia,
                     )
                 }
             }
@@ -1706,6 +2091,8 @@ private fun DownloadTaskRow(
     onPlayDownloaded: (File) -> Unit,
     onOpenFile: (File) -> Unit,
     onOpenDir: (File) -> Unit,
+    onPreviewImage: (CapturedResource, File) -> Unit,
+    onPreviewMedia: (CapturedResource, File) -> Unit,
 ) {
     val rowShape = RoundedCornerShape(10.dp)
     val kindTint = tintForKind(task.resource.kind)
@@ -1747,6 +2134,18 @@ private fun DownloadTaskRow(
                     .background(kindTint.copy(alpha = if (AppleColors.isDark) 0.18f else 0.12f))
                     .padding(horizontal = 6.dp, vertical = 1.dp),
             )
+            val codec = task.resource.codecLabel?.trim()?.takeIf {
+                it.isNotEmpty() && !task.resource.formatBadge.contains(it, ignoreCase = true)
+            }
+            if (codec != null) {
+                Text(
+                    text = codec,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AppleColors.LabelSecondary,
+                    maxLines = 1,
+                )
+            }
             Text(
                 text = task.targetFileName,
                 fontSize = 12.5.sp,
@@ -1804,6 +2203,7 @@ private fun DownloadTaskRow(
                 }
                 SnifferDownloadPhase.COMPLETED -> {
                     val file = task.outputFile
+                    val hasValidFile = remember(file?.absolutePath, task.phase) { file?.isFile == true }
                     if (file != null) {
                         DesktopGhostButton(
                             onClick = { onOpenDir(file.parentFile ?: file) },
@@ -1812,12 +2212,22 @@ private fun DownloadTaskRow(
                         ) {
                             Text("打开目录", fontSize = 11.sp)
                         }
-                        val isPlayable = task.resource.kind in setOf(
-                            SnifferResourceKind.LIVE,
-                            SnifferResourceKind.VIDEO,
-                            SnifferResourceKind.AUDIO,
-                        )
-                        if (isPlayable) {
+                        val isMedia = SnifferPreviewSession.isMediaPreviewable(task.resource.kind)
+                        val isImage = task.resource.kind == SnifferResourceKind.IMAGE
+                        if (isMedia) {
+                            if (hasValidFile) {
+                                AppTooltip("在弹窗内快速预览播放") {
+                                    DesktopSecondaryButton(
+                                        onClick = { onPreviewMedia(task.resource, file) },
+                                        modifier = Modifier.height(26.dp),
+                                        contentPadding = PaddingValues(horizontal = 9.dp),
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("预览", fontSize = 11.sp)
+                                    }
+                                }
+                            }
                             DesktopPrimaryButton(
                                 onClick = { onPlayDownloaded(file) },
                                 modifier = Modifier.height(26.dp),
@@ -1826,6 +2236,25 @@ private fun DownloadTaskRow(
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(3.dp))
                                 Text("播放", fontSize = 11.sp)
+                            }
+                        } else if (isImage) {
+                            DesktopSecondaryButton(
+                                onClick = { onOpenFile(file) },
+                                modifier = Modifier.height(26.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp),
+                            ) {
+                                Text("打开文件", fontSize = 11.sp)
+                            }
+                            if (hasValidFile) {
+                                DesktopPrimaryButton(
+                                    onClick = { onPreviewImage(task.resource, file) },
+                                    modifier = Modifier.height(26.dp),
+                                    contentPadding = PaddingValues(horizontal = 9.dp),
+                                ) {
+                                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("预览", fontSize = 11.sp)
+                                }
                             }
                         } else {
                             DesktopSecondaryButton(
@@ -1910,6 +2339,7 @@ private fun ColumnScope.DirectDownloadTabBody(
     probeMessage: String?,
     probeIsError: Boolean,
     onProbe: () -> Unit,
+    onPreviewProbed: (CapturedResource) -> Unit,
 ) {
     val scroll = rememberScrollState()
     Column(
@@ -1965,6 +2395,8 @@ private fun ColumnScope.DirectDownloadTabBody(
 
         if (probedResource != null) {
             val tint = tintForKind(probedResource.kind)
+            val isImage = probedResource.kind == SnifferResourceKind.IMAGE
+            val canPreviewProbed = isImage || SnifferPreviewSession.isMediaPreviewable(probedResource.kind)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2023,6 +2455,21 @@ private fun ColumnScope.DirectDownloadTabBody(
                         fontSize = 11.sp,
                         color = AppleColors.LabelTertiary,
                     )
+                }
+                if (canPreviewProbed) {
+                    DesktopSecondaryButton(
+                        onClick = { onPreviewProbed(probedResource) },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isImage) Icons.Default.Visibility else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("预览", fontSize = 11.5.sp)
+                    }
                 }
             }
         }

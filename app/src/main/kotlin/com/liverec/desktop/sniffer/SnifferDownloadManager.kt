@@ -19,16 +19,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
@@ -37,8 +32,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 enum class SnifferDownloadPhase(val label: String) {
     QUEUED("排队中"),
@@ -67,22 +60,19 @@ data class SnifferDownloadTask(
 
 /**
  * 双通道并发资源下载任务中心：
- * - 直播流（HTTP-FLV / HLS M3U8）走 FFmpeg 无损分片封装 MP4，自动透传 Referer/UA 防 403，支持即时「停止并保存」；
+ * - 直播流（HTTP-FLV / HLS M3U8）走本地媒体网关和 FFmpeg 无损分片封装，支持即时「停止并保存」；
  * - 视频 / 音频 / 图片 / 常规文件走 OkHttp 原生流式直下，仅同源透传内存 Cookie（跨站/降级重定向自动剥离），原子落盘不覆写重名文件。
  */
 class SnifferDownloadManager(
-    httpClient: OkHttpClient = defaultDownloadClient(),
+    httpClient: OkHttpClient = SnifferHttpTransport.createDirectClient(),
     private val ffmpegResolver: () -> String = {
-        runCatching { FFmpegEngine.resolveFfmpegPath(MonitorHost.store.config.value.ffmpegPath) }.getOrDefault("ffmpeg")
+        val configured = runCatching { MonitorHost.store.config.value.ffmpegPath }.getOrDefault("")
+        FFmpegEngine.resolveFfmpegPath(configured)
     },
     private val defaultBaseDirProvider: () -> File = { defaultSnifferRoot() },
     maxConcurrent: Int = 3,
 ) {
-    // 强制关闭自动重定向，由安全重定向循环在跨站或 HTTPS->HTTP 降级时自动剥离 Cookie/Referer
-    private val httpClient: OkHttpClient = httpClient.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+    private val httpClient = SnifferHttpTransport.createDirectClient(httpClient)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(maxConcurrent.coerceIn(1, 8))
@@ -135,16 +125,9 @@ class SnifferDownloadManager(
             return@withContext null to "请输入合法的 http:// 或 https:// 协议网络链接"
         }
         val ua = Http.DESKTOP_UA
+        val context = SnifferRequestContext(target, userAgent = ua)
         val headAttempt = try {
-            openWithSafeRedirects(
-                initialUrl = target,
-                method = "HEAD",
-                referer = null,
-                userAgent = ua,
-                cookieHeader = null,
-                rangeHeader = null,
-                taskId = null,
-            ).use { resp ->
+            openForDownload(context, method = "HEAD").use { resp ->
                 ProbeMeta(
                     code = resp.code,
                     finalUrl = resp.request.url.toString(),
@@ -161,15 +144,7 @@ class SnifferDownloadManager(
 
         val finalMeta = if (headAttempt == null || headAttempt.code in setOf(403, 405, 501)) {
             try {
-                openWithSafeRedirects(
-                    initialUrl = target,
-                    method = "GET",
-                    referer = null,
-                    userAgent = ua,
-                    cookieHeader = null,
-                    rangeHeader = "bytes=0-0",
-                    taskId = null,
-                ).use { resp ->
+                openForDownload(context, rangeHeader = "bytes=0-0").use { resp ->
                     val rangeTotal = resp.header("Content-Range")
                         ?.substringAfterLast('/')
                         ?.trim()
@@ -279,6 +254,7 @@ class SnifferDownloadManager(
     fun retry(taskId: String) {
         var taskToStart: SnifferDownloadTask? = null
         _tasks.update { list ->
+            taskToStart = null
             list.map { cur ->
                 if (cur.id == taskId && cur.phase != SnifferDownloadPhase.RUNNING && cur.phase != SnifferDownloadPhase.QUEUED) {
                     val reset = cur.copy(
@@ -325,7 +301,7 @@ class SnifferDownloadManager(
                     if (task.resource.kind == SnifferResourceKind.LIVE) {
                         executeFfmpegLiveDownload(task)
                     } else if (!task.resource.companionAudioUrl.isNullOrBlank()) {
-                        executeDashMuxDownload(task, task.resource.companionAudioUrl)
+                        executeDashMuxDownload(task)
                     } else {
                         executeDirectHttpDownload(task)
                     }
@@ -344,7 +320,7 @@ class SnifferDownloadManager(
                         } else it
                     }
                 } else {
-                    AppLog.w(TAG, "嗅探资源下载失败 [${task.targetFileName}]：${e.message}")
+                    AppLog.w(TAG, "嗅探资源下载失败（${e.javaClass.simpleName}）")
                     updateTask(task.id) {
                         it.copy(
                             phase = SnifferDownloadPhase.FAILED,
@@ -362,28 +338,28 @@ class SnifferDownloadManager(
         job.start()
     }
 
-    private suspend fun executeDashMuxDownload(task: SnifferDownloadTask, audioUrl: String) {
+    private suspend fun executeDashMuxDownload(task: SnifferDownloadTask) {
+        val video = task.resource.toVideoRequestContext()
+        val audio = task.resource.toCompanionAudioRequestContext() ?: throw IOException("缺少伴随音轨地址")
+        var openedVideo = false
         val finalFile = SnifferDashMuxer.executeDashMuxDownload(
             task = task,
-            audioUrl = audioUrl,
+            audioUrl = audio.url,
             ffmpegBin = ffmpegResolver(),
             openStream = { streamUrl ->
-                val primaryUrl = task.resource.url.toHttpUrlOrNull()
-                val streamHttpUrl = streamUrl.toHttpUrlOrNull()
-                val sameOriginAsPrimary = primaryUrl != null && streamHttpUrl != null &&
-                    streamHttpUrl.scheme.equals(primaryUrl.scheme, ignoreCase = true) &&
-                    streamHttpUrl.host.equals(primaryUrl.host, ignoreCase = true) &&
-                    streamHttpUrl.port == primaryUrl.port
-
-                openWithSafeRedirects(
-                    initialUrl = streamUrl,
-                    method = "GET",
-                    referer = task.resource.referer?.takeUnless { it.startsWith("https://", true) && streamUrl.startsWith("http://", true) },
-                    userAgent = task.resource.userAgent,
-                    cookieHeader = if (sameOriginAsPrimary) task.resource.cookieHeader else if (streamUrl == audioUrl) task.resource.companionAudioCookieHeader else null,
-                    rangeHeader = null,
-                    taskId = task.id,
-                )
+                val context = when {
+                    // 合流器依次下载视频和音频；即使两轨 URL 相同，也不混用鉴权头。
+                    streamUrl == video.url && (!openedVideo || video.url != audio.url) -> {
+                        openedVideo = true
+                        video
+                    }
+                    streamUrl == audio.url -> audio
+                    else -> throw IOException("未登记的音视频轨道")
+                }
+                val referer = context.referer?.takeUnless {
+                    it.startsWith("https://", true) && streamUrl.startsWith("http://", true)
+                }
+                openForDownload(context.copy(referer = referer), taskId = task.id)
             },
             onProgress = { downloaded, total, speed ->
                 updateTask(task.id) {
@@ -418,15 +394,7 @@ class SnifferDownloadManager(
         val (baseName, dotExt) = splitBaseAndDotExt(task.targetFileName, task.resource.extension)
         val tmpFile = File.createTempFile(".sniffer_", ".tmp", task.outputDir)
         try {
-            openWithSafeRedirects(
-                initialUrl = task.resource.url,
-                method = "GET",
-                referer = task.resource.referer,
-                userAgent = task.resource.userAgent,
-                cookieHeader = task.resource.cookieHeader,
-                rangeHeader = null,
-                taskId = task.id,
-            ).use { resp ->
+            openForDownload(task.resource.toVideoRequestContext(), taskId = task.id).use { resp ->
                 if (!resp.isSuccessful) {
                     throw IOException("服务器返回 HTTP ${resp.code}")
                 }
@@ -486,100 +454,27 @@ class SnifferDownloadManager(
         }
     }
 
-    /**
-     * 安全重定向请求：最多 5 跳，跨源或 HTTPS->HTTP 降级自动剥离 Cookie，HTTPS->HTTP 降级剥离 Referer。
-     */
-    private suspend fun openWithSafeRedirects(
-        initialUrl: String,
-        method: String,
-        referer: String?,
-        userAgent: String?,
-        cookieHeader: String?,
-        rangeHeader: String?,
-        taskId: String?,
-    ): Response {
-        val originUrl = initialUrl.toHttpUrlOrNull() ?: throw IOException("无效的 HTTP/HTTPS 链接")
-        var currentUrl: HttpUrl = originUrl
-        var currentReferer = sanitizeHeaderValue(referer)
-        var currentCookie = sanitizeHeaderValue(cookieHeader)
-        val safeUa = sanitizeHeaderValue(userAgent) ?: Http.DESKTOP_UA
-
-        for (hop in 0..MAX_REDIRECT_HOPS) {
-            if (taskId != null && taskId in cancelledTaskIds) throw CancellationException()
-            val reqBuilder = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", safeUa)
-            currentReferer?.let { reqBuilder.header("Referer", it) }
-            currentCookie?.let { reqBuilder.header("Cookie", it) }
-            rangeHeader?.let { reqBuilder.header("Range", it) }
-            if (method == "HEAD") reqBuilder.head() else reqBuilder.get()
-
-            val call = httpClient.newCall(reqBuilder.build())
-            if (taskId != null) {
-                activeCalls[taskId] = call
-                if (taskId in cancelledTaskIds) {
-                    activeCalls.remove(taskId, call)
-                    call.cancel()
+    private suspend fun openForDownload(
+        context: SnifferRequestContext,
+        method: String = "GET",
+        rangeHeader: String? = null,
+        taskId: String? = null,
+    ): Response = SnifferHttpTransport.openWithSafeRedirects(
+        client = httpClient,
+        context = context,
+        method = method,
+        rangeHeader = rangeHeader,
+        maxRedirects = MAX_REDIRECT_HOPS,
+        onCallCreated = taskId?.let { id ->
+            { call: Call ->
+                activeCalls[id] = call
+                if (id in cancelledTaskIds) {
+                    activeCalls.remove(id, call)
                     throw CancellationException()
                 }
             }
-
-            val resp = try {
-                executeCallCancellable(call)
-            } catch (e: Exception) {
-                if (taskId != null) activeCalls.remove(taskId, call)
-                throw e
-            }
-
-            val isRedirect = resp.code in setOf(301, 302, 303, 307, 308)
-            val location = resp.header("Location")
-            if (!isRedirect || location.isNullOrBlank()) {
-                return resp
-            }
-
-            resp.close()
-            if (taskId != null) activeCalls.remove(taskId, call)
-            if (hop == MAX_REDIRECT_HOPS) {
-                throw IOException("重定向次数过多（超过 $MAX_REDIRECT_HOPS 次）")
-            }
-
-            val nextUrl = currentUrl.resolve(location)
-                ?: throw IOException("服务器返回了无效的重定向地址")
-            if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
-                throw IOException("拒绝重定向到非 HTTP/HTTPS 协议：${nextUrl.scheme}")
-            }
-
-            val sameOrigin = nextUrl.scheme.equals(originUrl.scheme, ignoreCase = true) &&
-                nextUrl.host.equals(originUrl.host, ignoreCase = true) &&
-                nextUrl.port == originUrl.port
-            val sslDowngrade = currentUrl.isHttps && !nextUrl.isHttps
-            if (!sameOrigin || sslDowngrade) {
-                currentCookie = null
-            }
-            if (sslDowngrade) {
-                currentReferer = null
-            }
-            currentUrl = nextUrl
-        }
-        throw IOException("重定向处理异常")
-    }
-
-    private suspend fun executeCallCancellable(call: Call): Response = suspendCancellableCoroutine { cont ->
-        cont.invokeOnCancellation { runCatching { call.cancel() } }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                if (cont.isActive) {
-                    cont.resume(response)
-                } else {
-                    response.close()
-                }
-            }
-        })
-    }
+        },
+    )
 
     private suspend fun executeFfmpegLiveDownload(task: SnifferDownloadTask) = withContext(Dispatchers.IO) {
         task.outputDir.mkdirs()
@@ -588,17 +483,27 @@ class SnifferDownloadManager(
         val stopGracefully = AtomicBoolean(false)
         gracefulStopFlags[task.id] = stopGracefully
         var proc: Process? = null
+        var gateway: SnifferMediaGateway? = null
         var cancelHook: kotlinx.coroutines.DisposableHandle? = null
         try {
             val ffmpegBin = ffmpegResolver()
+            val mediaGateway = SnifferMediaGateway().also { gateway = it }
+            val endpoint = mediaGateway.register(task.resource.toVideoRequestContext(), task.resource.extension)
             val args = buildFfmpegLiveArgs(
-                targetUrl = task.resource.url,
+                targetUrl = endpoint.localUrl,
                 outputPath = tmpFile.absolutePath,
-                referer = task.resource.referer,
-                userAgent = task.resource.userAgent,
+                referer = null,
+                userAgent = null,
             )
             if (!isActive || task.id in cancelledTaskIds) throw CancellationException()
-            val startedProc = ProcessBuilder(listOf(ffmpegBin) + args).redirectErrorStream(true).start()
+            val startedProc = ProcessBuilder(listOf(ffmpegBin) + args)
+                .redirectErrorStream(true)
+                // FFmpeg 诊断可能回显含会话令牌的本地 URL，不能转存到日志或任务错误。
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .apply {
+                    environment().keys.removeIf { key -> LIVE_PROXY_ENV.any { it.equals(key, true) } }
+                }
+                .start()
             proc = startedProc
             activeProcesses[task.id] = startedProc
             cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
@@ -609,20 +514,6 @@ class SnifferDownloadManager(
             if (!isActive || task.id in cancelledTaskIds) {
                 startedProc.destroyForcibly()
                 throw CancellationException()
-            }
-
-            var lastDiag = ""
-            val drainThread = Thread({
-                runCatching {
-                    startedProc.inputStream.bufferedReader().useLines { lines ->
-                        lines.forEach { line ->
-                            if (line.isNotBlank()) lastDiag = line.trim()
-                        }
-                    }
-                }
-            }, "sniffer-ffmpeg-drain").apply {
-                isDaemon = true
-                start()
             }
 
             val progressJob = launch {
@@ -643,7 +534,6 @@ class SnifferDownloadManager(
                 startedProc.waitFor()
             } finally {
                 progressJob.cancel()
-                runCatching { drainThread.join(500L) }
             }
 
             if (task.id in cancelledTaskIds || (!stopGracefully.get() && !isActive)) {
@@ -652,7 +542,7 @@ class SnifferDownloadManager(
 
             val okToSave = (exitCode == 0 || stopGracefully.get()) && tmpFile.exists() && tmpFile.length() > 0L
             if (!okToSave) {
-                throw IOException(lastDiag.ifBlank { "FFmpeg 退出码 $exitCode，未能保存流文件" })
+                throw IOException("FFmpeg 退出码 $exitCode，未能保存流文件")
             }
             val finalSize = tmpFile.length()
             val finalFile = AtomicFiles.moveUnique(tmpFile, task.outputDir, baseName, ".mp4")
@@ -675,6 +565,7 @@ class SnifferDownloadManager(
                 activeProcesses.remove(task.id, p)
                 if (p.isAlive) p.destroyForcibly()
             }
+            gateway?.close()
             gracefulStopFlags.remove(task.id, stopGracefully)
             if (tmpFile.exists()) tmpFile.delete()
         }
@@ -699,6 +590,7 @@ class SnifferDownloadManager(
         private const val DIR_NAME = "LiveRecSniffer"
         private const val MAX_HISTORY_TASKS = 80
         private const val MAX_REDIRECT_HOPS = 5
+        private val LIVE_PROXY_ENV = setOf("http_proxy", "https_proxy", "all_proxy")
 
         val shared: SnifferDownloadManager by lazy { SnifferDownloadManager() }
 
@@ -706,14 +598,6 @@ class SnifferDownloadManager(
             val abs = recordingsRoot.absoluteFile
             return File(abs.parentFile ?: abs, DIR_NAME)
         }
-
-        private fun defaultDownloadClient(): OkHttpClient =
-            Http.client.newBuilder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build()
 
         /** 保留全部活跃（排队中/下载中）任务，仅对已结束历史条目裁剪至 [MAX_HISTORY_TASKS]。 */
         internal fun appendAndTrimTasks(

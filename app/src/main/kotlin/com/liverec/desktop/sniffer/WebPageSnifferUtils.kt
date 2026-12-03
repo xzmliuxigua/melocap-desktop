@@ -1,6 +1,8 @@
 package com.liverec.desktop.sniffer
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.platform.PlatformId
+import org.json.JSONArray
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -21,6 +23,8 @@ import org.json.JSONObject
 
 data class DetectedChromiumBrowser(val name: String, val executable: File)
 
+internal data class PageAuthState(val hint: String, val isGuestSession: Boolean = false)
+
 internal object WebPageSnifferUtils {
     private const val TAG = "WebPageSnifferUtils"
     private const val PROFILE_DIR_NAME = "sniffer_browser_profile"
@@ -32,6 +36,68 @@ internal object WebPageSnifferUtils {
     private val shareUrlRegex = Regex("""https?://[^\s"'<>，。！；？（）【】《》、]+""", RegexOption.IGNORE_CASE)
 
     val DOM_MEDIA_EXTRACT_JS: String get() = WebPageDashExtractor.DOM_MEDIA_EXTRACT_JS
+
+    private data class CredentialSite(val platform: PlatformId, val domain: String, val markers: Set<String>)
+
+    private val credentialSites = listOf(
+        CredentialSite(PlatformId.BILIBILI, "bilibili.com", setOf("SESSDATA", "DedeUserID")),
+        CredentialSite(PlatformId.DOUYIN, "douyin.com", setOf("sessionid", "sessionid_ss", "uid_tt")),
+        CredentialSite(PlatformId.KUAISHOU, "kuaishou.com", setOf("passToken", "userId", "kuaishou.server.web_st")),
+        CredentialSite(PlatformId.HUYA, "huya.com", setOf("yyuid", "udb_uid")),
+        CredentialSite(PlatformId.DOUYU, "douyu.com", setOf("acf_auth", "acf_uid")),
+        CredentialSite(PlatformId.XIAOHONGSHU, "xiaohongshu.com", setOf("web_session")),
+        CredentialSite(PlatformId.MISSEVAN, "missevan.com", setOf("token", "MISSEVAN_SESSION")),
+    )
+    private val cookieName = Regex("""[!#$%&'*+.^_`|~0-9A-Za-z-]+""")
+    private val cookieAttributes = setOf("domain", "path", "expires", "max-age", "secure", "httponly", "samesite", "priority", "partitioned")
+    val guestSession = PageAuthState("当前为游客态（B站等平台可能限 480P，可点「弹窗登录并重抓」或前往设置配置凭据）", true)
+
+    suspend fun preparePageAuth(
+        targetUrl: String,
+        credentialProvider: (PlatformId) -> String?,
+        command: suspend (String, JSONObject) -> JSONObject?,
+    ): PageAuthState {
+        val target = validateWebPageUrl(targetUrl)?.toHttpUrlOrNull() ?: return guestSession
+        val host = target.host.trimEnd('.')
+        val site = credentialSites.firstOrNull { host == it.domain || host.endsWith(".${it.domain}") }
+        if (isSensitiveCookieHost(host)) return PageAuthState("此站点不读取或同步登录态")
+        val urls = JSONArray().put(target.toString())
+        // An HTTP share link often upgrades to HTTPS; its existing Secure login still wins.
+        if (site != null && !target.isHttps) urls.put(target.toString().replaceFirst("http:", "https:"))
+        val existing = command("Network.getCookies", JSONObject().put("urls", urls))?.optJSONArray("cookies")
+            ?: return PageAuthState("无法确认独立浏览器登录态，未覆盖现有凭据")
+        val now = System.currentTimeMillis() / 1000.0
+        for (i in 0 until existing.length()) {
+            val cookie = existing.optJSONObject(i) ?: continue
+            val expires = cookie.optDouble("expires", -1.0)
+            if (cookie.isNull("value") || cookie.optString("value").isBlank() || (expires >= 0 && expires <= now)) continue
+            val loggedIn = if (site != null) cookie.optString("name") in site.markers else cookie.optBoolean("session", expires < 0)
+            if (loggedIn) return PageAuthState("已复用独立浏览器登录态")
+        }
+
+        site ?: return guestSession
+        val saved = credentialProvider(site.platform)?.takeIf { it.isNotBlank() } ?: return guestSession
+        val pairs = linkedMapOf<String, String>()
+        for (pair in saved.split(';')) {
+            if ('=' !in pair || pair.any(Char::isISOControl)) continue
+            val name = pair.substringBefore('=').trim()
+            val value = pair.substringAfter('=').trim()
+            if (!cookieName.matches(name) || name.lowercase() in cookieAttributes || name.startsWith('$') ||
+                name.startsWith("__Host-", ignoreCase = true) || value.isEmpty()
+            ) continue
+            pairs.putIfAbsent(name, value)
+        }
+        if (pairs.isEmpty()) return guestSession
+        val cookies = JSONArray()
+        for ((name, value) in pairs) {
+            cookies.put(JSONObject().put("name", name).put("value", value).put("domain", ".${site.domain}")
+                .put("path", "/").put("secure", true).put("httpOnly", name.startsWith("__Http-", ignoreCase = true)))
+        }
+        if (command("Network.setCookies", JSONObject().put("cookies", cookies)) == null) {
+            return PageAuthState("设置页登录态同步失败，可点「弹窗登录并重抓」", true)
+        }
+        return if (pairs.keys.any { it in site.markers }) PageAuthState("已自动同步 ${site.platform.displayName} 设置页登录态") else guestSession
+    }
 
     fun defaultBrowserProfileDir(): File =
         File(File(System.getProperty("user.home"), ".liverec"), PROFILE_DIR_NAME)

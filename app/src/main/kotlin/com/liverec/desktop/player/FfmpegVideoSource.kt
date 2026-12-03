@@ -9,8 +9,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * 用 ffmpeg 子进程把视频解成裸帧。
@@ -46,14 +46,21 @@ import java.util.concurrent.TimeUnit
  */
 class FfmpegVideoSource(
     private val ffmpegPath: String,
-    private val file: File,
+    private val input: MediaInput,
     private val info: MediaInfo,
     poolSize: Int = 8,
     private val singleFrame: Boolean = false,
 ) {
+    constructor(
+        ffmpegPath: String,
+        file: File,
+        info: MediaInfo,
+        poolSize: Int = 8,
+        singleFrame: Boolean = false,
+    ) : this(ffmpegPath, MediaInput.LocalFile(file), info, poolSize, singleFrame)
 
     private val safeDimensions =
-        info.width > 0 && info.height > 0 && info.width.toLong() * info.height * 4L <= Int.MAX_VALUE
+        info.width > 0 && info.height > 0 && info.width.toLong() * info.height <= Int.MAX_VALUE / 4L
 
     /** 单帧字节数。BGRA 每像素 4 字节；无效分辨率时为 0。 */
     val frameBytes: Int = if (safeDimensions) info.width * info.height * 4 else 0
@@ -72,7 +79,7 @@ class FfmpegVideoSource(
     private var socket: Socket? = null
 
     @Volatile
-    private var input: InputStream? = null
+    private var stream: InputStream? = null
 
     /**
      * 帧缓冲池。
@@ -105,73 +112,39 @@ class FfmpegVideoSource(
      * 会先跳到最近关键帧再解码丢弃到目标位置，对直播录制产物（关键帧稀疏）比输出侧 seek 快得多。
      */
     fun start(startMillis: Long) {
+        val server: ServerSocket
+        val p: Process
         synchronized(lifecycleLock) {
             if (closed || started) return
             started = true
-        }
-        if (frameBytes <= 0) {
-            AppLog.w(TAG, "无效视频尺寸 ${info.width}x${info.height}，跳过解码：${file.name}")
-            return
-        }
-        this.startMillis = startMillis.coerceAtLeast(0L)
-
-        // 先监听，再让 ffmpeg 连进来。端口交给系统分配，避免冲突
-        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-        synchronized(lifecycleLock) {
-            if (closed) {
-                runCatching { server.close() }
+            if (frameBytes <= 0) {
+                AppLog.w(TAG, "无效视频尺寸 ${info.width}x${info.height}，跳过解码：${input.playbackName}")
                 return
             }
-            serverSocket = server
-        }
-        val port = server.localPort
-
-        val args = mutableListOf(
-            ffmpegPath,
-            "-v", "error",
-            "-nostdin",
-            "-hide_banner",
-        )
-        if (this.startMillis > 0L) {
-            args += listOf("-ss", formatSeconds(this.startMillis))
-        }
-        args += listOf(
-            "-i", file.absolutePath,
-            "-map", "0:v:0",
-            "-an", "-sn", "-dn",
-        )
-        if (singleFrame) {
-            args += listOf("-frames:v", "1")
-        }
-        args += listOf(
-            "-f", "rawvideo",
-            "-pix_fmt", "bgra",
-            "tcp://127.0.0.1:$port",
-        )
-
-        val p = try {
-            ProcessBuilder(args)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-        } catch (e: Exception) {
-            AppLog.w(TAG, "启动视频解码进程失败：${e.message}")
-            stop()
-            return
-        }
-        synchronized(lifecycleLock) {
-            if (closed) {
-                runCatching { p.destroyForcibly() }
+            this.startMillis = if (input.isLive) 0L else startMillis.coerceAtLeast(0L)
+            try {
+                // 创建和登记放在同一把锁里，stop() 返回后不会再冒出新进程。
+                server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+                serverSocket = server
+                server.soTimeout = 300
+                val args = buildFfmpegArgs(ffmpegPath, input, this.startMillis, server.localPort, singleFrame)
+                val builder = ProcessBuilder(args)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                stripProxyEnvironment(builder.environment())
+                p = builder.start()
+                process = p
+            } catch (e: Exception) {
+                AppLog.w(TAG, "启动视频解码进程失败：${e.message}")
                 stop()
                 return
             }
-            process = p
         }
 
         // ffmpeg 起不来（文件损坏、参数错）时不能干等 15 秒，边等边看进程还活着没
-        server.soTimeout = 300
-        val deadline = System.currentTimeMillis() + 15_000L
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
         var accepted: Socket? = null
-        while (accepted == null && System.currentTimeMillis() < deadline && !closed) {
+        while (accepted == null && System.nanoTime() - deadline < 0L && !closed) {
             accepted = try {
                 server.accept()
             } catch (e: SocketTimeoutException) {
@@ -186,31 +159,32 @@ class FfmpegVideoSource(
             }
         }
 
-        if (accepted == null || closed) {
-            if (!closed) AppLog.w(TAG, "连不上解码进程的数据端口，本次无法播放 ${file.name}")
-            runCatching { accepted?.close() }
+        if (accepted == null) {
+            if (!closed) AppLog.w(TAG, "连不上解码进程的数据端口，本次无法播放 ${input.playbackName}")
             stop()
             return
         }
 
-        val recvBufferSize = if (singleFrame && frameBytes > 0) {
-            frameBytes.coerceIn(MIN_SINGLE_FRAME_BUFFER, SOCKET_BUFFER)
-        } else {
-            SOCKET_BUFFER
-        }
-        runCatching {
-            accepted.receiveBufferSize = recvBufferSize
-            accepted.tcpNoDelay = true
-        }
         synchronized(lifecycleLock) {
             if (closed) {
                 runCatching { accepted.close() }
                 return
             }
             socket = accepted
-            input = BufferedInputStream(accepted.getInputStream(), recvBufferSize)
+            val recvBufferSize = if (singleFrame) frameBytes.coerceIn(MIN_SINGLE_FRAME_BUFFER, SOCKET_BUFFER) else SOCKET_BUFFER
+            try {
+                server.close()
+                serverSocket = null
+                accepted.receiveBufferSize = recvBufferSize
+                accepted.tcpNoDelay = true
+                stream = BufferedInputStream(accepted.getInputStream(), recvBufferSize)
+            } catch (e: Exception) {
+                AppLog.w(TAG, "连接视频帧管道失败：${e.message}")
+                stop()
+                return
+            }
         }
-        AppLog.i(TAG, "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${file.name}（port=$port）")
+        AppLog.i(TAG, "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${input.playbackName}")
     }
 
     /**
@@ -221,7 +195,7 @@ class FfmpegVideoSource(
      */
     fun readFrame(): ByteArray? {
         if (closed || frameBytes <= 0 || framePool.isEmpty()) return null
-        val stream = input ?: return null
+        val stream = stream ?: return null
         val buffer = framePool[poolCursor]
         poolCursor = (poolCursor + 1) % framePool.size
 
@@ -239,46 +213,87 @@ class FfmpegVideoSource(
         return buffer
     }
 
-    /** 关掉进程。可重复调用。 */
+    /** 关闭监听和帧管道，唤醒 accept/read，再回收解码进程。可重复调用。 */
     fun stop() {
-        val inp: InputStream?
-        val sock: Socket?
-        val srv: ServerSocket?
-        val proc: Process?
         synchronized(lifecycleLock) {
             closed = true
-            inp = input
-            input = null
-            sock = socket
-            socket = null
-            srv = serverSocket
+            runCatching { serverSocket?.close() }
             serverSocket = null
-            proc = process
+            runCatching { socket?.close() }
+            socket = null
+            runCatching { stream?.close() }
+            stream = null
+            process?.terminatePlayerProcess()
             process = null
-        }
-        runCatching { inp?.close() }
-        runCatching { sock?.close() }
-        runCatching { srv?.close() }
-
-        if (proc != null) {
-            runCatching { proc.destroy() }
-            val exited = runCatching { proc.waitFor(100, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-            if (!exited) {
-                runCatching { proc.destroyForcibly() }
-                runCatching { proc.waitFor(200, TimeUnit.MILLISECONDS) }
-            }
         }
     }
 
-    private fun formatSeconds(millis: Long): String = "%.3f".format(Locale.ROOT, millis / 1000.0)
-
-    private companion object {
-        const val TAG = "FfmpegVideo"
+    internal companion object {
+        private const val TAG = "FfmpegVideo"
 
         /** socket 接收缓冲。给到 4MB，一帧 3.7MB 基本一次读完。 */
-        const val SOCKET_BUFFER = 4 shl 20
+        private const val SOCKET_BUFFER = 4 shl 20
 
         /** 单帧追帧模式下的最小流缓冲（64KB）。 */
-        const val MIN_SINGLE_FRAME_BUFFER = 64 shl 10
+        private const val MIN_SINGLE_FRAME_BUFFER = 64 shl 10
+
+        internal fun buildFfmpegArgs(
+            ffmpegPath: String,
+            input: MediaInput,
+            startMillis: Long,
+            port: Int,
+            singleFrame: Boolean = false,
+        ): List<String> = buildList {
+            val location = input.videoLocation()
+            addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+            addAll(input.decoderInputOptions(location, startMillis))
+            val videoStream = if (input.isRemote) "0:V:0" else "0:v:0"
+            addAll(listOf("-i", location, "-map", videoStream, "-an", "-sn", "-dn"))
+            if (singleFrame) addAll(listOf("-frames:v", "1"))
+            addAll(listOf("-f", "rawvideo", "-pix_fmt", "bgra", "tcp://127.0.0.1:$port"))
+        }
+    }
+}
+
+/** 播放子进程只写管道，不需要保留输出文件；关闭时直接终止整棵进程树。 */
+internal fun Process.terminatePlayerProcess() {
+    val children = runCatching { descendants().use { it.toList() } }.getOrElse {
+        AppLog.w("PlayerProcess", "无法枚举子进程：${it.message}")
+        emptyList()
+    }
+    val root = toHandle()
+    val handles = children.asReversed() + root
+    for (handle in handles) {
+        runCatching {
+            if (handle.isAlive) {
+                if (handle == root) destroyForcibly() else handle.destroyForcibly()
+            }
+        }.onFailure {
+            AppLog.w("PlayerProcess", "终止进程 ${handle.pid()} 失败：${it.message}")
+        }
+    }
+
+    var interrupted = Thread.interrupted()
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500L)
+    try {
+        for (handle in handles) {
+            while (handle.isAlive) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0L) break
+                try {
+                    handle.onExit().get(remaining, TimeUnit.NANOSECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                } catch (_: TimeoutException) {
+                    break
+                } catch (e: Exception) {
+                    AppLog.w("PlayerProcess", "等待进程 ${handle.pid()} 退出失败：${e.message}")
+                    break
+                }
+            }
+            if (handle.isAlive) AppLog.w("PlayerProcess", "进程 ${handle.pid()} 未在关闭预算内退出")
+        }
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
     }
 }

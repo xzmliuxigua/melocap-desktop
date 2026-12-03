@@ -23,9 +23,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
@@ -56,6 +56,9 @@ data class PlayerState(
     val repeatMode: PlaybackRepeatMode = PlaybackRepeatMode.OFF,
     val error: String? = null,
     val hud: String? = null,
+    val canSeek: Boolean = true,
+    val isLive: Boolean = false,
+    val isAudioOnly: Boolean = false,
 ) {
     val isPlaying: Boolean get() = phase == PlaybackPhase.PLAYING
     val canControl: Boolean
@@ -79,25 +82,36 @@ data class PlayerState(
  * 杀进程会顺带打断阻塞中的 `readFrame()`，这正是我们想要的：不用另外搞中断信号。
  * 代价是 seek 有 100~300ms 的重启延迟，这也是所有基于 ffmpeg 管道的播放器的共同特征。
  */
-class PlaybackController(
+class PlaybackController private constructor(
     private val ffmpegPath: String,
     private val playlist: List<File>,
-    private val sessionDir: File? = null,
-) {
+    private val sessionDir: File?,
+    private val remoteInput: MediaInput?,
+) : AutoCloseable {
+    constructor(ffmpegPath: String, playlist: List<File>, sessionDir: File? = null) :
+        this(ffmpegPath, playlist, sessionDir, remoteInput = null)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val probeProcess = MediaProbe.ProbeProcess()
 
-    private val _state = MutableStateFlow(PlayerState())
+    private val _state = MutableStateFlow(PlayerState(
+        canSeek = remoteInput == null,
+        isLive = remoteInput?.isLive == true,
+        isAudioOnly = remoteInput?.isAudioOnlyHint == true,
+    ))
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     private val _frame = MutableStateFlow<ImageBitmap?>(null)
     val frame: StateFlow<ImageBitmap?> = _frame.asStateFlow()
 
     private var source: FfmpegVideoSource? = null
-    private var audio: AudioOutput? = null
+    @Volatile private var audio: AudioOutput? = null
+    private var openJob: Job? = null
     private var playJob: Job? = null
     private val commandMutex = Mutex()
+    // 不持有此锁等待视频连接/探测；close 和 seek 必须能从另一个线程打断它们。
     private val pendingLock = Any()
+    private var playRequestedSinceOpen = false // 由 pendingLock 保护
 
     @Volatile
     private var commandSeq: Int = 0
@@ -222,135 +236,169 @@ class PlaybackController(
 
     /** 探测并准备播放。不会自动开播，调用方随后调 [play]。 */
     fun open(startAtMillis: Long = 0L, initialMarker: PlaybackMarkerTarget? = null) {
-        if (playlist.isEmpty()) {
-            _state.update { it.copy(phase = PlaybackPhase.FAILED, error = "没有可播放的文件") }
-            return
-        }
-        val seq = ++commandSeq
-        paused = true
-        pendingSeekMillis = if (initialMarker == null) startAtMillis.coerceAtLeast(0L) else 0L
-        _state.update {
-            it.copy(
-                phase = PlaybackPhase.PREPARING,
-                positionMillis = pendingSeekMillis,
-                error = null,
-            )
-        }
-
-        scope.launch {
-            commandMutex.withLock {
-                if (closed || seq != commandSeq) return@launch
-                val playable = ArrayList<Pair<File, MediaInfo>>(playlist.size)
-                for (file in playlist) {
-                    if (closed || seq != commandSeq) return@launch
-                    val info = MediaProbe.probe(file, ffmpegPath)
-                    if (info.hasVideo || info.hasAudio) playable += file to info
-                }
-                if (closed || seq != commandSeq) return@launch
-                if (playable.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            phase = PlaybackPhase.FAILED,
-                            error = "无法解码媒体流：${playlist.first().name}",
-                        )
-                    }
-                    return@launch
-                }
-
-                playableFiles = playable.map { it.first }
-                val firstInfo = playable.first().second
-                val durations = LongArray(playable.size) { playable[it].second.durationMillis.coerceAtLeast(0L) }
-                segmentDurations = durations
-                segmentStarts = LongArray(durations.size)
-                var acc = 0L
-                for (i in durations.indices) {
-                    segmentStarts[i] = acc
-                    acc += durations[i]
-                }
-                measuredDuration = acc
-                reloadSessionMarkers(durations)
-                if (closed || seq != commandSeq) return@launch
-
-                val located = initialMarker?.let(::resolveMarkerStart)
-                val requested = located?.positionMillis ?: pendingSeekMillis
-                val target = if (acc > 0L) requested.coerceIn(0L, acc) else requested
-                val idx = resolveSegment(target)
-                val local = (target - segmentStarts.getOrElse(idx) { 0L }).coerceAtLeast(0L)
-
-                _state.update {
-                    it.copy(
-                        media = firstInfo,
-                        durationMillis = acc,
-                        segmentCount = playableFiles.size,
-                        segmentIndex = idx,
-                        positionMillis = target,
-                    )
-                }
-                AppLog.i(
-                    TAG,
-                    "打开播放列表：${playableFiles.size} 段，总长 ${formatPlayerClock(acc)}，" +
-                        "${firstInfo.width}x${firstInfo.height} @${"%.2f".format(Locale.ROOT, firstInfo.fps)}fps",
+        val inputs = remoteInput?.let { listOf(it) } ?: playlist.map { MediaInput.LocalFile(it) }
+        synchronized(pendingLock) {
+            if (closed) return
+            if (inputs.isEmpty()) {
+                _state.update { it.copy(phase = PlaybackPhase.FAILED, error = "没有可播放的文件") }
+                return
+            }
+            val seq = ++commandSeq
+            generation++
+            paused = true
+            playRequestedSinceOpen = false
+            pendingSeekMillis = if (initialMarker == null && remoteInput?.isLive != true) startAtMillis.coerceAtLeast(0L) else 0L
+            _state.update {
+                it.copy(
+                    phase = PlaybackPhase.PREPARING,
+                    positionMillis = if (remoteInput == null) pendingSeekMillis else 0L,
+                    canSeek = remoteInput == null,
+                    error = null,
                 )
-
-                prepareSegmentLocked(idx, local, seq)
-                if (initialMarker != null && !closed && seq == commandSeq && _state.value.canControl) {
-                    val hud = when {
-                        located == null -> "无法定位标签：对应片段不在当前播放列表"
-                        located.label != null -> "已定位到标签「${located.label}」(${formatPlayerClock(target)})"
-                        else -> "已定位到标签时刻 (${formatPlayerClock(target)})"
-                    }
-                    _state.update { it.copy(hud = hud) }
+            }
+            openJob?.cancel()
+            openJob = scope.launch {
+                interruptActivePlayback(seq)
+                commandMutex.withLock {
+                    openInputsLocked(inputs, initialMarker, seq)
                 }
+            }
+        }
+    }
+
+    private suspend fun openInputsLocked(inputs: List<MediaInput>, initialMarker: PlaybackMarkerTarget?, seq: Int) {
+        val playable = ArrayList<Pair<MediaInput, MediaInfo>>(inputs.size)
+        for (input in inputs) {
+            if (closed || seq != commandSeq) return
+            val info = probe(input)
+            if (info.hasAudio || info.hasUsableVideo(input)) playable += input to info
+        }
+        val durations = LongArray(playable.size) { i ->
+            if (playable[i].first.isLive) 0L else playable[i].second.durationMillis.coerceAtLeast(0L)
+        }
+        var total = 0L
+        val starts = LongArray(durations.size) { i -> total.also { total += durations[i] } }
+        synchronized(pendingLock) {
+            if (closed || seq != commandSeq) return
+            if (playable.isEmpty()) {
+                _state.update {
+                    it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${inputs.first().playbackName}")
+                }
+                return
+            }
+            playableFiles = playable.mapNotNull { (input) -> (input as? MediaInput.LocalFile)?.file }
+            segmentStarts = starts
+            segmentDurations = durations
+            measuredDuration = total
+        }
+        reloadSessionMarkers(durations)
+
+        val located: MarkerStart?
+        val target: Long
+        val index: Int
+        val local: Long
+        val firstInfo = playable.first().second
+        synchronized(pendingLock) {
+            if (closed || seq != commandSeq) return
+            located = initialMarker?.let(::resolveMarkerStart)
+            val requested = located?.positionMillis ?: pendingSeekMillis
+            target = when {
+                total > 0L -> requested.coerceIn(0L, total)
+                remoteInput != null -> 0L
+                else -> requested
+            }
+            index = resolveSegment(target)
+            local = (target - starts[index]).coerceAtLeast(0L)
+            _state.update {
+                it.copy(
+                    media = firstInfo,
+                    durationMillis = total,
+                    segmentCount = playable.size,
+                    segmentIndex = index,
+                    positionMillis = target,
+                    canSeek = total > 0L,
+                )
+            }
+        }
+        AppLog.i(
+            TAG,
+            "打开播放列表：${playable.size} 段，总长 ${formatPlayerClock(total)}，" +
+                "${firstInfo.width}x${firstInfo.height} @${"%.2f".format(Locale.ROOT, firstInfo.fps)}fps",
+        )
+        prepareSegmentLocked(index, local, seq)
+        synchronized(pendingLock) {
+            if (initialMarker != null && !closed && seq == commandSeq && _state.value.canControl) {
+                val hud = when {
+                    located == null -> "无法定位标签：对应片段不在当前播放列表"
+                    located.label != null -> "已定位到标签「${located.label}」(${formatPlayerClock(target)})"
+                    else -> "已定位到标签时刻 (${formatPlayerClock(target)})"
+                }
+                _state.update { it.copy(hud = hud) }
             }
         }
     }
 
     // ---------------------------------------------------------------- 控制
 
+    /** 自动播放只响应这次打开的初始暂停，不能撤销用户开播之后的手动暂停。 */
+    internal fun playOnInitialPause() {
+        synchronized(pendingLock) {
+            if (!playRequestedSinceOpen && _state.value.phase == PlaybackPhase.PAUSED) play()
+        }
+    }
+
     fun play() {
-        if (closed) return
-        val s = _state.value
-        if (s.phase == PlaybackPhase.IDLE || s.phase == PlaybackPhase.FAILED) return
-
-        if (s.phase == PlaybackPhase.ENDED) {
-            AppLog.i(TAG, "已在结尾，点播放回到开头")
+        synchronized(pendingLock) {
+            if (closed) return
+            val s = _state.value
+            if (s.phase == PlaybackPhase.IDLE || s.phase == PlaybackPhase.FAILED || s.isPlaying) return
+            playRequestedSinceOpen = true
             paused = false
-            seekTo(0L)
-            return
-        }
-        if (s.phase == PlaybackPhase.PREPARING) {
-            paused = false
-            return
-        }
+            if (s.phase == PlaybackPhase.PREPARING) return
+            if (s.phase == PlaybackPhase.ENDED) {
+                schedulePrepareLocked(resolveSegment(0L), 0L, 0L)
+                return
+            }
+            if (remoteInput != null) {
+                val start = s.positionMillis.takeIf { s.canSeek && it < s.durationMillis } ?: 0L
+                schedulePrepareLocked(0, start, start)
+                return
+            }
 
-        paused = false
-        resumeClock()
-        audioProbePos = -1L
-        audioProbeNanos = 0L
-        _state.update { it.copy(phase = PlaybackPhase.PLAYING) }
-        scope.launch {
-            commandMutex.withLock {
-                if (!paused && !closed) {
-                    audio?.resume()
+            resumeClock()
+            audioProbePos = -1L
+            audioProbeNanos = 0L
+            _state.update { it.copy(phase = PlaybackPhase.PLAYING) }
+            scope.launch {
+                commandMutex.withLock {
+                    if (!paused && !closed) audio?.resume()
                 }
             }
         }
     }
 
     fun pause() {
-        if (_state.value.phase != PlaybackPhase.PLAYING) return
-        paused = true
-        pauseClock()
-        audioProbePos = -1L
-        audioProbeNanos = 0L
-        val pos = currentPositionMillis()
-        _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = pos) }
-        scope.launch {
-            commandMutex.withLock {
-                if (paused && !closed) {
-                    audio?.pause()
+        synchronized(pendingLock) {
+            if (closed || !_state.value.isPlaying) return
+            paused = true
+            pauseClock()
+            audioProbePos = -1L
+            audioProbeNanos = 0L
+            val current = currentPositionMillis()
+            val pos = if (remoteInput == null) current else cappedPosition(current, _state.value.durationMillis)
+            if (remoteInput != null) {
+                // 不长期占着远程连接；点播从当前位置重开两路，直播回到直播边缘。
+                generation++
+                stopPlaybackLocked()
+                resetClockAt(pos, keepPaused = true)
+            } else {
+                scope.launch {
+                    commandMutex.withLock {
+                        if (paused && !closed) audio?.pause()
+                    }
                 }
             }
+            _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = pos) }
         }
     }
 
@@ -360,22 +408,27 @@ class PlaybackController(
 
     /** 跳到全局时间轴上的某一点。 */
     fun seekTo(globalMillis: Long) {
-        if (closed) return
-        val s = _state.value
-        if (s.phase == PlaybackPhase.PREPARING || segmentStarts.isEmpty()) {
-            val pending = globalMillis.coerceAtLeast(0L)
-            pendingSeekMillis = pending
-            _state.update { it.copy(positionMillis = pending) }
-            return
+        synchronized(pendingLock) {
+            if (closed) return
+            val s = _state.value
+            // 保留本地列表未探测完成时记录初始定位的旧契约。
+            if (remoteInput == null && (s.phase == PlaybackPhase.PREPARING || segmentStarts.isEmpty())) {
+                val pending = globalMillis.coerceAtLeast(0L)
+                pendingSeekMillis = pending
+                _state.update { it.copy(positionMillis = pending) }
+                return
+            }
+            if (!s.canSeek || s.durationMillis <= 0L || segmentStarts.isEmpty()) return
+
+            val target = globalMillis.coerceIn(0L, s.durationMillis)
+            val idx = resolveSegment(target)
+            val local = (target - segmentStarts[idx]).coerceAtLeast(0L)
+            AppLog.i(TAG, "seek → ${formatPlayerClock(target)}（第 ${idx + 1} 段内 ${local}ms）")
+            schedulePrepareLocked(idx, local, target)
         }
+    }
 
-        val total = s.durationMillis
-        val target = if (total > 0) globalMillis.coerceIn(0L, total) else globalMillis.coerceAtLeast(0L)
-
-        val idx = resolveSegment(target)
-        val local = (target - segmentStarts[idx]).coerceAtLeast(0L)
-        AppLog.i(TAG, "seek → ${formatPlayerClock(target)}（第 ${idx + 1} 段内 ${local}ms）")
-
+    private fun schedulePrepareLocked(index: Int, local: Long, target: Long) {
         val seq = ++commandSeq
         generation++
         streamStartGlobalMillis = target
@@ -384,28 +437,30 @@ class PlaybackController(
         _state.update {
             it.copy(
                 positionMillis = target,
-                segmentIndex = idx,
+                segmentIndex = index,
+                phase = if (remoteInput == null) it.phase else PlaybackPhase.PREPARING,
             )
         }
-
         scope.launch {
-            interruptActivePlayback()
+            interruptActivePlayback(seq)
             commandMutex.withLock {
-                if (closed || seq != commandSeq) return@withLock
-                prepareSegmentLocked(idx, local, seq)
+                prepareSegmentLocked(index, local, seq)
             }
         }
     }
 
     fun setSpeed(rate: Float) {
         if (closed) return
+        // 不可 seek 的远程流无法单独在当前时刻重启音频；播放中保留原速。
+        val s = _state.value
+        if (remoteInput != null && !s.canSeek && s.isPlaying) return
         val safe = rate.coerceIn(0.25f, 4f)
         if (safe == speed) return
         val pos = currentPositionMillis()
         speed = safe
         resetClockAt(pos, keepPaused = paused)
         synchronized(audioProbeLock) {
-            audioClockUsable = true
+            // 旧音轨已降级时，等新解码器启动后再恢复音频时钟。
             audioProbePos = -1L
             audioProbeNanos = 0L
             audioProbeStrikes = 0
@@ -681,40 +736,39 @@ class PlaybackController(
         _state.update { it.copy(hud = null) }
     }
 
-    fun close() {
-        closed = true
-        commandSeq++
-        audioSpeedSeq++
-        generation++
-        playJob?.cancel()
-        playJob = null
-        val oldSource = source
-        source = null
-        val oldAudio = audio
-        audio = null
-        _frame.value = null
-        // 把还没关掉的 Skia 帧一起释放，否则退出播放器后 native 内存不还
+    override fun close() {
         synchronized(pendingLock) {
+            if (closed) return
+            closed = true
+            commandSeq++
+            audioSpeedSeq++
+            generation++
+            scope.cancel()
+            openJob = null
+            probeProcess.close()
+            stopPlaybackLocked()
+            _frame.value = null
             while (pendingClose.isNotEmpty()) {
                 runCatching { pendingClose.removeFirst().close() }
             }
         }
-        scope.cancel()
-        if (oldSource != null || oldAudio != null) {
-            Thread({
-                runCatching { oldSource?.stop() }
-                runCatching { oldAudio?.release() }
-            }, "liverec-player-cleanup").apply {
-                isDaemon = true
-                start()
-            }
+    }
+
+    fun release() = close()
+
+    private fun interruptActivePlayback(seq: Int) {
+        synchronized(pendingLock) {
+            if (!closed && seq == commandSeq) stopPlaybackLocked()
         }
     }
 
-    private fun interruptActivePlayback() {
+    private fun stopPlaybackLocked() {
         playJob?.cancel()
-        runCatching { source?.stop() }
-        runCatching { audio?.stop() }
+        playJob = null
+        source?.stop()
+        source = null
+        audio?.release()
+        audio = null
     }
 
     // ---------------------------------------------------------------- 内部
@@ -725,89 +779,76 @@ class PlaybackController(
         for (i in segmentStarts.indices) {
             if (globalMillis >= segmentStarts[i]) idx = i else break
         }
-        return idx.coerceIn(0, playableFiles.lastIndex)
+        return idx
     }
+
+    private suspend fun probe(input: MediaInput): MediaInfo = runInterruptible(Dispatchers.IO) {
+        MediaProbe.probeInput(ffmpegPath, input, probeProcess)
+    }
+
+    private fun MediaInfo.hasUsableVideo(input: MediaInput): Boolean =
+        hasVideo && (!input.isRemote || width > 0 && height > 0)
 
     /** 启动第 [index] 段，从段内 [localMillis] 开始解码。需在 [commandMutex] 内调用。 */
-    private fun prepareSegmentLocked(index: Int, localMillis: Long, expectedSeq: Int) {
+    private suspend fun prepareSegmentLocked(index: Int, localMillis: Long, expectedSeq: Int) {
         if (closed || expectedSeq != commandSeq) return
-        val file = playableFiles.getOrNull(index) ?: return
-        val info = MediaProbe.probe(file, ffmpegPath)
-        if (closed || expectedSeq != commandSeq) return
-
-        if (!info.hasVideo && !info.hasAudio) {
-            source?.stop()
-            source = null
-            audio?.release()
-            audio = null
-            _state.update {
-                it.copy(
-                    phase = PlaybackPhase.FAILED,
-                    error = "无法解码媒体流：${file.name}",
-                )
-            }
-            return
-        }
-
-        segmentIndex = index
-        segmentOffsetMillis = localMillis
-        streamStartGlobalMillis = segmentStarts.getOrElse(index) { 0L } + localMillis
-        decodedFrames = 0L
-
-        source?.stop()
-        val videoSource = FfmpegVideoSource(ffmpegPath, file, info).also { source = it }
-        if (info.hasVideo) {
-            videoSource.start(localMillis)
-            if (closed || expectedSeq != commandSeq) {
-                videoSource.stop()
-                if (source === videoSource) source = null
+        val input = remoteInput ?: playableFiles.getOrNull(index)?.let { MediaInput.LocalFile(it) } ?: return
+        // 远程 VOD seek 只重启两路解码，不重复下载探测数据。
+        val info = if (input.isRemote) _state.value.media else probe(input)
+        val hasVideo = info.hasUsableVideo(input)
+        val videoSource: FfmpegVideoSource?
+        val output: AudioOutput?
+        synchronized(pendingLock) {
+            if (closed || expectedSeq != commandSeq) return
+            stopPlaybackLocked()
+            if (!hasVideo && !info.hasAudio) {
+                _state.update {
+                    it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${input.playbackName}")
+                }
                 return
             }
-        }
 
-        audio?.release()
-        AppLog.i(
-            TAG,
-            "prepareSegment #$index：hasVideo=${info.hasVideo} hasAudio=${info.hasAudio} " +
-                "v=${info.videoCodec} a=${info.audioCodec} fps=${info.fps} dur=${info.durationMillis}",
-        )
-        audio = if (info.hasAudio) {
-            AudioOutput(ffmpegPath, file).also {
-                it.setVolume(if (_state.value.muted) 0f else _state.value.volume)
-                it.start(localMillis, speed, startPaused = paused)
+            segmentIndex = index
+            segmentOffsetMillis = localMillis
+            streamStartGlobalMillis = segmentStarts.getOrElse(index) { 0L } + localMillis
+            decodedFrames = 0L
+            val atRemoteEnd = input.isRemote && _state.value.canSeek && localMillis >= _state.value.durationMillis
+            if (input.isRemote && (paused || atRemoteEnd)) {
+                // 远程准备/暂停定位只登记位置；开播时视频和音频从这一点一起拉流。
+                resetClock(keepPaused = true)
+                publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.ENDED)
+                return
             }
-        } else {
-            AppLog.w(TAG, "这一段没有音轨，不建 AudioOutput（hasAudio=false）")
-            null
-        }
-        if (closed || expectedSeq != commandSeq) {
-            videoSource.stop()
-            if (source === videoSource) source = null
-            audio?.release()
-            audio = null
-            return
-        }
-        // 新音频进程重新获得一次机会，健康检查从头开始
-        audioClockUsable = true
 
-        resetClock(keepPaused = paused)
-        _state.update {
-            it.copy(
-                media = info,
-                segmentIndex = index,
-                phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
-            )
+            videoSource = if (hasVideo) FfmpegVideoSource(ffmpegPath, input, info) else null
+            output = if (info.hasAudio) AudioOutput(ffmpegPath, input) else null
+            // 在 start 之前登记，close/seek 可终止仍在等远程输入的视频进程。
+            source = videoSource
+            audio = output
         }
 
-        startLoop(videoSource, info, ++generation)
+        videoSource?.start(localMillis)
+        synchronized(pendingLock) {
+            if (closed || expectedSeq != commandSeq) return
+            output?.setVolume(if (_state.value.muted) 0f else _state.value.volume)
+            // 视频帧已在管道等待，音频从相同位置起播并作为两路的主时钟。
+            output?.start(localMillis, speed, startPaused = paused)
+            audioClockUsable = true
+            resetClock(keepPaused = paused)
+            val token = ++generation
+            publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING)
+            if (!closed && generation == token) startLoop(videoSource, info, token)
+        }
     }
 
-    private fun startLoop(videoSource: FfmpegVideoSource, info: MediaInfo, myGeneration: Int) {
-        playJob?.cancel()
+    private fun publishPreparedState(info: MediaInfo, index: Int, hasVideo: Boolean, phase: PlaybackPhase) {
+        _state.update { it.copy(media = info, segmentIndex = index, phase = phase, isAudioOnly = !hasVideo && info.hasAudio) }
+    }
+
+    private fun startLoop(videoSource: FfmpegVideoSource?, info: MediaInfo, myGeneration: Int) {
         playJob = scope.launch {
-            if (!info.hasVideo) {
-                // 纯音频：没有帧循环，靠一个轻量心跳把进度推给 UI
-                runAudioOnlyLoop(myGeneration)
+            if (videoSource == null) {
+                runAudioOnlyLoop(info, myGeneration)
                 return@launch
             }
             val fps = if (info.fps > 1.0) info.fps else 30.0
@@ -848,21 +889,24 @@ class PlaybackController(
                     }
                 }
 
-                val bitmap = runCatching { toImageBitmap(bytes, info.width, info.height) }.getOrNull()
-                if (bitmap != null && !closed && myGeneration == generation) {
-                    _frame.value = bitmap
-                }
                 frameIndex++
-                decodedFrames = frameIndex
-
-                _state.update {
-                    it.copy(
-                        positionMillis = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs),
-                        phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
-                    )
+                synchronized(pendingLock) {
+                    if (closed || myGeneration != generation) return@launch
+                    runCatching { publishFrame(bytes, info.width, info.height) }.onFailure {
+                        if (frameIndex == 1L) AppLog.w(TAG, "生成播放画面失败：${it.message}")
+                    }
+                    if (closed || myGeneration != generation) return@launch
+                    decodedFrames = frameIndex
+                    val next = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
+                    _state.update {
+                        it.copy(
+                            positionMillis = if (remoteInput == null) next else cappedPosition(next, it.durationMillis),
+                            phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
+                        )
+                    }
                 }
 
-                applyAbRepeatIfNeeded()
+                applyAbRepeatIfNeeded(myGeneration)
                 if (frameIndex == 1L && paused) {
                     while (paused && !closed && myGeneration == generation) {
                         delay(16)
@@ -872,36 +916,60 @@ class PlaybackController(
             }
 
             if (myGeneration == generation && !closed) {
-                onSegmentEnded(info, frameIndex, fps)
+                onSegmentEnded(info, frameIndex, fps, myGeneration)
             }
         }
     }
 
-    private suspend fun runAudioOnlyLoop(myGeneration: Int) {
+    private suspend fun runAudioOnlyLoop(info: MediaInfo, myGeneration: Int) {
         while (!closed && myGeneration == generation) {
-            while (paused && !closed && myGeneration == generation) {
-                delay(32)
+            delay(if (remoteInput == null) 200L else 50L)
+            val ended = synchronized(pendingLock) {
+                if (closed || myGeneration != generation) return
+                if (paused) return@synchronized false
+                val pos = currentPositionMillis()
+                val segEnd = segmentStarts.getOrElse(segmentIndex) { 0L } + segmentDurations.getOrElse(segmentIndex) { 0L }
+                _state.update { it.copy(positionMillis = if (remoteInput == null) pos else cappedPosition(pos, segEnd)) }
+                val audioDone = remoteInput != null && (audio?.isExhausted == true || audio?.failedBeforeSamples == true)
+                (segEnd > 0L && pos >= segEnd) || audioDone
             }
-            if (closed || myGeneration != generation) return
-            delay(200)
-            if (closed || myGeneration != generation) return
-            if (paused) continue
-            val pos = currentPositionMillis()
-            _state.update { it.copy(positionMillis = pos) }
-            val segEnd = segmentStarts.getOrElse(segmentIndex) { 0L } +
-                segmentDurations.getOrElse(segmentIndex) { 0L }
-            if (segEnd > 0L && pos >= segEnd) break
-            applyAbRepeatIfNeeded()
+            if (ended) break
+            if (!paused) applyAbRepeatIfNeeded(myGeneration)
         }
-        if (myGeneration == generation && !closed) {
-            val idx = segmentIndex
-            val info = MediaInfo(0, 0, 30.0, segmentDurations.getOrElse(idx) { 0L }, false, true, "", "")
-            onSegmentEnded(info, 0L, 30.0)
+        onSegmentEnded(info, 0L, 30.0, myGeneration)
+    }
+
+    private fun cappedPosition(pos: Long, end: Long): Long = if (end > 0L) minOf(pos, end) else pos
+
+    private fun onRemoteEnded(myGeneration: Int, frames: Long) {
+        synchronized(pendingLock) {
+            if (closed || myGeneration != generation) return
+            val s = _state.value
+            val failed = if (s.isAudioOnly) audio?.failedBeforeSamples == true else frames == 0L
+            if (!failed && s.canSeek && s.repeatMode != PlaybackRepeatMode.OFF) {
+                schedulePrepareLocked(0, 0L, 0L)
+                return
+            }
+            stopPlaybackLocked()
+            val end = if (!failed && s.durationMillis > 0L) s.durationMillis else s.positionMillis
+            resetClockAt(end, keepPaused = true)
+            _state.update {
+                it.copy(
+                    phase = if (failed) PlaybackPhase.FAILED else PlaybackPhase.ENDED,
+                    positionMillis = end,
+                    error = if (failed) "远程媒体解码未输出数据" else null,
+                )
+            }
         }
     }
 
-    /** 到 EOF：先修正 ffprobe 报错的时长，再决定是切段、循环还是收尾。 */
-    private suspend fun onSegmentEnded(info: MediaInfo, frames: Long, fps: Double) {
+    /** 到 EOF：先修正本地录制分段的时长，再决定切段、循环还是收尾。 */
+    private suspend fun onSegmentEnded(info: MediaInfo, frames: Long, fps: Double, myGeneration: Int) {
+        if (remoteInput != null) {
+            onRemoteEnded(myGeneration, frames)
+            return
+        }
+        if (closed || myGeneration != generation) return
         val actualLocal = computeActualSegmentDurationMillis(
             segmentOffsetMillis = segmentOffsetMillis,
             decodedFrames = frames,
@@ -911,19 +979,17 @@ class PlaybackController(
         )
         val declaredLocal = info.durationMillis
         if (info.hasVideo && actualLocal > declaredLocal + 500L) {
-            // 直播 FLV 的容器时长常年偏短，以实际解出来的帧数为准
-            val delta = actualLocal - declaredLocal
-            segmentDurations[segmentIndex] = actualLocal
-            measuredDuration += delta
-            val newStarts = LongArray(segmentStarts.size)
-            var acc = 0L
-            for (i in segmentDurations.indices) {
-                newStarts[i] = acc
-                acc += segmentDurations[i]
+            synchronized(pendingLock) {
+                if (closed || myGeneration != generation) return
+                // 直播 FLV 的容器时长常年偏短，以实际解出来的帧数为准
+                val delta = actualLocal - declaredLocal
+                segmentDurations[segmentIndex] = actualLocal
+                measuredDuration += delta
+                var acc = 0L
+                segmentStarts = LongArray(segmentDurations.size) { i -> acc.also { acc += segmentDurations[i] } }
+                AppLog.w(TAG, "第 ${segmentIndex + 1} 段实际时长 ${actualLocal}ms，修正容器报的 ${declaredLocal}ms")
+                _state.update { it.copy(durationMillis = acc, canSeek = acc > 0L) }
             }
-            segmentStarts = newStarts
-            AppLog.w(TAG, "第 ${segmentIndex + 1} 段实际时长 ${actualLocal}ms，修正容器报的 ${declaredLocal}ms")
-            _state.update { it.copy(durationMillis = acc) }
             if (!closed) reloadSessionMarkers(segmentDurations)
         }
 
@@ -932,9 +998,10 @@ class PlaybackController(
         when {
             repeat == PlaybackRepeatMode.ONE && playableFiles.size > 1 -> {
                 commandMutex.withLock {
-                    if (!closed) {
+                    val seq = commandSeq
+                    if (!closed && myGeneration == generation) {
                         paused = false
-                        prepareSegmentLocked(segmentIndex, 0L, commandSeq)
+                        prepareSegmentLocked(segmentIndex, 0L, seq)
                     }
                 }
             }
@@ -942,36 +1009,36 @@ class PlaybackController(
             hasNext -> {
                 val next = segmentIndex + 1
                 commandMutex.withLock {
-                    if (!closed) prepareSegmentLocked(next, 0L, commandSeq)
+                    val seq = commandSeq
+                    if (!closed && myGeneration == generation) prepareSegmentLocked(next, 0L, seq)
                 }
             }
 
             repeat == PlaybackRepeatMode.ONE || repeat == PlaybackRepeatMode.ALL -> {
                 commandMutex.withLock {
-                    if (!closed) {
+                    val seq = commandSeq
+                    if (!closed && myGeneration == generation) {
                         paused = false
-                        prepareSegmentLocked(0, 0L, commandSeq)
+                        prepareSegmentLocked(0, 0L, seq)
                     }
                 }
             }
 
-            else -> {
-                _state.update {
-                    it.copy(
-                        phase = PlaybackPhase.ENDED,
-                        positionMillis = it.durationMillis,
-                    )
-                }
-                audio?.stop()
+            else -> synchronized(pendingLock) {
+                if (closed || myGeneration != generation) return
+                stopPlaybackLocked()
+                resetClockAt(_state.value.durationMillis, keepPaused = true)
+                _state.update { it.copy(phase = PlaybackPhase.ENDED, positionMillis = it.durationMillis) }
             }
         }
     }
 
     /** 越过 B 点时回跳 A。 */
-    private fun applyAbRepeatIfNeeded() {
-        val target = checkAbRepeatLoopTarget(currentPositionMillis(), _state.value.abRepeat)
-        if (target != null) {
-            seekTo(target)
+    private fun applyAbRepeatIfNeeded(myGeneration: Int) {
+        if (!_state.value.abRepeat.isActive) return
+        synchronized(pendingLock) {
+            if (closed || myGeneration != generation || !_state.value.canSeek) return
+            checkAbRepeatLoopTarget(currentPositionMillis(), _state.value.abRepeat)?.let(::seekTo)
         }
     }
 
@@ -1008,15 +1075,16 @@ class PlaybackController(
     private fun waitUntilMediaTime(mediaMillis: Long, myGeneration: Int) {
         while (!closed && myGeneration == generation && !paused) {
             val curSpeed = speed.coerceAtLeast(0.25f)
-            val deltaMedia = mediaMillis - wallStartMediaMillis
-            val targetWall = wallStartNanos + (deltaMedia * 1_000_000.0 / curSpeed).toLong()
-            val remain = targetWall - System.nanoTime()
-            if (remain <= 0L) return
-            val audioLocal = if (audioClockUsable) audioClockMillis() else null
-            if (audioLocal != null) {
-                val audioGlobal = segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal
-                if (audioGlobal >= mediaMillis) return
+            val remain = if (remoteInput != null) {
+                // 两路网络输入的启动延迟可能不同；声卡可信时不提前按墙钟投递画面。
+                ((mediaMillis - currentPositionMillis()) * 1_000_000.0 / curSpeed).toLong()
+            } else {
+                val audioLocal = audioClockMillis()
+                if (audioLocal != null && segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal >= mediaMillis) return
+                val deltaMedia = mediaMillis - wallStartMediaMillis
+                wallStartNanos + (deltaMedia * 1_000_000.0 / curSpeed).toLong() - System.nanoTime()
             }
+            if (remain <= 0L) return
             if (remain > 2_000_000L) {
                 // 粗睡。被中断也无所谓，下一轮会重新算剩余时间
                 runCatching { Thread.sleep(1) }
@@ -1065,13 +1133,25 @@ class PlaybackController(
     /** 取声卡时钟；不可信时返回 null 并永久降级。 */
     private fun audioClockMillis(): Long? {
         val a = audio ?: return null
-        if (!a.available || !audioClockUsable) return null
+        if (!audioClockUsable) return null
 
-        val local = a.positionMillis
-        if (paused) return local
-        val now = System.nanoTime()
         synchronized(audioProbeLock) {
-            if (!audioClockUsable) return null
+            if (!audioClockUsable || audio !== a) return null
+            val local = a.positionMillis
+            if (!a.available) {
+                // 从音频位置续计，不把等待首批采样的时间算成播放进度。
+                resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local, keepPaused = paused)
+                audioClockUsable = false
+                return null
+            }
+            if (paused) return local
+            val now = System.nanoTime()
+            if (remoteInput != null && a.isExhausted) {
+                // DASH 的音轨可能比视频短，续上最后的音频时钟，不等健康探测超时。
+                audioClockUsable = false
+                resetClockAt(segmentStarts.getOrElse(segmentIndex) { 0L } + local)
+                return null
+            }
             if (audioProbePos < 0L) {
                 audioProbePos = local
                 audioProbeNanos = now
@@ -1100,8 +1180,8 @@ class PlaybackController(
                 audioProbePos = local
                 audioProbeNanos = now
             }
+            return local
         }
-        return local
     }
 
     /**
@@ -1121,25 +1201,31 @@ class PlaybackController(
      */
     private val pendingClose = ArrayDeque<Image>()
 
-    /** BGRA 裸字节 → Compose 位图。零色彩转换，直接交给 Skia。 */
-    private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap {
+    /** 需持有 [pendingLock]，避免 close 后发布已经释放的帧。 */
+    private fun publishFrame(bytes: ByteArray, width: Int, height: Int) {
         val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
         val image = Image.makeRaster(info, bytes, width * 4)
-        synchronized(pendingLock) {
-            if (closed) {
-                runCatching { image.close() }
-            } else {
-                while (pendingClose.size >= 5) {
-                    runCatching { pendingClose.removeFirst().close() }
-                }
-                pendingClose.addLast(image)
-            }
+        val bitmap = try {
+            image.toComposeImageBitmap()
+        } catch (e: Throwable) {
+            image.close()
+            throw e
         }
-        return image.toComposeImageBitmap()
+        while (pendingClose.size >= 5) {
+            runCatching { pendingClose.removeFirst().close() }
+        }
+        pendingClose.addLast(image)
+        _frame.value = bitmap
     }
 
-    private companion object {
-        const val TAG = "PlaybackController"
+    companion object {
+        /** 与本地构造方式一致：由调用方调用 open() 探测，play() 开始播放。 */
+        fun forMediaInput(ffmpegPath: String, input: MediaInput): PlaybackController = when (input) {
+            is MediaInput.LocalFile -> PlaybackController(ffmpegPath, listOf(input.file))
+            is MediaInput.RemoteSingle, is MediaInput.RemoteDash -> PlaybackController(ffmpegPath, emptyList(), null, input)
+        }
+
+        private const val TAG = "PlaybackController"
 
         /**
          * 音频时钟健康探测的窗口。

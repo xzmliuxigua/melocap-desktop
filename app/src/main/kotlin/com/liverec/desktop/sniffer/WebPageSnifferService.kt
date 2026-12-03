@@ -8,7 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +32,8 @@ data class WebPageSnifferUiState(
     val resources: List<CapturedResource> = emptyList(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
+    val authStatusHint: String? = null,
+    val isGuestSession: Boolean = false,
 )
 
 /**
@@ -83,6 +87,14 @@ object WebPageSnifferService {
     }
 
     fun startSniff(rawUrl: String, showWindow: Boolean = _state.value.showWindow, clearPrevious: Boolean = true) {
+        startSession(rawUrl, showWindow, clearPrevious, loginAndRetry = false)
+    }
+
+    fun loginAndResniff(rawUrl: String) {
+        startSession(rawUrl, showWindow = true, clearPrevious = true, loginAndRetry = true)
+    }
+
+    private fun startSession(rawUrl: String, showWindow: Boolean, clearPrevious: Boolean, loginAndRetry: Boolean) {
         synchronized(jobLock) {
             if (shuttingDown) return
             val validUrl = WebPageSnifferEngine.validateWebPageUrl(rawUrl)
@@ -110,8 +122,10 @@ object WebPageSnifferService {
                     showWindow = showWindow,
                     activeUrl = validUrl,
                     resources = if (clearPrevious) emptyList() else it.resources,
-                    statusMessage = "正在准备隔离单页嗅探环境…",
+                    statusMessage = if (loginAndRetry) WebPageSnifferEngine.LOGIN_PROMPT else "正在准备隔离单页嗅探环境…",
                     errorMessage = null,
+                    authStatusHint = null,
+                    isGuestSession = false,
                 )
             }
 
@@ -123,9 +137,18 @@ object WebPageSnifferService {
                     // 所有嗅探会话与缓存清理共用同一把锁，确保浏览器配置目录不会被并发访问。
                     val summary = profileMutex.withLock {
                         if (operationGen.get() != gen || shuttingDown) return@withLock null
-                        engine.sniffPage(
+                        suspend fun pass(visible: Boolean, loginPopup: Boolean, syncFromSettings: Boolean) = engine.sniffPageWithAuth(
                             rawUrl = validUrl,
-                            showWindow = showWindow,
+                            showWindow = visible,
+                            loginPopup = loginPopup,
+                            syncFromSettings = syncFromSettings,
+                            onAuthState = { auth ->
+                                synchronized(jobLock) {
+                                    if (operationGen.get() == gen && !shuttingDown) {
+                                        _state.update { it.copy(authStatusHint = auth.hint, isGuestSession = auth.isGuestSession) }
+                                    }
+                                }
+                            },
                             onStatus = { msg ->
                                 synchronized(jobLock) {
                                     if (operationGen.get() == gen && !shuttingDown) {
@@ -141,6 +164,15 @@ object WebPageSnifferService {
                                 }
                             },
                         )
+                        val first = pass(showWindow, loginAndRetry, syncFromSettings = true)
+                        if (!loginAndRetry) return@withLock first
+                        currentCoroutineContext().ensureActive()
+                        synchronized(jobLock) {
+                            if (operationGen.get() != gen || shuttingDown) return@withLock null
+                            _state.update { it.copy(showWindow = false, statusMessage = "窗口已关闭，正在用最新登录态静默重抓…") }
+                        }
+                        // The preceding popup may have deliberately switched accounts or logged out.
+                        pass(visible = false, loginPopup = false, syncFromSettings = false)
                     } ?: return@launch
 
                     synchronized(jobLock) {
@@ -241,6 +273,7 @@ object WebPageSnifferService {
                             delay(350L)
                             ok = runCatching { dir.deleteRecursively() }.getOrDefault(false)
                         }
+                        runCatching { SnifferImageRepository.shared.clearPrivateCache() }
 
                         synchronized(jobLock) {
                             if (!shuttingDown && operationGen.get() == gen) {
@@ -249,6 +282,8 @@ object WebPageSnifferService {
                                         it.copy(
                                             statusMessage = "已清理单页嗅探独立浏览器缓存与登录状态",
                                             errorMessage = null,
+                                            authStatusHint = null,
+                                            isGuestSession = false,
                                         )
                                     } else {
                                         it.copy(errorMessage = "部分浏览器缓存文件仍被占用，请稍后重试")
@@ -295,40 +330,7 @@ object WebPageSnifferService {
         _state.update { current ->
             val existingIdx = current.resources.indexOfFirst { it.dedupKey == resource.dedupKey }
             val updated = if (existingIdx >= 0) {
-                val existing = current.resources[existingIdx]
-                val incomingIsRawDash = resource.formatBadge == "DASH" ||
-                    resource.formatBadge == "DASH·合流" ||
-                    (resource.formatBadge == "M4A" && resource.url.substringBefore('?').endsWith(".m4s", ignoreCase = true))
-                val existingHasRichMeta = existing.companionAudioUrl != null ||
-                    existing.formatBadge.contains("·合流") ||
-                    existing.suggestedFilename.contains("_音频.")
-                val keepExistingRich = existingHasRichMeta && (resource.companionAudioUrl == null || incomingIsRawDash)
-                val merged = resource.copy(
-                    id = existing.id,
-                    formatBadge = if (keepExistingRich) existing.formatBadge else resource.formatBadge,
-                    extension = if (keepExistingRich) existing.extension else resource.extension,
-                    contentType = resource.contentType ?: existing.contentType,
-                    suggestedFilename = if (keepExistingRich || (resource.contentType == null && existing.contentType != null)) {
-                        existing.suggestedFilename
-                    } else {
-                        resource.suggestedFilename
-                    },
-                    contentLength = if (resource.contentLength > 0L) resource.contentLength else existing.contentLength,
-                    referer = resource.referer ?: existing.referer,
-                    userAgent = resource.userAgent ?: existing.userAgent,
-                    cookieHeader = resource.cookieHeader ?: existing.cookieHeader,
-                    capturedAtMillis = existing.capturedAtMillis,
-                    companionAudioUrl = if (keepExistingRich) {
-                        existing.companionAudioUrl ?: resource.companionAudioUrl
-                    } else {
-                        resource.companionAudioUrl ?: existing.companionAudioUrl
-                    },
-                    companionAudioCookieHeader = if (keepExistingRich) {
-                        existing.companionAudioCookieHeader ?: resource.companionAudioCookieHeader
-                    } else {
-                        resource.companionAudioCookieHeader ?: existing.companionAudioCookieHeader
-                    },
-                )
+                val merged = current.resources[existingIdx].mergeWebCapture(resource)
                 current.resources.toMutableList().apply { set(existingIdx, merged) }
             } else {
                 (listOf(resource) + current.resources).take(MAX_CAPTURED_RESOURCES)

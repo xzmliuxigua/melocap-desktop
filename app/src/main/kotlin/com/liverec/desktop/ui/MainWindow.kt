@@ -371,7 +371,7 @@ fun MainWindow(
                                     UsageScreen(onBack = { usageOpen = false })
                                 } else {
                                     when (nav) {
-                                        NavItem.MONITOR -> MonitorScreen()
+                                        NavItem.MONITOR -> MonitorScreen(onRequestPlay = { playback = it })
                                         NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
                                         NavItem.EDITING -> {
                                             EditingScreen(

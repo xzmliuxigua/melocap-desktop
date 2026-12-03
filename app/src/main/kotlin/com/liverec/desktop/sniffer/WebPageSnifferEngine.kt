@@ -1,9 +1,12 @@
 package com.liverec.desktop.sniffer
 
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.platform.PlatformId
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -11,7 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -23,6 +28,7 @@ class WebPageSnifferEngine(
     private val browserDetector: () -> DetectedChromiumBrowser? = { detectChromiumBrowser() },
     private val loopbackHttpClient: OkHttpClient = WebPageSnifferUtils.defaultLoopbackClient(),
     private val fallbackHttpClient: OkHttpClient = Http.client,
+    private val credentialProvider: (PlatformId) -> String? = { Credentials.cookieFor(it) },
 ) {
     private val processLock = Any()
     @Volatile private var shuttingDown = false
@@ -41,11 +47,31 @@ class WebPageSnifferEngine(
         showWindow: Boolean,
         onStatus: (String) -> Unit,
         onResourceCaptured: (CapturedResource, ByteArray?) -> Unit,
+    ): String = sniffPageWithAuth(rawUrl, showWindow, onStatus, onResourceCaptured, onAuthState = {})
+
+    internal suspend fun preparePageAuth(
+        targetUrl: String,
+        syncFromSettings: Boolean = true,
+        command: suspend (String, JSONObject) -> JSONObject?,
+    ): PageAuthState = WebPageSnifferUtils.preparePageAuth(
+        targetUrl, if (syncFromSettings) credentialProvider else { _ -> null }, command,
+    )
+
+    internal suspend fun sniffPageWithAuth(
+        rawUrl: String,
+        showWindow: Boolean,
+        onStatus: (String) -> Unit,
+        onResourceCaptured: (CapturedResource, ByteArray?) -> Unit,
+        onAuthState: (PageAuthState) -> Unit,
+        loginPopup: Boolean = false,
+        syncFromSettings: Boolean = true,
     ): String = withContext(Dispatchers.IO) {
         val targetUrl = validateWebPageUrl(rawUrl)
             ?: throw IllegalArgumentException("请输入合法的 http:// 或 https:// 网页地址（禁止包含账号密码或非网页协议）")
         val browser = browserDetector()
         if (browser == null) {
+            if (loginPopup) throw IllegalStateException("弹窗登录需要安装 Edge 或 Chrome")
+            onAuthState(PageAuthState("静态解析不使用浏览器登录态", true))
             onStatus("未检测到本机 Edge / Chrome，已自动切换静态网页解析模式…")
             val (items, err) = WebPageHtmlFallback.fetchStaticPageResourcesSuspend(
                 targetUrl, fallbackHttpClient, Http.DESKTOP_UA,
@@ -104,18 +130,22 @@ class WebPageSnifferEngine(
             val primarySessionId = session.ensurePrimaryPageAttached()
                 ?: throw IllegalStateException("未能连接到隔离浏览器标签页")
             session.enableDomainsForSession(primarySessionId)
+            onAuthState(preparePageAuth(targetUrl, syncFromSettings) { method, params ->
+                session.sendCommand(method, params, primarySessionId)
+            })
             onStatus(
-                if (showWindow) "正在独立窗口中打开目标网页，关闭窗口即可结束嗅探…"
+                if (loginPopup) LOGIN_PROMPT
+                else if (showWindow) "正在独立窗口中打开目标网页，关闭窗口即可结束嗅探…"
                 else "正在静默加载目标网页并捕获媒体资源…",
             )
             session.markNavigationStarted()
             val navRes = session.sendCommand(
                 "Page.navigate", JSONObject().put("url", targetUrl),
                 sessionId = primarySessionId, timeoutMs = 8_000L,
-            )
-            val navError = navRes?.optString("errorText").orEmpty()
+            ) ?: throw IllegalStateException("浏览器未确认打开目标网页，请重试")
+            val navError = navRes.optString("errorText")
             if (navError.isNotBlank()) {
-                if (navError == "net::ERR_ABORTED") {
+                if (!loginPopup && navError == "net::ERR_ABORTED") {
                     session.awaitPendingCaptures(timeoutMs = 1_200L)
                     if (session.capturedCount() > 0) {
                         return@withContext "已捕获目标直链资源（共 ${session.capturedCount()} 条，未写入浏览器默认下载目录）"
@@ -172,6 +202,10 @@ class WebPageSnifferEngine(
                         }
                     }
                 }
+                currentCoroutineContext().ensureActive()
+                if (loginPopup && !session.hasNoOpenPages() &&
+                    !(process.waitFor(1500, TimeUnit.MILLISECONDS) && process.exitValue() == 0)
+                ) throw IllegalStateException("弹窗浏览器异常断开，未执行自动重抓")
                 "独立窗口浏览嗅探已结束（累计捕获 ${session.capturedCount()} 条资源）"
             }
         } catch (ce: CancellationException) {
@@ -192,6 +226,8 @@ class WebPageSnifferEngine(
     }
 
     companion object {
+        internal const val LOGIN_PROMPT = "请在弹出窗口完成登录（或切至高清晰度），关闭窗口后将自动用最新登录态重抓…"
+
         fun defaultBrowserProfileDir(): File = WebPageSnifferUtils.defaultBrowserProfileDir()
 
         fun extractFirstHttpUrl(rawText: String): String? = WebPageSnifferUtils.extractFirstHttpUrl(rawText)

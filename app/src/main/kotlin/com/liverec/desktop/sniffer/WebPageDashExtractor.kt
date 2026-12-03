@@ -1,15 +1,29 @@
 package com.liverec.desktop.sniffer
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.URI
 import java.util.UUID
 
 internal data class StructuredMediaResult(
     val resources: List<CapturedResource>,
-    val knownDashUrls: Set<String>,
+    val knownDashUrls: Set<String> = emptySet(),
+    val hasDashMetadata: Boolean = false,
 )
 
 internal object WebPageDashExtractor {
+    const val MAX_PLAYLIST_BYTES = 512 * 1024
+    val qualityOrder = compareByDescending<CapturedResource> { it.qualityHeight }.thenByDescending { it.bandwidth }
+    private val titleSuffix = Regex("""[_-]\s*(?:哔哩哔哩|bilibili).*$""", RegexOption.IGNORE_CASE)
+    private val biliQualities = mapOf(
+        127 to ("8K" to 4320), 126 to ("杜比视界" to 2160), 125 to ("HDR" to 2160), 120 to ("4K" to 2160),
+        116 to ("1080P60" to 1080), 112 to ("1080P+" to 1080), 80 to ("1080P" to 1080), 74 to ("720P60" to 720),
+        64 to ("720P" to 720), 32 to ("480P" to 480), 16 to ("360P" to 360), 6 to ("240P" to 240),
+    )
+    private val hlsAttribute = Regex("""(?:^|,)\s*([A-Z0-9-]+)\s*=\s*("[^"]*"|[^,]*)""", RegexOption.IGNORE_CASE)
+    private val pixelsLabel = Regex("""(?i)(\d{3,4})p\b""")
 
     val DOM_MEDIA_EXTRACT_JS: String = """
         (function () {
@@ -27,38 +41,7 @@ internal object WebPageDashExtractor {
             } catch (_) { return ''; }
           }
 
-          function asList(x) {
-            return Array.isArray(x) ? x : (x ? [x] : []);
-          }
-
-          function allTrackUrls(t) {
-            if (!t) return [];
-            var res = [];
-            function add(u) {
-              var n = normUrl(u);
-              if (n && res.indexOf(n) < 0) res.push(n);
-            }
-            add(t.baseUrl);
-            add(t.base_url);
-            var b1 = asList(t.backupUrl);
-            for (var i = 0; i < b1.length; i++) add(b1[i]);
-            var b2 = asList(t.backup_url);
-            for (var j = 0; j < b2.length; j++) add(b2[j]);
-            return res;
-          }
-
-          function pickBestUrl(t) {
-            var all = allTrackUrls(t);
-            for (var i = 0; i < all.length; i++) {
-              if (!/mcdn\.bilivideo\.cn/i.test(all[i])) return all[i];
-            }
-            return all.length ? all[0] : '';
-          }
-
           var urls = [];
-          var dashStreams = [];
-          var directStreams = [];
-          var knownDashUrls = [];
 
           function pushUrl(u) {
             if (!u) return;
@@ -104,210 +87,205 @@ internal object WebPageDashExtractor {
 
           var cleanTitle = (document.title || '').replace(/(?:[_-]\s*(?:哔哩哔哩|bilibili).*${'$'})/i, '').trim().slice(0, 60);
 
+          // Only transfer media metadata, not the entire reactive application state.
+          var bili = null;
           try {
             var pi = window.__playinfo__;
-            var data = (pi && pi.data) || (pi && pi.result) || null;
-            if (data && data.dash) {
-              var dash = data.dash;
-              var stdAudios = asList(dash.audio);
-              var extraAudios = asList(dash.dolby && dash.dolby.audio).concat(asList(dash.flac && dash.flac.audio));
-              var allAudios = stdAudios.concat(extraAudios);
-
-              function collectKnown(tracks) {
-                for (var i = 0; i < tracks.length; i++) {
-                  var t = tracks[i];
-                  if (!t) continue;
-                  var cands = [];
-                  if (t.baseUrl) cands.push(t.baseUrl);
-                  if (t.base_url) cands.push(t.base_url);
-                  var b1 = asList(t.backupUrl);
-                  for (var a1 = 0; a1 < b1.length; a1++) cands.push(b1[a1]);
-                  var b2 = asList(t.backup_url);
-                  for (var a2 = 0; a2 < b2.length; a2++) cands.push(b2[a2]);
-                  for (var c = 0; c < cands.length; c++) {
-                    var n = normUrl(cands[c]);
-                    if (n && knownDashUrls.indexOf(n) < 0 && knownDashUrls.length < 256) knownDashUrls.push(n);
-                  }
-                }
-              }
-              collectKnown(stdAudios);
-              collectKnown(extraAudios);
-              collectKnown(asList(dash.video));
-
-              var bestAudio = null;
-              var bestAudioUrl = '';
-              for (var si = 0; si < stdAudios.length; si++) {
-                var st = stdAudios[si];
-                var su = pickBestUrl(st);
-                if (!su) continue;
-                if (!bestAudio || (Number(st.bandwidth) || 0) > (Number(bestAudio.bandwidth) || 0)) {
-                  bestAudio = st;
-                  bestAudioUrl = su;
-                }
-              }
-              if (!bestAudioUrl) {
-                for (var ei = 0; ei < extraAudios.length; ei++) {
-                  var et = extraAudios[ei];
-                  var eu = pickBestUrl(et);
-                  if (!eu) continue;
-                  if (!bestAudio || (Number(et.bandwidth) || 0) > (Number(bestAudio.bandwidth) || 0)) {
-                    bestAudio = et;
-                    bestAudioUrl = eu;
-                  }
-                }
-              }
-
-              if (bestAudioUrl) {
-                directStreams.push({
-                  kind: 'audio',
-                  url: bestAudioUrl,
-                  badge: 'M4A',
-                  ext: 'm4a',
-                  label: '音频',
-                  mime: (bestAudio && (bestAudio.mimeType || bestAudio.mime_type)) || 'audio/mp4',
-                  size: -1
-                });
-              }
-
-              var audioBandwidth = Number(bestAudio && bestAudio.bandwidth) || 0;
-              var duration = Number(dash.duration) || 0;
-
-              var qualityMap = {127:'8K', 126:'杜比视界', 125:'HDR', 120:'4K', 116:'1080P60', 112:'1080P+', 80:'1080P', 64:'720P', 32:'480P', 16:'360P'};
-              function resolveLabel(v) {
-                var qid = Number(v && v.id);
-                if (qid && qualityMap[qid]) return qualityMap[qid];
-                var w = Number(v && v.width) || 0;
-                var h = Number(v && v.height) || 0;
-                var shortSide = (w > 0 && h > 0) ? Math.min(w, h) : Math.max(w, h);
-                if (shortSide >= 2160) return '4K';
-                if (shortSide >= 1080) return '1080P';
-                if (shortSide >= 720) return '720P';
-                if (shortSide >= 480) return '480P';
-                if (shortSide >= 360) return '360P';
-                return shortSide > 0 ? shortSide + 'P' : 'HD';
-              }
-              function codecScore(v) {
-                var c = String((v && (v.codecs || v.codec)) || '').toLowerCase();
-                if (c.indexOf('avc1') >= 0) return 3;
-                if (c.indexOf('hev') >= 0 || c.indexOf('hvc') >= 0) return 2;
-                if (c.indexOf('av01') >= 0) return 1;
-                return 0;
-              }
-              var videos = asList(dash.video);
-              var byLabel = {};
-              for (var vi = 0; vi < videos.length; vi++) {
-                var v = videos[vi];
-                if (!v) continue;
-                var vurl = pickBestUrl(v);
-                if (!vurl) continue;
-                var label = resolveLabel(v);
-                var w2 = Number(v.width) || 0;
-                var h2 = Number(v.height) || 0;
-                var shortSide2 = (w2 > 0 && h2 > 0) ? Math.min(w2, h2) : Math.max(w2, h2);
-                var bw = Number(v.bandwidth) || 0;
-                var cs = codecScore(v);
-                var existing = byLabel[label];
-                if (!existing || cs > existing.codecScore || (cs === existing.codecScore && bw > existing.bandwidth)) {
-                  byLabel[label] = { v: v, url: vurl, label: label, shortSide: shortSide2, bandwidth: bw, codecScore: cs };
-                }
-              }
-              var picked = [];
-              for (var key in byLabel) {
-                if (Object.prototype.hasOwnProperty.call(byLabel, key)) picked.push(byLabel[key]);
-              }
-              picked.sort(function(a, b) {
-                var av = a.shortSide || (Number(a.v && a.v.height) || 0);
-                var bv = b.shortSide || (Number(b.v && b.v.height) || 0);
-                return bv - av;
-              });
-              picked = picked.slice(0, 6);
-              for (var pk = 0; pk < picked.length; pk++) {
-                var e = picked[pk];
-                var v2 = e.v;
-                var size = (duration > 0 && e.bandwidth > 0)
-                  ? Math.floor(((e.bandwidth + audioBandwidth) * duration) / 8)
-                  : -1;
-                dashStreams.push({
-                  url: e.url,
-                  audioUrl: bestAudioUrl || '',
-                  label: e.label,
-                  badge: bestAudioUrl ? (e.label + '·合流') : ('DASH ' + e.label),
-                  mime: (v2.mimeType || v2.mime_type) || 'video/mp4',
-                  size: size,
-                  bandwidth: e.bandwidth,
-                  durationSec: duration
-                });
-              }
-            } else if (data && Array.isArray(data.durl)) {
-              for (var di = 0; di < data.durl.length; di++) {
-                var item = data.durl[di];
-                var du = normUrl(item && item.url);
-                if (!du) continue;
-                var isFlv = /\.flv(\?|${'$'})/i.test(du);
-                directStreams.push({
-                  kind: 'video',
-                  url: du,
-                  badge: isFlv ? 'FLV' : 'MP4',
-                  ext: isFlv ? 'flv' : 'mp4',
-                  label: '视频',
-                  mime: isFlv ? 'video/x-flv' : 'video/mp4',
-                  size: -1
-                });
-              }
-            }
-          } catch (_) {}
-
+            var root = pi && (pi.data || pi.result || pi);
+            var info = root && (root.video_info || root.videoInfo || root);
+            if (info) bili = {data: {dash: info.dash, durl: info.durl, quality: info.quality, timelength: info.timelength}};
+          } catch (_) { /* Some pages have throwing player-state getters. */ }
+          var xhs = [];
           try {
-            var state = window.__INITIAL_STATE__;
-            var map = state && state.note && state.note.noteDetailMap;
-            if (map) {
-              for (var noteId in map) {
-                if (!Object.prototype.hasOwnProperty.call(map, noteId)) continue;
-                var note = map[noteId] && map[noteId].note;
-                var stream = note && note.video && note.video.media && note.video.media.stream;
-                if (!stream) continue;
-                var candidates = [stream.h264, stream.h265, stream.av1];
-                var chosen = '';
-                for (var ci = 0; ci < candidates.length && !chosen; ci++) {
-                  var candList = asList(candidates[ci]);
-                  for (var ai = 0; ai < candList.length && !chosen; ai++) {
-                    var cand = candList[ai];
-                    var mu = normUrl(cand && cand.masterUrl);
-                    if (mu) { chosen = mu; break; }
-                    var backups = asList(cand && cand.backupUrls);
-                    for (var bi = 0; bi < backups.length; bi++) {
-                      var bmu = normUrl(backups[bi]);
-                      if (bmu) { chosen = bmu; break; }
-                    }
-                  }
-                }
-                if (chosen) {
-                  directStreams.push({
-                    kind: 'video',
-                    url: chosen,
-                    badge: 'MP4',
-                    ext: 'mp4',
-                    label: '视频',
-                    size: -1,
-                    mime: 'video/mp4'
-                  });
-                }
-              }
+            var map = window.__INITIAL_STATE__?.note?.noteDetailMap || {};
+            for (var entry of Object.values(map)) {
+              var stream = entry?.note?.video?.media?.stream;
+              if (stream) xhs.push({h264: stream.h264, h265: stream.h265, av1: stream.av1});
             }
-          } catch (_) {}
-
-          return {
-            href: location.href,
-            title: cleanTitle,
-            urls: urls,
-            dashStreams: dashStreams,
-            directStreams: directStreams,
-            knownDashUrls: knownDashUrls
-          };
+          } catch (_) { /* The note may have changed during navigation. */ }
+          return {href: location.href, title: cleanTitle, urls: urls, bilibiliPlayInfo: bili, xiaohongshuStreams: xhs};
         })();
     """.trimIndent()
 
-    fun parseStructuredMedia(
+    private class Page(val href: String, title: String, val ua: String) {
+        private val prefix = SnifferClassifier.sanitizeFilename(title.replace(titleSuffix, "")).take(56).ifBlank { "web_media" }
+
+        fun resource(
+            url: String, kind: SnifferResourceKind, badge: String, ext: String, label: String, mime: String,
+            size: Long = -1L, height: Int = 0, codec: String? = null, bandwidth: Long = 0L, audioUrl: String? = null,
+        ): CapturedResource {
+            val base = SnifferClassifier.guardSafeBaseName("${prefix}_${SnifferClassifier.sanitizeFilename(label).take(32)}")
+            return CapturedResource(
+                id = UUID.randomUUID().toString(), url = url, host = url.toHttpUrlOrNull()?.host.orEmpty(), kind = kind,
+                formatBadge = badge.take(32), extension = ext, contentType = mime, contentLength = size,
+                suggestedFilename = "$base.${if (kind == SnifferResourceKind.LIVE) "mp4" else ext}",
+                referer = WebPageSnifferUtils.safeFallbackReferer(href, url), userAgent = ua.ifBlank { null },
+                qualityHeight = height, codecLabel = codec, bandwidth = bandwidth, companionAudioUrl = audioUrl,
+            )
+        }
+    }
+
+    private fun objects(value: Any?): List<JSONObject> = when (value) {
+        is JSONObject -> listOf(value)
+        is JSONArray -> (0 until value.length()).mapNotNull(value::optJSONObject)
+        else -> emptyList()
+    }
+
+    private fun resolved(raw: String?, base: String): String? {
+        val text = raw?.takeUnless { it.isBlank() || it.any(Char::isISOControl) }?.trim() ?: return null
+        val url = base.toHttpUrlOrNull()?.resolve(text) ?: return null
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+        return url.newBuilder().fragment(null).build().toString()
+    }
+
+    private fun JSONObject.urls(base: String, vararg keys: String): List<String> = buildList {
+        for (key in keys) when (val field = opt(key)) {
+            is String -> resolved(field, base)?.let(::add)
+            is JSONArray -> for (i in 0 until field.length()) resolved(field.opt(i) as? String, base)?.let(::add)
+        }
+    }.distinct()
+
+    private fun codecLabel(raw: String, id: Int = 0): String? {
+        val codec = raw.lowercase()
+        return when {
+            "av01" in codec || "av1" in codec || id == 13 -> "AV1"
+            listOf("hevc", "hev1", "hvc1", "h265", "h.265").any { it in codec } || id == 12 -> "HEVC"
+            listOf("avc", "h264", "h.264").any { it in codec } || id == 7 -> "AVC"
+            else -> null
+        }
+    }
+
+    private fun JSONObject.height(): Int {
+        val w = optInt("width")
+        val h = optInt("height")
+        return if (w > 0 && h > 0) minOf(w, h) else maxOf(0, w, h)
+    }
+
+    fun parseStructuredMedia(valueObj: JSONObject, fallbackPageUrl: String, browserUserAgent: String): StructuredMediaResult {
+        val page = Page(WebPageSnifferUtils.validateWebPageUrl(valueObj.optString("href")) ?: fallbackPageUrl,
+            valueObj.optString("title"), browserUserAgent)
+        val bili = valueObj.optJSONObject("bilibiliPlayInfo")?.let { parseBili(it, page) } ?: StructuredMediaResult(emptyList())
+        val resources = bili.resources + xhsStreams(objects(valueObj.opt("xiaohongshuStreams")), page)
+        if (!valueObj.has("dashStreams") && !valueObj.has("directStreams")) {
+            return bili.copy(resources = resources.sortedWith(qualityOrder).distinctBy { it.url })
+        }
+        // Old snapshots lack per-track ownership; never trust an unrelated URL in the old flat suppression list.
+        val legacy = parseLegacyMedia(valueObj, page.href, browserUserAgent)
+        val legacyUrls = legacy.resources.flatMapTo(mutableSetOf()) { listOfNotNull(it.url, it.companionAudioUrl) }
+        return StructuredMediaResult((resources + legacy.resources).sortedWith(qualityOrder).distinctBy { it.url },
+            bili.knownDashUrls + legacy.knownDashUrls.intersect(legacyUrls), bili.hasDashMetadata || legacyUrls.isNotEmpty())
+    }
+
+    private class Track(val obj: JSONObject, val url: String, val candidates: List<String>) {
+        val bandwidth = obj.optLong("bandwidth").coerceAtLeast(0L)
+        val quality = biliQualities[obj.optInt("id")]
+        val height = obj.height().takeIf { it > 0 } ?: quality?.second ?: 0
+    }
+
+    private fun tracks(value: Any?, base: String): List<Track> = objects(value).mapNotNull { obj ->
+        val backups = obj.urls(base, "backupUrl", "backup_url")
+        val urls = (obj.urls(base, "baseUrl", "base_url") + backups).distinct()
+        val url = urls.firstOrNull {
+            val host = it.toHttpUrlOrNull()?.host.orEmpty()
+            host != "mcdn.bilivideo.cn" && !host.endsWith(".mcdn.bilivideo.cn")
+        } ?: urls.firstOrNull() ?: return@mapNotNull null
+        Track(obj, url, urls)
+    }
+
+    fun parseBilibiliPlayInfoJson(jsonText: String, pageHref: String, pageTitle: String, browserUserAgent: String): StructuredMediaResult {
+        val root = try { JSONObject(jsonText) } catch (_: JSONException) { return StructuredMediaResult(emptyList()) }
+        return parseBili(root, Page(pageHref, pageTitle, browserUserAgent))
+    }
+
+    private fun parseBili(root: JSONObject, page: Page): StructuredMediaResult {
+        val data = root.optJSONObject("data") ?: root.optJSONObject("result") ?: root
+        val info = data.optJSONObject("video_info") ?: data.optJSONObject("videoInfo") ?: data
+        val dash = info.optJSONObject("dash") ?: return StructuredMediaResult(objects(info.opt("durl")).mapNotNull { obj ->
+            val url = obj.urls(page.href, "url", "backup_url").firstOrNull() ?: return@mapNotNull null
+            val flv = url.substringBefore('?').endsWith(".flv", true)
+            val ext = if (flv) "flv" else "mp4"
+            val q = biliQualities[info.optInt("quality")]
+            page.resource(url, SnifferResourceKind.VIDEO, q?.first ?: ext.uppercase(), ext, q?.first ?: "视频",
+                if (flv) "video/x-flv" else "video/mp4", obj.optLong("size", -1), q?.second ?: 0)
+        }.distinctBy { it.url })
+        val allVideos = tracks(dash.opt("video"), page.href)
+        val stdAudio = tracks(dash.opt("audio"), page.href)
+        val extras = tracks(dash.optJSONObject("dolby")?.opt("audio"), page.href) + tracks(dash.optJSONObject("flac")?.opt("audio"), page.href)
+        val audio = stdAudio.ifEmpty { extras }.maxByOrNull { it.bandwidth }
+        val videos = allVideos.sortedWith(compareByDescending<Track> { it.height }.thenByDescending { it.bandwidth }).distinctBy { it.url }
+        val duration = dash.optDouble("duration", info.optDouble("timelength", 0.0) / 1000.0)
+        val resources = videos.mapTo(mutableListOf()) { v ->
+            val label = v.quality?.first ?: if (v.height > 0) "${v.height}P" else "HD"
+            val codec = codecLabel(v.obj.optString("codecs", v.obj.optString("codec")), v.obj.optInt("codecid"))
+            val size = if (v.bandwidth > 0 && duration > 0) ((v.bandwidth.toDouble() + (audio?.bandwidth ?: 0)) * duration / 8).toLong() else -1L
+            page.resource(v.url, SnifferResourceKind.VIDEO, if (audio == null) "DASH $label" else "$label·合流", "mp4",
+                if (codec == null || codec == "AVC") label else "${label}_$codec", v.obj.optString("mimeType", v.obj.optString("mime_type", "video/mp4")),
+                size, v.height, codec, v.bandwidth, audio?.url)
+        }
+        if (audio != null) resources += page.resource(audio.url, SnifferResourceKind.AUDIO, "M4A", "m4a", "音频",
+            audio.obj.optString("mimeType", audio.obj.optString("mime_type", "audio/mp4")))
+
+        // An alias shared with a representation we didn't emit is not safe to suppress.
+        val emitted = (videos + listOfNotNull(audio)).toSet()
+        val backups = emitted.flatMapTo(linkedSetOf()) { it.candidates }
+        backups.removeAll(emitted.map { it.url }.toSet())
+        for (t in allVideos + stdAudio + extras) if (t !in emitted) backups.removeAll(t.candidates.toSet())
+        return StructuredMediaResult(resources, backups, hasDashMetadata = true)
+    }
+
+    private fun xhsStreams(groups: List<JSONObject>, page: Page): List<CapturedResource> = buildList {
+        for (group in groups) for ((key, codec) in listOf("h264" to "AVC", "h265" to "HEVC", "av1" to "AV1")) {
+            for (obj in objects(group.opt(key))) {
+                val url = obj.urls(page.href, "masterUrl", "master_url", "backupUrls", "backup_urls").firstOrNull() ?: continue
+                val desc = obj.optString("streamDesc").ifBlank { obj.optString("qualityType") }
+                val height = obj.height().takeIf { it > 0 } ?: pixelsLabel.find(desc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                val label = if (height > 0) "${height}P" else desc.ifBlank { "视频" }.take(16)
+                val bitrate = listOf("videoBitrate", "avgBitrate", "bitrate", "bandwidth").firstNotNullOfOrNull { k -> obj.optLong(k).takeIf { it > 0 } } ?: 0L
+                add(page.resource(url, SnifferResourceKind.VIDEO, "$label·$codec", "mp4", "${label}_$codec", "video/mp4",
+                    obj.optLong("size", -1L), height, codec, bitrate))
+            }
+        }
+    }.sortedWith(qualityOrder).distinctBy { it.url }
+
+    fun parseMasterM3u8Variants(
+        m3u8Text: String, playlistUrl: String, pageHref: String, titlePrefix: String, browserUserAgent: String,
+    ): List<CapturedResource> {
+        if (m3u8Text.length > MAX_PLAYLIST_BYTES || m3u8Text.toByteArray().size > MAX_PLAYLIST_BYTES) return emptyList()
+        val lines = m3u8Text.removePrefix("﻿").lineSequence().map(String::trim).filter(String::isNotEmpty).iterator()
+        if (!lines.hasNext() || lines.next() != "#EXTM3U") return emptyList()
+        val page = Page(pageHref, titlePrefix, browserUserAgent)
+        var pending: Map<String, String>? = null
+        val resources = mutableListOf<CapturedResource>()
+        for (line in lines) {
+            if (line.startsWith("#EXT-X-STREAM-INF:")) {
+                pending = hlsAttribute.findAll(line.substringAfter(':')).associate {
+                    it.groupValues[1].uppercase() to it.groupValues[2].trim().removeSurrounding("\"")
+                }
+                continue
+            }
+            if (line.startsWith('#')) {
+                if (line.startsWith("#EXT")) pending = null
+                continue
+            }
+            val attrs = pending ?: continue
+            pending = null
+            val url = resolved(line, playlistUrl) ?: continue
+            val resolution = attrs["RESOLUTION"]?.lowercase()?.split('x', limit = 2)
+            val height = resolution?.takeIf { it.size == 2 && (it[0].toIntOrNull() ?: 0) > 0 }
+                ?.get(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val bandwidth = (attrs["BANDWIDTH"] ?: attrs["AVERAGE-BANDWIDTH"])?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val label = when {
+                height > 0 -> "${height}P"
+                bandwidth > 0 -> "${bandwidth / 1000}kbps"
+                else -> "自适应"
+            }
+            resources += page.resource(url, SnifferResourceKind.LIVE, "$label·HLS", "m3u8", label,
+                "application/vnd.apple.mpegurl", height = height, codec = codecLabel(attrs["CODECS"].orEmpty()), bandwidth = bandwidth)
+        }
+        return resources.sortedWith(qualityOrder).distinctBy { it.url }
+    }
+
+    private fun parseLegacyMedia(
         valueObj: JSONObject,
         fallbackPageUrl: String,
         browserUserAgent: String,

@@ -63,10 +63,15 @@ data class CapturedResource(
     val capturedAtMillis: Long = System.currentTimeMillis(),
     val companionAudioUrl: String? = null,
     val companionAudioCookieHeader: String? = null,
+    val qualityHeight: Int = 0,
+    val codecLabel: String? = null,
+    val bandwidth: Long = 0L,
 ) {
     val dedupKey: String
-        get() = when (kind) {
-            SnifferResourceKind.LIVE -> url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        get() = when {
+            // HLS variants may differ only by query. Keep the legacy rotating-token key for raw live streams.
+            kind == SnifferResourceKind.LIVE && formatBadge.endsWith("·HLS") -> "hls:${url.substringBefore('#')}"
+            kind == SnifferResourceKind.LIVE -> url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
             else -> url.substringBefore('#')
         }
 
@@ -94,9 +99,35 @@ data class CapturedResource(
             "hasCompanionAudio=${companionAudioUrl != null})"
 }
 
-/**
- * 全类型网络资源识别、安全黑名单过滤、文件名推导与筛选器。
- */
+/** Late network events may refresh headers, but must not downgrade structured media metadata. */
+internal fun CapturedResource.mergeWebCapture(incoming: CapturedResource): CapturedResource {
+    fun rank(r: CapturedResource): Int = when {
+        r.qualityHeight > 0 || r.codecLabel != null || r.formatBadge.endsWith("·HLS") -> 4
+        r.formatBadge.contains("·合流") && r.formatBadge != "DASH·合流" -> 3
+        r.suggestedFilename.contains("_音频.") || r.companionAudioUrl != null -> 2
+        r.contentType != null -> 1
+        else -> 0
+    }
+    val preferNew = rank(incoming) >= rank(this)
+    val best = if (preferNew) incoming else this
+    val other = if (preferNew) this else incoming
+    val audio = best.companionAudioUrl ?: other.companionAudioUrl
+    return best.copy(
+        id = id, url = incoming.url, host = incoming.host, capturedAtMillis = capturedAtMillis,
+        contentType = best.contentType ?: other.contentType,
+        contentLength = best.contentLength.takeIf { it > 0 } ?: other.contentLength,
+        referer = incoming.referer ?: referer, userAgent = incoming.userAgent ?: userAgent,
+        cookieHeader = incoming.cookieHeader ?: cookieHeader.takeIf { url == incoming.url },
+        qualityHeight = best.qualityHeight.takeIf { it > 0 } ?: other.qualityHeight,
+        codecLabel = best.codecLabel ?: other.codecLabel,
+        bandwidth = best.bandwidth.takeIf { it > 0 } ?: other.bandwidth,
+        companionAudioUrl = audio,
+        companionAudioCookieHeader = incoming.companionAudioCookieHeader.takeIf { audio != null && audio == incoming.companionAudioUrl }
+            ?: companionAudioCookieHeader.takeIf { audio != null && audio == companionAudioUrl },
+    )
+}
+
+/** 全类型网络资源识别、安全黑名单过滤、文件名推导与筛选器。 */
 object SnifferClassifier {
 
     /** 任何模式下都绝不解密且不采集凭据的敏感/内网域名后缀。 */
@@ -222,11 +253,12 @@ object SnifferClassifier {
     private val channelsHostKeywords = listOf("liveplay", "tlive", "finder", "livecdn", "flv")
 
     private val noiseExtensions = setOf(
-        "ts", "ico", "svg", "js", "mjs", "cjs", "css", "html", "htm",
+        "ts", "ico", "js", "mjs", "cjs", "css", "html", "htm",
         "xhtml", "json", "xml", "map", "woff", "woff2", "ttf", "otf", "eot",
     )
 
     private const val MIN_DASH_M4S_BYTES = 256 * 1024L
+    private val svgUiAsset = Regex("""(?:^|[/_.-])(?:favicons?|icons?|sprites?|logos?|trackers?|pixels?)(?:[/_.-]|$)""")
     private val bilibiliDashTrackRegex = Regex("""(?i)(?:^|[-_/])(300\d{2}|301\d{2}|1000\d{2}|302\d{2})\.m4s$""")
     private val bilibiliAudioTrackRegex = Regex("""(?i)(?:^|[-_/])302\d{2}\.m4s$""")
     private val dashChunkNoiseRegex = Regex("""(?i)(?:^|[-_/])(?:chunk|seg|segment|frag|part|init)[-_a-z0-9]*\.m4s$""")
@@ -414,9 +446,15 @@ object SnifferClassifier {
             return ResourceClassification(SnifferResourceKind.AUDIO, inferred.uppercase(Locale.ROOT), inferred)
         }
 
-        // 5. 图片（自动过滤 <1KB 极小埋点像素，跳过 svg / ico）
-        val isVectorOrIconMime = mime.contains("svg") || mime.contains("icon")
-        if (!isVectorOrIconMime) {
+        // 5. 图片：独立 SVG 可下载，但过滤图标、精灵图和极小的埋点。
+        if (ext == "svg" || mime == "image/svg+xml") {
+            val path = pathPart.substringAfter("://").substringAfter('/', "")
+            if (contentLength in 0L until 1024L || svgUiAsset.containsMatchIn(path) ||
+                svgUiAsset.containsMatchIn(dispName.orEmpty().lowercase(Locale.ROOT))
+            ) return null
+            return ResourceClassification(SnifferResourceKind.IMAGE, "SVG", "svg")
+        }
+        if (!mime.contains("icon")) {
             val imageMatch = imageExtToBadge[ext]?.let { badge ->
                 val cleanExt = if (ext == "jpeg") "jpg" else ext
                 ResourceClassification(SnifferResourceKind.IMAGE, badge, cleanExt)
