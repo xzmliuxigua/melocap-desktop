@@ -38,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -258,6 +261,7 @@ internal fun PlatformPassCard(
             val avatarWidth = (maxWidth * 0.46f)
                 .coerceIn(112.dp, 220.dp)
                 .coerceAtMost((maxWidth - 196.dp).coerceAtLeast(72.dp))
+            val avatarBleedWidth = (avatarWidth + 58.dp).coerceAtMost(maxWidth * 0.72f)
 
             // 1. 裁切艺术背景层：双色渐变交融 + 光标跟随光晕 + 左半边完整头像 + 指针追光 + 右下平台品牌锁 + 追光边框
             // 点击挂载在背景层而非最外层，避免 clickable(mergeDescendants=true) 吞掉子节点的 monitor-pulse testTag
@@ -271,33 +275,28 @@ internal fun PlatformPassCard(
                         onClick = onDetails,
                     ),
             ) {
-                // 1A. 对角线双色渐变交融 & 响应式光斑
+                // 1A. 双色渐变与径向色桥，衔接头像主色和平台色
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val selBoost = if (selected) 0.05f else 0f
-                    val leftAlpha = (if (isDark) 0.24f else 0.11f) + selBoost
-                    val midAlpha = (if (isDark) 0.10f else 0.045f) + selBoost * 0.5f
-                    val rightAlpha = (if (isDark) 0.19f else 0.095f) + selBoost
                     val endColor = platformSecondary ?: platformAccent
-                    val gradientColors = if (platformSecondary != null) {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    } else {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformAccent.copy(alpha = rightAlpha * 0.55f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    }
                     drawRect(
                         brush = Brush.linearGradient(
-                            colors = gradientColors,
+                            0.00f to avatarColor.copy(alpha = (if (isDark) 0.30f else 0.17f) + selBoost),
+                            0.36f to avatarColor.copy(alpha = (if (isDark) 0.26f else 0.15f) + selBoost * 0.8f),
+                            0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = (if (isDark) 0.20f else 0.115f) + selBoost * 0.5f),
+                            0.78f to endColor.copy(alpha = (if (isDark) 0.18f else 0.095f) + selBoost * 0.6f),
+                            1.00f to platformAccent.copy(alpha = (if (isDark) 0.22f else 0.12f) + selBoost),
                             start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height * 0.38f),
+                            end = Offset(size.width, size.height * 0.32f),
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
+                            0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
+                            1.00f to Color.Transparent,
+                            center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
+                            radius = size.width * 0.46f,
                         ),
                     )
                     if (glowAlpha > 0.01f) {
@@ -314,7 +313,7 @@ internal fun PlatformPassCard(
                     }
                 }
 
-                // 1B. 左半边真实头像区（四周轻量柔化 + 右侧宽幅柔和交融进卡面）
+                // 1B. 左侧头像以清晰核心和宽幅虚化层溶入卡面
                 PassAvatarBleed(
                     visual = avatarVisual,
                     isDark = isDark,
@@ -322,7 +321,9 @@ internal fun PlatformPassCard(
                     normX = normX,
                     normY = normY,
                     splitMode = true,
-                    modifier = Modifier.align(Alignment.CenterStart).width(avatarWidth + 10.dp).fillMaxHeight(),
+                    focalWidth = avatarWidth,
+                    platformAccent = platformSecondary ?: platformAccent,
+                    modifier = Modifier.align(Alignment.CenterStart).width(avatarBleedWidth).fillMaxHeight(),
                 )
 
                 // 1C. 实时鼠标聚光扫光层（跟随 cursorX / cursorY）
@@ -577,72 +578,251 @@ internal fun PassAvatarBleed(
     normY: Float,
     modifier: Modifier = Modifier,
     splitMode: Boolean = false,
+    focalWidth: Dp? = null,
+    platformAccent: Color? = null,
 ) {
+    if (splitMode) {
+        BoxWithConstraints(modifier = modifier.clipToBounds(), contentAlignment = Alignment.CenterStart) {
+            val sharpWidth = ((focalWidth ?: (maxWidth * 0.78f)) + 24.dp).coerceAtMost(maxWidth)
+            val blendAccent = platformAccent ?: visual.dominantColor
+            val bmp = visual.bitmap
+            val baseColor = visual.dominantColor
+            val darkToneFactor = if (isDark) (0.78f + glowAlpha * 0.09f) else (1.0f + glowAlpha * 0.02f)
+            val colorMatrix = remember(darkToneFactor) {
+                ColorMatrix().apply { setToScale(darkToneFactor, darkToneFactor, darkToneFactor, 1f) }
+            }
+            val blurredDarkTone = if (isDark) (0.62f + glowAlpha * 0.08f) else (1.0f + glowAlpha * 0.02f)
+            val blurredColorMatrix = remember(blurredDarkTone) {
+                ColorMatrix().apply { setToScale(blurredDarkTone, blurredDarkTone, blurredDarkTone, 1f) }
+            }
+            val parallaxMod = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
+                val scaleFactor = 1.04f + glowAlpha * 0.04f
+                scaleX = scaleFactor
+                scaleY = scaleFactor
+                translationX = -normX * 3f.dp.toPx()
+                translationY = -normY * 2.5f.dp.toPx()
+            }
+
+            // B1. 宽幅虚化层把头像主色延伸至平台色区域
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.58f),
+                                0.10f to Color.Black.copy(alpha = 0.88f),
+                                0.42f to Color.Black.copy(alpha = 0.84f),
+                                0.58f to Color.Black.copy(alpha = 0.54f),
+                                0.72f to Color.Black.copy(alpha = 0.28f),
+                                0.85f to Color.Black.copy(alpha = 0.10f),
+                                0.94f to Color.Black.copy(alpha = 0.02f),
+                                1.00f to Color.Transparent,
+                                startX = 0f,
+                                endX = size.width,
+                            ),
+                            topLeft = Offset(-8f, -8f),
+                            size = Size(size.width + 16f, size.height + 16f),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.60f),
+                                0.12f to Color.Black.copy(alpha = 0.94f),
+                                0.22f to Color.Black,
+                                0.78f to Color.Black,
+                                0.88f to Color.Black.copy(alpha = 0.94f),
+                                1.00f to Color.Black.copy(alpha = 0.60f),
+                                startY = 0f,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(-8f, -8f),
+                            size = Size(size.width + 16f, size.height + 16f),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        colorFilter = ColorFilter.colorMatrix(blurredColorMatrix),
+                        modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded),
+                    )
+                } else {
+                    Box(
+                        modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded).background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    baseColor.copy(alpha = if (isDark) 0.88f else 0.92f),
+                                    baseColor.copy(alpha = if (isDark) 0.52f else 0.66f),
+                                ),
+                                center = Offset.Unspecified,
+                            ),
+                        ),
+                    )
+                }
+
+                val tint = if (isDark) {
+                    Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.48f to Color.Transparent,
+                        0.78f to lerp(baseColor, blendAccent, 0.40f).copy(alpha = 0.20f),
+                        1.00f to AppleColors.CardBackground.copy(alpha = 0.52f),
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.48f to Color.Transparent,
+                        0.76f to lerp(baseColor, blendAccent, 0.45f).copy(alpha = 0.13f),
+                        1.00f to blendAccent.copy(alpha = 0.05f),
+                    )
+                }
+                Box(Modifier.fillMaxSize().background(tint))
+            }
+
+            // B2. 清晰核心左侧柔化，右侧逐渐溶入虚化层
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(sharpWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.34f),
+                                0.06f to Color.Black.copy(alpha = 0.68f),
+                                0.13f to Color.Black.copy(alpha = 0.93f),
+                                0.19f to Color.Black,
+                                0.42f to Color.Black,
+                                0.54f to Color.Black.copy(alpha = 0.85f),
+                                0.66f to Color.Black.copy(alpha = 0.58f),
+                                0.77f to Color.Black.copy(alpha = 0.30f),
+                                0.87f to Color.Black.copy(alpha = 0.11f),
+                                0.95f to Color.Black.copy(alpha = 0.025f),
+                                1.00f to Color.Transparent,
+                                startX = 0f,
+                                endX = size.width,
+                            ),
+                            topLeft = Offset(-8f, -8f),
+                            size = Size(size.width + 16f, size.height + 16f),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.00f to Color.Black.copy(alpha = 0.56f),
+                                0.09f to Color.Black.copy(alpha = 0.88f),
+                                0.17f to Color.Black,
+                                0.83f to Color.Black,
+                                0.91f to Color.Black.copy(alpha = 0.88f),
+                                1.00f to Color.Black.copy(alpha = 0.56f),
+                                startY = 0f,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(-8f, -8f),
+                            size = Size(size.width + 16f, size.height + 16f),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        colorFilter = ColorFilter.colorMatrix(colorMatrix),
+                        modifier = parallaxMod,
+                    )
+                } else {
+                    Box(
+                        modifier = parallaxMod.background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
+                                    baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
+                                ),
+                                center = Offset.Unspecified,
+                            ),
+                        ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val center = Offset(size.width * 0.42f, size.height * 0.50f)
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.16f),
+                                radius = size.minDimension * 0.32f,
+                                center = center,
+                                style = Stroke(width = 1.4.dp.toPx()),
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.24f),
+                                radius = size.minDimension * 0.22f,
+                                center = center,
+                                style = Stroke(width = 1.2.dp.toPx()),
+                            )
+                        }
+                        Text(
+                            text = visual.glyph,
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 32.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(end = 26.dp),
+                        )
+                    }
+                }
+                if (isDark) {
+                    Box(
+                        Modifier.fillMaxSize().background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x26101118),
+                                0.24f to Color.Transparent,
+                                0.76f to Color.Transparent,
+                                1.0f to Color(0x26101118),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Box(
         modifier = modifier
             .clipToBounds()
             .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
             .drawWithContent {
                 drawContent()
-                if (splitMode) {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.74f),
-                            0.08f to Color.Black.copy(alpha = 1.00f),
-                            0.48f to Color.Black.copy(alpha = 0.98f),
-                            0.62f to Color.Black.copy(alpha = 0.76f),
-                            0.74f to Color.Black.copy(alpha = 0.46f),
-                            0.85f to Color.Black.copy(alpha = 0.20f),
-                            0.93f to Color.Black.copy(alpha = 0.06f),
-                            0.98f to Color.Transparent,
-                            1.00f to Color.Transparent,
-                            startX = 0f,
-                            endX = size.width,
-                        ),
-                        topLeft = Offset(-8f, -8f),
-                        size = Size(size.width + 16f, size.height + 16f),
-                        blendMode = BlendMode.DstIn,
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.00f to Color.Black.copy(alpha = 0.72f),
-                            0.09f to Color.Black.copy(alpha = 0.96f),
-                            0.16f to Color.Black.copy(alpha = 1.00f),
-                            0.84f to Color.Black.copy(alpha = 1.00f),
-                            0.91f to Color.Black.copy(alpha = 0.96f),
-                            1.00f to Color.Black.copy(alpha = 0.72f),
-                            startY = 0f,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(-8f, -8f),
-                        size = Size(size.width + 16f, size.height + 16f),
-                        blendMode = BlendMode.DstIn,
-                    )
-                } else {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.96f),
-                            0.34f to Color.Black.copy(alpha = 0.88f),
-                            0.68f to Color.Black.copy(alpha = 0.34f),
-                            0.92f to Color.Transparent,
-                            1.0f to Color.Transparent,
-                            startX = 0f,
-                            endX = size.width,
-                        ),
-                        topLeft = Offset(-8f, -8f),
-                        size = Size(size.width + 16f, size.height + 16f),
-                        blendMode = BlendMode.DstIn,
-                    )
-                }
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.96f),
+                        0.34f to Color.Black.copy(alpha = 0.88f),
+                        0.68f to Color.Black.copy(alpha = 0.34f),
+                        0.92f to Color.Transparent,
+                        1.0f to Color.Transparent,
+                        startX = 0f,
+                        endX = size.width,
+                    ),
+                    topLeft = Offset(-8f, -8f),
+                    size = Size(size.width + 16f, size.height + 16f),
+                    blendMode = BlendMode.DstIn,
+                )
             },
         contentAlignment = Alignment.Center,
     ) {
         val parallaxMod = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
-            val scaleFactor = if (splitMode) (1.04f + glowAlpha * 0.04f) else (1.12f + glowAlpha * 0.06f)
+            val scaleFactor = 1.12f + glowAlpha * 0.06f
             scaleX = scaleFactor
             scaleY = scaleFactor
-            translationX = -normX * (if (splitMode) 3f else 5f).dp.toPx()
-            translationY = -normY * (if (splitMode) 2.5f else 4f).dp.toPx()
+            translationX = -normX * 5f.dp.toPx()
+            translationY = -normY * 4f.dp.toPx()
         }
         val bmp = visual.bitmap
         if (bmp != null) {
@@ -677,13 +857,13 @@ internal fun PassAvatarBleed(
                     val center = Offset(size.width * 0.42f, size.height * 0.50f)
                     drawCircle(
                         color = Color.White.copy(alpha = 0.16f),
-                        radius = size.minDimension * if (splitMode) 0.32f else 0.34f,
+                        radius = size.minDimension * 0.34f,
                         center = center,
                         style = Stroke(width = 1.4.dp.toPx()),
                     )
                     drawCircle(
                         color = Color.White.copy(alpha = 0.24f),
-                        radius = size.minDimension * if (splitMode) 0.22f else 0.23f,
+                        radius = size.minDimension * 0.23f,
                         center = center,
                         style = Stroke(width = 1.2.dp.toPx()),
                     )
@@ -691,55 +871,15 @@ internal fun PassAvatarBleed(
                 Text(
                     text = visual.glyph,
                     color = Color.White.copy(alpha = 0.92f),
-                    fontSize = if (splitMode) 32.sp else 30.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(end = if (splitMode) 22.dp else 16.dp),
+                    modifier = Modifier.padding(end = 16.dp),
                 )
             }
         }
 
-        // 暗黑模式与白底头像边缘柔和面纱（splitMode 下保留左半区饱满原色，宽幅平滑溶入卡面过渡带）
-        if (splitMode) {
-            if (isDark) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0x30101118),
-                                0.24f to Color.Transparent,
-                                0.76f to Color.Transparent,
-                                1.0f to Color(0x30101118),
-                            ),
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                0.54f to Color.Transparent,
-                                0.80f to visual.dominantColor.copy(alpha = 0.14f),
-                                1.00f to AppleColors.CardBackground.copy(alpha = 0.88f),
-                            ),
-                        ),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                0.54f to Color.Transparent,
-                                0.78f to visual.dominantColor.copy(alpha = 0.07f),
-                                1.00f to AppleColors.CardBackground.copy(alpha = 0.28f),
-                            ),
-                        ),
-                )
-            }
-        } else if (isDark) {
+        // 暗黑模式与白底头像边缘柔和面纱
+        if (isDark) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

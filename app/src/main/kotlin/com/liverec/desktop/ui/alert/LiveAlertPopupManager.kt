@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -670,7 +671,7 @@ internal fun LiveAlertPopupCard(
         }
 
         // 2. 悬浮通票卡片本体（带实时指针追光、微 3D 倾角与反向视差）
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(motionEnabled) {
@@ -713,33 +714,33 @@ internal fun LiveAlertPopupCard(
                     shape = cardShape,
                 ),
         ) {
-            // 2A. 裁切艺术背景层：对角双色渐变 + 左半羽化头像 + 到达高光 + 实时聚光 + 右下平台品牌锁 + 玻璃高光与流光描边
+            val avatarWidth = (maxWidth * 0.42f)
+                .coerceIn(108.dp, 168.dp)
+                .coerceAtMost((maxWidth - 210.dp).coerceAtLeast(88.dp))
+            val avatarBleedWidth = (avatarWidth + 54.dp).coerceAtMost(maxWidth * 0.72f)
+
+            // 2A. 裁切艺术背景层：五色标渐变 + 头像与平台色交界的径向色桥
             Box(modifier = Modifier.matchParentSize().clip(cardShape)) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val leftAlpha = if (isDark) 0.25f else 0.12f
-                    val midAlpha = if (isDark) 0.10f else 0.05f
-                    val rightAlpha = if (isDark) 0.20f else 0.10f
                     val endColor = platformSecondary ?: platformAccent
-                    val gradientColors = if (platformSecondary != null) {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    } else {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformAccent.copy(alpha = rightAlpha * 0.55f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    }
                     drawRect(
                         brush = Brush.linearGradient(
-                            colors = gradientColors,
+                            0.00f to avatarColor.copy(alpha = if (isDark) 0.30f else 0.17f),
+                            0.36f to avatarColor.copy(alpha = if (isDark) 0.26f else 0.15f),
+                            0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = if (isDark) 0.20f else 0.115f),
+                            0.78f to endColor.copy(alpha = if (isDark) 0.18f else 0.095f),
+                            1.00f to platformAccent.copy(alpha = if (isDark) 0.22f else 0.12f),
                             start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height * 0.38f),
+                            end = Offset(size.width, size.height * 0.32f),
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
+                            0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
+                            1.00f to Color.Transparent,
+                            center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
+                            radius = size.width * 0.46f,
                         ),
                     )
                     if (glowAlpha > 0.01f) {
@@ -756,14 +757,17 @@ internal fun LiveAlertPopupCard(
                     }
                 }
 
-                // 2B. 左半边无缝羽化融合主播真实头像
+                // 2B. 左栏头像向右羽化，与平台色背景融合
                 PassAvatarBleed(
                     visual = avatarVisual,
                     isDark = isDark,
                     glowAlpha = glowAlpha,
                     normX = normX,
                     normY = normY,
-                    modifier = Modifier.align(Alignment.CenterStart).width(104.dp).fillMaxHeight(),
+                    splitMode = true,
+                    focalWidth = avatarWidth,
+                    platformAccent = platformSecondary ?: platformAccent,
+                    modifier = Modifier.align(Alignment.CenterStart).width(avatarBleedWidth).fillMaxHeight(),
                 )
 
                 // 2C. 一次性刚弹出时的对角微光扫过 + 鼠标移动聚光
@@ -807,7 +811,7 @@ internal fun LiveAlertPopupCard(
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 44.dp)
+                        .padding(end = 14.dp, bottom = 42.dp)
                         .graphicsLayer {
                             alpha = 0.80f + glowAlpha * 0.20f
                             if (allowMotion && glowAlpha > 0.002f) {
@@ -823,7 +827,7 @@ internal fun LiveAlertPopupCard(
                         color = platformAccent,
                         secondaryColor = platformSecondary,
                         size = 28.dp,
-                        alpha = if (isDark) 0.26f else 0.17f,
+                        alpha = if (isDark) 0.22f else 0.14f,
                     )
                     Text(
                         text = platformWord,
@@ -831,7 +835,7 @@ internal fun LiveAlertPopupCard(
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                         fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.21f else 0.14f),
+                        color = platformAccent.copy(alpha = if (isDark) 0.17f else 0.11f),
                         maxLines = 1,
                     )
                 }
@@ -871,33 +875,11 @@ internal fun LiveAlertPopupCard(
                 }
             }
 
-            // 2F. 头像左下角磨砂 LIVE 状态胶囊
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = 10.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xD914161D))
-                    .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PulsingDot(color = StatusColors.Live, size = 5.dp, pulsing = allowMotion && !dismissing)
-                Text(
-                    text = "LIVE",
-                    color = Color.White,
-                    fontFamily = DesktopFontFamily,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-
-            // 3. 前景内容区：向右缩进 84.dp 让出左半纯正融合头像
+            // 3. 右栏前景内容：避开头像主视觉区域
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 84.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = avatarWidth + 8.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 // 顶行：平台色条 + 脉冲开播提示 + 平台徽章 + 磨砂关闭按钮
@@ -1000,44 +982,24 @@ internal fun LiveAlertPopupCard(
                     )
                 }
 
-                // 底区：发丝分隔线 + 常驻提示 + 快捷按钮
-                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    HorizontalDivider(
-                        color = AppleColors.HairlineBorder.copy(alpha = 0.6f),
-                        thickness = 0.6.dp,
+                // 底行：右对齐快捷按钮
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AlertCompactActionButton(
+                        label = "去看看",
+                        primary = false,
+                        isDark = isDark,
+                        onClick = onOpenBrowser,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "常驻提醒 · 点 × 关闭",
-                            fontFamily = DesktopFontFamily,
-                            fontSize = 10.sp,
-                            color = AppleColors.LabelTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AlertCompactActionButton(
-                                label = "去看看",
-                                primary = false,
-                                isDark = isDark,
-                                onClick = onOpenBrowser,
-                            )
-                            AlertCompactActionButton(
-                                label = "立即录制",
-                                primary = true,
-                                isDark = isDark,
-                                onClick = onRecord,
-                            )
-                        }
-                    }
+                    AlertCompactActionButton(
+                        label = "立即录制",
+                        primary = true,
+                        isDark = isDark,
+                        onClick = onRecord,
+                    )
                 }
             }
         }

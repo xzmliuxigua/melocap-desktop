@@ -21,6 +21,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -807,7 +809,7 @@ internal fun RoomGroupRow(
                 )
             },
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { cardSize = it }
@@ -866,32 +868,32 @@ internal fun RoomGroupRow(
                         accessibilityClick { onClick(); true }
                     },
             ) {
-                // 1. 融合背景层：对角双色渐变 + 指针追光 + 左融合头像 + 右下角平台水印 + 追光流光边
+                val avatarWidth = (maxWidth * 0.42f)
+                    .coerceIn(104.dp, 190.dp)
+                    .coerceAtMost((maxWidth - 232.dp).coerceAtLeast(76.dp))
+                val avatarBleedWidth = (avatarWidth + 56.dp).coerceAtMost(maxWidth * 0.72f)
+
+                // 1. 融合背景层：五色标渐变 + 径向色桥 + 指针追光 + 左融合头像 + 右下角平台水印 + 追光流光边
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val leftAlpha = if (isDark) 0.24f else 0.11f
-                    val midAlpha = if (isDark) 0.10f else 0.045f
-                    val rightAlpha = if (isDark) 0.19f else 0.095f
                     val endColor = platformSecondary ?: platformAccent
-                    val gradientColors = if (platformSecondary != null) {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformSecondary.copy(alpha = if (isDark) 0.13f else 0.06f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    } else {
-                        listOf(
-                            avatarColor.copy(alpha = leftAlpha),
-                            avatarColor.copy(alpha = midAlpha),
-                            platformAccent.copy(alpha = rightAlpha * 0.55f),
-                            platformAccent.copy(alpha = rightAlpha),
-                        )
-                    }
                     drawRect(
                         brush = Brush.linearGradient(
-                            colors = gradientColors,
+                            0.00f to avatarColor.copy(alpha = if (isDark) 0.30f else 0.17f),
+                            0.36f to avatarColor.copy(alpha = if (isDark) 0.26f else 0.15f),
+                            0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = if (isDark) 0.20f else 0.115f),
+                            0.78f to endColor.copy(alpha = if (isDark) 0.18f else 0.095f),
+                            1.00f to platformAccent.copy(alpha = if (isDark) 0.22f else 0.12f),
                             start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height * 0.38f),
+                            end = Offset(size.width, size.height * 0.32f),
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
+                            0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
+                            1.00f to Color.Transparent,
+                            center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
+                            radius = size.width * 0.46f,
                         ),
                     )
                     if (glowAlpha > 0.01f) {
@@ -914,7 +916,10 @@ internal fun RoomGroupRow(
                     glowAlpha = glowAlpha,
                     normX = normX,
                     normY = normY,
-                    modifier = Modifier.align(Alignment.CenterStart).width(104.dp).fillMaxHeight(),
+                    splitMode = true,
+                    focalWidth = avatarWidth,
+                    platformAccent = platformSecondary ?: platformAccent,
+                    modifier = Modifier.align(Alignment.CenterStart).width(avatarBleedWidth).fillMaxHeight(),
                 )
 
                 if (glowAlpha > 0.01f) {
@@ -936,7 +941,7 @@ internal fun RoomGroupRow(
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 14.dp, bottom = 40.dp)
+                        .padding(end = 14.dp, bottom = 34.dp)
                         .graphicsLayer {
                             alpha = 0.76f + glowAlpha * 0.24f
                             if (allowMotion && glowAlpha > 0.002f) {
@@ -953,7 +958,7 @@ internal fun RoomGroupRow(
                             color = platformAccent,
                             secondaryColor = platformSecondary,
                             size = 26.dp,
-                            alpha = if (isDark) 0.24f else 0.16f,
+                            alpha = if (isDark) 0.20f else 0.13f,
                         )
                     }
                     Text(
@@ -962,7 +967,7 @@ internal fun RoomGroupRow(
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = if (platformOrNull == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                         fontStyle = if (platformOrNull == PlatformId.HUYA || platformOrNull == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.19f else 0.13f),
+                        color = platformAccent.copy(alpha = if (isDark) 0.16f else 0.10f),
                         maxLines = 1,
                     )
                 }
@@ -996,27 +1001,11 @@ internal fun RoomGroupRow(
                     }
                 }
 
-                if (isLive) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 10.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xE6CB3026))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White))
-                        Text("LIVE", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
                 // 2. 前景三段式内容区（左侧留给融合头像）
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 80.dp, end = 14.dp, top = 12.dp, bottom = 11.dp),
+                        .padding(start = avatarWidth + 8.dp, end = 14.dp, top = 12.dp, bottom = 11.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     // 顶行：平台色条 + 平台角标 + 场次胶囊 + 可选状态徽标
@@ -1100,12 +1089,8 @@ internal fun RoomGroupRow(
                         )
                     }
 
-                    // 底栏：发丝分割 + 最近场次时间/总时长 + 总占用 + 右箭头
+                    // 底栏：最近场次时间/总时长 + 总占用 + 右箭头
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        HorizontalDivider(
-                            color = AppleColors.HairlineBorder.copy(alpha = 0.65f),
-                            thickness = 0.6.dp,
-                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
