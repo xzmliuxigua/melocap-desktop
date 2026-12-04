@@ -80,6 +80,7 @@ import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.onNavRequested
+import com.liverec.desktop.ui.onOpenLibraryRoomRequested
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
@@ -101,7 +102,7 @@ internal enum class MonitorRoomAction(val label: String) {
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
     SaveReplay("保存即时回放"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
-    OpenSavedReplay("打开最近保存的回放"), OpenExports("前往导出作品"),
+    OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库"),
 }
 
 @Composable
@@ -296,14 +297,36 @@ fun MonitorScreen(
                     MonitorRoomAction.ToggleReplayPin -> ReplayController.togglePinnedTarget(streamer.sessionKey)
                     MonitorRoomAction.SetModeReplay -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.INSTANT_REPLAY)
                     MonitorRoomAction.OpenSavedReplay -> {
-                        val file = ReplayController.session(streamer.sessionKey)?.lastSavedFile
+                        val replay = ReplayController.session(streamer.sessionKey)
+                        val file = replay?.lastSavedFile
                         if (file?.isFile == true) {
-                            DesktopUtils.openFile(file)
+                            val play = onRequestPlay
+                            if (play != null) {
+                                play(
+                                    PlaybackRequest(
+                                        files = listOf(file),
+                                        sessionDir = replay?.lastSavedSessionDir?.takeIf { it.isDirectory },
+                                        title = streamer.label,
+                                        subtitle = streamer.platform.key,
+                                    ),
+                                )
+                            } else {
+                                DesktopUtils.openFile(file)
+                            }
                         } else {
-                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "找不到最近保存的回放文件，请到「导出作品」查看")
+                            feedback = FeedbackMessage(
+                                DesktopFeedbackTone.Warning,
+                                "找不到最近保存的回放文件，请到「录播媒体库」查看",
+                            )
                         }
                     }
-                    MonitorRoomAction.OpenExports -> onNavRequested?.invoke(NavItem.EXPORT)
+                    MonitorRoomAction.OpenLibrary -> {
+                        val targetKey = ReplayController.session(streamer.sessionKey)?.roomId
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { "${streamer.platform.key}:$it" }
+                            ?: "${streamer.platform.key}:${streamer.roomId}"
+                        onOpenLibraryRoomRequested?.invoke(targetKey) ?: onNavRequested?.invoke(NavItem.LIBRARY)
+                    }
                     MonitorRoomAction.Edit -> editingStreamer = streamer
                     MonitorRoomAction.Remove -> streamerToDelete = streamer
                 }

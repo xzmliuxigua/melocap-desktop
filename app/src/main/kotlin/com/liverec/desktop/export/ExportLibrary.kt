@@ -59,10 +59,11 @@ internal object MediaPathLeases {
 /**
  * 导出作品库。
  *
- * 三类产物汇到同一个目录：
+ * 只收录两类产物：
  * - **高光切片**（从录播里无损切出来的），文件名是 `源直播时刻_主播名.mp4`；
- * - **剪辑成片**（剪辑专区导出的），文件名是 `导出时刻.mp4`；
- * - **即时回放**，文件名是 `源直播时刻_主播名_回放.mp4`，纯音频用 `.m4a`。
+ * - **剪辑成片**（剪辑专区导出的），文件名是 `导出时刻.mp4`。
+ *
+ * 即时回放已归入录播媒体库，历史已存的回放作品仍兼容展示与清理。
  *
  * 存在录制根目录的**兄弟目录**，不能放进录制根目录：放进去的话
  * `RecordingStorage.sessions()` 会把它当成一场假录制，`RecordingCleaner` 还会真的去删。
@@ -77,7 +78,7 @@ object ExportLibrary {
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
     private val _updates = MutableSharedFlow<File>(extraBufferCapacity = 16)
-    /** 切片或回放归档后通知新作品路径。 */
+    /** 切片或剪辑成片归档后通知新作品路径。 */
     val updates: SharedFlow<File> = _updates.asSharedFlow()
 
     private val SUPPORTED_EXPORT_EXTENSIONS = setOf(
@@ -235,7 +236,6 @@ object ExportLibrary {
         rootDir: File,
         baseName: String,
         extension: String,
-        assSource: File? = null,
         commit: (File, File) -> Unit = { from, to -> Files.move(from.toPath(), to.toPath()); Unit },
     ): File? {
         check(source.isFile) { "待归档媒体不存在：${source.absolutePath}" }
@@ -268,7 +268,6 @@ object ExportLibrary {
                 }
                 if (!sameStore && !source.delete()) AppLog.w(TAG, "归档成功，源视频副本未移除：${source.absolutePath}")
                 if (captions != null && !captions.delete()) AppLog.w(TAG, "归档成功，源字幕副本未移除：${captions.absolutePath}")
-                if (assSource != null) publishReplayAss(assSource, candidateAss, commit)
                 return candidateVideo
             } catch (_: FileAlreadyExistsException) {
                 continue
@@ -294,53 +293,6 @@ object ExportLibrary {
                 stage.delete()
                 root.delete() // 仅移除空目录
             }
-        }
-    }
-
-    /**
-     * 归档即时回放，并尽力将同名弹幕 ASS 一并移入作品库。
-     * 视频使用不覆盖的唯一原子移动；弹幕移动失败只记告警，不影响视频归档。
-     */
-    fun importReplay(
-        source: File,
-        sourceStartedAtMillis: Long,
-        anchorName: String,
-        extension: String = ".mp4",
-        assSource: File? = null,
-        rootDir: File = root(),
-        zone: TimeZone = TimeZone.getDefault(),
-    ): File? {
-        if (!source.isFile || source.length() <= 0L) return null
-        val safeName = sanitize(anchorName.ifBlank { "未知主播" })
-        val stamp = stampOf(sourceStartedAtMillis, zone)
-        val ext = extension.trim().lowercase(Locale.ROOT).ifBlank { ".mp4" }.removePrefix(".")
-
-        return runCatching {
-            require(ext in SUPPORTED_EXPORT_EXTENSIONS) { "不支持的回放扩展名：$extension" }
-            val target = moveExportUnique(source, null, rootDir, "${stamp}_${safeName}_回放", ext, assSource)
-                ?: error("同名冲突过多，无法归档")
-            AppLog.i(TAG, "回放归档：${source.name} -> ${target.name}")
-            notifyPublished(target)
-            target
-        }.getOrElse { e ->
-            AppLog.w(TAG, "回放归档失败：${source.absolutePath}（${e.message}）", e)
-            null
-        }
-    }
-
-    private fun publishReplayAss(source: File, target: File, commit: (File, File) -> Unit) {
-        try {
-            if (!source.isFile || source.length() <= 0L) return
-            if (Files.getFileStore(source.toPath()) == Files.getFileStore(target.parentFile.toPath())) {
-                commit(source, target)
-            } else {
-                commitCopy(source, target, commit)
-                if (!source.delete() && source.exists()) {
-                    AppLog.w(TAG, "弹幕已复制到作品库，但原文件未能删除：${source.absolutePath}")
-                }
-            }
-        } catch (e: Exception) {
-            AppLog.w(TAG, "回放已归档，弹幕归档失败：${source.name}（${e.message}）", e)
         }
     }
 

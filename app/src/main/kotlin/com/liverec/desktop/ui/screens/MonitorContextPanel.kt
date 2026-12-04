@@ -701,8 +701,8 @@ private fun MonitorReplayControls(
                 ghost = true,
             )
             MonitorButton(
-                MonitorRoomAction.OpenExports.label,
-                { onAction(MonitorRoomAction.OpenExports) },
+                MonitorRoomAction.OpenLibrary.label,
+                { onAction(MonitorRoomAction.OpenLibrary) },
                 Modifier.fillMaxWidth(),
                 ghost = true,
             )

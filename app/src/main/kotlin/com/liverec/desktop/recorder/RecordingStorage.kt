@@ -1,14 +1,27 @@
 package com.liverec.desktop.recorder
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.export.MediaPathLeases
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.platform.PlatformId
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * 录制文件的落盘位置与目录结构。
@@ -34,6 +47,13 @@ object RecordingStorage {
 
     @Volatile
     private var customRoot: File? = null
+
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    internal fun notifyChanged() {
+        _revision.update { it + 1L }
+    }
 
     fun setRootDirectory(dir: File) {
         customRoot = dir
@@ -114,6 +134,147 @@ object RecordingStorage {
             if (candidate.mkdir()) return candidate
         }
         return File(room, "${base}_${System.nanoTime()}").apply { mkdirs() }
+    }
+
+    /** 将即时回放原子归档为一场可由录播媒体库发现的场次。 */
+    fun importReplaySession(
+        mp4Source: File,
+        meta: SessionMeta,
+        danmakuJsonlSource: File? = null,
+        danmakuAssSource: File? = null,
+        danmakuXmlSource: File? = null,
+        rootDir: File = root(),
+        zone: TimeZone = TimeZone.getDefault(),
+    ): File? {
+        if (!mp4Source.isFile || mp4Source.length() <= 0L) return null
+
+        val effectiveMeta = meta.copy(
+            instantReplay = true,
+            cleanEnd = true,
+            segmentCount = 0,
+            totalBytes = mp4Source.length(),
+        )
+        val room = roomDir(
+            effectiveMeta.platform,
+            effectiveMeta.roomId,
+            streamerName = effectiveMeta.anchorName ?: effectiveMeta.displayName,
+            rootDir = rootDir,
+        )
+        check(room.mkdirs() || room.isDirectory) { "无法创建录播主播目录：${room.absolutePath}" }
+
+        val stamp = effectiveMeta.startedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val base = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { timeZone = zone }
+            .format(Date(stamp))
+        val sameFileStore = Files.getFileStore(mp4Source.toPath()) == Files.getFileStore(room.toPath())
+        var stageDir: File? = null
+
+        try {
+            for (attempt in 1..10_000) {
+                val candidateDir = File(room, if (attempt == 1) base else "${base}_$attempt")
+                if (Files.exists(candidateDir.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+                val lease = MediaPathLeases.tryAcquire(
+                    MediaPathLeases.Kind.EXCLUSIVE,
+                    listOf(candidateDir),
+                ) ?: continue
+
+                var retryCandidate = false
+                var published = false
+                lease.use {
+                    if (Files.exists(candidateDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        retryCandidate = true
+                    } else if (sameFileStore) {
+                        val stage = stageDir ?: Files.createTempDirectory(
+                            mp4Source.parentFile.toPath(),
+                            ".instant-replay-stage-",
+                        ).toFile().also { stageDir = it }
+                        val stagedMp4 = File(stage, MP4_NAME)
+                        if (!stagedMp4.isFile) {
+                            SessionMetaStore.writeOrThrow(stage, effectiveMeta)
+                            copyReplaySidecar(danmakuJsonlSource, File(stage, DANMAKU_JSONL_NAME))
+                            copyReplaySidecar(danmakuAssSource, File(stage, DANMAKU_ASS_NAME))
+                            copyReplaySidecar(danmakuXmlSource, File(stage, DANMAKU_XML_NAME))
+                            Files.move(mp4Source.toPath(), stagedMp4.toPath())
+                        }
+
+                        try {
+                            try {
+                                Files.move(stage.toPath(), candidateDir.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                            } catch (_: AtomicMoveNotSupportedException) {
+                                Files.move(stage.toPath(), candidateDir.toPath())
+                            }
+                            stageDir = null
+                            published = true
+                        } catch (_: FileAlreadyExistsException) {
+                            retryCandidate = true
+                        }
+                    } else {
+                        try {
+                            try {
+                                Files.createDirectory(candidateDir.toPath())
+                            } catch (_: FileAlreadyExistsException) {
+                                retryCandidate = true
+                            }
+                            if (!retryCandidate) {
+                                try {
+                                    SessionMetaStore.writeOrThrow(candidateDir, effectiveMeta)
+                                    copyReplaySidecar(danmakuJsonlSource, File(candidateDir, DANMAKU_JSONL_NAME))
+                                    copyReplaySidecar(danmakuAssSource, File(candidateDir, DANMAKU_ASS_NAME))
+                                    copyReplaySidecar(danmakuXmlSource, File(candidateDir, DANMAKU_XML_NAME))
+                                    val tmpMp4 = File(candidateDir, "$MP4_NAME.tmp")
+                                    mp4Source.copyTo(tmpMp4, overwrite = false)
+                                    if (!AtomicFiles.promoteTemp(
+                                            tmpMp4,
+                                            File(candidateDir, MP4_NAME),
+                                            replaceExisting = false,
+                                        )
+                                    ) {
+                                        throw IOException("无法原子发布即时回放视频：${candidateDir.absolutePath}")
+                                    }
+                                    published = true
+                                } catch (error: Exception) {
+                                    candidateDir.deleteRecursively()
+                                    throw error
+                                }
+                            }
+                        } catch (error: Exception) {
+                            if (!retryCandidate) throw error
+                        }
+                    }
+                }
+
+                if (retryCandidate) continue
+                if (published) {
+                    if (!sameFileStore && mp4Source.exists() && !mp4Source.delete()) {
+                        AppLog.w(TAG, "即时回放已归档，但无法删除工作目录源视频：${mp4Source.absolutePath}")
+                    }
+                    notifyChanged()
+                    return candidateDir
+                }
+            }
+            throw IOException("即时回放归档目录重名次数过多：${room.absolutePath}")
+        } finally {
+            stageDir?.let { stage ->
+                val stagedMp4 = File(stage, MP4_NAME)
+                if (stagedMp4.isFile && !mp4Source.exists()) {
+                    runCatching { Files.move(stagedMp4.toPath(), mp4Source.toPath()) }
+                        .onFailure { error ->
+                            AppLog.w(TAG, "即时回放暂存清理时无法恢复源视频：${error.message}", error)
+                        }
+                }
+                if (!stage.deleteRecursively()) {
+                    AppLog.w(TAG, "即时回放暂存目录清理失败：${stage.absolutePath}")
+                }
+            }
+        }
+    }
+
+    private fun copyReplaySidecar(source: File?, target: File) {
+        if (source == null || !source.isFile || source.length() <= 0L) return
+        try {
+            source.copyTo(target, overwrite = false)
+        } catch (error: Exception) {
+            AppLog.w(TAG, "即时回放弹幕文件归档失败（${source.name}）：${error.message}", error)
+        }
     }
 
     /**
@@ -299,6 +460,15 @@ object RecordingStorage {
     ): Int {
         var recovered = 0
         rootDir.walkTopDown()
+            .filter { it.isFile && it.name == "$MP4_NAME.tmp" }
+            .forEach { part ->
+                val parentDir = part.parentFile ?: return@forEach
+                if (cleanupIncompleteReplayTemp(part, parentDir, cutoffMillis, excludedSessionDirs)) {
+                    recovered++
+                }
+            }
+
+        rootDir.walkTopDown()
             .filter { it.isFile && it.name.endsWith(PART_SUFFIX) }
             .forEach { part ->
                 val parentPath = part.parentFile?.absolutePath
@@ -327,6 +497,60 @@ object RecordingStorage {
                 }
             }
         return recovered
+    }
+
+    private fun cleanupIncompleteReplayTemp(
+        part: File,
+        parentDir: File,
+        cutoffMillis: Long,
+        excludedSessionDirs: Set<String>,
+    ): Boolean {
+        fun stillEligible(): Boolean {
+            if (!parentDir.isDirectory || !part.isFile || part.name != "$MP4_NAME.tmp") return false
+            if (parentDir.absolutePath in excludedSessionDirs || part.lastModified() > cutoffMillis) return false
+            val finalMp4 = mp4In(parentDir)
+            val finalMp4Exists = Files.exists(finalMp4.toPath(), LinkOption.NOFOLLOW_LINKS)
+            if (finalMp4Exists && (!finalMp4.isFile || finalMp4.length() > 0L)) return false
+            if (SessionMetaStore.read(parentDir)?.instantReplay != true) return false
+            return segments(parentDir).isEmpty()
+        }
+
+        if (!stillEligible()) return false
+        val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.EXCLUSIVE, listOf(parentDir)) ?: return false
+        return lease.use {
+            if (!stillEligible()) return@use false
+            if (!part.delete()) {
+                AppLog.w(TAG, "清理即时回放临时视频失败：${part.absolutePath}")
+                return@use false
+            }
+
+            val remaining = parentDir.listFiles().orEmpty()
+            val allowedShellFiles = setOf(
+                SessionMetaStore.FILE_NAME,
+                DANMAKU_JSONL_NAME,
+                DANMAKU_ASS_NAME,
+                DANMAKU_XML_NAME,
+                MP4_NAME,
+            )
+            val isKnownShellOnly = remaining.all { child ->
+                child.isFile && child.name in allowedShellFiles &&
+                    (child.name != MP4_NAME || child.length() == 0L)
+            }
+            if (isKnownShellOnly) {
+                remaining.forEach { child ->
+                    if (!child.delete()) {
+                        AppLog.w(TAG, "清理即时回放残留文件失败：${child.absolutePath}")
+                    }
+                }
+                if (!parentDir.delete() && parentDir.exists()) {
+                    AppLog.w(TAG, "即时回放空壳目录未能删除：${parentDir.absolutePath}")
+                }
+            } else {
+                AppLog.i(TAG, "临时视频已清理，但保留含其他文件的即时回放目录：${parentDir.absolutePath}")
+            }
+            AppLog.i(TAG, "清理崩溃残留即时回放临时视频：${part.absolutePath}")
+            true
+        }
     }
 
     fun segments(sessionDir: File): List<File> =
@@ -360,6 +584,7 @@ object RecordingStorage {
     const val MKV_NAME = "session.mkv"
     const val DANMAKU_JSONL_NAME = "danmaku.jsonl"
     const val DANMAKU_ASS_NAME = "danmaku.ass"
+    const val DANMAKU_XML_NAME = "danmaku.xml"
     const val COVER_NAME = "cover.jpg"
     const val THUMB_NAME = "thumb.jpg"
 
@@ -545,6 +770,7 @@ data class SessionSummary(
     val meta: SessionMeta? = null,
 ) {
     val title: String get() = meta?.label ?: roomId
+    val isInstantReplay: Boolean get() = meta?.instantReplay == true
     val hasMp4: Boolean get() = mp4Bytes > 0L
     val hasDanmakuMp4: Boolean get() = danmakuMp4Bytes > 0L
     val hasMkv: Boolean get() = mkvBytes > 0L

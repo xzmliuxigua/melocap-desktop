@@ -29,6 +29,7 @@ data class SessionMeta(
     val videoDurationMillis: Long = 0L,
     /** 各分段在整场视频时间轴上的位置。老会话为空。 */
     val segments: List<com.liverec.desktop.recorder.SegmentSpan> = emptyList(),
+    val instantReplay: Boolean = false,
 ) {
     val durationMillis: Long
         get() = videoDurationMillis.takeIf { it > 0L }
@@ -76,6 +77,7 @@ object SessionMetaStore {
                 totalBytes = json.optLong("totalBytes"),
                 cleanEnd = json.optBoolean("cleanEnd", false),
                 videoDurationMillis = json.optLong("videoDurationMillis", 0L),
+                instantReplay = json.optBoolean("instantReplay", false),
                 segments = com.liverec.desktop.recorder.decodeSegmentSpans(
                     json.optJSONArray("segments"),
                 ),
@@ -88,29 +90,36 @@ object SessionMetaStore {
 
     fun write(sessionDir: File, meta: SessionMeta) {
         try {
-            val json = JSONObject().apply {
-                put("platform", meta.platform.key)
-                put("roomId", meta.roomId)
-                put("startedAtMillis", meta.startedAtMillis)
-                put("firstTagAtMillis", meta.firstTagAtMillis)
-                meta.roomTitle?.let { put("roomTitle", it) }
-                meta.anchorName?.let { put("anchorName", it) }
-                meta.displayName?.let { put("displayName", it) }
-                meta.qualityLabel?.let { put("qualityLabel", it) }
-                put("automatic", meta.automatic)
-                put("endedAtMillis", meta.endedAtMillis)
-                put("segmentCount", meta.segmentCount)
-                put("totalBytes", meta.totalBytes)
-                put("cleanEnd", meta.cleanEnd)
-                if (meta.videoDurationMillis > 0L) put("videoDurationMillis", meta.videoDurationMillis)
-                if (meta.segments.isNotEmpty()) {
-                    put("segments", com.liverec.desktop.recorder.encodeSegmentSpans(meta.segments))
-                }
-            }
-            val target = fileIn(sessionDir)
-            com.liverec.desktop.core.AtomicFiles.writeTextAtomic(target, json.toString(2))
+            writeOrThrow(sessionDir, meta)
         } catch (e: Exception) {
             AppLog.w(TAG, "写 session.json 失败：${e.message}")
+        }
+    }
+
+    fun writeOrThrow(sessionDir: File, meta: SessionMeta) {
+        val target = fileIn(sessionDir)
+        com.liverec.desktop.core.AtomicFiles.writeTextAtomic(target, buildJson(meta).toString(2))
+        check(target.isFile && target.length() > 0L) { "session.json 写入后缺失或为空：${target.absolutePath}" }
+    }
+
+    private fun buildJson(meta: SessionMeta): JSONObject = JSONObject().apply {
+        put("platform", meta.platform.key)
+        put("roomId", meta.roomId)
+        put("startedAtMillis", meta.startedAtMillis)
+        put("firstTagAtMillis", meta.firstTagAtMillis)
+        meta.roomTitle?.let { put("roomTitle", it) }
+        meta.anchorName?.let { put("anchorName", it) }
+        meta.displayName?.let { put("displayName", it) }
+        meta.qualityLabel?.let { put("qualityLabel", it) }
+        put("automatic", meta.automatic)
+        put("endedAtMillis", meta.endedAtMillis)
+        put("segmentCount", meta.segmentCount)
+        put("totalBytes", meta.totalBytes)
+        put("cleanEnd", meta.cleanEnd)
+        if (meta.videoDurationMillis > 0L) put("videoDurationMillis", meta.videoDurationMillis)
+        if (meta.instantReplay) put("instantReplay", true)
+        if (meta.segments.isNotEmpty()) {
+            put("segments", com.liverec.desktop.recorder.encodeSegmentSpans(meta.segments))
         }
     }
 

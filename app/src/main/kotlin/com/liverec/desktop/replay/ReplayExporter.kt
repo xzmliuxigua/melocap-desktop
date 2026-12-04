@@ -1,19 +1,38 @@
 package com.liverec.desktop.replay
 
 import com.liverec.desktop.core.AppLog
-import com.liverec.desktop.export.ExportLibrary
+import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
+import com.liverec.desktop.data.SessionMeta
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.recorder.RecordingStorage
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 data class ReplayExportOutcome(
+    val sessionDir: File,
     val file: File,
     val assFile: File?,
     val durationMillis: Long,
     val sizeBytes: Long,
     val sliceStartWallMillis: Long,
+)
+
+data class ReplayExportMetadata(
+    val platform: PlatformId,
+    val roomId: String,
+    val anchorName: String,
+    val displayName: String? = null,
+    val roomTitle: String? = null,
+    val qualityLabel: String? = null,
+    val automatic: Boolean = false,
+    val filterDuplicateDanmaku: Boolean = true,
 )
 
 /** 只读取已冻结的快照；整个调用结束后，无论成败都交还磁盘块引用。 */
@@ -24,11 +43,12 @@ object ReplayExporter {
 
     fun exportSnapshot(
         snapshot: ReplaySnapshot,
-        danmakuBuffer: ReplayDanmakuBuffer?,
-        anchorName: String,
+        danmakuItems: List<DanmakuItem>,
+        metadata: ReplayExportMetadata,
         ffmpegPath: String,
-        exportRoot: File = ExportLibrary.root(),
+        recordingsRoot: File = RecordingStorage.root(),
         workRoot: File = ReplayStorage.root(),
+        zone: TimeZone = TimeZone.getDefault(),
     ): Result<ReplayExportOutcome> {
         var workDir: File? = null
         return runCatching {
@@ -40,21 +60,7 @@ object ReplayExporter {
                 }
                 check(inputs.isNotEmpty()) { "当前回放缓冲暂无可保存画面" }
 
-                val ext = if (snapshot.audioOnly) ".m4a" else ".mp4"
-                val outTmp = File(dir, "replay$ext.tmp")
-                // 先落弹幕，避免 FFmpeg 执行期间原缓冲继续滚动而淘汰这段弹幕。
-                val assTmp = File(dir, "replay.ass.tmp")
-                val assSource = if (danmakuBuffer == null) null else {
-                    runCatching {
-                        assTmp.takeIf {
-                            danmakuBuffer.exportAss(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs, it) &&
-                                it.isFile && it.length() > 0L
-                        }
-                    }.onFailure { error ->
-                        AppLog.w(TAG, "回放弹幕导出失败，仍保存媒体：${error.message}", error)
-                    }.getOrNull()
-                }
-
+                val outTmp = File(dir, "${RecordingStorage.MP4_NAME}.tmp")
                 val command = buildList {
                     add(ffmpegPath)
                     addAll(listOf("-nostdin", "-hide_banner", "-loglevel", "warning", "-y"))
@@ -72,24 +78,96 @@ object ReplayExporter {
                     }
                     if (snapshot.audioOnly) addAll(listOf("-vn", "-c:a", "copy"))
                     else addAll(listOf("-c", "copy"))
-                    // 输出以 .tmp 结尾，必须显式指定 MP4/M4A 共用的封装器。
                     addAll(listOf("-movflags", "+faststart", "-f", "mp4", outTmp.absolutePath))
                 }
                 remux(command, outTmp)
 
-                val archived = ExportLibrary.importReplay(
-                    source = outTmp,
-                    sourceStartedAtMillis = snapshot.sliceStartWallMillis,
-                    anchorName = anchorName,
-                    extension = ext,
-                    assSource = assSource,
-                    rootDir = exportRoot,
-                ) ?: throw IOException("即时回放已转封装，但归档到作品库失败")
+                var jsonlSource: File? = null
+                var assSource: File? = null
+                var xmlSource: File? = null
+                if (danmakuItems.isNotEmpty()) {
+                    val jsonlTmp = File(dir, "${RecordingStorage.DANMAKU_JSONL_NAME}.tmp")
+                    runCatching {
+                        if (DanmakuStore.writeAll(jsonlTmp, danmakuItems)) jsonlTmp
+                        else null
+                    }.onFailure { error ->
+                        AppLog.w(TAG, "回放原始弹幕导出失败，仍保存媒体：${error.message}", error)
+                    }.getOrNull().also { jsonlSource = it }
+
+                    val exportItems = runCatching {
+                        if (metadata.filterDuplicateDanmaku) collapseDuplicateDanmaku(danmakuItems)
+                        else danmakuItems
+                    }.onFailure { error ->
+                        AppLog.w(TAG, "回放弹幕去重失败，ASS/XML 使用原始弹幕：${error.message}", error)
+                    }.getOrElse { danmakuItems }
+
+                    val assTmp = File(dir, "${RecordingStorage.DANMAKU_ASS_NAME}.tmp")
+                    runCatching {
+                        val ass = DanmakuExport.toCombinedAss(
+                            items = exportItems,
+                            width = 1920,
+                            height = 1080,
+                            title = metadata.displayName ?: metadata.anchorName,
+                            includeNormal = true,
+                            includeSuperChat = true,
+                            includeGiftBanners = true,
+                            sessionPlatform = metadata.platform,
+                        )
+                        if (ass.lineSequence().any { it.startsWith("Dialogue: ") }) {
+                            assTmp.writeText(ass, Charsets.UTF_8)
+                            assTmp.takeIf { it.isFile && it.length() > 0L }
+                        } else null
+                    }.onFailure { error ->
+                        AppLog.w(TAG, "回放 ASS 弹幕导出失败，仍保存媒体：${error.message}", error)
+                    }.getOrNull().also { assSource = it }
+
+                    val xmlTmp = File(dir, "${RecordingStorage.DANMAKU_XML_NAME}.tmp")
+                    runCatching {
+                        xmlTmp.writeText(
+                            DanmakuExport.toXml(exportItems, startedAtMillis = snapshot.sliceStartWallMillis),
+                            Charsets.UTF_8,
+                        )
+                        xmlTmp.takeIf { it.isFile && it.length() > 0L }
+                    }.onFailure { error ->
+                        AppLog.w(TAG, "回放 XML 弹幕导出失败，仍保存媒体：${error.message}", error)
+                    }.getOrNull().also { xmlSource = it }
+                }
+
+                val meta = SessionMeta(
+                    platform = metadata.platform,
+                    roomId = metadata.roomId,
+                    startedAtMillis = snapshot.sliceStartWallMillis,
+                    firstTagAtMillis = snapshot.sliceStartWallMillis,
+                    roomTitle = metadata.roomTitle,
+                    anchorName = metadata.anchorName,
+                    displayName = metadata.displayName ?: metadata.anchorName,
+                    qualityLabel = metadata.qualityLabel,
+                    automatic = metadata.automatic,
+                    endedAtMillis = snapshot.sliceStartWallMillis + snapshot.durationMillis,
+                    segmentCount = 0,
+                    totalBytes = outTmp.length(),
+                    cleanEnd = true,
+                    videoDurationMillis = snapshot.durationMillis,
+                    instantReplay = true,
+                )
+                val sessionDir = RecordingStorage.importReplaySession(
+                    mp4Source = outTmp,
+                    meta = meta,
+                    danmakuJsonlSource = jsonlSource,
+                    danmakuAssSource = assSource,
+                    danmakuXmlSource = xmlSource,
+                    rootDir = recordingsRoot,
+                    zone = zone,
+                ) ?: throw IOException("即时回放已转封装，但归档到录播媒体库失败")
+                val archivedFile = RecordingStorage.mp4In(sessionDir)
                 ReplayExportOutcome(
-                    file = archived,
-                    assFile = ExportLibrary.assFileFor(archived).takeIf { it.isFile && it.length() > 0L },
+                    sessionDir = sessionDir,
+                    file = archivedFile,
+                    assFile = RecordingStorage.danmakuAssIn(sessionDir).takeIf {
+                        it.isFile && it.length() > 0L
+                    },
                     durationMillis = snapshot.durationMillis,
-                    sizeBytes = archived.length(),
+                    sizeBytes = archivedFile.length(),
                     sliceStartWallMillis = snapshot.sliceStartWallMillis,
                 )
             } finally {
@@ -155,7 +233,7 @@ object ReplayExporter {
                 if (process.isAlive) {
                     process.destroyForcibly()
                     if (!process.waitFor(5, TimeUnit.SECONDS)) {
-                        AppLog.w(TAG, "FFmpeg 回放进程强制终止后仍未退出")
+                        AppLog.w(TAG, "回放 FFmpeg 进程强制终止后仍未退出")
                     }
                 }
                 drain?.join(1_000)

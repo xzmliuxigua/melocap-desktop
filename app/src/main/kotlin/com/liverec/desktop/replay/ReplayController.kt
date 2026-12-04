@@ -5,14 +5,12 @@ import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.effectivePriceCoin
-import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.effectiveSwitch
-import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.PlatformId
@@ -22,6 +20,7 @@ import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.recorder.FlvRecorder
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.RoomOverrides
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +69,7 @@ data class ReplaySession(
     val danmakuBufferedCount: Int = 0,
     val savingCount: Int = 0,
     val lastSavedFile: File? = null,
+    val lastSavedSessionDir: File? = null,
     val lastSavedAtMillis: Long = 0L,
     val message: String? = null,
     val startedAtMillis: Long = 0L,
@@ -86,8 +86,11 @@ data class ReplaySession(
 sealed interface ReplaySaveEvent {
     data class Saved(
         val sessionKey: String,
+        val platform: PlatformId,
+        val roomId: String,
         val streamerId: String?,
         val label: String,
+        val sessionDir: File,
         val file: File,
         val assFile: File?,
         val durationMillis: Long,
@@ -364,56 +367,68 @@ object ReplayController {
     }
 
     fun saveReplay(key: String, viaHotkey: Boolean = false): Boolean {
-        val captured: Pair<Handle, ReplaySnapshot>
+        val captured: Triple<Handle, ReplaySnapshot, ReplaySession>
+        val frozenDanmaku: List<DanmakuItem>
         synchronized(lock) {
             val handle = handles[key]
-            val session = _sessions.value.firstOrNull { it.key == key }
-            if (handle == null || session == null || handle.stopped || session.phase != ReplayPhase.BUFFERING) {
-                emitFailure(key, session?.label, "該主播目前沒有可保存的即時回放緩衝", viaHotkey)
+            val sessionSnapshot = _sessions.value.firstOrNull { it.key == key }
+            if (handle == null || sessionSnapshot == null || handle.stopped ||
+                sessionSnapshot.phase != ReplayPhase.BUFFERING
+            ) {
+                emitFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey)
                 return false
             }
             handle.inFlightExports.incrementAndGet()
             val snapshot = try {
-                handle.buffer.captureSnapshot(session.targetWindowSeconds * 1_000L)
+                handle.buffer.captureSnapshot(sessionSnapshot.targetWindowSeconds * 1_000L)
             } catch (error: Exception) {
                 handle.inFlightExports.decrementAndGet()
-                AppLog.w(TAG, "建立回放快照失敗：${error.message}", error)
-                emitFailure(key, session.label, error.message ?: "建立回放快照失敗", viaHotkey)
+                AppLog.w(TAG, "建立回放快照失败：${error.message}", error)
+                emitFailure(key, sessionSnapshot.label, error.message ?: "建立回放快照失败", viaHotkey)
                 return false
             }
             if (snapshot == null) {
                 handle.inFlightExports.decrementAndGet()
-                emitFailure(key, session.label, "当前回放缓冲暂无可保存画面", viaHotkey)
+                emitFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey)
                 return false
             }
-            captured = handle to snapshot
+            frozenDanmaku = try {
+                handle.danmakuBuffer?.snapshotSlice(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs).orEmpty()
+            } catch (error: Exception) {
+                AppLog.w(TAG, "复制回放弹幕快照失败，继续保存媒体：${error.message}", error)
+                emptyList()
+            }
+            captured = Triple(handle, snapshot, sessionSnapshot)
             mutate(key) { it.copy(savingCount = it.savingCount + 1, message = null) }
         }
 
-        val (handle, snapshot) = captured
+        val (handle, snapshot, sessionSnapshot) = captured
         globalInFlightExports.incrementAndGet()
         scope.launch(Dispatchers.IO) {
             try {
-                val sessionAtStart = session(key)
-                val label = sessionAtStart?.label ?: sessionAtStart?.anchorName ?: handle.key
-                val anchorName = sessionAtStart?.anchorName?.takeIf { it.isNotBlank() }
-                    ?: sessionAtStart?.displayName?.takeIf { it.isNotBlank() }
+                val label = sessionSnapshot.label
+                val anchorName = sessionSnapshot.anchorName?.takeIf { it.isNotBlank() }
+                    ?: sessionSnapshot.displayName?.takeIf { it.isNotBlank() }
                     ?: label
-                val streamerId = sessionAtStart?.streamerId
-                val frozenDanmaku = try {
-                    freezeDanmaku(handle.danmakuBuffer, snapshot)
-                } catch (error: Exception) {
-                    AppLog.w(TAG, "复制回放弹幕快照失败，继续保存媒体：${error.message}", error)
-                    null
-                }
+                val streamerId = sessionSnapshot.streamerId
+                val metadata = ReplayExportMetadata(
+                    platform = sessionSnapshot.platform,
+                    roomId = sessionSnapshot.roomId?.takeIf { it.isNotBlank() } ?: sessionSnapshot.roomInput,
+                    anchorName = anchorName,
+                    displayName = sessionSnapshot.displayName,
+                    roomTitle = sessionSnapshot.title,
+                    qualityLabel = sessionSnapshot.qualityLabel,
+                    automatic = sessionSnapshot.automatic,
+                    filterDuplicateDanmaku = runCatching(filterDuplicateDanmakuProvider).getOrDefault(true),
+                )
                 val exportResult = try {
                     ReplayExporter.exportSnapshot(
                         snapshot = snapshot,
-                        danmakuBuffer = frozenDanmaku,
-                        anchorName = anchorName,
+                        danmakuItems = frozenDanmaku,
+                        metadata = metadata,
                         ffmpegPath = runCatching { ffmpegPathProvider() }
                             .getOrElse { com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath() },
-                        exportRoot = ExportLibrary.root(),
+                        recordingsRoot = RecordingStorage.root(),
                     )
                 } catch (error: Throwable) {
                     // exporter 自身应封装异常；此兜底保证意外异常仍释放快照引用。
@@ -428,6 +443,7 @@ object ReplayController {
                             it.copy(
                                 savingCount = (it.savingCount - 1).coerceAtLeast(0),
                                 lastSavedFile = outcome.file,
+                                lastSavedSessionDir = outcome.sessionDir,
                                 lastSavedAtMillis = System.currentTimeMillis(),
                                 message = null,
                             )
@@ -435,8 +451,12 @@ object ReplayController {
                         _saveEvents.tryEmit(
                             ReplaySaveEvent.Saved(
                                 sessionKey = key,
+                                platform = sessionSnapshot.platform,
+                                roomId = sessionSnapshot.roomId?.takeIf { it.isNotBlank() }
+                                    ?: sessionSnapshot.roomInput,
                                 streamerId = streamerId,
                                 label = label,
+                                sessionDir = outcome.sessionDir,
                                 file = outcome.file,
                                 assFile = outcome.assFile,
                                 durationMillis = outcome.durationMillis,
@@ -729,32 +749,6 @@ object ReplayController {
         } catch (error: Exception) {
             AppLog.w(TAG, "回放弹幕采集结束：${error.message}", error)
         }
-    }
-
-    /** 导出工作在 IO dispatcher 中执行；先取得限定到回放片段的弹幕副本。 */
-    private fun freezeDanmaku(source: ReplayDanmakuBuffer?, snapshot: ReplaySnapshot): ReplayDanmakuBuffer? {
-        source ?: return null
-        val items = source.snapshotSlice(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs)
-        val filtered = if (runCatching(filterDuplicateDanmakuProvider).getOrDefault(true)) {
-            collapseDuplicateDanmaku(items)
-        } else {
-            items
-        }
-        val duration = snapshot.durationMillis
-        val frozen = ReplayDanmakuBuffer(
-            duration + 10_000L,
-            sessionPlatform = source.sessionPlatform,
-            includeGiftBanners = source.includeGiftBanners,
-        )
-        for (item in filtered) {
-            val absoluteTs = if (item.atMillis > Long.MAX_VALUE - snapshot.sliceStartOutTs) {
-                Long.MAX_VALUE
-            } else {
-                snapshot.sliceStartOutTs + item.atMillis
-            }
-            frozen.append(item.copy(atMillis = absoluteTs))
-        }
-        return frozen
     }
 
     private fun takeCleanupLocked(handle: Handle): Handle? {

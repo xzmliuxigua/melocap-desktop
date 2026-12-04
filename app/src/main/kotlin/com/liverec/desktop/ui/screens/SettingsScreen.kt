@@ -731,7 +731,7 @@ private fun InstantReplaySettings(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         Text(
-            text = "缓存独立存放在录制目录同级的 LiveRecReplayBuffer，退出时自动清理。保存的回放会自动归档至「导出作品」。",
+            text = "缓存独立存放在录制目录同级的 LiveRecReplayBuffer，退出时自动清理。保存的回放会自动归档至「录播媒体库」对应主播目录下。",
             style = MaterialTheme.typography.bodySmall,
             color = AppleColors.LabelSecondary,
         )

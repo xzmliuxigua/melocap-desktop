@@ -168,6 +168,7 @@ import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.FilterBlurMode
 import org.jetbrains.skia.MaskFilter
@@ -190,10 +191,17 @@ import java.util.TimeZone
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
+fun LibraryScreen(
+    onRequestPlay: (PlaybackRequest) -> Unit = {},
+    targetRoomKey: String? = null,
+    targetRoomNonce: Int = 0,
+    onTargetRoomConsumed: () -> Unit = {},
+) {
     val coroutineScope = rememberCoroutineScope()
+    val reloadMutex = remember { Mutex() }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     val initialRootKey = remember { RecordingStorage.root().absolutePath }
+    val storageRevision by RecordingStorage.revision.collectAsState()
     val cachedSessions = remember(initialRootKey) { MediaScreenCache.librarySessionsByRoot[initialRootKey] }
     var sessions by remember { mutableStateOf(cachedSessions.orEmpty()) }
     var loaded by remember { mutableStateOf(cachedSessions != null) }
@@ -206,6 +214,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     // 存对象的话第二级会永远停在进房那一刻的快照上
     var selectedPlatformKey by remember { mutableStateOf<String?>(null) }
     var openRoomKey by remember { mutableStateOf<String?>(null) }
+    var pendingTargetRoomKey by remember { mutableStateOf<String?>(null) }
 
     // 两级列表的滚动位置。第一级是主播两列卡片网格，
     // 第二级是房间里的按天分组录播网格（均使用 LazyVerticalGrid）。
@@ -274,8 +283,17 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
     }
 
-    suspend fun reload() {
-        if (scanning) return
+    suspend fun reload(force: Boolean = false) {
+        val acquired = if (force) {
+            reloadMutex.lock()
+            true
+        } else {
+            reloadMutex.tryLock()
+        }
+        if (!acquired) return
+
+        val targetRoomAtStart = pendingTargetRoomKey
+        var scanFinished = false
         scanning = true
         scanError = null
         try {
@@ -288,16 +306,32 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             }
             sessions = fresh
             loaded = true
+            scanFinished = true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             scanError = failure
+            scanFinished = true
         } finally {
+            if (scanFinished && targetRoomAtStart != null && pendingTargetRoomKey == targetRoomAtStart) {
+                pendingTargetRoomKey = null
+            }
             scanning = false
+            reloadMutex.unlock()
         }
     }
 
-    LaunchedEffect(refreshTrigger) { reload() }
+    LaunchedEffect(targetRoomKey, targetRoomNonce) {
+        val target = targetRoomKey?.takeIf { targetRoomNonce > 0 } ?: return@LaunchedEffect
+        selectedPlatformKey = null
+        searchQuery = ""
+        pendingTargetRoomKey = target
+        openRoomKey = target
+        refreshTrigger++
+        onTargetRoomConsumed()
+    }
+
+    LaunchedEffect(refreshTrigger, storageRevision) { reload(force = true) }
 
     // 仅在有活跃录制流时温和轮询（15秒一次），无录制时不频繁扫盘，彻底消除卡顿
     LaunchedEffect(activeSessions.isNotEmpty()) {
@@ -358,9 +392,11 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     // 第二级里把最后一场删掉之后这个房间就没了 —— 自动退回第一级。
     // 扫盘未完成时保留选择，扫盘完成后即使整个媒体库为空也要清除旧选择。
-    LaunchedEffect(openRoomKey, allGroups, loaded, scanError, scanning) {
-        val resolvedKey = resolveOpenRoomKey(openRoomKey, allGroups, loaded && scanError == null && !scanning)
-        if (resolvedKey != openRoomKey) openRoomKey = resolvedKey
+    LaunchedEffect(openRoomKey, allGroups, loaded, scanError, scanning, pendingTargetRoomKey) {
+        if (pendingTargetRoomKey == null) {
+            val resolvedKey = resolveOpenRoomKey(openRoomKey, allGroups, loaded && scanError == null && !scanning)
+            if (resolvedKey != openRoomKey) openRoomKey = resolvedKey
+        }
     }
 
     val hasModalOverlay = detailPath != null
@@ -1649,7 +1685,7 @@ private fun SessionGridCard(
         if (compact) {
             val markerSuffix = if (markers.isNotEmpty()) " · ${markers.size} 个标签" else ""
             MediaListItem(labels.main, summary.meta?.roomTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
-                "${sessionTimeText(summary.startedAtMillis, zone)} · ${durationBadge(media?.durationMillis ?: 0L)} · ${Format.formatBytes(summary.occupiedBytes)}$markerSuffix",
+                "${if (summary.isInstantReplay) "即时回放 · " else ""}${sessionTimeText(summary.startedAtMillis, zone)} · ${durationBadge(media?.durationMillis ?: 0L)} · ${Format.formatBytes(summary.occupiedBytes)}$markerSuffix",
                 coverBitmap, media == null || coverLoading, onPlay, onOpenDetail, onRetryThumbnail,
                 playable = summary.hasVideo)
         } else Box(
@@ -1732,6 +1768,7 @@ private fun SessionGridCard(
                         Modifier.align(Alignment.TopStart).padding(6.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        if (summary.isInstantReplay) GridBadge("即时回放", StatusColors.Info.copy(alpha = 0.90f))
                         if (isKeepForever) GridBadge("永久保留", AppleColors.SystemTeal.copy(alpha = 0.85f))
                         if (summary.incomplete) GridBadge("⚠ 有问题", AppleColors.SystemRed.copy(alpha = 0.85f))
                         if (summary.hasMp4) GridBadge("MP4", AppleColors.SystemGreen.copy(alpha = 0.85f))
@@ -2220,14 +2257,17 @@ internal fun SessionDetailSheet(
                         )
                         SessionStatDivider()
                         SessionStatColumn(
-                            label = "分段",
-                            value = "${summary.segmentCount} 段",
+                            label = if (summary.isInstantReplay) "来源" else "分段",
+                            value = if (summary.isInstantReplay) "即时回放" else "${summary.segmentCount} 段",
                             modifier = Modifier.weight(0.70f),
                         )
                         SessionStatDivider()
                         SessionStatColumn(
-                            label = "录制大小",
-                            value = Format.formatBytes(summary.totalBytes),
+                            label = if (summary.totalBytes > 0L) "录制大小" else "媒体大小",
+                            value = Format.formatBytes(
+                                if (summary.totalBytes > 0L) summary.totalBytes
+                                else summary.mp4Bytes.takeIf { it > 0L } ?: summary.occupiedBytes,
+                            ),
                             modifier = Modifier.weight(0.92f),
                         )
                         SessionStatDivider()
@@ -2240,6 +2280,7 @@ internal fun SessionDetailSheet(
 
                     // 3. 可选状态与衍生文件胶囊条（无多余项时不占空间）
                     val hasDerivedBadges = isKeepForever ||
+                        summary.isInstantReplay ||
                         summary.hasMp4 ||
                         summary.hasMkv ||
                         summary.hasDanmakuMp4 ||
@@ -2252,6 +2293,7 @@ internal fun SessionDetailSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (summary.isInstantReplay) SessionMetaPill("即时回放", StatusColors.Info)
                             if (isKeepForever) SessionMetaPill("永久保留", AppleColors.SystemTeal)
                             if (summary.hasMp4) SessionMetaPill("MP4 · ${Format.formatBytes(summary.mp4Bytes)}", AppleColors.Accent)
                             if (summary.hasMkv) SessionMetaPill("MKV 软字幕 · ${Format.formatBytes(summary.mkvBytes)}", AppleColors.SystemIndigo)
@@ -2416,7 +2458,7 @@ internal fun SessionDetailSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4)
+                                DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4, enabled = summary.segmentCount > 0)
                                 DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
                                 DetailAction("弹幕硬压制", Icons.Default.LocalFireDepartment, onBurnDanmaku)
                                 DetailAction("语音字幕", Icons.Default.Subtitles, { subtitleOpen = true })

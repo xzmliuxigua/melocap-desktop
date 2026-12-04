@@ -54,19 +54,7 @@ class DanmakuStore private constructor(private val file: File) {
     fun append(item: DanmakuItem) {
         synchronized(lock) {
             if (closed) return
-            val json = JSONObject().apply {
-                put("t", item.atMillis)
-                put("x", item.text)
-                put("u", item.user)
-                put("i", item.uid)
-                put("k", item.kind.key)
-                if (item.medalName != null) put("m", item.medalName)
-                if (item.medalLevel > 0) put("l", item.medalLevel)
-                if (item.price != 0) put("p", item.price)
-                if (item.holdMillis > 0L) put("h", item.holdMillis)
-                if (item.emotes.isNotEmpty()) put("e", encodeEmotes(item.emotes))
-                item.gift?.let { put("g", encodeGift(it)) }
-            }
+            val json = encodeItem(item)
             try {
                 out.write(json.toString())
                 out.write("\n")
@@ -128,6 +116,36 @@ class DanmakuStore private constructor(private val file: File) {
         fun open(sessionDir: File): DanmakuStore = DanmakuStore(fileOf(sessionDir))
 
         fun fileOf(sessionDir: File): File = File(sessionDir, FILE_NAME)
+
+        fun writeAll(targetFile: File, items: List<DanmakuItem>): Boolean {
+            if (items.isEmpty()) return false
+            val parent = targetFile.absoluteFile.parentFile
+            if (parent != null && !parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+                throw IOException("无法创建弹幕父目录：${parent.absolutePath}")
+            }
+            val content = items.joinToString(separator = "\n", postfix = "\n") { encodeItem(it).toString() }
+            com.liverec.desktop.core.AtomicFiles.writeTextAtomic(
+                targetFile,
+                content,
+                Charsets.UTF_8,
+                sync = true,
+            )
+            return true
+        }
+
+        private fun encodeItem(item: DanmakuItem): JSONObject = JSONObject().apply {
+            put("t", item.atMillis)
+            put("x", item.text)
+            put("u", item.user)
+            put("i", item.uid)
+            put("k", item.kind.key)
+            if (item.medalName != null) put("m", item.medalName)
+            if (item.medalLevel > 0) put("l", item.medalLevel)
+            if (item.price != 0) put("p", item.price)
+            if (item.holdMillis > 0L) put("h", item.holdMillis)
+            if (item.emotes.isNotEmpty()) put("e", encodeEmotes(item.emotes))
+            item.gift?.let { put("g", encodeGift(it)) }
+        }
 
         fun hasDanmaku(sessionDir: File): Boolean =
             fileOf(sessionDir).let { it.isFile && it.length() > 0 }

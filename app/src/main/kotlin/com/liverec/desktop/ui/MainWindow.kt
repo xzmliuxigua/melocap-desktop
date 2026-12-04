@@ -126,6 +126,7 @@ enum class NavItem(
 }
 
 var onNavRequested: ((NavItem) -> Unit)? = null
+var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
 
 @Composable
 fun MainWindow(
@@ -137,6 +138,9 @@ fun MainWindow(
 ) {
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
     var usageOpen by remember { mutableStateOf(false) }
+    var libraryTargetRoomKey by remember { mutableStateOf<String?>(null) }
+    var libraryTargetNonce by remember { mutableIntStateOf(0) }
+    var playback by remember { mutableStateOf(initialPlayback) }
     var replaySaveEvent by remember { mutableStateOf<ReplaySaveEvent?>(null) }
     LaunchedEffect(Unit) {
         ReplayController.saveEvents.collect { replaySaveEvent = it }
@@ -148,6 +152,13 @@ fun MainWindow(
         onNavRequested = {
             selectedNav = it
             usageOpen = false
+        }
+        onOpenLibraryRoomRequested = { roomKey ->
+            libraryTargetRoomKey = roomKey
+            libraryTargetNonce++
+            selectedNav = NavItem.LIBRARY
+            usageOpen = false
+            playback = null
         }
     }
 
@@ -161,7 +172,6 @@ fun MainWindow(
     // 首次启动向导：没确认过就整屏渲染向导，确认过就渲染原来的东西。
     val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
-    var playback by remember { mutableStateOf(initialPlayback) }
 
     val config by MonitorHost.config.collectAsState()
     val streamers by MonitorHost.streamers.collectAsState()
@@ -394,7 +404,12 @@ fun MainWindow(
                                             onRequestPlay = { playback = it },
                                             hotkeyStatusFlow = hotkeyStatusFlow,
                                         )
-                                        NavItem.LIBRARY -> LibraryScreen(onRequestPlay = { playback = it })
+                                        NavItem.LIBRARY -> LibraryScreen(
+                                            onRequestPlay = { playback = it },
+                                            targetRoomKey = libraryTargetRoomKey,
+                                            targetRoomNonce = libraryTargetNonce,
+                                            onTargetRoomConsumed = { libraryTargetRoomKey = null },
+                                        )
                                         NavItem.EDITING -> {
                                             EditingScreen(
                                                 onOpenEditor = { editingProjectId = it },
@@ -528,9 +543,13 @@ fun MainWindow(
                         },
                         onDismiss = { if (replaySaveEvent === event) replaySaveEvent = null },
                         modifier = Modifier.align(Alignment.BottomCenter).zIndex(1f),
-                        actionLabel = if (event is ReplaySaveEvent.Saved) "查看作品" else null,
+                        actionLabel = if (event is ReplaySaveEvent.Saved) "查看录播" else null,
                         onAction = {
-                            selectedNav = NavItem.EXPORT
+                            if (event is ReplaySaveEvent.Saved) {
+                                libraryTargetRoomKey = "${event.platform.key}:${event.roomId}"
+                                libraryTargetNonce++
+                            }
+                            selectedNav = NavItem.LIBRARY
                             usageOpen = false
                             playback = null
                         },
