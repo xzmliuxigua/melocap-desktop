@@ -58,10 +58,7 @@ fun ConversionScreen() {
         },
         onRemove = ConversionController::remove,
         onCancel = ConversionController::cancel,
-        onRetry = { task ->
-            ConversionController.remove(task.id)
-            ConversionController.enqueue(task.sessionDir, task.mode, task.overrides)
-        },
+        onRetry = { task -> ConversionController.retry(task.id) },
         onOpenFolder = { task -> DesktopUtils.openDirectory(task.sessionDir) },
         onPlayOutput = { task ->
             task.outputFile?.let { out ->
@@ -69,7 +66,7 @@ fun ConversionScreen() {
                     .takeIf { f -> f.isFile }
                 DesktopUtils.playVideoWithDanmaku(
                     videoFile = out,
-                    assFile = ass,
+                    assFile = externalPlayerAssFor(out, ass),
                     customPlayerPath = config.customPlayerPath,
                     autoLoadDanmaku = config.autoLoadDanmaku,
                 )
@@ -84,7 +81,7 @@ fun ConversionScreen() {
         onPlayFile = { out ->
             DesktopUtils.playVideoWithDanmaku(
                 videoFile = out,
-                assFile = null,
+                assFile = externalPlayerAssFor(out, null),
                 customPlayerPath = config.customPlayerPath,
                 autoLoadDanmaku = config.autoLoadDanmaku,
             )
@@ -378,7 +375,11 @@ private fun ConversionTaskCard(
                 val animated by animateFloatAsState(progress, animationSpec = AppMotion.ProgressSpring, label = "convert_progress")
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "${task.message ?: "正在处理…"} · ${Format.formatTimestamp(task.startedAtMillis)}",
+                        listOfNotNull(
+                            task.message ?: "正在处理…",
+                            burnOptionsSummary(task),
+                            Format.formatTimestamp(task.startedAtMillis),
+                        ).joinToString(" · "),
                         style = TabularNumberStyle,
                         fontSize = 11.5.sp,
                         color = AppleColors.LabelSecondary,
@@ -414,8 +415,25 @@ private fun ConversionTaskCard(
                     else ->
                         "所属目录：${task.sessionDir.absolutePath} · ${Format.formatTimestamp(task.startedAtMillis)}"
                 }
-                Text(detailText, style = TabularNumberStyle, fontSize = 11.5.sp, color = if (state == ConversionUiState.Failed) AppleColors.LabelPrimary else AppleColors.LabelSecondary, maxLines = 2)
+                val burnSummary = burnOptionsSummary(task)
+                Text(
+                    listOfNotNull(detailText, burnSummary).joinToString(" · "),
+                    style = TabularNumberStyle,
+                    fontSize = 11.5.sp,
+                    color = if (state == ConversionUiState.Failed) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                    maxLines = 2,
+                )
             }
         }
     }
+}
+
+private fun burnOptionsSummary(task: ConvertTask): String? {
+    if (task.mode != com.liverec.desktop.postprocess.ConvertMode.BURN_DANMAKU) return null
+    val layers = buildList {
+        if (task.burnOptions.includeNormal) add("滚动")
+        if (task.burnOptions.includeGiftBanners) add("礼物横幅")
+        if (task.burnOptions.includeSuperChat) add("SC")
+    }
+    return "图层：${layers.ifEmpty { listOf("无") }.joinToString(" + ")}"
 }

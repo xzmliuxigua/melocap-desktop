@@ -114,6 +114,45 @@ class Batch4EditingFixesTest {
     }
 
     @Test
+    fun `FilmExporter sweepFilms 清理带nonce残留并还原准确成片名保护活跃导出`() {
+        val filmsDir = Files.createTempDirectory("sweep-films-nonce-test").toFile()
+        try {
+            val staleTarget = "旧作品.v2.mp4"
+            val activeTarget = "正在导出.v2.mp4"
+            val staleTmp = File(filmsDir, "$staleTarget.deadbeef.tmp").apply { writeBytes(ByteArray(128)) }
+            val staleFilter = File(filmsDir, "$staleTarget.deadbeef.filters.txt").apply { writeBytes(ByteArray(32)) }
+            val activeTmp = File(filmsDir, "$activeTarget.0123abcd.tmp").apply { writeBytes(ByteArray(64)) }
+            val activeFilter = File(filmsDir, "$activeTarget.0123abcd.filters.txt").apply { writeText("busy-filter") }
+            val preserved = listOf(
+                "finished.mp4",
+                "notes.txt",
+                "other.tmp",
+                "other.mp4.backup.tmp",
+                "other.mp4..tmp",
+                "other.mp4.deadbeef.tmp.bak",
+                "other.mp4.deadbeef.filters.txt.bak",
+                "other.mkv.deadbeef.tmp",
+            ).map { name -> File(filmsDir, name).apply { writeBytes(ByteArray(16)) } }
+            val checkedTargets = mutableListOf<String>()
+
+            val freed = FilmExporter.sweepFilms(filmsDir) { output ->
+                checkedTargets += output.name
+                output.name == activeTarget
+            }
+
+            assertEquals(160L, freed)
+            assertFalse(staleTmp.exists())
+            assertFalse(staleFilter.exists())
+            assertTrue("活跃导出的带 nonce 临时视频不能被清理", activeTmp.exists())
+            assertTrue("活跃导出的带 nonce 滤镜脚本不能被清理", activeFilter.exists())
+            assertEquals(setOf(staleTarget, activeTarget), checkedTargets.toSet())
+            for (file in preserved) assertTrue("成片及无关文件必须保留：${file.name}", file.exists())
+        } finally {
+            filmsDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `ExternalMedia 原子拷贝拦截空文件并清理未完成副本`(): Unit = runBlocking {
         val projectsRoot = Files.createTempDirectory("external-media-test").toFile()
         try {

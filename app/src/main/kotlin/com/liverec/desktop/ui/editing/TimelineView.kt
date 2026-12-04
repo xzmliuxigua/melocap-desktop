@@ -2,6 +2,8 @@ package com.liverec.desktop.ui.editing
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,8 +107,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.TrimEdge
+import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
 import com.liverec.desktop.ui.components.AppTooltip
@@ -194,6 +200,16 @@ fun TimelineView(
     onResizeFromOrigin: ((index: Int, edge: TrimEdge, totalDeltaMs: Long) -> Unit)? = null,
     altBypassOverride: Boolean = false,
     onViewportWidthPx: (Float) -> Unit = {},
+    markInMs: Long? = null,
+    markOutMs: Long? = null,
+    onMarkIn: (() -> Unit)? = null,
+    onMarkOut: (() -> Unit)? = null,
+    onExtractRange: (() -> Unit)? = null,
+    onDuplicate: ((Int) -> Unit)? = null,
+    onSetMarksToSegment: ((Int) -> Unit)? = null,
+    giftMarkers: List<GiftHighlightMarker> = emptyList(),
+    onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)? = null,
+    onApplyGiftRange: ((GiftHighlightMarker) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -563,6 +579,11 @@ fun TimelineView(
                 canRedo = canRedo,
                 canSplit = canSplit,
                 hasSelection = selectedIndex in segments.indices,
+                markInMs = markInMs,
+                markOutMs = markOutMs,
+                onMarkIn = onMarkIn,
+                onMarkOut = onMarkOut,
+                onExtractRange = onExtractRange,
                 onUndo = onUndo,
                 onRedo = onRedo,
                 onSplit = onSplit,
@@ -587,7 +608,7 @@ fun TimelineView(
             Spacer(modifier = Modifier.height(4.dp))
 
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                TrackHead(segmentCount = segments.size)
+                TrackHead(segmentCount = segments.size, showGiftMarkerTrack = giftMarkers.isNotEmpty())
 
                 Box(
                     modifier = Modifier
@@ -623,7 +644,7 @@ fun TimelineView(
                                         onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
                                     )
 
-                                    if (danmakuTimestamps.isNotEmpty() && totalMs > 0L && mediaWidthPx > 0f) {
+                                    if ((danmakuTimestamps.isNotEmpty() || giftMarkers.isNotEmpty()) && totalMs > 0L && mediaWidthPx > 0f) {
                                         val visStartPx = effectiveScrollPx.coerceIn(0f, mediaWidthPx)
                                         val visEndPx = (effectiveScrollPx + effectiveViewport).coerceIn(0f, mediaWidthPx)
                                         val visWidthPx = (visEndPx - visStartPx).coerceAtLeast(0f)
@@ -658,12 +679,29 @@ fun TimelineView(
                                                     onDarkSurface = isDarkTimeline,
                                                     viewportStartFraction = startFrac,
                                                     viewportEndFraction = endFrac,
+                                                    giftMarkers = giftMarkers,
+                                                    onGiftMarkerClick = onGiftMarkerClick,
+                                                    onGiftMarkerClip = onApplyGiftRange,
                                                     modifier = Modifier
                                                         .offset { IntOffset(stripOffsetPx.roundToInt(), 0) }
                                                         .width(with(density) { visWidthPx.toDp() }.coerceAtLeast(1.dp)),
                                                 )
                                             }
                                         }
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                    }
+
+                                    if (giftMarkers.isNotEmpty()) {
+                                        GiftMarkerStrip(
+                                            markers = giftMarkers,
+                                            totalMillis = totalMs,
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPx = effectiveScrollPx,
+                                            viewportWidthPx = effectiveViewport,
+                                            onMarkerClick = onGiftMarkerClick,
+                                            onApplyRange = onApplyGiftRange,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
                                         Spacer(modifier = Modifier.height(4.dp))
                                     }
 
@@ -698,8 +736,24 @@ fun TimelineView(
                                             externalDropInsertIndex = externalDropInsertIndex,
                                             externalDropTimeMs = externalDropTimeMs,
                                             externalDropSnapped = externalDropSnapped,
+                                            onDuplicate = onDuplicate,
+                                            onSetMarksToSegment = onSetMarksToSegment,
+                                            onSplit = onSplit,
+                                            onDelete = onDelete,
+                                            canSplit = canSplit,
                                         )
                                     }
+                                }
+
+                                if (markInMs != null || markOutMs != null) {
+                                    MarkRangeOverlay(
+                                        markInMs = markInMs,
+                                        markOutMs = markOutMs,
+                                        pxPerSecond = pxPerSecond,
+                                        scrollPx = effectiveScrollPx,
+                                        rulerHeight = 24.dp,
+                                        modifier = Modifier.matchParentSize(),
+                                    )
                                 }
 
                                 val activeSnapGuideMs = snapGuideTimeMs
@@ -766,6 +820,11 @@ private fun TimelineToolbar(
     canRedo: Boolean,
     canSplit: Boolean,
     hasSelection: Boolean,
+    markInMs: Long?,
+    markOutMs: Long?,
+    onMarkIn: (() -> Unit)?,
+    onMarkOut: (() -> Unit)?,
+    onExtractRange: (() -> Unit)?,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSplit: () -> Unit,
@@ -786,6 +845,24 @@ private fun TimelineToolbar(
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
         ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
         ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
+        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+
+        if (onMarkIn != null) {
+            AppTooltip(markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)}" } ?: "将播放头设为导出区间入点") {
+                TimelineToolChip("设入点", checked = markInMs != null, onClick = onMarkIn, action = true)
+            }
+        }
+        if (onMarkOut != null) {
+            AppTooltip(markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)}" } ?: "将播放头设为导出区间出点") {
+                TimelineToolChip("设出点", checked = markOutMs != null, onClick = onMarkOut, action = true)
+            }
+        }
+        val hasValidMarkedRange = markInMs != null && markOutMs != null && markOutMs > markInMs
+        if (hasValidMarkedRange && onExtractRange != null) {
+            AppTooltip("将标记区间提取成新的草稿时间线") {
+                TimelineToolChip("提取区间", checked = false, onClick = onExtractRange, action = true)
+            }
+        }
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
         TimelineToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
@@ -883,8 +960,130 @@ internal fun TimelineToolChip(
     }
 }
 
+/** 入出点范围覆盖在视口坐标上，不创建整条时间线宽度的布局节点。 */
 @Composable
-private fun TrackHead(segmentCount: Int) {
+private fun MarkRangeOverlay(
+    markInMs: Long?,
+    markOutMs: Long?,
+    pxPerSecond: Float,
+    scrollPx: Float,
+    rulerHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val fill = EditorColors.Accent.copy(alpha = 0.14f)
+    val edge = EditorColors.Accent.copy(alpha = 0.92f)
+    Canvas(modifier = modifier.clipToBounds()) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val y = rulerHeight.toPx().coerceIn(0f, size.height)
+        val startX = markInMs?.let { TimelineMetrics.xForTime(it.coerceAtLeast(0L), pxPerSecond) - scrollPx }
+        val endX = markOutMs?.let { TimelineMetrics.xForTime(it.coerceAtLeast(0L), pxPerSecond) - scrollPx }
+        if (startX != null && endX != null && endX > startX) {
+            val left = startX.coerceIn(0f, size.width)
+            val right = endX.coerceIn(0f, size.width)
+            if (right > left) drawRect(fill, Offset(left, y), Size(right - left, size.height - y))
+        }
+        val lineWidth = 1.5.dp.toPx()
+        startX?.takeIf { it in -lineWidth..(size.width + lineWidth) }?.let { x ->
+            drawLine(edge, Offset(x, y), Offset(x, size.height), lineWidth)
+        }
+        endX?.takeIf { it in -lineWidth..(size.width + lineWidth) }?.let { x ->
+            drawLine(edge, Offset(x, y), Offset(x, size.height), lineWidth)
+        }
+    }
+}
+
+/** 礼物打点与主轨共用视口坐标，绝不创建整场录播宽度的布局节点。 */
+@Composable
+private fun GiftMarkerStrip(
+    markers: List<GiftHighlightMarker>,
+    totalMillis: Long,
+    pxPerSecond: Float,
+    scrollPx: Float,
+    viewportWidthPx: Float,
+    onMarkerClick: ((GiftHighlightMarker) -> Unit)?,
+    onApplyRange: ((GiftHighlightMarker) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    if (totalMillis <= 0L || markers.isEmpty()) return
+    val density = LocalDensity.current
+    val markerColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
+    val maxChipWidth = 112.dp
+    val maxChipWidthPx = with(density) { maxChipWidth.toPx() }
+    Box(
+        modifier = modifier
+            .height(24.dp)
+            .clipToBounds()
+            .clip(RoundedCornerShape(5.dp))
+            .background(EditorColors.Background.copy(alpha = 0.90f))
+            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(5.dp)),
+    ) {
+        markers.forEach { marker ->
+            val xPx = TimelineMetrics.xForTime(marker.atMillis.coerceIn(0L, totalMillis), pxPerSecond) - scrollPx
+            if (xPx < -maxChipWidthPx || xPx > viewportWidthPx) return@forEach
+            key(marker.id) {
+                val amount = GiftBannerLogic.formatYuan(marker.totalYuan).removePrefix("¥")
+                val tooltip = buildString {
+                    append(marker.title)
+                    if (marker.subtitle.isNotBlank()) append("\n").append(marker.subtitle)
+                    append("\n推荐区间：")
+                    append(TimelineMetrics.formatRulerLabel(marker.clipStartMs))
+                    append(" – ")
+                    append(TimelineMetrics.formatRulerLabel(marker.clipEndMs))
+                }
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(xPx.roundToInt(), with(density) { 1.dp.roundToPx() }) }
+                        .widthIn(max = maxChipWidth),
+                ) {
+                    AppTooltip(text = tooltip) {
+                        ContextMenuArea(
+                            items = {
+                                buildList {
+                                    if (onMarkerClick != null) {
+                                        add(ContextMenuItem("定位到此处") { onMarkerClick(marker) })
+                                    }
+                                    if (onApplyRange != null) {
+                                        add(ContextMenuItem("套用高光区间到导出（不改草稿）") { onApplyRange(marker) })
+                                    }
+                                }
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(EditorColors.Raised.copy(alpha = 0.96f))
+                                    .border(0.7.dp, markerColor.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(enabled = onMarkerClick != null, role = Role.Button) { onMarkerClick?.invoke(marker) }
+                                    .padding(start = 5.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(7.dp).graphicsLayer { rotationZ = 45f }
+                                        .background(markerColor, RoundedCornerShape(1.dp)),
+                                )
+                                Text(
+                                    text = amount.ifBlank { marker.title.take(6) },
+                                    color = markerColor,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TabularNumberStyle,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackHead(segmentCount: Int, showGiftMarkerTrack: Boolean = false) {
     Column(
         modifier = Modifier
             .width(80.dp)
@@ -895,7 +1094,14 @@ private fun TrackHead(segmentCount: Int) {
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("主轨", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = if (showGiftMarkerTrack) "礼物高能 · 主轨" else "主轨",
+            color = if (showGiftMarkerTrack) GiftBannerLogic.tierColorsFor(50.0, 0).accentBg else EditorColors.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(
             text = "$segmentCount 段",
             color = EditorColors.TextSecondary,
@@ -1079,6 +1285,11 @@ private fun TrackContent(
     externalDropInsertIndex: Int?,
     externalDropTimeMs: Long?,
     externalDropSnapped: Boolean,
+    onDuplicate: ((Int) -> Unit)?,
+    onSetMarksToSegment: ((Int) -> Unit)?,
+    onSplit: () -> Unit,
+    onDelete: () -> Unit,
+    canSplit: Boolean,
 ) {
     val density = LocalDensity.current
 
@@ -1099,6 +1310,11 @@ private fun TrackContent(
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
     val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnDuplicate by rememberUpdatedState(onDuplicate)
+    val currentOnSetMarksToSegment by rememberUpdatedState(onSetMarksToSegment)
+    val currentOnSplit by rememberUpdatedState(onSplit)
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val currentCanSplit by rememberUpdatedState(canSplit)
     val currentOnResizeFromOrigin by rememberUpdatedState(onResizeFromOrigin)
     val currentIsMagnetActive by rememberUpdatedState(isMagnetActive)
     val currentReadPlayheadMs by rememberUpdatedState(readPlayheadMs)
@@ -1296,6 +1512,37 @@ private fun TrackContent(
                         // 起拖后即使完全移出视口也保留零宽输入节点，直到本次手势结束。
                         if (hitSlice.widthPx > 0f || isDragged) {
                             val hitBoxCoords = remember(segment.id) { CoordsHolder() }
+                            ContextMenuArea(
+                                items = {
+                                    val latest = segmentsState.value
+                                    if (index !in latest.indices) emptyList() else buildList {
+                                        add(ContextMenuItem("跳到此处") {
+                                            val currentSegments = segmentsState.value
+                                            if (index in currentSegments.indices) {
+                                                currentOnSelect(index)
+                                                currentOnSeek(clipOffsetOf(currentSegments, index), false)
+                                            }
+                                        })
+                                        add(ContextMenuItem("选择片段") { currentOnSelect(index) })
+                                        if (currentCanSplit || index == selectedIndex) {
+                                            add(ContextMenuItem("在播放头处分割") { currentOnSplit() })
+                                        }
+                                        currentOnSetMarksToSegment?.let { setRange ->
+                                            add(ContextMenuItem("设为入出点区间") { setRange(index) })
+                                        }
+                                        currentOnDuplicate?.let { duplicate ->
+                                            add(ContextMenuItem("复制片段副本") { duplicate(index) })
+                                        }
+                                        add(ContextMenuItem("删除片段") {
+                                            val currentSegments = segmentsState.value
+                                            if (index in currentSegments.indices) {
+                                                currentOnSelect(index)
+                                                currentOnDelete()
+                                            }
+                                        })
+                                    }
+                                },
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(hitSlice.leftPx.roundToInt(), 0) }
@@ -1413,6 +1660,7 @@ private fun TrackContent(
                                         }
                                     },
                             )
+                            }
                         }
 
                         // 左右裁剪手柄：仅在进入视口或正在裁剪该段时挂载

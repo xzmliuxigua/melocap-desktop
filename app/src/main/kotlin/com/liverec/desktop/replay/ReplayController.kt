@@ -4,6 +4,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.effectivePriceCoin
 import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.MonitorConfig
@@ -586,7 +587,9 @@ object ReplayController {
             )
             buffer = chunkBuffer
             val enableDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
-            val replayDanmaku = if (enableDanmaku) ReplayDanmakuBuffer(targetSeconds * 1_000L) else null
+            val replayDanmaku = if (enableDanmaku) {
+                ReplayDanmakuBuffer(targetSeconds * 1_000L, sessionPlatform = platform)
+            } else null
             danmakuBuffer = replayDanmaku
 
             val recorder = FlvRecorder(
@@ -711,8 +714,12 @@ object ReplayController {
         val minPrice = runCatching(minGiftPriceRmbProvider).getOrDefault(1).coerceAtLeast(0)
         try {
             client.run(roomId) { item: DanmakuItem ->
-                if (item.kind == DanmakuKind.GIFT && (!allowGift || (item.price >= 0 && item.price < minPrice))) {
-                    return@run
+                if (item.kind == DanmakuKind.GIFT) {
+                    if (!allowGift) return@run
+                    // 零门槛包含免费银瓜子；其他平台未知价保留，已知价按金瓜子精度比较。
+                    if (minPrice > 0 && item.price != DanmakuItem.PRICE_UNKNOWN &&
+                        item.effectivePriceCoin() < minPrice.toLong() * 1000L
+                    ) return@run
                 }
                 if (item.kind == DanmakuKind.SUPER_CHAT && !allowSuperChat) return@run
                 target.append(item)
@@ -734,7 +741,11 @@ object ReplayController {
             items
         }
         val duration = snapshot.durationMillis
-        val frozen = ReplayDanmakuBuffer(duration + 10_000L)
+        val frozen = ReplayDanmakuBuffer(
+            duration + 10_000L,
+            sessionPlatform = source.sessionPlatform,
+            includeGiftBanners = source.includeGiftBanners,
+        )
         for (item in filtered) {
             val absoluteTs = if (item.atMillis > Long.MAX_VALUE - snapshot.sliceStartOutTs) {
                 Long.MAX_VALUE

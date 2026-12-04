@@ -49,8 +49,13 @@ import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.Segment
+import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.splitSegments
+import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -61,16 +66,26 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+/**
+ * 定位和高光回调参数均使用录制场次的源时间毫秒；调用方需按实际播放文件的时间线 sidecar 映射。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DanmakuInspectorDialog(
     sessionDir: File,
     onDismissRequest: () -> Unit,
+    onLocateAt: ((Long) -> Unit)? = null,
+    onClipGiftRange: ((startMs: Long, endMs: Long, focusMs: Long) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var danmakuList by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var emoteBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var giftIconBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    val sessionMeta = remember(sessionDir) { SessionMetaStore.read(sessionDir) }
+    val sessionPlatform = sessionMeta?.platform
+    val durationMillis = sessionMeta?.videoDurationMillis ?: 0L
+    val giftSummary = remember(danmakuList, sessionPlatform) { GiftMarkers.summarize(danmakuList, sessionPlatform) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedKindFilter by remember { mutableStateOf<DanmakuKind?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -108,6 +123,18 @@ fun DanmakuInspectorDialog(
                 AppLog.w("DanmakuInspector", "加载弹幕表情失败：${e.message}")
             }
         }
+        val giftIconUrls = GiftBannerLogic.iconUrlsOf(loadedItems, sessionPlatform)
+        if (giftIconUrls.isNotEmpty()) {
+            try {
+                EmoteImages.preloadProgressiveUrls(giftIconUrls) { snapshot ->
+                    giftIconBitmaps = snapshot
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("DanmakuInspector", "加载礼物图标失败：${e.message}")
+            }
+        }
     }
 
     // 过滤弹幕
@@ -135,6 +162,7 @@ fun DanmakuInspectorDialog(
     val totalCount = danmakuList.size
     val uniqueUsers = remember(danmakuList) { danmakuList.map { it.user }.distinct().size }
     val maxTimestampMs = remember(danmakuList) { danmakuList.maxOfOrNull { it.atMillis } ?: 0L }
+    val effectiveDurationMillis = durationMillis.takeIf { it > 0L } ?: maxTimestampMs
     val topUsers = remember(danmakuList) {
         danmakuList.groupingBy { it.user }.eachCount()
             .entries.sortedByDescending { it.value }.take(5)
@@ -267,6 +295,21 @@ fun DanmakuInspectorDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                }
+
+                if (giftSummary.hasAny) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GiftStat("付费礼物", GiftBannerLogic.formatYuan(giftSummary.paidGiftYuan).ifBlank { "¥0" }, "${giftSummary.giftEventCount} 条")
+                        GiftStat("大航海", GiftBannerLogic.formatYuan(giftSummary.memberYuan).ifBlank { "¥0" }, "${giftSummary.memberCount} 人次")
+                        GiftStat("醒目留言 SC", GiftBannerLogic.formatYuan(giftSummary.superChatYuan).ifBlank { "¥0" }, "${giftSummary.superChatCount} 条")
                     }
                 }
 
@@ -431,7 +474,16 @@ fun DanmakuInspectorDialog(
                             contentPadding = PaddingValues(8.dp),
                         ) {
                             items(filteredDanmaku) { item ->
-                                DanmakuRow(item, emoteBitmaps)
+                                DanmakuRow(
+                                    item = item,
+                                    emoteBitmaps = emoteBitmaps,
+                                    giftIconBitmaps = giftIconBitmaps,
+                                    sessionPlatform = sessionPlatform,
+                                    effectiveDurationMillis = effectiveDurationMillis,
+                                    onLocateAt = onLocateAt,
+                                    onClipGiftRange = onClipGiftRange,
+                                    onDismissRequest = onDismissRequest,
+                                )
                             }
                         }
                         AppVerticalScrollbar(
@@ -467,7 +519,21 @@ private fun StatTile(title: String, value: String, icon: androidx.compose.ui.gra
 private fun DanmakuRow(
     item: DanmakuItem,
     emoteBitmaps: Map<String, ImageBitmap>,
+    giftIconBitmaps: Map<String, ImageBitmap>,
+    sessionPlatform: PlatformId?,
+    effectiveDurationMillis: Long,
+    onLocateAt: ((Long) -> Unit)?,
+    onClipGiftRange: ((Long, Long, Long) -> Unit)?,
+    onDismissRequest: () -> Unit,
 ) {
+    val giftEntry = remember(item, sessionPlatform) {
+        if (item.isGiftBannerEvent(sessionPlatform)) GiftBannerLogic.buildBanners(listOf(item), sessionPlatform).firstOrNull() else null
+    }
+    val rawIconUrl = giftEntry?.iconUrl
+    val normalizedIconUrl = remember(rawIconUrl) { rawIconUrl?.let(EmoteImages::normalizeGiftIconUrl) }
+    val giftBitmap = normalizedIconUrl?.let(giftIconBitmaps::get)
+    val canClip = item.isGiftBannerEvent(sessionPlatform) || item.kind == DanmakuKind.SUPER_CHAT
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -475,7 +541,6 @@ private fun DanmakuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 时间戳
         Text(
             text = formatTimestamp(item.atMillis),
             style = MaterialTheme.typography.bodySmall.copy(
@@ -486,12 +551,8 @@ private fun DanmakuRow(
             modifier = Modifier.width(68.dp),
         )
 
-        // 勋章/等级标签
         if (!item.medalName.isNullOrBlank()) {
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
+            Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
                 Text(
                     text = "${item.medalName} ${item.medalLevel}",
                     style = MaterialTheme.typography.labelSmall,
@@ -501,7 +562,6 @@ private fun DanmakuRow(
             }
         }
 
-        // 用户名
         Text(
             text = item.user,
             style = MaterialTheme.typography.bodyMedium,
@@ -509,94 +569,148 @@ private fun DanmakuRow(
             color = MaterialTheme.colorScheme.primary,
             maxLines = 1,
         )
+        Text("：", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        // 分隔
-        Text(
-            text = "：",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        // 弹幕正文（有已加载的表情图时直接内嵌渲染行内表情与房间大表情，未就绪时平滑展示原文）
-        val bodyColor = when (item.kind) {
-            DanmakuKind.SUPER_CHAT -> MaterialTheme.colorScheme.error
-            DanmakuKind.GIFT -> MaterialTheme.colorScheme.tertiary
-            DanmakuKind.MEMBER -> MaterialTheme.colorScheme.secondary
-            else -> MaterialTheme.colorScheme.onSurface
-        }
-        val split = remember(item.text, item.emotes, emoteBitmaps) {
-            if (item.emotes.isEmpty() || emoteBitmaps.isEmpty()) null
-            else splitSegments(
-                text = item.text,
-                emotes = item.emotes,
-                emoteWidth = { spec ->
-                    emoteBitmaps[spec.url]?.let { EmoteImages.aspectRatio(it.width, it.height) }
-                },
-                measure = { it.length.toFloat() },
-            )
-        }
-        if (split == null || split.segments.none { it is Segment.Emote }) {
-            Text(
-                text = item.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = bodyColor,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            val emoteHeightSp = if (split.wholeCount > 0 && split.segments.size == 1) 28f else 20f
-            val inlineContent = remember(split, emoteBitmaps, emoteHeightSp) {
-                buildMap<String, InlineTextContent> {
-                    split.segments.forEachIndexed { idx, seg ->
-                        if (seg is Segment.Emote) {
-                            val bmp = emoteBitmaps[seg.url] ?: return@forEachIndexed
-                            val widthSp = (emoteHeightSp * seg.width.coerceIn(0.4f, 3.0f)).sp
-                            put(
-                                "e_$idx",
-                                InlineTextContent(
-                                    Placeholder(
-                                        width = widthSp,
-                                        height = emoteHeightSp.sp,
-                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
-                                    ),
-                                ) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = seg.fallbackText,
-                                        contentScale = ContentScale.Fit,
-                                        filterQuality = FilterQuality.Medium,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                },
+        if (giftEntry != null) {
+            if (giftBitmap != null) {
+                Image(
+                    bitmap = giftBitmap,
+                    contentDescription = giftEntry.giftName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)),
+                )
+            } else {
+                Icon(
+                    imageVector = if (giftEntry.kind == DanmakuKind.MEMBER) Icons.Default.WorkspacePremium else Icons.Default.CardGiftcard,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (giftEntry.kind == DanmakuKind.MEMBER) GiftBannerLogic.guardLabel(giftEntry.guardLevel) ?: giftEntry.giftName
+                        else "${giftEntry.giftName} ×${giftEntry.count}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    giftEntry.blindBoxName?.let { blindBoxName ->
+                        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                            Text(
+                                text = "盲盒：$blindBoxName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val amount = GiftBannerLogic.formatYuan(giftEntry.priceYuan, giftEntry.isSilver, giftEntry.guardLevel)
+                    if (amount.isNotBlank()) {
+                        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.tertiaryContainer) {
+                            Text(amount, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                        }
+                    }
+                    GiftBannerLogic.guardLabel(giftEntry.guardLevel)?.let { guardLabel ->
+                        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                            Text(guardLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                        }
+                    }
+                }
             }
-            val annotated = remember(split, inlineContent) {
-                buildAnnotatedString {
-                    split.segments.forEachIndexed { idx, seg ->
-                        when (seg) {
-                            is Segment.Text -> append(seg.text)
-                            is Segment.Emote -> {
-                                val id = "e_$idx"
-                                if (id in inlineContent) {
-                                    appendInlineContent(id, seg.fallbackText)
-                                } else {
-                                    append(seg.fallbackText)
+        } else {
+            val bodyColor = if (item.kind == DanmakuKind.SUPER_CHAT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            val split = remember(item.text, item.emotes, emoteBitmaps) {
+                if (item.emotes.isEmpty() || emoteBitmaps.isEmpty()) null
+                else splitSegments(
+                    text = item.text,
+                    emotes = item.emotes,
+                    emoteWidth = { spec -> emoteBitmaps[spec.url]?.let { EmoteImages.aspectRatio(it.width, it.height) } },
+                    measure = { it.length.toFloat() },
+                )
+            }
+            if (split == null || split.segments.none { it is Segment.Emote }) {
+                Text(item.text, style = MaterialTheme.typography.bodyMedium, color = bodyColor, modifier = Modifier.weight(1f))
+            } else {
+                val emoteHeightSp = if (split.wholeCount > 0 && split.segments.size == 1) 28f else 20f
+                val inlineContent = remember(split, emoteBitmaps, emoteHeightSp) {
+                    buildMap<String, InlineTextContent> {
+                        split.segments.forEachIndexed { idx, seg ->
+                            if (seg is Segment.Emote) {
+                                val bmp = emoteBitmaps[seg.url] ?: return@forEachIndexed
+                                put("e_$idx", InlineTextContent(
+                                    Placeholder((emoteHeightSp * seg.width.coerceIn(0.4f, 3.0f)).sp, emoteHeightSp.sp,
+                                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter),
+                                ) {
+                                    Image(bitmap = bmp, contentDescription = seg.fallbackText, contentScale = ContentScale.Fit,
+                                        filterQuality = FilterQuality.Medium, modifier = Modifier.fillMaxSize())
+                                })
+                            }
+                        }
+                    }
+                }
+                val annotated = remember(split, inlineContent) {
+                    buildAnnotatedString {
+                        split.segments.forEachIndexed { idx, seg ->
+                            when (seg) {
+                                is Segment.Text -> append(seg.text)
+                                is Segment.Emote -> {
+                                    val id = "e_$idx"
+                                    if (id in inlineContent) appendInlineContent(id, seg.fallbackText) else append(seg.fallbackText)
                                 }
                             }
                         }
                     }
                 }
+                Text(annotated, inlineContent = inlineContent, style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor, modifier = Modifier.weight(1f))
             }
-            Text(
-                text = annotated,
-                inlineContent = inlineContent,
-                style = MaterialTheme.typography.bodyMedium,
-                color = bodyColor,
-                modifier = Modifier.weight(1f),
-            )
         }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (onLocateAt != null) {
+                AppTooltip("定位到播放器") {
+                    TextButton(onClick = { onLocateAt(item.atMillis); onDismissRequest() }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
+                        Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text("定位", fontSize = 11.sp)
+                    }
+                }
+            }
+            if (onClipGiftRange != null && canClip) {
+                AppTooltip("以此事件为中心截取前 10 秒、后 20 秒") {
+                    TextButton(
+                        onClick = {
+                            val (clipStart, clipEnd) = GiftMarkers.clampClipRange(item.atMillis, item.atMillis, effectiveDurationMillis)
+                            onClipGiftRange(clipStart, clipEnd, item.atMillis)
+                            onDismissRequest()
+                        },
+                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
+                    ) {
+                        Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text("高光切片", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GiftStat(title: String, amount: String, detail: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(amount, style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.SemiBold)
+        Text(detail, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.outline)
     }
 }
 

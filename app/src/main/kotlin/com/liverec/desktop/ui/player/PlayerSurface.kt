@@ -35,7 +35,8 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
-import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
@@ -97,6 +98,7 @@ fun PlayerSurface(
     emoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
     /** 统一弹幕样式配置（非空时完全接管字号、不透明度、区域、速度与常规/SC 开关，与硬压制 1:1 对齐）。 */
     danmakuStyle: DanmakuStyleConfig? = null,
+    sessionPlatform: PlatformId? = null,
 ) {
     BoxWithConstraints(
         modifier = modifier
@@ -159,6 +161,7 @@ fun PlayerSurface(
                 textMeasurer = textMeasurer,
                 topInsetPx = danmakuTopInset,
                 emoteBitmaps = emoteBitmaps,
+                sessionPlatform = sessionPlatform,
             )
         }
 
@@ -193,6 +196,7 @@ private fun DanmakuLayer(
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
     topInsetPx: Float,
     emoteBitmaps: Map<String, ImageBitmap>,
+    sessionPlatform: PlatformId?,
 ) {
     val metrics = remember(viewportRect, style) {
         computeDanmakuMetrics(viewportRect, style)
@@ -218,8 +222,8 @@ private fun DanmakuLayer(
             metrics.laneCount
         }
     }
-    val scrollingDanmaku = remember(danmaku) {
-        danmaku.filter { it.kind != DanmakuKind.SUPER_CHAT }
+    val scrollingDanmaku = remember(danmaku, sessionPlatform) {
+        danmaku.filter { it.isScrollingDanmaku(sessionPlatform) }
     }
 
     // 文本排版按「文本/字号/列表」单独记忆，渐进下载表情批次回推时直接复用已测宽的 TextLayoutResult，不重复全量排版。

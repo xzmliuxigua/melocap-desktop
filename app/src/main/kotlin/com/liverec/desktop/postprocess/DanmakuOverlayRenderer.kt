@@ -1,6 +1,8 @@
 package com.liverec.desktop.postprocess
 
+import androidx.compose.ui.graphics.toArgb
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.danmaku.ActiveGiftBanner
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
@@ -8,11 +10,16 @@ import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.GiftBannerEntry
+import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.danmaku.giftBannerHeading
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
-import kotlin.math.roundToInt
+import com.liverec.desktop.platform.PlatformId
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ColorAlphaType
@@ -51,6 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.ceil
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * 需要硬压制进画面的弹幕配置快照。
@@ -62,27 +70,39 @@ data class DanmakuOverlaySpec(
     val includeSuperChat: Boolean = false,
     val style: DanmakuStyleConfig = DanmakuStyleConfig(),
     val filter: DanmakuFilterConfig? = null,
+    val includeGiftBanners: Boolean = false,
+    val sessionPlatform: PlatformId? = null,
 ) {
     val effectiveStyle: DanmakuStyleConfig get() = style.sanitized()
     val effectiveIncludeNormal: Boolean get() = includeNormal && effectiveStyle.showNormal
     val effectiveIncludeSuperChat: Boolean get() = includeSuperChat && effectiveStyle.showSuperChat
+    val effectiveIncludeGiftBanners: Boolean get() = includeGiftBanners
 
     fun resolvedItems(): List<DanmakuItem> =
         if (filter != null) DanmakuFilter.apply(items, filter) else items
 
     fun hasAnyEmotes(): Boolean =
-        effectiveIncludeNormal && resolvedItems().any { it.kind != DanmakuKind.SUPER_CHAT && it.emotes.isNotEmpty() }
+        effectiveIncludeNormal && resolvedItems().any { it.isScrollingDanmaku(sessionPlatform) && it.emotes.isNotEmpty() }
+
+    fun hasAnyGiftBanners(): Boolean =
+        effectiveIncludeGiftBanners && resolvedItems().any { it.isGiftBannerEvent(sessionPlatform) }
+
+    fun hasAnySuperChats(): Boolean =
+        effectiveIncludeSuperChat && resolvedItems().any { it.kind == DanmakuKind.SUPER_CHAT }
+
+    fun shouldUseSkiaOverlay(): Boolean =
+        hasAnyEmotes() || hasAnyGiftBanners() || hasAnySuperChats()
 }
 
 /**
- * 基于 Skia 离屏光栅化的弹幕 + 表情包 + 醒目留言（SC）透明叠层渲染器。
+ * 基于 Skia 离屏光栅化的透明叠层：顶部弹幕及表情、左下醒目留言（SC）、右下礼物和上舰。
  *
  * ## 对齐移动端 `DanmakuCanvasOverlay` 并适配桌面 FFmpeg 管线
  * - 复用同一份 [DanmakuTrack] 切段与排轨规则，支持行内小表情、装扮表情、房间大表情与 `(xN)` 折叠后缀；
  * - 使用 Skia `ParagraphBuilder` 自动完成中/日/韩/符号系统字体回退，杜绝单字体 `drawString` 的豆腐块；
  * - 滑动窗口级单条弹幕位图缓存：一条弹幕停留一个滚动周期（30fps 下约 240 帧），仅首次入屏时排版描边贴图 1 次，
  *   后续帧直接 `drawImage` 搬运，离屏立即释放原生句柄，兼顾高吞吐与低内存；
- * - 无可见弹幕与 SC 的空帧直接复用共享全零块写出，零绘图、零大块 GC 分配。
+ * - 三层均不可见时直接复用共享全零块写出，零绘图、零大块 GC 分配。
  */
 internal class DanmakuOverlayRenderer(
     val videoWidth: Int,
@@ -93,6 +113,11 @@ internal class DanmakuOverlayRenderer(
     val includeSuperChat: Boolean = false,
     style: DanmakuStyleConfig = DanmakuStyleConfig(),
     filter: DanmakuFilterConfig? = null,
+    val includeGiftBanners: Boolean = false,
+    private val sessionPlatform: PlatformId? = null,
+    giftIcons: Map<String, SkiaImage> = emptyMap(),
+    // 保留 2317059 的具名参数兼容；新调用统一使用 giftIcons。
+    private val giftIconImages: Map<String, SkiaImage> = giftIcons,
 ) : AutoCloseable {
 
     val appliedStyle: DanmakuStyleConfig = style.sanitized()
@@ -158,12 +183,13 @@ internal class DanmakuOverlayRenderer(
         isAntiAlias = true
         mode = PaintMode.FILL
     }
+    private val giftImagePaint = Paint().apply { isAntiAlias = true }
 
     private val textWidthCache = HashMap<String, Float>()
     private val sampleLineHeight: Float = measureParagraph("汉", fontSize, mediumFontStyle).second.coerceAtLeast(fontSize)
 
     internal val track: DanmakuTrack? = if (effectiveIncludeNormal) {
-        val scrolling = preparedItems.filter { it.kind != DanmakuKind.SUPER_CHAT }
+        val scrolling = preparedItems.filter { it.isScrollingDanmaku(sessionPlatform) }
         DanmakuTrack.build(
             source = scrolling,
             laneCount = laneCount,
@@ -184,14 +210,15 @@ internal class DanmakuOverlayRenderer(
         emptyList()
     }
 
+    private val giftBanners = if (includeGiftBanners) GiftBannerLogic.buildBanners(preparedItems, sessionPlatform) else emptyList()
+    private val hasSuperChats = scItems.isNotEmpty()
+    private val hasGiftBanners = giftBanners.isNotEmpty()
+
     val overlayWidth: Int = evenCeil(safeVideoWidth, safeVideoWidth)
 
-    /**
-     * 无 SC 时只需覆盖顶部滚动弹幕条带高度，减少 15%~20% 透明帧传输带宽；
-     * 含 SC 时覆盖全画幅以绘制左下角悬浮卡片。
-     */
-    val overlayHeight: Int = if (effectiveIncludeSuperChat && scItems.isNotEmpty()) {
-        evenCeil(safeVideoHeight, safeVideoHeight)
+    /** 底部有卡片时覆盖全画幅（奇数高向上补一行）；否则仅传输顶部滚动弹幕条带。 */
+    val overlayHeight: Int = if (hasSuperChats || hasGiftBanners) {
+        safeVideoHeight + safeVideoHeight % 2
     } else {
         val band = ceil(topMargin + laneCount * laneHeight + sampleLineHeight + spritePad * 2f).toInt()
         evenCeil(band.coerceIn(2, safeVideoHeight), safeVideoHeight)
@@ -222,11 +249,19 @@ internal class DanmakuOverlayRenderer(
     )
 
     private val activeSprites = LinkedHashMap<Int, CachedSprite>()
+    // 只缓存当前可见横幅。入/退场逐帧移动整张卡片，不重复排版文字或解码图标。
+    private val activeGiftCards = HashMap<GiftBannerEntry, SkiaImage>()
     private val zeroChunk = ByteArray(STREAM_CHUNK_BYTES)
     private var closed = false
 
     fun emoteStatsReport(aspectCount: Int): String =
         track?.emoteStats?.report(aspectCount) ?: "未启用滚动弹幕"
+
+    /** 重置滑动窗口缓存（用于编码器降级重试从首帧重播）。 */
+    fun resetForReplay() {
+        clearSprites()
+        evictInactiveGiftCards(emptyList())
+    }
 
     /**
      * 渲染 [nowMillis] 时刻的透明叠层帧。
@@ -235,11 +270,13 @@ internal class DanmakuOverlayRenderer(
     fun renderFrame(nowMillis: Long): Boolean {
         check(!closed) { "DanmakuOverlayRenderer already closed" }
 
-        val activeSc = if (effectiveIncludeSuperChat && scItems.isNotEmpty()) {
+        val activeSc = if (hasSuperChats) {
             SuperChatLogic.activeSuperChats(scItems, nowMillis, maxCount = 3)
         } else {
             emptyList()
         }
+        val activeGifts = if (hasGiftBanners) GiftBannerLogic.activeBanners(giftBanners, nowMillis) else emptyList()
+        evictInactiveGiftCards(activeGifts)
 
         val currentTrack = track
         var hasVisibleDanmaku = false
@@ -250,15 +287,12 @@ internal class DanmakuOverlayRenderer(
             }
         }
 
-        if (!hasVisibleDanmaku && activeSc.isEmpty()) {
-            if (activeSprites.isNotEmpty()) evictExpiredSprites(nowMillis)
-            return false
-        }
+        if (activeSprites.isNotEmpty()) evictExpiredSprites(nowMillis)
+        if (!hasVisibleDanmaku && activeSc.isEmpty() && activeGifts.isEmpty()) return false
 
         frameCanvas.clear(0)
 
         if (currentTrack != null && hasVisibleDanmaku) {
-            evictExpiredSprites(nowMillis)
             val from = nowMillis - travelMillis
             currentTrack.forEachVisible(from, nowMillis) { i ->
                 val x = currentTrack.xAt(i, nowMillis, 0f, safeVideoWidth.toFloat())
@@ -268,9 +302,8 @@ internal class DanmakuOverlayRenderer(
             }
         }
 
-        if (activeSc.isNotEmpty()) {
-            drawSuperChatCards(frameCanvas, activeSc)
-        }
+        if (activeSc.isNotEmpty()) drawSuperChatCards(frameCanvas, activeSc)
+        if (activeGifts.isNotEmpty()) drawGiftBanners(frameCanvas, activeGifts)
 
         return true
     }
@@ -368,7 +401,9 @@ internal class DanmakuOverlayRenderer(
             fontScale = appliedStyle.fontScale,
         )
         val scale = metrics.scale
-        val cardWidth = metrics.cardWidth
+        val cardWidth = if (hasGiftBanners) {
+            metrics.cardWidth.coerceAtMost(safeVideoWidth * GiftBannerLogic.MAX_WIDTH_RATIO)
+        } else metrics.cardWidth
         val xLeft = metrics.xLeft
         val yBottomStart = metrics.yBottomStart
         val cardGap = metrics.cardGap
@@ -394,27 +429,30 @@ internal class DanmakuOverlayRenderer(
             val (headerArgb, bodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
             val cardBounds = Rect.makeXYWH(xLeft, cardTop, cardWidth, totalH)
 
-            // 用户名 + 价格先完成测宽（避免在 saveLayer 内额外状态切换）
+            // 用户名 + 价格先完成测宽（避免在 saveLayer 内额外状态切换）。
             val priceText = SuperChatLogic.formatPrice(sc.price)
             val priceW = measureParagraph(priceText, cardFontSize, boldFontStyle).first
-            val maxUserW = (cardWidth - bodyPadX * 2f - priceW - 8f * scale).coerceAtLeast(24f)
+            val maxUserW = cardWidth - bodyPadX * 2f - priceW - 8f * scale
             val userText = SuperChatLogic.ellipsizeText(sc.user.ifBlank { "观众" }, maxUserW) { s ->
                 measureParagraph(s, cardFontSize, boldFontStyle).first
             }
 
-            // 整张 SC 卡片通过 saveLayer 统一应用一次 style.opacity，避免标题/正文底色与文字叠层产生二次透色
+            // 整张 SC 卡片仅应用一次 style.opacity；窄画面或长字形也不能越出左侧分区。
             canvas.saveLayer(cardBounds, imagePaint)
             try {
-                // 卡片圆角底色（正文区颜色）
+                canvas.clipRect(cardBounds)
                 scBgPaint.color = bodyArgb
                 canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner), scBgPaint)
 
-                // 顶部标题栏（仅裁出上半区圆角）
+                // 顶部标题栏（仅裁出上半区圆角）。
                 canvas.save()
-                canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
-                scBgPaint.color = headerArgb
-                canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
-                canvas.restore()
+                try {
+                    canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
+                    scBgPaint.color = headerArgb
+                    canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
+                } finally {
+                    canvas.restore()
+                }
 
                 val headerTextY = cardTop + ((headerH - cardFontSize * 1.2f) * 0.5f).coerceAtLeast(1f)
                 fillPaint.color = 0xFFFFFFFF.toInt()
@@ -423,7 +461,7 @@ internal class DanmakuOverlayRenderer(
                     it.paint(canvas, xLeft + cardWidth - bodyPadX - priceW, headerTextY)
                 }
 
-                // 正文多行
+                // 正文多行。
                 fillPaint.color = 0xFFF6F6F6.toInt()
                 var lineY = headerBottom + bodyPadY * 0.85f
                 for (line in lines) {
@@ -438,6 +476,151 @@ internal class DanmakuOverlayRenderer(
 
             cursorBottom = cardTop - cardGap
         }
+    }
+
+    private fun drawGiftBanners(canvas: Canvas, active: List<ActiveGiftBanner>) {
+        val baseScale = (minOf(safeVideoWidth, safeVideoHeight) / 720f).coerceIn(0.6f, 2.5f) * appliedStyle.fontScale
+        val cardWidth = (320f * baseScale).coerceAtMost(safeVideoWidth * GiftBannerLogic.MAX_WIDTH_RATIO)
+        val scale = cardWidth / 320f
+        val cardHeight = 54f * scale
+        val xRight = safeVideoWidth * 0.975f
+        val xLeft = xRight - cardWidth
+        var bottom = safeVideoHeight * 0.96f
+        for (banner in active.asReversed()) {
+            val top = bottom - cardHeight
+            if (top < 0f) break
+            bottom = top - 6f * scale
+
+            val progress = (banner.enterProgress * (1f - banner.exitProgress)).coerceIn(0f, 1f)
+            val opacity = progress * progress * (3f - 2f * progress)
+            val alpha = (255f * opacity * appliedStyle.opacity).roundToInt().coerceIn(0, 255)
+            if (alpha == 0) continue
+            val slide = (1f - opacity) * 18f * scale
+            val card = activeGiftCards.getOrPut(banner.entry) {
+                renderGiftCard(banner.entry, cardWidth, cardHeight, scale)
+            }
+            giftImagePaint.alpha = alpha
+            canvas.save()
+            try {
+                // 动画也不能越过右侧安全边距或占用中间分区。
+                canvas.clipRect(Rect.makeXYWH(xLeft, top, cardWidth, cardHeight), true)
+                canvas.drawImage(card, xLeft + slide, top, giftImagePaint)
+            } finally {
+                canvas.restore()
+            }
+        }
+    }
+
+    private fun renderGiftCard(entry: GiftBannerEntry, width: Float, height: Float, scale: Float): SkiaImage {
+        val info = ImageInfo(ceil(width).toInt(), ceil(height).toInt(), ColorType.BGRA_8888, ColorAlphaType.PREMUL)
+        val colors = GiftBannerLogic.tierColorsFor(entry.priceYuan, entry.guardLevel, entry.isSilver)
+        val inkOnAccent = colors.containerBgArgb or OPAQUE
+        val amount = GiftBannerLogic.formatYuan(entry.priceYuan, entry.isSilver, entry.guardLevel)
+            .ifBlank { GiftBannerLogic.guardLabel(entry.guardLevel).orEmpty() }
+        val amountSize = 13f * scale
+        val pillPad = 8f * scale
+        val pillHeight = 24f * scale
+        val pillWidth = if (amount.isEmpty()) 0f else {
+            (ceil(measureParagraph(amount, amountSize, boldFontStyle).first) + 2f * pillPad + 1f)
+                .coerceAtMost(width * 0.35f)
+        }
+        val pillX = width - 9f * scale - pillWidth
+        val textX = 54f * scale
+        val textWidth = pillX - textX - (if (pillWidth > 0f) 8f * scale else 0f)
+
+        return Surface.makeRaster(info).use { surface ->
+            val canvas = surface.canvas
+            canvas.clear(0)
+            val shape = RRect.makeXYWH(0f, 0f, width, height, 12f * scale)
+            Paint().use { paint ->
+                paint.isAntiAlias = true
+                paint.color = colors.containerBgArgb
+                canvas.drawRRect(shape, paint)
+                canvas.save()
+                try {
+                    canvas.clipRRect(shape, true)
+                    paint.color = colors.accentBgArgb
+                    canvas.drawRect(Rect.makeXYWH(0f, 0f, 4f * scale, height), paint)
+                    paint.mode = PaintMode.STROKE
+                    paint.strokeWidth = 2f * scale   // 裁掉外半侧描边后仍有一线边缘。
+                    paint.color = colors.borderArgb
+                    canvas.drawRRect(shape, paint)
+                    paint.mode = PaintMode.FILL
+
+                    val iconSide = 36f * scale
+                    val iconBox = RRect.makeXYWH(9f * scale, (height - iconSide) / 2f, iconSide, iconSide, 8f * scale)
+                    drawGiftIcon(canvas, entry, iconBox, paint, colors.accentBgArgb, inkOnAccent)
+
+                    if (pillWidth > 0f) {
+                        paint.color = colors.accentBgArgb
+                        val pillTop = (height - pillHeight) / 2f
+                        canvas.drawRRect(RRect.makeXYWH(pillX, pillTop, pillWidth, pillHeight, pillHeight / 2f), paint)
+                        fillPaint.color = inkOnAccent
+                        buildParagraph(amount, amountSize, boldFontStyle, fillPaint, pillWidth - 2f * pillPad).use { label ->
+                            val x = pillX + (pillWidth - label.longestLine) / 2f
+                            label.paint(canvas, x, (height - label.height) / 2f)
+                        }
+                    }
+
+                    fillPaint.color = colors.subText.toArgb()
+                    buildParagraph(entry.giftBannerHeading(), 12.5f * scale, mediumFontStyle, fillPaint, textWidth).use {
+                        it.paint(canvas, textX, 8f * scale)
+                    }
+                    drawGiftName(canvas, entry, textX, 26f * scale, textWidth, scale, colors.text.toArgb())
+                } finally {
+                    canvas.restore()
+                }
+            }
+            surface.makeImageSnapshot()
+        }
+    }
+
+    private fun drawGiftIcon(canvas: Canvas, entry: GiftBannerEntry, box: RRect, paint: Paint, accent: Int, ink: Int) {
+        val icon = entry.iconUrl?.let { giftIconImages[it] }?.takeIf { it.width > 0 && it.height > 0 }
+        paint.color = if (icon != null) (accent and 0xFFFFFF) or 0x40000000 else accent
+        canvas.drawRRect(box, paint)
+        canvas.save()
+        try {
+            canvas.clipRRect(box, true)
+            if (icon != null) {
+                val fit = minOf(box.width / icon.width, box.height / icon.height)
+                val w = icon.width * fit
+                val h = icon.height * fit
+                val src = Rect.makeWH(icon.width.toFloat(), icon.height.toFloat())
+                val dst = Rect.makeXYWH(box.left + (box.width - w) / 2f, box.top + (box.height - h) / 2f, w, h)
+                // 图标先满不透明绘入横幅缓存，整卡合成时才应用一次 style.opacity。
+                canvas.drawImageRect(icon, src, dst, SamplingMode.MITCHELL, spriteEmotePaint, true)
+            } else {
+                val symbol = if (entry.kind == DanmakuKind.MEMBER) "舰" else {
+                    val name = entry.giftName.trim().ifEmpty { "礼" }
+                    name.substring(0, name.offsetByCodePoints(0, 1))
+                }
+                fillPaint.color = ink
+                buildParagraph(symbol, box.height * 0.52f, boldFontStyle, fillPaint).use { label ->
+                    label.paint(canvas, box.left + (box.width - label.maxIntrinsicWidth) / 2f, box.top + (box.height - label.height) / 2f)
+                }
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun drawGiftName(canvas: Canvas, entry: GiftBannerEntry, x: Float, y: Float, width: Float, scale: Float, argb: Int) {
+        val size = 15f * scale
+        val gap = 5f * scale
+        val quantity = "×${entry.count}"
+        val quantityWidth = minOf(ceil(measureParagraph(quantity, size, boldFontStyle).first) + 1f, width)
+        fillPaint.color = argb
+        var quantityX = x
+        val nameWidth = width - quantityWidth - gap
+        if (nameWidth > 0f) {
+            val name = entry.giftName.replace('\n', ' ').replace('\r', ' ')
+            buildParagraph(name, size, boldFontStyle, fillPaint, nameWidth).use { label ->
+                label.paint(canvas, x, y)
+                quantityX += label.longestLine.coerceAtMost(nameWidth) + gap
+            }
+        }
+        buildParagraph(quantity, size, boldFontStyle, fillPaint, quantityWidth).use { it.paint(canvas, quantityX, y) }
     }
 
     private fun measureDanmakuTextWidth(text: String): Float {
@@ -460,23 +643,29 @@ internal class DanmakuOverlayRenderer(
         sizePx: Float,
         fontStyle: FontStyle,
         foreground: Paint,
-    ): Paragraph {
-        val paraStyle = ParagraphStyle()
-        val textStyle = TextStyle()
-        textStyle.setFontFamilies(preferredFontFamilies)
-        textStyle.setFontSize(sizePx)
-        textStyle.setFontStyle(fontStyle)
-        textStyle.setForeground(foreground)
-        val builder = ParagraphBuilder(paraStyle, fontCollection)
-        try {
-            builder.pushStyle(textStyle)
-            builder.addText(text)
-            builder.popStyle()
-            return builder.build().apply { layout(Float.POSITIVE_INFINITY) }
-        } finally {
-            builder.close()
-            textStyle.close()
-            paraStyle.close()
+        layoutWidth: Float = Float.POSITIVE_INFINITY,
+    ): Paragraph = ParagraphStyle().use { paraStyle ->
+        if (layoutWidth.isFinite()) {
+            paraStyle.maxLinesCount = 1
+            paraStyle.ellipsis = "…"
+        }
+        TextStyle().use { textStyle ->
+            textStyle.setFontFamilies(preferredFontFamilies)
+            textStyle.setFontSize(sizePx)
+            textStyle.setFontStyle(fontStyle)
+            textStyle.setForeground(foreground)
+            ParagraphBuilder(paraStyle, fontCollection).use { builder ->
+                builder.pushStyle(textStyle)
+                builder.addText(text)
+                builder.popStyle()
+                val paragraph = builder.build()
+                try {
+                    paragraph.layout(layoutWidth)
+                } catch (t: Throwable) {
+                    paragraph.close()
+                    throw t
+                }
+            }
         }
     }
 
@@ -493,6 +682,17 @@ internal class DanmakuOverlayRenderer(
         }
     }
 
+    private fun evictInactiveGiftCards(active: List<ActiveGiftBanner>) {
+        val iter = activeGiftCards.entries.iterator()
+        while (iter.hasNext()) {
+            val (entry, card) = iter.next()
+            if (active.none { it.entry == entry }) {
+                iter.remove()
+                runCatching { card.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放礼物横幅位图失败", it) }
+            }
+        }
+    }
+
     private fun clearSprites() {
         activeSprites.values.forEach { runCatching { it.image.close() } }
         activeSprites.clear()
@@ -502,6 +702,7 @@ internal class DanmakuOverlayRenderer(
         if (closed) return
         closed = true
         clearSprites()
+        evictInactiveGiftCards(emptyList())
         runCatching { frameCanvas.close() }
         runCatching { frameBitmap.close() }
         runCatching { strokePaint.close() }
@@ -509,7 +710,9 @@ internal class DanmakuOverlayRenderer(
         runCatching { spriteEmotePaint.close() }
         runCatching { imagePaint.close() }
         runCatching { scBgPaint.close() }
+        runCatching { giftImagePaint.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放礼物绘制画笔失败", it) }
         runCatching { fontCollection.close() }
+        // emoteImages 与 giftIconImages 由调用方管理，本渲染器只关闭自己创建的位图。
     }
 
     companion object {

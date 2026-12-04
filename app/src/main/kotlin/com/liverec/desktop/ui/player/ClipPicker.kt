@@ -56,6 +56,7 @@ class ClipPicker(
     val onUndo: () -> Unit,
     val onRemoveAt: (Int) -> Unit = {},
     val onDone: () -> Unit,
+    val onInjectRange: (ClipRange) -> Unit = {},
 )
 
 data class ClipPickState(
@@ -65,6 +66,19 @@ data class ClipPickState(
     /** 按用户实际标记先后记录的历史顺序，确保「撤销」总是撤回最近一次标记而非按时间轴最靠后的一段。 */
     val markHistory: List<ClipRange> = ranges,
 ) {
+    fun withInjectedRange(range: ClipRange): ClipPickState {
+        require(range.endMillis > range.startMillis) { "切片终点必须晚于起点" }
+        val exists = ranges.any {
+            it.startMillis == range.startMillis && it.endMillis == range.endMillis
+        }
+        return copy(
+            ranges = (if (exists) ranges else ranges + range)
+                .sortedWith(compareBy<ClipRange> { it.startMillis }.thenBy { it.endMillis }),
+            pendingStart = null,
+            message = null,
+        )
+    }
+
     fun markedAt(at: Long): ClipPickState {
         val start = pendingStart ?: return copy(pendingStart = at, message = null)
         return when {
@@ -167,6 +181,7 @@ fun rememberClipPicker(
         onUndo = { state = state.undone() },
         onRemoveAt = { state = state.removeAt(it) },
         onDone = { state = state.finish(onDone) },
+        onInjectRange = { state = state.withInjectedRange(it) },
     )
 }
 
@@ -539,6 +554,9 @@ fun ClipConfirmDialog(
     burnSubtitles: Boolean = false,
     hasSubtitles: Boolean = false,
     onBurnSubtitlesChange: (Boolean) -> Unit = {},
+    burnGiftBanners: Boolean = false,
+    hasGiftBanners: Boolean = false,
+    onBurnGiftBannersChange: (Boolean) -> Unit = {},
     autoRecognizeSubtitles: Boolean = false,
     canAutoRecognizeSubtitles: Boolean = false,
     subtitleEngineHint: String? = null,
@@ -555,7 +573,8 @@ fun ClipConfirmDialog(
     val effectiveBurnExistingSub = burnSubtitles && hasSubtitles
     val effectiveAutoRecognizeSub = autoRecognizeSubtitles && !hasSubtitles && canAutoRecognizeSubtitles
     val effectiveBurnSub = effectiveBurnExistingSub || effectiveAutoRecognizeSub
-    val needReencode = effectiveBurnDanmaku || effectiveBurnSub
+    val effectiveBurnGiftBanners = burnGiftBanners && hasGiftBanners
+    val needReencode = effectiveBurnDanmaku || effectiveBurnSub || effectiveBurnGiftBanners
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
@@ -655,6 +674,31 @@ fun ClipConfirmDialog(
                     },
                     fontSize = 12.sp,
                     color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (hasGiftBanners) {
+                    Modifier.clickable { onBurnGiftBannersChange(!burnGiftBanners) }
+                } else {
+                    Modifier
+                },
+            ) {
+                Checkbox(
+                    checked = effectiveBurnGiftBanners,
+                    onCheckedChange = onBurnGiftBannersChange,
+                    enabled = hasGiftBanners,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        hasGiftBanners -> "将礼物与大航海横幅烧录进画面（右下角渐变横幅）"
+                        isRecordingSession -> "这一场没有抓到可渲染的礼物或大航海事件"
+                        else -> "当前视频无礼物或大航海事件数据"
+                    },
+                    fontSize = 12.sp,
+                    color = if (hasGiftBanners) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                 )
             }
 

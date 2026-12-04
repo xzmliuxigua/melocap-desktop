@@ -23,6 +23,11 @@ data class PlaybackRequest(
     val isClipping: Boolean = false,
     /** 标签使用原录制时间，不能和 [startAtMillis] 的媒体时间混用。 */
     val initialMarker: PlaybackMarkerTarget? = null,
+    /** 可选的初始高光区间，由播放器注入切片状态。 */
+    val initialClipStartMs: Long? = null,
+    val initialClipEndMs: Long? = null,
+    /** 源视频已经烧录叠层，避免预览或导出时重复叠加。 */
+    val sourceAlreadyBurned: Boolean = false,
 ) {
     fun atPosition(positionMillis: Long): PlaybackRequest =
         copy(startAtMillis = positionMillis.coerceAtLeast(0L), initialMarker = null)

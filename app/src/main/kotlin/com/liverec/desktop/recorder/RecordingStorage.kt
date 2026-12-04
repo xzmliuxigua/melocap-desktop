@@ -374,6 +374,16 @@ object RecordingStorage {
         return File(sessionDir, COVER_NAME)
     }
 
+    fun isBurnedVideo(file: File): Boolean = file.name.equals(DANMAKU_MP4_NAME, ignoreCase = true)
+
+    /** 选取可重新叠加弹幕的非空成片；没有干净成片时不回退到硬压制文件。 */
+    fun cleanVideoIn(sessionDir: File): File? {
+        val plain = mp4In(sessionDir)
+        if (plain.isFile && plain.length() > 0L) return plain
+        val mkv = mkvIn(sessionDir)
+        return mkv.takeIf { it.isFile && it.length() > 0L }
+    }
+
     fun bestVideoIn(sessionDir: File): File? {
         val burned = danmakuMp4In(sessionDir)
         if (burned.isFile && burned.length() > 0L) return burned

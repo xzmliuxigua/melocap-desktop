@@ -3,10 +3,21 @@ package com.liverec.desktop.editing
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuFilter
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftMeta
+import com.liverec.desktop.danmaku.LoadedSkiaEmotes
+import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.player.MediaInfo
@@ -14,10 +25,18 @@ import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.DanmakuOverlayRenderer
 import com.liverec.desktop.postprocess.DanmakuOverlayResourceOwner
 import com.liverec.desktop.postprocess.DanmakuOverlaySpec
+import com.liverec.desktop.postprocess.DanmakuBurnStrategy
+import com.liverec.desktop.postprocess.DanmakuBurnWorker
 import com.liverec.desktop.postprocess.DanmakuOverlayStreamSession
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
+import com.liverec.desktop.postprocess.hasSelectedDanmaku
+import com.liverec.desktop.postprocess.SessionMediaTimeline
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.RecordingCleaner
+import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -25,7 +44,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
@@ -332,6 +350,16 @@ object FilmExporter {
     ): FilmOutcome = withContext(Dispatchers.IO) {
         if (plan.slices.isEmpty()) return@withContext FilmOutcome.Failed("这份剪辑没有可导出的画面")
 
+        val danmakuSpec = burnDanmakuOverlay?.takeIf { it.hasSelectedDanmaku() }
+        // 有结构化弹幕配置时按它筛选；旧 ASS 无法保证和本次图层开关一致。
+        val legacyDanmakuAss = burnDanmakuFile.takeIf { burnDanmakuOverlay == null }
+        // 计划已给出精确的文件与段内时间，不能在这里悄悄换成时间轴可能不同的源。
+        if ((danmakuSpec != null || legacyDanmakuAss != null) &&
+            plan.slices.any { !it.isStill && RecordingStorage.isBurnedVideo(it.file) }
+        ) {
+            return@withContext FilmOutcome.Failed("导出素材已压制弹幕，请改用未压制的源视频，避免重复叠加")
+        }
+
         val outputDir = output.absoluteFile.parentFile
         outputDir?.mkdirs()
         if (outputDir != null) {
@@ -340,17 +368,21 @@ object FilmExporter {
             }
         }
 
-        val tmp = File(outputDir, output.name + TEMP_SUFFIX)
-        val filterFile = File(outputDir, output.name + FILTER_SCRIPT_SUFFIX)
+        val nonce = java.util.UUID.randomUUID().toString().take(8)
+        val tmp = File(outputDir, "${output.name}.$nonce$TEMP_SUFFIX")
+        val filterFile = File(outputDir, "${output.name}.$nonce$FILTER_SCRIPT_SUFFIX")
         var subtitleFile: File? = null
         var styledAssFile: File? = null
         var generatedDanmakuFile: File? = null
-        var loadedEmotes: com.liverec.desktop.danmaku.LoadedSkiaEmotes? = null
         var pendingOverlayResources: DanmakuOverlayResourceOwner? = null
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
         // 留着的话下面「报告成功但什么都没写」那一步会被它的大小骗过去
         tmp.delete()
         filterFile.delete()
+
+        var loadedEmotes: LoadedSkiaEmotes? = null
+        var loadedGiftIcons: LoadedSkiaEmotes? = null
+        var overlayRenderer: DanmakuOverlayRenderer? = null
 
         try {
             currentCoroutineContext().ensureActive()
@@ -363,7 +395,6 @@ object FilmExporter {
                 val shape = probeCache[key] ?: probeSliceCancellable(slice, ffmpegBin).also { probeCache[key] = it }
                 shapes += shape
             }
-
             currentCoroutineContext().ensureActive()
             val canvas = canvasOf(shapes)
             val silentAudioIndex = computeSilentAudioIndex(plan.slices, shapes)
@@ -378,8 +409,8 @@ object FilmExporter {
                 onStage("准备弹幕/字幕烧录轨")
             }
 
-            // 优先从结构化弹幕走 Skia 透明叠层（支持 B站 行内小表情/房间大表情），多项目剪辑同样先投影切片弹幕。
-            // 统一在此处按 danmakuStyle + danmakuFilter 解析一次，并将下游 spec.filter 置空以杜绝二次过滤。
+            // 优先从结构化弹幕走 Skia 叠层；普通弹幕、礼物横幅和 SC 共用统一分流。
+            // 统一在此处完成样式、显示开关及过滤解析，并将下游 spec.filter 清空杜绝二次过滤。
             val resolvedOverlaySpec: DanmakuOverlaySpec? = resolveFilmDanmakuOverlaySpec(
                 burnDanmakuOverlay = burnDanmakuOverlay,
                 burnDanmaku = burnDanmaku,
@@ -389,37 +420,56 @@ object FilmExporter {
                 danmakuFilter = danmakuFilter,
                 durationOf = { part -> MediaProbe.probe(part, ffmpegBin).durationMillis },
             )
+            val reliableDimensions = shapes.any { it.hasVideo && it.width > 0 && it.height > 0 }
+            val burnStrategy = resolvedOverlaySpec?.let {
+                com.liverec.desktop.postprocess.DanmakuBurnWorker.resolveBurnStrategy(
+                    spec = it,
+                    reliableDimensions = reliableDimensions,
+                    totalDurationMillis = plan.filmMillis,
+                )
+            } ?: com.liverec.desktop.postprocess.DanmakuBurnStrategy.SKIP
+            val useSkiaDanmakuOverlay = burnStrategy == com.liverec.desktop.postprocess.DanmakuBurnStrategy.SKIA
 
-            if (resolvedOverlaySpec != null && resolvedOverlaySpec.hasAnyEmotes() && plan.filmMillis > 0L) {
-                loadedEmotes = EmoteImages.preloadSkia(resolvedOverlaySpec.items)
+            if (useSkiaDanmakuOverlay) {
+                val spec = checkNotNull(resolvedOverlaySpec)
+                if (spec.hasAnyEmotes()) {
+                    loadedEmotes = EmoteImages.preloadSkia(
+                        spec.resolvedItems().filter { it.isScrollingDanmaku(spec.sessionPlatform) },
+                    )
+                }
+                if (spec.hasAnyGiftBanners()) {
+                    runInterruptible(Dispatchers.IO) {
+                        loadedGiftIcons = EmoteImages.preloadSkiaUrls(
+                            GiftBannerLogic.iconUrlsOf(spec.resolvedItems(), spec.sessionPlatform),
+                        )
+                    }
+                }
             }
-
-            val useSkiaDanmakuOverlay = resolvedOverlaySpec != null &&
-                loadedEmotes?.images?.isNotEmpty() == true && plan.filmMillis > 0L
 
             val effectiveDanmakuFile: File? = when {
                 useSkiaDanmakuOverlay -> null
-                burnDanmakuFile != null -> burnDanmakuFile
                 resolvedOverlaySpec != null -> {
-                    val tmpDanmaku = File.createTempFile("liverec-film-danmaku-", ".ass").also {
-                        generatedDanmakuFile = it
+                    val spec = resolvedOverlaySpec
+                    File.createTempFile("liverec-film-danmaku-", ".ass").also { file ->
+                        generatedDanmakuFile = file
+                        file.writeText(
+                            DanmakuExport.toCombinedAss(
+                                items = spec.resolvedItems(),
+                                width = canvas.width,
+                                height = canvas.height,
+                                title = output.nameWithoutExtension,
+                                includeNormal = spec.effectiveIncludeNormal,
+                                includeSuperChat = spec.effectiveIncludeSuperChat,
+                                style = spec.effectiveStyle,
+                                includeGiftBanners = spec.effectiveIncludeGiftBanners,
+                                sessionPlatform = spec.sessionPlatform,
+                                filter = null,
+                            ),
+                            Charsets.UTF_8,
+                        )
                     }
-                    tmpDanmaku.writeText(
-                        DanmakuExport.toCombinedAss(
-                            items = resolvedOverlaySpec.items,
-                            width = canvas.width,
-                            height = canvas.height,
-                            title = output.nameWithoutExtension,
-                            includeNormal = resolvedOverlaySpec.effectiveIncludeNormal,
-                            includeSuperChat = resolvedOverlaySpec.effectiveIncludeSuperChat,
-                            style = resolvedOverlaySpec.effectiveStyle,
-                            filter = null,
-                        ),
-                        Charsets.UTF_8,
-                    )
-                    tmpDanmaku
                 }
-                else -> null
+                else -> legacyDanmakuAss
             }
 
             val softSubtitle = cues.isNotEmpty() && subtitleMode == "soft"
@@ -476,7 +526,7 @@ object FilmExporter {
             AppLog.i(
                 TAG,
                 "开始导出成片：${plan.slices.size} 段，画布 ${canvas.width}x${canvas.height}@${formatFpsArg(canvas.fps)}fps，" +
-                    "首选编码器 ${primary.displayName}${if (useSkiaDanmakuOverlay) "（含 Skia 弹幕表情叠层）" else ""}",
+                    "首选编码器 ${primary.displayName}${if (useSkiaDanmakuOverlay) "（含 Skia 弹幕叠层）" else ""}",
             )
 
             val timeout = timeoutFor(plan.filmMillis)
@@ -494,22 +544,33 @@ object FilmExporter {
                 }
                 val overlaySession = if (useSkiaDanmakuOverlay) {
                     val spec = checkNotNull(resolvedOverlaySpec)
-                    val emotes = loadedEmotes ?: EmoteImages.preloadSkia(spec.items).also { loadedEmotes = it }
+                    val emoteImages = loadedEmotes?.images.orEmpty()
+                    val giftIcons = loadedGiftIcons?.images.orEmpty()
                     val renderer = DanmakuOverlayRenderer(
                         videoWidth = canvas.width,
                         videoHeight = canvas.height,
-                        items = spec.items,
-                        emoteImages = emotes.images,
+                        items = spec.resolvedItems(),
+                        emoteImages = emoteImages,
                         includeNormal = spec.effectiveIncludeNormal,
                         includeSuperChat = spec.effectiveIncludeSuperChat,
                         style = spec.effectiveStyle,
+                        includeGiftBanners = spec.effectiveIncludeGiftBanners,
+                        sessionPlatform = spec.sessionPlatform,
+                        giftIcons = giftIcons,
                     )
-                    val resources = DanmakuOverlayResourceOwner(listOf(renderer, emotes))
+                    overlayRenderer = renderer
+                    val resources = DanmakuOverlayResourceOwner(
+                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons),
+                    )
                     pendingOverlayResources = resources
+                    overlayRenderer = null
                     loadedEmotes = null
-                    AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${renderer.emoteStatsReport(emotes.images.size)}")
+                    loadedGiftIcons = null
+                    if (emoteImages.isNotEmpty()) {
+                        AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${renderer.emoteStatsReport(emoteImages.size)}")
+                    }
                     val session = DanmakuOverlayStreamSession(renderer, plan.filmMillis, canvas.fps, resources)
-                    // 线程启动成功后，renderer 和表情图均由推流线程释放。
+                    // 线程启动成功后，renderer、表情图与礼物图均由推流线程释放。
                     pendingOverlayResources = null
                     session
                 } else {
@@ -558,7 +619,7 @@ object FilmExporter {
                     if (overlaySession != null && !overlaySession.closeAndAwait(5_000L)) {
                         AppLog.w(TAG, "切片弹幕叠层推流线程超时未退出，中止重试以保护 Skia 资源")
                         abortRetryOnStuckWorker = true
-                        // 推流线程仍持有资源所有权，会在自身 finally 中释放 renderer 和表情图。
+                        // 推流线程仍持有资源所有权，会在自身 finally 中释放 renderer、表情图与礼物图。
                     }
                 }
                 if (okOrTimeout == null) {
@@ -615,11 +676,26 @@ object FilmExporter {
             return@withContext FilmOutcome.Failed(e.message ?: "未知异常")
         } finally {
             try {
-                (pendingOverlayResources ?: loadedEmotes)?.close()
+                pendingOverlayResources?.close()
             } catch (t: Throwable) {
                 AppLog.w(TAG, "弹幕叠层资源清理失败：${t.message}", t)
             }
-            // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这一句收尾
+            try {
+                overlayRenderer?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "弹幕渲染器清理失败：${t.message}", t)
+            }
+            try {
+                loadedEmotes?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "弹幕表情图清理失败：${t.message}", t)
+            }
+            try {
+                loadedGiftIcons?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "礼物图标清理失败：${t.message}", t)
+            }
+            // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这里收尾。
             if (tmp.exists()) tmp.delete()
             if (filterFile.exists()) filterFile.delete()
             subtitleFile?.delete()
@@ -652,8 +728,12 @@ object FilmExporter {
             val cleanStyle = burnDanmakuOverlay.effectiveStyle
             val incNormal = burnDanmakuOverlay.effectiveIncludeNormal
             val incSc = burnDanmakuOverlay.effectiveIncludeSuperChat
-            if (!incNormal && !incSc) return null
-            val resolvedItems = burnDanmakuOverlay.resolvedItems()
+            val incGift = burnDanmakuOverlay.effectiveIncludeGiftBanners
+            if (!incNormal && !incSc && !incGift) return null
+            // 合并有结构化快照自带规则时以它为准，否则继承 master 的导出过滤配置，只过滤一次。
+            val effectiveFilter = burnDanmakuOverlay.filter ?: danmakuFilter
+            val resolvedItems = effectiveFilter?.let { DanmakuFilter.apply(burnDanmakuOverlay.items, it) }
+                ?: burnDanmakuOverlay.items
             if (resolvedItems.isEmpty()) return null
             return DanmakuOverlaySpec(
                 items = resolvedItems,
@@ -661,6 +741,8 @@ object FilmExporter {
                 includeSuperChat = incSc,
                 style = cleanStyle,
                 filter = null,
+                includeGiftBanners = incGift,
+                sessionPlatform = burnDanmakuOverlay.sessionPlatform,
             )
         }
         if (burnDanmaku && burnDanmakuFile == null) {
@@ -776,16 +858,15 @@ object FilmExporter {
         if (!filmsDir.exists()) return 0L
         return try {
             var freed = 0L
+            val staleArtifactPattern = Regex("""^(.+\.mp4)(?:\.[0-9a-f]{8})?(\.tmp|\.filters\.txt)$""", RegexOption.IGNORE_CASE)
             filmsDir.listFiles()
-                ?.filter {
-                    it.isFile && (it.name.endsWith(".mp4$TEMP_SUFFIX") || it.name.endsWith(".mp4$FILTER_SCRIPT_SUFFIX"))
+                ?.mapNotNull { file ->
+                    if (!file.isFile) return@mapNotNull null
+                    val match = staleArtifactPattern.matchEntire(file.name) ?: return@mapNotNull null
+                    file to File(filmsDir, match.groupValues[1])
                 }
-                ?.forEach { file ->
-                    val targetName = when {
-                        file.name.endsWith(TEMP_SUFFIX) -> file.name.removeSuffix(TEMP_SUFFIX)
-                        else -> file.name.removeSuffix(FILTER_SCRIPT_SUFFIX)
-                    }
-                    if (isOutputBusy(File(filmsDir, targetName))) return@forEach
+                ?.forEach { (file, target) ->
+                    if (isOutputBusy(target)) return@forEach
                     val size = file.length()
                     if (file.delete()) {
                         freed += size

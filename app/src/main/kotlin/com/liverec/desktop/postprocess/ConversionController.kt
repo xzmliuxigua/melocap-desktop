@@ -56,6 +56,7 @@ data class ConvertTask(
     val outputFile: File? = null,
     /** 本场录制带来的房间级覆盖项；手动发起的转换用默认（全继承）。 */
     val overrides: RoomOverrides = RoomOverrides(),
+    val burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
 )
 
 object ConversionController {
@@ -124,7 +125,12 @@ object ConversionController {
         enqueue(sessionDir, ConvertMode.TRANSMUX, overrides)
     }
 
-    fun enqueue(sessionDir: File, mode: ConvertMode, overrides: RoomOverrides = RoomOverrides()): String {
+    fun enqueue(
+        sessionDir: File,
+        mode: ConvertMode,
+        overrides: RoomOverrides = RoomOverrides(),
+        burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
+    ): String {
         val id = UUID.randomUUID().toString()
         // 排队也是占用，先和实际删除竞争租约，再读取场次信息或向队列公开任务。
         val lease = MediaPathLeases.tryAcquire(MediaPathLeases.Kind.CONVERSION, listOf(sessionDir))
@@ -141,6 +147,7 @@ object ConversionController {
                 mode = mode,
                 label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name,
                 overrides = overrides,
+                burnOptions = burnOptions,
             )
             if (lease == null || reason != null) {
                 lease?.close()
@@ -196,6 +203,14 @@ object ConversionController {
     fun enqueueRemuxMkv(sessionDir: File): String = enqueue(sessionDir, ConvertMode.MKV_SUBTITLE)
     fun enqueueBurnDanmaku(sessionDir: File): String = enqueue(sessionDir, ConvertMode.BURN_DANMAKU)
 
+    /** 重新入队失败或取消的任务，沿用原任务的房间覆盖项与压制图层。 */
+    fun retry(id: String): String? {
+        val task = _tasks.value.firstOrNull {
+            it.id == id && (it.phase == ConvertPhase.FAILED || it.phase == ConvertPhase.CANCELLED)
+        } ?: return null
+        return enqueue(task.sessionDir, task.mode, task.overrides, task.burnOptions)
+    }
+
     fun cancel(id: String) {
         synchronized(lock) {
             runningJobs[id]?.cancel()
@@ -249,6 +264,7 @@ object ConversionController {
                 sessionDir = task.sessionDir,
                 ffmpegBin = ffmpegBin,
                 hwPreference = hwAcc,
+                options = task.burnOptions,
                 onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
             )
         }

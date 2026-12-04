@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -435,17 +436,22 @@ fun MainWindow(
                                     scaleY = playerScale
                                 },
                         ) {
-                            PlayerScreen(
-                                files = current.files,
-                                sessionDir = current.sessionDir,
-                                title = current.title,
-                                subtitle = current.subtitle,
-                                startAtMillis = current.startAtMillis,
-                                initialMarker = current.initialMarker,
-                                initialClipping = current.isClipping,
-                                windowState = windowState,
-                                onBack = { playback = null },
-                            )
+                            key(current) {
+                                PlayerScreen(
+                                    files = current.files,
+                                    sessionDir = current.sessionDir,
+                                    title = current.title,
+                                    subtitle = current.subtitle,
+                                    startAtMillis = current.startAtMillis,
+                                    initialMarker = current.initialMarker,
+                                    initialClipping = current.isClipping,
+                                    initialClipStartMs = current.initialClipStartMs,
+                                    initialClipEndMs = current.initialClipEndMs,
+                                    sourceAlreadyBurned = current.sourceAlreadyBurned,
+                                    windowState = windowState,
+                                    onBack = { playback = null },
+                                )
+                            }
                         }
                     }
                 }

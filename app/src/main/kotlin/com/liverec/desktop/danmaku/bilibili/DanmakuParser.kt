@@ -3,6 +3,7 @@ package com.liverec.desktop.danmaku.bilibili
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.EmoteSpec
+import com.liverec.desktop.danmaku.GiftMeta
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +18,12 @@ internal sealed interface Parsed {
  */
 internal object DanmakuParser {
 
-    fun parse(json: String, atMillis: Long): Parsed {
+    fun parse(
+        json: String,
+        atMillis: Long,
+        giftIconResolver: ((Int) -> String?)? = null,
+        giftTracker: BilibiliGiftTracker? = null,
+    ): Parsed {
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return Parsed.Ignored
         val cmd = obj.optString("cmd", "")
 
@@ -26,8 +32,10 @@ internal object DanmakuParser {
         val item = when {
             cmd.startsWith("DANMU_MSG") -> parseDanmu(obj, atMillis)
             cmd.startsWith("SUPER_CHAT_MESSAGE") -> parseSuperChat(obj, atMillis)
-            cmd.startsWith("SEND_GIFT") -> parseGift(obj, atMillis)
-            cmd.startsWith("GUARD_BUY") -> parseGuard(obj, atMillis)
+            cmd.startsWith("SEND_GIFT") -> parseGift(obj, atMillis, giftIconResolver, giftTracker)
+            cmd.startsWith("COMBO_SEND") -> parseComboGift(obj, atMillis, giftIconResolver, giftTracker)
+            cmd.startsWith("GUARD_BUY") -> parseGuard(obj, atMillis, giftIconResolver, giftTracker, isToast = false)
+            cmd.startsWith("USER_TOAST_MSG") -> parseGuard(obj, atMillis, giftIconResolver, giftTracker, isToast = true)
             else -> null
         }
         return if (item == null) Parsed.Ignored else Parsed.Item(item)
@@ -143,36 +151,147 @@ internal object DanmakuParser {
         )
     }
 
-    private fun parseGift(obj: JSONObject, atMillis: Long): DanmakuItem? {
+    private fun parseGift(
+        obj: JSONObject,
+        atMillis: Long,
+        iconResolver: ((Int) -> String?)?,
+        tracker: BilibiliGiftTracker?,
+    ): DanmakuItem? {
         val d = obj.optJSONObject("data") ?: return null
-        val name = d.optString("giftName", "").takeIf { it.isNotEmpty() } ?: return null
-        val num = d.optInt("num", 1).coerceAtLeast(1)
-        val coinType = d.optString("coin_type", "gold")
-        val rawPrice = if (coinType.equals("silver", ignoreCase = true)) 0 else d.optInt("price", 0) * num
-        val priceRmb = rawPrice / 1000 // 1000 金瓜子 = 1 元
+        val name = nonBlank(d, "giftName") ?: return null
+        val giftId = d.optInt("giftId", d.optInt("gift_id", 0))
+        val num = count(d, "num")
+        val coinType = nonBlank(d, "coin_type") ?: "gold"
+        val totalCoin = coin(d, "total_coin").takeIf { it > 0 }
+            ?: (coin(d, "price").toLong() * num).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val comboId = nonBlank(d, "batch_combo_id")
+        val blind = d.optJSONObject("blind_gift")
+        val blindBoxName = blind?.let { nonBlank(it, "original_gift_name") }
+        val meta = GiftMeta(
+            sourcePlatform = "bilibili",
+            giftId = giftId,
+            giftName = name,
+            count = num,
+            coinType = coinType,
+            totalCoin = totalCoin,
+            comboId = comboId,
+            iconUrl = giftIcon(d, giftId, iconResolver),
+            blindBoxName = blindBoxName,
+            blindBoxPriceCoin = blind?.let { coin(it, "original_gift_price") } ?: 0,
+        )
+        tracker?.recordSendGift(comboId, num, totalCoin)
         return DanmakuItem(
             atMillis = atMillis,
-            text = if (num > 1) "$name ×$num" else name,
+            text = giftText(name, num) + (blindBoxName?.let { "（$it）" } ?: ""),
             user = d.optString("uname", ""),
             uid = d.optLong("uid", 0L),
             kind = DanmakuKind.GIFT,
-            price = priceRmb,
+            price = paidPrice(meta),
+            gift = meta,
         )
     }
 
-    private fun parseGuard(obj: JSONObject, atMillis: Long): DanmakuItem? {
+    private fun parseComboGift(
+        obj: JSONObject,
+        atMillis: Long,
+        iconResolver: ((Int) -> String?)?,
+        tracker: BilibiliGiftTracker?,
+    ): DanmakuItem? {
         val d = obj.optJSONObject("data") ?: return null
-        val name = d.optString("gift_name", "").takeIf { it.isNotEmpty() } ?: return null
+        val name = nonBlank(d, "gift_name") ?: nonBlank(d, "giftName") ?: return null
+        val giftId = d.optInt("gift_id", d.optInt("giftId", 0))
+        val comboNum = count(d, "combo_num")
+        val comboTotalCoin = coin(d, "combo_total_coin")
+        val comboId = nonBlank(d, "batch_combo_id")
+        val coinType = nonBlank(d, "coin_type") ?: if (comboTotalCoin > 0) "gold" else ""
+        val delta = if (tracker == null) {
+            BilibiliGiftTracker.ComboDelta(comboNum, comboTotalCoin)
+        } else {
+            tracker.acceptComboSend(comboId, comboNum, comboTotalCoin) ?: return null
+        }
+        val meta = GiftMeta(
+            sourcePlatform = "bilibili",
+            giftId = giftId,
+            giftName = name,
+            count = delta.deltaCount,
+            coinType = coinType,
+            totalCoin = delta.deltaCoin,
+            comboId = comboId,
+            iconUrl = giftIcon(d, giftId, iconResolver),
+        )
         return DanmakuItem(
             atMillis = atMillis,
-            text = name,
-            user = d.optString("username", ""),
+            text = giftText(name, delta.deltaCount),
+            user = d.optString("uname", ""),
             uid = d.optLong("uid", 0L),
-            kind = DanmakuKind.MEMBER,
-            medalLevel = d.optInt("guard_level", 0),
-            price = d.optInt("price", 0) / 1000,
+            kind = DanmakuKind.GIFT,
+            price = paidPrice(meta),
+            gift = meta,
         )
     }
+
+    private fun parseGuard(
+        obj: JSONObject,
+        atMillis: Long,
+        iconResolver: ((Int) -> String?)?,
+        tracker: BilibiliGiftTracker?,
+        isToast: Boolean,
+    ): DanmakuItem? {
+        val d = obj.optJSONObject("data") ?: return null
+        val guardLevel = d.optInt("guard_level", 0).coerceAtLeast(0)
+        val name = nonBlank(d, if (isToast) "role_name" else "gift_name") ?: when (guardLevel) {
+            1 -> "总督"
+            2 -> "提督"
+            3 -> "舰长"
+            else -> return null
+        }
+        val uid = d.optLong("uid", 0L)
+        val giftId = d.optInt("gift_id", 0)
+        val num = count(d, "num")
+        val unit = if (isToast) nonBlank(d, "unit").orEmpty() else ""
+        val meta = GiftMeta(
+            sourcePlatform = "bilibili",
+            giftId = giftId,
+            giftName = name,
+            count = num,
+            coinType = "gold",
+            totalCoin = coin(d, "price"), // 上舰 price 本身就是总金瓜子，不再乘 num。
+            guardLevel = guardLevel,
+            iconUrl = iconResolver?.invoke(giftId)?.let(::normalizeBilibiliGiftIconUrl),
+        )
+        if (tracker?.acceptGuard(uid, guardLevel) == false) return null
+        return DanmakuItem(
+            atMillis = atMillis,
+            text = giftText(name, num, unit),
+            user = d.optString("username", ""),
+            uid = uid,
+            kind = DanmakuKind.MEMBER,
+            medalLevel = guardLevel,
+            price = paidPrice(meta),
+            gift = meta,
+        )
+    }
+
+    private fun giftIcon(d: JSONObject, giftId: Int, resolver: ((Int) -> String?)?): String? =
+        normalizeBilibiliGiftIconUrl(d.optJSONObject("gift_info")?.optString("img_basic", "").orEmpty())
+            ?: resolver?.invoke(giftId)?.let(::normalizeBilibiliGiftIconUrl)
+
+    private fun paidPrice(meta: GiftMeta): Int =
+        if (meta.coinType.equals("silver", ignoreCase = true)) 0 else meta.totalCoin / 1000
+
+    private fun giftText(name: String, num: Int, unit: String = ""): String =
+        if (num > 1) "$name ×$num$unit" else name
+
+    private fun nonBlank(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.optString(key, "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun coin(obj: JSONObject, key: String): Int =
+        obj.optLong(key, 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+
+    private fun count(obj: JSONObject, key: String): Int =
+        obj.optLong(key, 1L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
     private const val DM_TYPE_BIG_EMOTE = 1
 }

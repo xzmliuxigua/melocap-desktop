@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -28,7 +29,10 @@ import org.jetbrains.skia.Image as SkiaImage
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -60,11 +64,13 @@ internal class LoadedSkiaEmotes(
 internal object EmoteImages {
 
     const val DIR_NAME = "emote_cache"
+    const val GIFT_DIR_NAME = "gift_icon_cache"
     const val MAX_CONCURRENCY = 8
     const val MEMORY_MAX = 512
     const val MAX_SESSION_EMOTES = 1024
     const val PROGRESSIVE_EMIT_INTERVAL_MS = 250L
     const val DEFAULT_BURN_BUDGET_MILLIS = 30_000L
+    const val DEFAULT_SKIA_BUDGET_MILLIS = DEFAULT_BURN_BUDGET_MILLIS
     const val MAX_EMOTE_BYTES = 8 * 1024 * 1024
     const val MAX_EMOTE_DIMENSION = 2048
     const val MAX_EMOTE_PIXELS = 2048L * 2048L
@@ -72,6 +78,56 @@ internal object EmoteImages {
 
     fun defaultCacheDir(): File =
         File(System.getProperty("user.home") ?: ".", ".liverec/$DIR_NAME")
+
+    /** 礼物图标独立于聊天表情磁盘缓存，避免两类资源互相影响淘汰。 */
+    fun defaultGiftCacheDir(): File =
+        File(System.getProperty("user.home") ?: ".", ".liverec/$GIFT_DIR_NAME")
+
+    /** 检查 B 站官方静态资源图床 HTTPS 地址；HTTP 升级只由 [normalizeGiftIconUrl] 执行。 */
+    fun isAllowedBilibiliAssetUrl(rawUrl: String): Boolean {
+        val normalized = normalizeUrl(rawUrl)
+        if (normalized.isEmpty()) return false
+        return try {
+            val uri = URI(normalized)
+            if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null) return false
+            if (uri.port != -1 && uri.port != 443) return false
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+            val authority = uri.rawAuthority?.lowercase(Locale.ROOT) ?: return false
+            if (authority != host && authority != "$host:443") return false
+            BILIBILI_ASSET_HOSTS.any { host == it || host.endsWith(".$it") }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 升级协议相对及官方 HTTP 图床链接，并统一 host/scheme 以稳定缓存 key。 */
+    fun normalizeGiftIconUrl(rawUrl: String): String? {
+        val normalized = normalizeUrl(rawUrl)
+        if (normalized.isEmpty()) return null
+        val parsed = try {
+            URI(normalized)
+        } catch (_: Exception) {
+            return null
+        }
+        if (parsed.rawUserInfo != null) return null
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return null
+        val candidate = when {
+            parsed.scheme.equals("https", ignoreCase = true) -> normalized
+            parsed.scheme.equals("http", ignoreCase = true) &&
+                BILIBILI_ASSET_HOSTS.any { host == it || host.endsWith(".$it") } -> {
+                val port = if (parsed.port == -1) "" else ":${parsed.port}"
+                buildString {
+                    append("https://").append(host).append(port)
+                    append(parsed.rawPath.orEmpty())
+                    parsed.rawQuery?.let { append('?').append(it) }
+                    parsed.rawFragment?.let { append('#').append(it) }
+                }
+            }
+            else -> return null
+        }
+        if (!isAllowedBilibiliAssetUrl(candidate)) return null
+        return canonicalHttpsUrl(candidate)
+    }
 
     fun urlsOf(items: List<DanmakuItem>): List<String> {
         val seen = LinkedHashSet<String>()
@@ -153,7 +209,7 @@ internal object EmoteImages {
             val fetched = loadProgressive(
                 urls = missing,
                 dir = dir,
-                fetch = ::httpGet,
+                fetch = { url -> httpGet(url) },
                 decode = ::decodeComposeBitmap,
                 emitIntervalMillis = emitIntervalMillis,
                 initial = out,
@@ -191,6 +247,155 @@ internal object EmoteImages {
         items: List<DanmakuItem>,
         dir: File = defaultCacheDir(),
     ): Map<String, ImageBitmap> = preloadProgressive(items, dir) {}
+
+    /** 礼物图标可直接按 URL 渐进预载，不需要伪装成聊天表情条目。 */
+    suspend fun preloadProgressiveUrls(
+        urls: Collection<String>,
+        cacheDir: File = defaultGiftCacheDir(),
+        requireBilibiliHost: Boolean = true,
+        emitIntervalMillis: Long = PROGRESSIVE_EMIT_INTERVAL_MS,
+        onUpdate: (Map<String, ImageBitmap>) -> Unit,
+    ): Map<String, ImageBitmap> {
+        val normalizedUrls = normalizeAssetUrls(urls, requireBilibiliHost)
+        if (normalizedUrls.isEmpty()) {
+            onUpdate(emptyMap())
+            return emptyMap()
+        }
+        val out = LinkedHashMap<String, ImageBitmap>(normalizedUrls.size)
+        val afterMemory = ArrayList<String>(normalizedUrls.size)
+        synchronized(giftMemoryLock) {
+            normalizedUrls.forEach { url ->
+                val hit = giftMemory.get(url)
+                if (hit != null) out[url] = hit else afterMemory += url
+            }
+        }
+        val diskHits = if (afterMemory.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                loadFromDiskOnly(afterMemory, cacheDir, decode = ::decodeComposeBitmap)
+            }
+        } else {
+            emptyMap()
+        }
+        if (diskHits.isNotEmpty()) {
+            synchronized(giftMemoryLock) { diskHits.forEach { (url, image) -> giftMemory.put(url, image) } }
+            out.putAll(diskHits)
+        }
+        if (out.isNotEmpty()) onUpdate(out.toMap())
+
+        val allMissing = afterMemory.filterNot { it in diskHits }
+        val missing = if (allMissing.size > MAX_SESSION_EMOTES) {
+            AppLog.w(TAG, "礼物图标待下载数 ${allMissing.size} 超过上限 $MAX_SESSION_EMOTES，只下载前 $MAX_SESSION_EMOTES 张")
+            allMissing.take(MAX_SESSION_EMOTES)
+        } else {
+            allMissing
+        }
+        if (missing.isNotEmpty()) {
+            val fetched = loadProgressive(
+                urls = missing,
+                dir = cacheDir,
+                fetch = { url -> httpGet(url, requireBilibiliHost) },
+                decode = ::decodeComposeBitmap,
+                emitIntervalMillis = emitIntervalMillis,
+                initial = out,
+                onProgress = { snapshot ->
+                    synchronized(giftMemoryLock) {
+                        snapshot.forEach { (url, image) -> if (url !in out) giftMemory.put(url, image) }
+                    }
+                    onUpdate(snapshot)
+                },
+            )
+            synchronized(giftMemoryLock) { fetched.forEach { (url, image) -> giftMemory.put(url, image) } }
+            out.putAll(fetched)
+        }
+        val finalSnapshot = out.toMap()
+        onUpdate(finalSnapshot)
+        return finalSnapshot
+    }
+
+    /** 查礼物图标独立内存 LRU；协议相对与大小写差异会先归一到相同 URL key。 */
+    fun cachedComposeBitmap(url: String): ImageBitmap? {
+        val normalized = normalizeGiftIconUrl(url) ?: return null
+        return synchronized(giftMemoryLock) { giftMemory.get(normalized) }
+    }
+
+    /** 同步礼物图标 Skia 预载；返回的原生图像必须由调用方关闭。 */
+    fun preloadSkiaUrls(
+        urls: Collection<String>,
+        cacheDir: File = defaultGiftCacheDir(),
+        requireBilibiliHost: Boolean = true,
+        budgetMillis: Long = DEFAULT_SKIA_BUDGET_MILLIS,
+    ): LoadedSkiaEmotes = runBlocking {
+        preloadSkiaUrlsSuspend(urls, cacheDir, requireBilibiliHost, budgetMillis)
+    }
+
+    private suspend fun preloadSkiaUrlsSuspend(
+        urls: Collection<String>,
+        cacheDir: File,
+        requireBilibiliHost: Boolean,
+        budgetMillis: Long,
+    ): LoadedSkiaEmotes {
+        val normalizedUrls = normalizeAssetUrls(urls, requireBilibiliHost)
+        if (normalizedUrls.isEmpty()) return LoadedSkiaEmotes(emptyMap())
+        val budget = budgetMillis.coerceAtLeast(1_000L)
+        val deadlineMs = System.currentTimeMillis() + budget
+        val out = LinkedHashMap<String, SkiaImage>(normalizedUrls.size)
+        val retainedBytes = AtomicLong(0L)
+        val collected = ConcurrentHashMap<String, SkiaImage>()
+        try {
+            val diskHits = withContext(Dispatchers.IO) {
+                loadFromDiskOnly(
+                    urls = normalizedUrls,
+                    dir = cacheDir,
+                    deadlineMs = deadlineMs,
+                    isCanceled = { !coroutineContext.isActive },
+                    canRetain = { image -> tryReserveSkiaBytes(retainedBytes, image) },
+                    decode = ::decodeSkiaImage,
+                )
+            }
+            out.putAll(diskHits)
+            val allMissing = normalizedUrls.filterNot { it in diskHits }
+            val missing = if (allMissing.size > MAX_SESSION_EMOTES) {
+                AppLog.w(TAG, "礼物压制待下载数 ${allMissing.size} 超过上限 $MAX_SESSION_EMOTES，只下载前 $MAX_SESSION_EMOTES 张")
+                allMissing.take(MAX_SESSION_EMOTES)
+            } else {
+                allMissing
+            }
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (missing.isNotEmpty() && remainingMs > 50L) {
+                val completedInBudget = withTimeoutOrNull(remainingMs) {
+                    loadProgressive(
+                        urls = missing,
+                        dir = cacheDir,
+                        fetch = { url -> httpGet(url, requireBilibiliHost) },
+                        decode = ::decodeSkiaImage,
+                        emitIntervalMillis = Long.MAX_VALUE,
+                        initial = emptyMap(),
+                        onItemLoaded = { url, image ->
+                            if (tryReserveSkiaBytes(retainedBytes, image)) collected[url] = image
+                            else runCatching { image.close() }
+                        },
+                        onProgress = {},
+                    )
+                } != null
+                out.putAll(collected)
+                collected.clear()
+                if (!completedInBudget) {
+                    AppLog.w(TAG, "礼物图标 Skia 预载达到 ${budget / 1000}s 预算，已拿到 ${out.size}/${normalizedUrls.size} 张")
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            return LoadedSkiaEmotes(out)
+        } catch (t: Throwable) {
+            out.values.forEach { runCatching { it.close() } }
+            collected.values.forEach { runCatching { it.close() } }
+            throw t
+        }
+    }
+
+    private fun normalizeAssetUrls(urls: Collection<String>, requireBilibiliHost: Boolean): List<String> =
+        urls.mapNotNull { raw ->
+            if (requireBilibiliHost) normalizeGiftIconUrl(raw) else normalizeUrl(raw).takeIf { it.isNotEmpty() }
+        }.distinct()
 
     /**
      * 供离屏硬压制（`DanmakuOverlayRenderer`）使用的同步预载。
@@ -240,7 +445,7 @@ internal object EmoteImages {
                     loadProgressive(
                         urls = missing,
                         dir = dir,
-                        fetch = ::httpGet,
+                        fetch = { url -> httpGet(url) },
                         decode = ::decodeSkiaImage,
                         emitIntervalMillis = Long.MAX_VALUE,
                         initial = emptyMap(),
@@ -407,9 +612,13 @@ internal object EmoteImages {
         val file = File(dir, cacheName(url))
 
         if (file.isFile) {
-            val cached = runCatching { decode(file.readBytes()) }.getOrNull()
+            val cached = if (file.length() <= MAX_EMOTE_BYTES) {
+                runCatching { decode(file.readBytes()) }.getOrNull()
+            } else {
+                null
+            }
             if (cached != null) return cached
-            AppLog.w(TAG, "表情缓存损坏，已删除重下：${file.name}")
+            AppLog.w(TAG, "表情缓存损坏或超限，已删除重下：${file.name}")
             runCatching { file.delete() }
                 .onFailure { AppLog.w(TAG, "坏表情缓存删不掉：${file.name}", it) }
         }
@@ -459,6 +668,22 @@ internal object EmoteImages {
         }
     }
 
+    private fun canonicalHttpsUrl(url: String): String? {
+        return try {
+            val uri = URI(url)
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+            buildString {
+                append("https://").append(host)
+                if (uri.port != -1 && uri.port != 443) append(':').append(uri.port)
+                append(uri.rawPath.orEmpty())
+                uri.rawQuery?.let { append('?').append(it) }
+                uri.rawFragment?.let { append('#').append(it) }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     internal fun cacheName(url: String): String {
         val digest = MessageDigest.getInstance("SHA-1").digest(url.toByteArray(Charsets.UTF_8))
         return buildString(32 + 4) {
@@ -467,7 +692,110 @@ internal object EmoteImages {
         }
     }
 
-    private suspend fun httpGet(url: String): ByteArray? {
+    private suspend fun httpGet(url: String, requireBilibiliHost: Boolean = false): ByteArray? {
+        if (!requireBilibiliHost) return httpGetUnrestricted(url)
+        var nextUrl = url
+        repeat(MAX_ALLOWED_REDIRECTS + 1) { redirectCount ->
+            if (!isAllowedBilibiliAssetUrl(nextUrl)) {
+                AppLog.w(TAG, "礼物图标 URL 不在 B 站图床白名单：$nextUrl")
+                return null
+            }
+            val response = httpGetWithoutFollowingRedirects(nextUrl) ?: return null
+            if (!isAllowedBilibiliAssetUrl(response.requestUrl)) {
+                AppLog.w(TAG, "礼物图标重定向最终地址不在 B 站图床白名单：${response.requestUrl}")
+                return null
+            }
+            if (response.code in REDIRECT_CODES) {
+                val redirectUrl = response.redirectUrl ?: return null
+                if (!isAllowedBilibiliAssetUrl(redirectUrl)) {
+                    AppLog.w(TAG, "拒绝礼物图标跳转到非 B 站图床：$redirectUrl")
+                    return null
+                }
+                if (redirectCount == MAX_ALLOWED_REDIRECTS) {
+                    AppLog.w(TAG, "礼物图标重定向次数超过上限：$url")
+                    return null
+                }
+                nextUrl = normalizeGiftIconUrl(redirectUrl) ?: return null
+            } else {
+                if (response.code !in 200..299) {
+                    AppLog.w(TAG, "礼物图标返回 ${response.code}：$nextUrl")
+                    return null
+                }
+                return response.bytes
+            }
+        }
+        return null
+    }
+
+    private data class HttpPayload(
+        val requestUrl: String,
+        val code: Int,
+        val redirectUrl: String?,
+        val bytes: ByteArray?,
+    )
+
+    /** strict 模式手动逐跳校验，避免 OkHttp 自动请求白名单之外的 Location。 */
+    private suspend fun httpGetWithoutFollowingRedirects(url: String): HttpPayload? {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", Http.DESKTOP_UA)
+            .header("Referer", "https://live.bilibili.com/")
+        val call = restrictedEmoteClient.newCall(builder.build())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (call.isCanceled()) {
+                        cont.cancel()
+                    } else if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val payload = response.use { res ->
+                            val responseUrl = res.request.url.toString()
+                            val location = res.header("Location")
+                            val redirectUrl = location?.let { res.request.url.resolve(it)?.toString() }
+                            var bytes: ByteArray? = null
+                            if (res.code !in REDIRECT_CODES && res.isSuccessful) {
+                                val body = res.body
+                                if (body != null) {
+                                    val declaredLen = body.contentLength()
+                                    if (declaredLen > MAX_EMOTE_BYTES) {
+                                        AppLog.w(TAG, "礼物图标体积超限（$declaredLen 字节）：$responseUrl")
+                                    } else {
+                                        bytes = readBoundedBytes(body.byteStream(), MAX_EMOTE_BYTES)
+                                        if (bytes == null) {
+                                            AppLog.w(TAG, "礼物图标流读取超限（>${MAX_EMOTE_BYTES} 字节）：$responseUrl")
+                                        }
+                                    }
+                                }
+                            }
+                            HttpPayload(responseUrl, res.code, redirectUrl, bytes)
+                        }
+                        if (cont.isActive) cont.resume(payload)
+                    } catch (t: Throwable) {
+                        if (call.isCanceled()) {
+                            cont.cancel()
+                        } else if (cont.isActive) {
+                            cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    private val restrictedEmoteClient by lazy {
+        Http.emoteClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private suspend fun httpGetUnrestricted(url: String): ByteArray? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", Http.DESKTOP_UA)
@@ -562,6 +890,8 @@ internal object EmoteImages {
         }.getOrNull()
 
     private val memory = Lru<String, ImageBitmap>(MEMORY_MAX)
+    private val giftMemoryLock = Any()
+    private val giftMemory = Lru<String, ImageBitmap>(MEMORY_MAX)
 
     internal class Lru<K : Any, V : Any>(private val maxSize: Int) {
         private val map = LinkedHashMap<K, V>(32, 0.75f, true)
@@ -581,6 +911,9 @@ internal object EmoteImages {
         return "bilibili.com" in lower || "hdslb.com" in lower || "biliimg.com" in lower
     }
 
+    private val BILIBILI_ASSET_HOSTS = setOf("hdslb.com", "biliimg.com", "bilivideo.com")
+    private val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
+    private const val MAX_ALLOWED_REDIRECTS = 10
     private const val TAG = "EmoteImages"
     private val HEX = "0123456789abcdef".toCharArray()
 }

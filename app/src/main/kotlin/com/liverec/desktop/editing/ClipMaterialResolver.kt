@@ -14,12 +14,12 @@ import java.util.concurrent.ConcurrentHashMap
  * 该拿哪个文件，全在这里。这一步错了的表现和坐标算错一样：
  * 成片里画面错位、或者剪出来的是别的内容。
  *
- * ## 有 MP4 就用 MP4
+ * ## 场次素材优先选干净源
  *
- * 一场录制里可能同时躺着 `session.mp4`、`session.danmaku.mp4` 和一堆 `seg_00N.flv`。
- * 挑哪个**一律问 [RecordingStorage.bestVideoIn]**（它已经有一套优先级，而且是
- * 「该播哪个/该导出哪个」的唯一答案来源）——这里再发明一套的话，
- * 导出和播放会挑出不同的文件，用户看到的是「预览是这个、导出是那个」。
+ * 一场录制可能同时有 `session.mp4` / `session.mkv`、`session.danmaku.mp4` 和原始分段。
+ * 剪辑台优先使用未硬压制弹幕的成片，其次使用原始分段，最后才回退到已压制文件：
+ * 这样用户追加弹幕或礼物横幅时不会二次重影，也不会因导出器拒绝已压制素材而无法导出。
+ * 指纹和加载共用同一套选源顺序，避免缓存让预览与导出落到不同素材。
  *
  * ## `null` 的含义只有一个：**这段素材现在拿不到**
  *
@@ -56,7 +56,17 @@ class ClipMaterialResolver(
 
     private data class Cached(val signature: String, val material: ClipMaterial)
 
+    private data class SessionInputs(val video: File?, val segments: List<File>)
+
     private val cache = ConcurrentHashMap<ClipSource, Cached>()
+
+    /** 指纹与加载必须共用此选源顺序，尤其不能让 burned fallback 掩盖可用原始分段。 */
+    private fun sessionInputs(dir: File): SessionInputs {
+        RecordingStorage.cleanVideoIn(dir)?.let { return SessionInputs(video = it, segments = emptyList()) }
+        val segments = RecordingStorage.segments(dir)
+        if (segments.isNotEmpty()) return SessionInputs(video = null, segments = segments)
+        return SessionInputs(video = RecordingStorage.bestVideoIn(dir), segments = emptyList())
+    }
 
     fun resolve(source: ClipSource): ClipMaterial? {
         val signature = signatureOf(source) ?: return null
@@ -73,11 +83,12 @@ class ClipMaterialResolver(
     private fun signatureOf(source: ClipSource): String? = when (source.kind) {
         ClipSourceKind.SESSION -> {
             val dir = RecordingStorage.resolveRelative(recordingsRoot, source.ref) ?: return null
-            RecordingStorage.bestVideoIn(dir)?.let {
+            val inputs = sessionInputs(dir)
+            inputs.video?.let {
                 val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.sidecar(it)
                 return if (timeline.exists()) "${stampOf(it)}|${stampOf(timeline)}" else stampOf(it)
             }
-            val files = RecordingStorage.segments(dir)
+            val files = inputs.segments
             if (files.isEmpty()) null else files.joinToString("|") { stampOf(it) } + "|" + stampOf(File(dir,"session.json"))
         }
         ClipSourceKind.FILE -> {
@@ -95,24 +106,24 @@ class ClipMaterialResolver(
 
     private fun loadSession(ref: String): ClipMaterial? {
         val dir = RecordingStorage.resolveRelative(recordingsRoot, ref) ?: return null
+        val inputs = sessionInputs(dir)
 
-        // bestVideoIn 用的是 length() > 0 而不是 isFile：0 字节的 MP4 是「上次没转完」
-        // 的残骸，拿它去导出，FFmpeg 报的是「解不了这段流」
-        RecordingStorage.bestVideoIn(dir)?.let { mp4 ->
-            val info = MediaProbe.probe(mp4, ffmpegPathProvider())
+        // 选源顺序和 signatureOf 共用 sessionInputs：干净成片 → 原始分段 → bestVideoIn 兜底。
+        inputs.video?.let { video ->
+            val info = MediaProbe.probe(video, ffmpegPathProvider())
             val hasVideo = info.hasVideo || !info.hasAudio
-            val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.read(mp4)
+            val timeline = com.liverec.desktop.postprocess.SessionMediaTimeline.read(video)
             if (timeline != null && timeline.hasGaps) {
-                val parts = timeline.coalescedMaterialParts(mp4)
+                val parts = timeline.coalescedMaterialParts(video)
                 if (parts.isNotEmpty()) {
                     return ClipMaterial(parts, hasVideo = hasVideo)
                 }
             }
             val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
-            return ClipMaterial(listOf(MaterialPart(mp4, 0L, endMillis)), hasVideo = hasVideo)
+            return ClipMaterial(listOf(MaterialPart(video, 0L, endMillis)), hasVideo = hasVideo)
         }
 
-        val files = RecordingStorage.segments(dir)
+        val files = inputs.segments
         if (files.isEmpty()) return null
 
         val meta = com.liverec.desktop.data.SessionMetaStore.read(dir)

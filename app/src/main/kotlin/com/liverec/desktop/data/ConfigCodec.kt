@@ -189,7 +189,7 @@ internal object ConfigCodec {
         preventSleepWhileRecording = json.optBoolean("preventSleepWhileRecording", true),
         themeMode = json.optString("themeMode", "dark"),
         recordDanmakuGift = json.optBoolean("recordDanmakuGift", false),
-        minGiftPriceRmb = json.optInt("minGiftPriceRmb", 1),
+        minGiftPriceRmb = json.optInt("minGiftPriceRmb", MonitorConfig.DEFAULT_MIN_GIFT_PRICE_RMB),
         recordDanmakuSuperChat = when {
             json.has("recordDanmakuSuperChat") -> json.optBoolean("recordDanmakuSuperChat", true)
             json.has("recordSuperChat") -> json.optBoolean("recordSuperChat", true)

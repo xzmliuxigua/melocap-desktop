@@ -97,6 +97,12 @@ import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.PlaybackHistoryStore
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.SessionMarkerStore
+import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.GiftMarkers
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.monitor.MonitorHost
@@ -106,7 +112,11 @@ import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.player.PlaybackMarkerTarget
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.postprocess.ConvertPhase
+import com.liverec.desktop.postprocess.ConvertMode
+import com.liverec.desktop.postprocess.DanmakuBurnOptions
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.postprocess.MediaTimelineSpan
+import com.liverec.desktop.postprocess.SessionMediaTimeline
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.SessionSummary
@@ -206,6 +216,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 
     var searchQuery by remember { mutableStateOf("") }
     var sessionToDelete by remember { mutableStateOf<SessionSummary?>(null) }
+    var burnOptionsDialog by remember { mutableStateOf<BurnDanmakuDialogState?>(null) }
     var inspectingDanmakuSession by remember { mutableStateOf<SessionSummary?>(null) }
     var propertiesSession by remember { mutableStateOf<SessionSummary?>(null) }
     var subtitleSession by remember { mutableStateOf<SessionSummary?>(null) }
@@ -237,6 +248,21 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
             } else {
                 sessionToDelete = summary
             }
+        }
+    }
+
+    fun requestBurnOptions(summary: SessionSummary) {
+        coroutineScope.launch {
+            val counts = withContext(Dispatchers.IO) {
+                val platform = SessionMetaStore.read(summary.dir)?.platform
+                val items = DanmakuStore.read(summary.dir)
+                BurnDanmakuLayerCounts(
+                    normal = items.count { it.isScrollingDanmaku(platform) },
+                    gifts = items.count { it.kind != DanmakuKind.SUPER_CHAT && it.isGiftBannerEvent(platform) },
+                    superChat = items.count { it.kind == DanmakuKind.SUPER_CHAT },
+                )
+            }
+            burnOptionsDialog = BurnDanmakuDialogState(summary, counts)
         }
     }
 
@@ -522,7 +548,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                             val ass = RecordingStorage.danmakuAssIn(summary.dir).takeIf { it.isFile }
                                             DesktopUtils.playVideoWithDanmaku(
                                                 videoFile = video,
-                                                assFile = ass,
+                                                assFile = externalPlayerAssFor(video, ass),
                                                 customPlayerPath = config.customPlayerPath,
                                                 autoLoadDanmaku = config.autoLoadDanmaku,
                                             )
@@ -586,7 +612,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 onInspectDanmaku = { inspectingDanmakuSession = target },
                 onOpenClipDialog = {
                     coroutineScope.launch {
-                        val req = withContext(Dispatchers.IO) { playbackRequestOf(target).copy(isClipping = true) }
+                        val req = withContext(Dispatchers.IO) { playbackRequestOf(target, isClipping = true) }
                         detailPath = null
                         onRequestPlay(req)
                     }
@@ -599,10 +625,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     ConversionController.enqueueRemuxMkv(target.dir)
                     snackbarMessage = "已加入 MKV 软字幕封装队列"
                 },
-                onBurnDanmaku = {
-                    ConversionController.enqueueBurnDanmaku(target.dir)
-                    snackbarMessage = "已加入弹幕硬压制转码队列"
-                },
+                onBurnDanmaku = { requestBurnOptions(target) },
                 onOpenProperties = { propertiesSession = target },
                 onOpenExternal = {
                     coroutineScope.launch {
@@ -613,7 +636,7 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                             val ass = RecordingStorage.danmakuAssIn(target.dir).takeIf { it.isFile }
                             DesktopUtils.playVideoWithDanmaku(
                                 videoFile = video,
-                                assFile = ass,
+                                assFile = externalPlayerAssFor(video, ass),
                                 customPlayerPath = config.customPlayerPath,
                                 autoLoadDanmaku = config.autoLoadDanmaku,
                             )
@@ -631,7 +654,60 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 
     inspectingDanmakuSession?.let { session ->
-        DanmakuInspectorDialog(sessionDir = session.dir, onDismissRequest = { inspectingDanmakuSession = null })
+        DanmakuInspectorDialog(
+            sessionDir = session.dir,
+            onDismissRequest = { inspectingDanmakuSession = null },
+            onLocateAt = { sourceAtMillis ->
+                coroutineScope.launch {
+                    val request = withContext(Dispatchers.IO) {
+                        val playback = playbackRequestOf(session)
+                        val timing = resolveInspectorPlaybackTiming(
+                            primaryFile = playback.files.firstOrNull(),
+                            sourceFocusMs = sourceAtMillis,
+                            fallbackDurationMs = session.meta?.videoDurationMillis ?: 0L,
+                        )
+                        playback.copy(startAtMillis = timing.focusMillis)
+                    }
+                    onRequestPlay(request)
+                }
+            },
+            onClipGiftRange = { sourceStartMs, sourceEndMs, sourceFocusMs ->
+                coroutineScope.launch {
+                    val request = withContext(Dispatchers.IO) {
+                        val playback = playbackRequestOf(session, isClipping = true)
+                        val timing = resolveInspectorPlaybackTiming(
+                            primaryFile = playback.files.firstOrNull(),
+                            sourceFocusMs = sourceFocusMs,
+                            sourceStartMs = sourceStartMs,
+                            sourceEndMs = sourceEndMs,
+                            fallbackDurationMs = session.meta?.videoDurationMillis ?: 0L,
+                        )
+                        playback.copy(
+                            startAtMillis = timing.focusMillis,
+                            initialClipStartMs = timing.clipStartMillis,
+                            initialClipEndMs = timing.clipEndMillis,
+                        )
+                    }
+                    onRequestPlay(request)
+                }
+            },
+        )
+    }
+
+    burnOptionsDialog?.let { state ->
+        BurnDanmakuOptionsDialog(
+            counts = state.counts,
+            onDismiss = { burnOptionsDialog = null },
+            onStart = { options ->
+                ConversionController.enqueue(
+                    state.summary.dir,
+                    ConvertMode.BURN_DANMAKU,
+                    burnOptions = options,
+                )
+                burnOptionsDialog = null
+                snackbarMessage = "已加入弹幕硬压制转码队列"
+            },
+        )
     }
 
     propertiesSession?.let { session ->
@@ -683,13 +759,25 @@ fun LibraryScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 }
 
-/** 标签请求携带原录制时间，由播放器对实际打开的媒体做一次定位。 */
-internal fun playbackRequestOf(summary: SessionSummary, marker: SessionMarker? = null): PlaybackRequest {
+/** 标签保留原录制时间供播放器映射；切片优先选择未烧录弹幕的源。 */
+internal fun playbackRequestOf(
+    summary: SessionSummary,
+    marker: SessionMarker? = null,
+    isClipping: Boolean = false,
+    focusAtMillis: Long? = null,
+    clipStartMs: Long? = null,
+    clipEndMs: Long? = null,
+): PlaybackRequest {
     val best = RecordingStorage.bestVideoIn(summary.dir)
-    val playlist = if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
-        listOf(best)
+    val files = if (isClipping) {
+        RecordingStorage.cleanVideoIn(summary.dir)?.let(::listOf)
+            ?: RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
     } else {
-        RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
+        if (best != null && best.extension.lowercase() in setOf("mp4", "mkv")) {
+            listOf(best)
+        } else {
+            RecordingStorage.segments(summary.dir).ifEmpty { listOfNotNull(best) }
+        }
     }
     val startAt = if (marker == null) {
         PlaybackHistoryStore.get(summary.dir)
@@ -698,13 +786,163 @@ internal fun playbackRequestOf(summary: SessionSummary, marker: SessionMarker? =
         0L
     }
     return PlaybackRequest(
-        files = playlist,
+        files = files,
         sessionDir = summary.dir,
         title = summary.meta?.label ?: summary.roomId,
         subtitle = summary.platformKey,
-        startAtMillis = startAt,
+        startAtMillis = focusAtMillis ?: startAt,
         initialMarker = marker?.let { PlaybackMarkerTarget(it.id, it.positionMillis) },
+        isClipping = isClipping,
+        initialClipStartMs = clipStartMs,
+        initialClipEndMs = clipEndMs,
+        sourceAlreadyBurned = files.any(RecordingStorage::isBurnedVideo),
     )
+}
+
+/** 不给已压入视频像素的成片重复挂载外部 ASS。 */
+internal fun externalPlayerAssFor(video: File, candidateAss: File?): File? =
+    if (RecordingStorage.isBurnedVideo(video)) null else candidateAss
+
+internal data class InspectorPlaybackTiming(
+    val focusMillis: Long,
+    val clipStartMillis: Long?,
+    val clipEndMillis: Long?,
+    val durationMillis: Long,
+)
+
+/**
+ * 将弹幕检视器返回的场次源时间映射到本次播放目标的媒体时间。
+ * 没有有效 sidecar 时保留传入坐标，由原有播放器逻辑负责处理。
+ */
+internal fun resolveInspectorPlaybackTiming(
+    primaryFile: File?,
+    sourceFocusMs: Long,
+    sourceStartMs: Long? = null,
+    sourceEndMs: Long? = null,
+    fallbackDurationMs: Long = 0L,
+): InspectorPlaybackTiming {
+    val unchanged = InspectorPlaybackTiming(
+        focusMillis = sourceFocusMs,
+        clipStartMillis = sourceStartMs,
+        clipEndMillis = sourceEndMs,
+        durationMillis = fallbackDurationMs.coerceAtLeast(0L),
+    )
+    val timeline = primaryFile?.let(SessionMediaTimeline::read) ?: return unchanged
+    val spans = timeline.spans
+        .filter { it.sourceDurationMillis > 0L && it.mediaDurationMillis > 0L }
+        .sortedBy { it.sourceStartMillis }
+    if (spans.isEmpty()) return unchanged
+
+    val duration = timeline.mediaEndMillis.coerceAtLeast(0L)
+    val mappedFocus = mapInspectorSourceTimeToMedia(sourceFocusMs, spans).coerceIn(0L, duration)
+    val mappedStart = sourceStartMs?.let { mapInspectorSourceTimeToMedia(it, spans).coerceIn(0L, duration) }
+    val mappedEnd = sourceEndMs?.let { mapInspectorSourceTimeToMedia(it, spans).coerceIn(0L, duration) }
+
+    if (sourceStartMs != null && sourceEndMs != null) {
+        val (safeStart, safeEnd) = GiftMarkers.clampClipRange(
+            centerStartMs = mappedStart ?: mappedFocus,
+            centerEndMs = mappedEnd ?: mappedFocus,
+            durationMillis = duration,
+            preRollMs = 0L,
+            postRollMs = 0L,
+        )
+        return InspectorPlaybackTiming(mappedFocus, safeStart, safeEnd, duration)
+    }
+    return InspectorPlaybackTiming(mappedFocus, mappedStart, mappedEnd, duration)
+}
+
+/** 与 SessionMediaTimeline.mapDanmakuToMedia 使用相同的线性位移公式；空洞取最近保留段边界。 */
+private fun mapInspectorSourceTimeToMedia(
+    sourceMillis: Long,
+    orderedSpans: List<MediaTimelineSpan>,
+): Long {
+    val source = sourceMillis.coerceAtLeast(0L)
+    val containing = orderedSpans.firstOrNull {
+        source >= it.sourceStartMillis && source < it.sourceEndMillis
+    }
+    if (containing != null) {
+        return (containing.mediaStartMillis + (source - containing.sourceStartMillis))
+            .coerceAtMost(containing.mediaEndMillis)
+    }
+
+    val before = orderedSpans.lastOrNull { source >= it.sourceEndMillis }
+    val after = orderedSpans.firstOrNull { source < it.sourceStartMillis }
+    return when {
+        before == null -> after?.mediaStartMillis ?: 0L
+        after == null -> before.mediaEndMillis
+        source - before.sourceEndMillis <= after.sourceStartMillis - source -> before.mediaEndMillis
+        else -> after.mediaStartMillis
+    }
+}
+
+private data class BurnDanmakuLayerCounts(
+    val normal: Int,
+    val gifts: Int,
+    val superChat: Int,
+)
+
+private data class BurnDanmakuDialogState(
+    val summary: SessionSummary,
+    val counts: BurnDanmakuLayerCounts,
+)
+
+@Composable
+private fun BurnDanmakuOptionsDialog(
+    counts: BurnDanmakuLayerCounts,
+    onDismiss: () -> Unit,
+    onStart: (DanmakuBurnOptions) -> Unit,
+) {
+    var includeNormal by remember(counts) { mutableStateOf(counts.normal > 0) }
+    var includeGiftBanners by remember(counts) { mutableStateOf(counts.gifts > 0) }
+    var includeSuperChat by remember(counts) { mutableStateOf(counts.superChat > 0) }
+    val canStart = (includeNormal && counts.normal > 0) ||
+        (includeGiftBanners && counts.gifts > 0) ||
+        (includeSuperChat && counts.superChat > 0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择弹幕压制图层", color = AppleColors.LabelPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("选择要烧录进整场视频的内容。仅本场存在的图层可选。", color = AppleColors.LabelSecondary)
+                BurnDanmakuOptionRow("普通滚动弹幕（含 B站表情包）", counts.normal, includeNormal, { includeNormal = it })
+                BurnDanmakuOptionRow("礼物与大航海横幅（右下角渐变横幅，含静态图标）", counts.gifts, includeGiftBanners, { includeGiftBanners = it })
+                BurnDanmakuOptionRow("醒目留言 SC（左下角渐变卡片）", counts.superChat, includeSuperChat, { includeSuperChat = it })
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onStart(DanmakuBurnOptions(includeNormal, includeGiftBanners, includeSuperChat))
+                },
+                enabled = canStart,
+                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.Accent),
+                shape = AppDimens.RadiusControl,
+            ) { Text("开始压制") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = AppleColors.LabelSecondary) }
+        },
+        containerColor = AppleColors.CardBackground,
+    )
+}
+
+@Composable
+private fun BurnDanmakuOptionRow(
+    label: String,
+    count: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val available = count > 0
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange, enabled = available)
+        Text(
+            text = "$label（$count 条）",
+            color = if (available) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
+            fontSize = 12.sp,
+        )
+    }
 }
 
 internal val LibraryRoomCardHeight = 148.dp

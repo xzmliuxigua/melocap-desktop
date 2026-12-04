@@ -413,7 +413,7 @@ data class MonitorConfig(
 
     // 弹幕录制高级偏好
     val recordDanmakuGift: Boolean = false, // 礼物录制（默认关，避免小礼物刷屏）
-    val minGiftPriceRmb: Int = 1,           // 最低礼物价值门槛（元）
+    val minGiftPriceRmb: Int = DEFAULT_MIN_GIFT_PRICE_RMB, // 最低礼物价值门槛（元），0 表示不过滤
     val recordDanmakuSuperChat: Boolean = true, // 醒目留言录制（默认开）
     val filterDuplicateDanmaku: Boolean = true, // 重复弹幕折叠去重
     val danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
@@ -428,6 +428,7 @@ data class MonitorConfig(
     fun sanitized(): MonitorConfig = copy(
         aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
         aiFrameCount = aiFrameCount.coerceIn(4, 24),
+        minGiftPriceRmb = minGiftPriceRmb.coerceAtLeast(0),
         pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
         maxConcurrentRecordings = sanitizeConcurrency(maxConcurrentRecordings, MAX_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_RECORDINGS),
         maxConcurrentConversions = sanitizeConcurrency(maxConcurrentConversions, MAX_CONVERSION_CONCURRENT_LIMIT, DEFAULT_MAX_CONCURRENT_CONVERSIONS),
@@ -466,6 +467,7 @@ data class MonitorConfig(
 
         const val MAX_CONVERSION_CONCURRENT_LIMIT = 5
         const val DEFAULT_MAX_CONCURRENT_CONVERSIONS = 2
+        const val DEFAULT_MIN_GIFT_PRICE_RMB = 1
 
         const val MIN_SEGMENT_MINUTES = 5
         const val MAX_SEGMENT_MINUTES = 240

@@ -5,11 +5,18 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.danmaku.GiftMarkers
+import com.liverec.desktop.danmaku.GiftMeta
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.SessionMediaTimeline
 import com.liverec.desktop.recorder.RecordingStorage
@@ -27,28 +34,139 @@ import java.io.File
  */
 fun projectDanmakuTimestamps(
     segments: List<ClipSegment>,
-    sessionDirOf: (ClipSource) -> File? = { source ->
-        if (source.kind == ClipSourceKind.SESSION) {
-            RecordingStorage.resolveRelative(RecordingStorage.root(), source.ref)
-        } else {
-            null
-        }
-    },
-    reader: (File) -> List<Long> = { dir ->
-        if (DanmakuStore.hasDanmaku(dir)) {
-            DanmakuStore.read(dir).map { it.atMillis }
-        } else {
-            emptyList()
-        }
-    },
+    sessionDirOf: (ClipSource) -> File? = ::defaultSessionDirOf,
+    reader: (File) -> List<Long> = { dir -> readSessionDanmaku(dir).map { it.atMillis } },
     materialOf: ((ClipSource) -> ClipMaterial?)? = null,
-): List<Long> {
+): List<Long> = projectOntoTimeline(
+    segments = segments,
+    sessionDirOf = sessionDirOf,
+    reader = reader,
+    atMillisOf = { it },
+    place = { _, projectMs -> projectMs },
+    materialOf = materialOf,
+)
+
+/**
+ * 与 [projectDanmakuTimestamps] 同一套投影，但保留整条弹幕（正文、种类、表情、SC 停留时长等），
+ * 供导出时把弹幕压进成片用。
+ *
+ * 只改写 [DanmakuItem.atMillis]，其余字段原样保留。结果按项目时间升序排列（排序稳定，
+ * 同一时刻的弹幕保持读出时的先后）。
+ */
+fun projectDanmakuItems(
+    segments: List<ClipSegment>,
+    sessionDirOf: (ClipSource) -> File? = ::defaultSessionDirOf,
+    reader: (File) -> List<DanmakuItem> = ::readSessionDanmaku,
+    materialOf: ((ClipSource) -> ClipMaterial?)? = null,
+): List<DanmakuItem> = projectOntoTimeline(
+    segments = segments,
+    sessionDirOf = sessionDirOf,
+    reader = reader,
+    atMillisOf = { it.atMillis },
+    place = { item, projectMs -> item.copy(atMillis = projectMs) },
+    materialOf = materialOf,
+).sortedBy { it.atMillis }
+
+/** 保留旧的尾随 reader lambda 调用形式（默认场次目录解析器）。 */
+fun projectDanmakuItems(
+    segments: List<ClipSegment>,
+    legacyReader: (File) -> List<DanmakuItem>,
+): List<DanmakuItem> = projectDanmakuItems(
+    segments = segments,
+    reader = legacyReader,
+)
+
+/** 保留显式场次解析器后的尾随 reader lambda 调用形式。 */
+fun projectDanmakuItems(
+    segments: List<ClipSegment>,
+    sessionDirOf: (ClipSource) -> File?,
+    legacyReader: (File) -> List<DanmakuItem>,
+): List<DanmakuItem> = projectDanmakuItems(
+    segments = segments,
+    sessionDirOf = sessionDirOf,
+    reader = legacyReader,
+)
+
+/**
+ * 逐场次识别 B站礼物、大航海和 SC，再投影、合并为项目时间轴打点。
+ * 不能先混合各场弹幕再猜平台：其他平台的旧礼物也可能带有 price。
+ * 旧 B站录像回填来源后，后续聚合不再依赖单一 sessionPlatform。
+ */
+fun projectGiftMarkers(
+    segments: List<ClipSegment>,
+    totalDurationMillis: Long,
+    sessionDirOf: (ClipSource) -> File? = ::defaultSessionDirOf,
+    reader: (File) -> List<DanmakuItem> = ::readSessionDanmaku,
+    platformOf: (File) -> PlatformId? = { dir -> SessionMetaStore.read(dir)?.platform },
+    minPriceRmb: Int = GiftMarkers.DEFAULT_MIN_PRICE_RMB,
+    mergeWindowMs: Long = GiftMarkers.DEFAULT_MERGE_WINDOW_MS,
+    preRollMs: Long = GiftMarkers.DEFAULT_PRE_ROLL_MS,
+    postRollMs: Long = GiftMarkers.DEFAULT_POST_ROLL_MS,
+    materialOf: ((ClipSource) -> ClipMaterial?)? = null,
+): List<GiftHighlightMarker> {
+    if (totalDurationMillis <= 0L) return emptyList()
+    val projected = projectDanmakuItems(
+        segments = segments,
+        sessionDirOf = sessionDirOf,
+        reader = { dir ->
+            val platform = platformOf(dir)
+            reader(dir).mapNotNull { item ->
+                if (item.kind != DanmakuKind.GIFT && item.kind != DanmakuKind.MEMBER &&
+                    item.kind != DanmakuKind.SUPER_CHAT
+                ) return@mapNotNull null
+                val sourcePlatform = item.gift?.sourcePlatform?.takeIf { it.isNotBlank() }
+                val sourceIsBilibili = sourcePlatform?.equals("bilibili", ignoreCase = true)
+                val isBilibili = when {
+                    platform != null -> platform == PlatformId.BILIBILI && sourceIsBilibili != false
+                    else -> sourceIsBilibili == true
+                }
+                if (!isBilibili) return@mapNotNull null
+                item.copy(gift = (item.gift ?: GiftMeta()).copy(sourcePlatform = "bilibili"))
+            }
+        },
+        materialOf = materialOf,
+    )
+    return GiftMarkers.extractMarkers(
+        items = projected.filter { it.atMillis in 0 until totalDurationMillis },
+        durationMillis = totalDurationMillis,
+        minPriceRmb = minPriceRmb,
+        mergeWindowMs = mergeWindowMs,
+        preRollMs = preRollMs,
+        postRollMs = postRollMs,
+    )
+}
+
+/** 场次素材的目录。外部导入的素材没有弹幕，返回 null。 */
+private fun defaultSessionDirOf(source: ClipSource): File? =
+    if (source.kind == ClipSourceKind.SESSION) {
+        RecordingStorage.resolveRelative(RecordingStorage.root(), source.ref)
+    } else {
+        null
+    }
+
+private fun readSessionDanmaku(dir: File): List<DanmakuItem> =
+    if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
+
+/**
+ * 投影的唯一实现：逐段筛出落在 `[range.startMillis, range.endMillis)` 内的元素，
+ * 按 `clipOffsetOf + (t - range.startMillis)` 换算到项目时间轴。
+ *
+ * 结果按「片段顺序 → 读出顺序」排列，不额外排序。
+ */
+private fun <T, R> projectOntoTimeline(
+    segments: List<ClipSegment>,
+    sessionDirOf: (ClipSource) -> File?,
+    reader: (File) -> List<T>,
+    atMillisOf: (T) -> Long,
+    place: (T, Long) -> R,
+    materialOf: ((ClipSource) -> ClipMaterial?)? = null,
+): List<R> {
     if (segments.isEmpty()) return emptyList()
 
-    // 同一个场次可能被切成多段，文件与素材结构只读一次。
-    val cache = mutableMapOf<String, List<Long>>()
+    // 同一个场次的弹幕、素材结构都只读取一次。
+    val cache = mutableMapOf<String, List<T>>()
     val materialCache = mutableMapOf<ClipSource, ClipMaterial?>()
-    val out = ArrayList<Long>()
+    val out = ArrayList<R>()
     var offset = 0L
 
     for (segment in segments) {
@@ -72,12 +190,7 @@ fun projectDanmakuTimestamps(
         } else {
             emptyList()
         }
-
-        val sourceTimestamps = if (dir != null) {
-            cache.getOrPut(dir.absolutePath) { reader(dir) }
-        } else {
-            emptyList()
-        }
+        val sourceItems = if (dir != null) cache.getOrPut(dir.absolutePath) { reader(dir) } else emptyList()
 
         if (usableParts.isNotEmpty()) {
             var partOutOffset = offset
@@ -85,11 +198,10 @@ fun projectDanmakuTimestamps(
                 val start = maxOf(video.range.startMillis, part.startMillis)
                 val end = minOf(video.range.endMillis, part.endMillis)
                 if (end <= start) continue
-                if (sourceTimestamps.isNotEmpty()) {
-                    for (t in sourceTimestamps) {
-                        if (t < start || t >= end) continue
-                        out += partOutOffset + scaledOffsetMillis(t - start, speed)
-                    }
+                for (item in sourceItems) {
+                    val at = atMillisOf(item)
+                    if (at < start || at >= end) continue
+                    out += place(item, partOutOffset + scaledOffsetMillis(at - start, speed))
                 }
                 partOutOffset += scaledDurationMillis(end - start, speed)
             }
@@ -97,11 +209,10 @@ fun projectDanmakuTimestamps(
         } else {
             val start = video.range.startMillis
             val end = video.range.endMillis
-            if (sourceTimestamps.isNotEmpty()) {
-                for (t in sourceTimestamps) {
-                    if (t < start || t >= end) continue
-                    out += offset + scaledOffsetMillis(t - start, speed)
-                }
+            for (item in sourceItems) {
+                val at = atMillisOf(item)
+                if (at < start || at >= end) continue
+                out += place(item, offset + scaledOffsetMillis(at - start, speed))
             }
             offset += video.durationMillis
         }
@@ -145,13 +256,16 @@ internal fun projectSliceDanmakuItems(
     includeSuperChat: Boolean = true,
     style: DanmakuStyleConfig? = null,
     filter: DanmakuFilterConfig? = null,
+    includeGiftBanners: Boolean = false,
 ): List<DanmakuItem> {
     val safeStyle = style?.sanitized()
     val effectiveNormal = includeNormal && (safeStyle?.showNormal ?: true)
     val effectiveSuperChat = includeSuperChat && (safeStyle?.showSuperChat ?: true)
-    if (slices.isEmpty() || (!effectiveNormal && !effectiveSuperChat)) return emptyList()
+    val effectiveGiftBanners = includeGiftBanners
+    if (slices.isEmpty() || (!effectiveNormal && !effectiveSuperChat && !effectiveGiftBanners)) return emptyList()
 
     val itemCache = HashMap<String, List<DanmakuItem>>()
+    val platformCache = HashMap<String, PlatformId?>()
     val flvOriginsCache = HashMap<String, Map<String, Long>>()
     val timelineCache = HashMap<String, com.liverec.desktop.postprocess.MediaTimelineMap?>()
     val out = ArrayList<DanmakuItem>()
@@ -164,6 +278,8 @@ internal fun projectSliceDanmakuItems(
         val sourceKey = dir.absolutePath
         val items = itemCache.getOrPut(sourceKey) { reader(dir) }
         if (items.isEmpty()) continue
+        val sessionPlatform = platformCache.getOrPut(sourceKey) { SessionMetaStore.read(dir)?.platform }
+        val giftItems = if (effectiveGiftBanners) items.filter { it.isGiftBannerEvent(sessionPlatform) } else emptyList()
 
         val speed = sanitizeSpeed(slice.speed)
         val intervals = resolveSourceIntervals(slice, dir, flvOriginsCache, timelineCache, durationOf)
@@ -173,6 +289,22 @@ internal fun projectSliceDanmakuItems(
         for ((srcStart, srcEnd, offsetInSlice) in intervals) {
             if (srcEnd <= srcStart) continue
             val outAt = slice.atMillis + scaledOffsetMillis(offsetInSlice, speed)
+            if (giftItems.isNotEmpty()) {
+                for (banner in GiftBannerLogic.sliceBannersForClip(giftItems, srcStart, srcEnd, sessionPlatform)) {
+                    val newAt = outAt + scaledOffsetMillis(banner.atMillis, speed)
+                    val retainedGift = if (sessionPlatform == PlatformId.BILIBILI && !banner.isGiftBannerEvent()) {
+                        // 给混合项目中的旧 B 站礼物留下显式来源；礼物数量仍由旧文本后缀解析。
+                        GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, count = 0)
+                    } else {
+                        banner.gift
+                    }
+                    out += banner.copy(
+                        atMillis = newAt,
+                        holdMillis = scaledDurationMillis(banner.holdMillis, speed),
+                        gift = retainedGift,
+                    )
+                }
+            }
             for ((index, item) in items.withIndex()) {
                 if (item.kind == DanmakuKind.SUPER_CHAT) {
                     if (!effectiveSuperChat) continue
@@ -188,7 +320,8 @@ internal fun projectSliceDanmakuItems(
                     projectedSuperChats.getOrPut(sourceKey to index) { ArrayList() } +=
                         item.copy(atMillis = newAt, holdMillis = newEnd - newAt)
                 } else {
-                    if (!effectiveNormal) continue
+                    // 横幅事件单独投影；绝不能跟滚动弹幕一起输出。
+                    if (!effectiveNormal || !item.isScrollingDanmaku(sessionPlatform)) continue
                     if (item.atMillis < srcStart || item.atMillis >= srcEnd) continue
                     val newAt = outAt + scaledOffsetMillis(item.atMillis - srcStart, speed)
                     out += item.copy(atMillis = newAt)
@@ -299,6 +432,8 @@ fun exportSyncedDanmakuAss(
     ffmpegBin: String = resolveConfiguredDanmakuFfmpegPath(),
     style: DanmakuStyleConfig = DanmakuStyleConfig(),
     filter: DanmakuFilterConfig? = null,
+    includeGiftBanners: Boolean = false,
+    sessionPlatform: PlatformId? = null,
 ): File? {
     val safeStyle = style.sanitized()
     val items = projectSliceDanmakuItems(
@@ -309,6 +444,7 @@ fun exportSyncedDanmakuAss(
         includeSuperChat = includeSuperChat,
         style = safeStyle,
         filter = filter,
+        includeGiftBanners = includeGiftBanners,
     )
     if (items.isEmpty()) return null
 
@@ -320,6 +456,8 @@ fun exportSyncedDanmakuAss(
         includeNormal = includeNormal,
         includeSuperChat = includeSuperChat,
         style = safeStyle,
+        includeGiftBanners = includeGiftBanners,
+        sessionPlatform = sessionPlatform,
     )
     outFile.absoluteFile.parentFile?.mkdirs()
     outFile.writeText(assText, Charsets.UTF_8)

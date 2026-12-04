@@ -1,9 +1,13 @@
 package com.liverec.desktop.danmaku
 
+import androidx.compose.ui.graphics.toArgb
 import com.liverec.desktop.core.AppIdentity
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.platform.PlatformId
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -130,7 +134,7 @@ object DanmakuExport {
     }
 
     /**
-     * 生成支持「普通滚动弹幕 / 左下角 SC 醒目留言浮层卡」独立开关的 ASS 字幕。
+     * 普通滚动、左下 SC、右下礼物横幅独立开关，横幅用 ASS 色块和文字降级。
      * 用于播放器快捷切片和剪辑压制；原 [toAss] 保持向后兼容。
      */
     fun toCombinedAss(
@@ -142,6 +146,8 @@ object DanmakuExport {
         includeSuperChat: Boolean = true,
         style: DanmakuStyleConfig = DanmakuStyleConfig(),
         filter: DanmakuFilterConfig? = null,
+        includeGiftBanners: Boolean = false,
+        sessionPlatform: PlatformId? = null,
     ): String {
         val safeWidth = width.coerceAtLeast(1)
         val safeHeight = height.coerceAtLeast(1)
@@ -162,8 +168,9 @@ object DanmakuExport {
         val outlineWidth = DanmakuLayout.outlineWidthFor(fontSizePx).coerceAtLeast(1f)
 
         val normalItems = if (effectiveNormal) {
-            prepared.filter { it.text.isNotEmpty() && it.kind != DanmakuKind.SUPER_CHAT }.sortedBy { it.atMillis }
+            prepared.filter { it.text.isNotEmpty() && it.isScrollingDanmaku(sessionPlatform) }.sortedBy { it.atMillis }
         } else emptyList()
+        val giftBanners = if (includeGiftBanners) GiftBannerLogic.buildBanners(prepared, sessionPlatform) else emptyList()
 
         val times = LongArray(normalItems.size) { normalItems[it].atMillis }
         val texts = Array(normalItems.size) { escapeAss(normalItems[it].text) }
@@ -206,7 +213,16 @@ object DanmakuExport {
             .append(",&H").append(primaryAlpha).append("FFFFFF")
             .append(",&H").append(outlineAlpha).append("000000")
             .append(",&H").append(backAlpha).append("000000,")
-            .append("0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n")
+            .append("0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n")
+        if (includeGiftBanners) {
+            out.append("Style: GiftBannerText,Microsoft YaHei,").append(fontSize)
+                .append(",&H").append(primaryAlpha).append("FFFFFF")
+                .append(",&H").append(primaryAlpha).append("FFFFFF")
+                .append(",&H").append(outlineAlpha).append("000000")
+                .append(",&H").append(backAlpha).append("000000,")
+                .append("0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n")
+        }
+        out.append('\n')
 
         out.append("[Events]\n")
         out.append("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
@@ -241,10 +257,39 @@ object DanmakuExport {
         }
 
         if (effectiveSuperChat) {
-            appendSuperChatEvents(out, prepared, safeWidth, safeHeight, safeStyle)
+            appendSuperChatEvents(
+                out, prepared, safeWidth, safeHeight, safeStyle,
+                limitWidthForGiftBanners = giftBanners.isNotEmpty(),
+            )
+        }
+        if (giftBanners.isNotEmpty()) {
+            appendGiftBannerEvents(out, giftBanners, safeWidth, safeHeight, safeStyle)
         }
         return out.toString()
     }
+
+    /** 兼容礼物版本以第七个位置参数传入横幅开关的调用；省略它时仍使用上方的默认参数。 */
+    fun toCombinedAss(
+        items: List<DanmakuItem>,
+        width: Int,
+        height: Int,
+        title: String = "",
+        includeNormal: Boolean = true,
+        includeSuperChat: Boolean = true,
+        giftBannersEnabled: Boolean,
+        sessionPlatform: PlatformId? = null,
+    ): String = toCombinedAss(
+        items = items,
+        width = width,
+        height = height,
+        title = title,
+        includeNormal = includeNormal,
+        includeSuperChat = includeSuperChat,
+        style = DanmakuStyleConfig(),
+        filter = null,
+        includeGiftBanners = giftBannersEnabled,
+        sessionPlatform = sessionPlatform,
+    )
 
     internal fun appendSuperChatEvents(
         out: StringBuilder,
@@ -252,6 +297,7 @@ object DanmakuExport {
         width: Int,
         height: Int,
         style: DanmakuStyleConfig = DanmakuStyleConfig(),
+        limitWidthForGiftBanners: Boolean = false,
     ) {
         val scItems = items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }
         if (scItems.isEmpty()) return
@@ -271,7 +317,10 @@ object DanmakuExport {
 
         val metrics = DanmakuLayout.superChatMetricsFor(width.toFloat(), height.toFloat(), safeStyle.fontScale)
         val scale = metrics.scale
-        val cardWidth = metrics.cardWidth
+        // 无礼物时保持 master 的 SC 比例；双区同时存在时收窄左区并裁切文字，留出中间安全带。
+        val cardWidth = if (limitWidthForGiftBanners) {
+            metrics.cardWidth.coerceAtMost(width * GiftBannerLogic.MAX_WIDTH_RATIO)
+        } else metrics.cardWidth
         val xLeft = metrics.xLeft
         val yBottomStart = metrics.yBottomStart
         val cardGap = metrics.cardGap
@@ -304,6 +353,7 @@ object DanmakuExport {
                 val headerBottom = cardTop + headerH
                 val cardRight = xLeft + cardWidth
                 val cardBottom = cardTop + totalH
+                val clip = assCardClip(xLeft, cardTop, cardRight, cardBottom)
 
                 val (rawHeaderArgb, rawBodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
                 val headerArgb = DanmakuLayout.scaleArgbAlpha(rawHeaderArgb, safeStyle.opacity)
@@ -336,7 +386,8 @@ object DanmakuExport {
                 out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
                     .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
                     .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(cardTop + (headerH - fontSizePx) * 0.45f))
-                    .append(")\\fs").append(fontSize).append("\\b1\\c&HFFFFFF&\\1a").append(textAlphaTag).append('}')
+                    .append(')').append(clip).append("\\fs").append(fontSize)
+                    .append("\\b1\\c&HFFFFFF&\\1a").append(textAlphaTag).append('}')
                     .append(headerText).append('\n')
 
                 // Body text (Layer 2)
@@ -344,7 +395,8 @@ object DanmakuExport {
                 out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
                     .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
                     .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(headerBottom + bodyPadY * 0.8f))
-                    .append(")\\fs").append(fontSize).append("\\b0\\c&HF6F6F6&\\1a").append(textAlphaTag).append('}')
+                    .append(')').append(clip).append("\\fs").append(fontSize)
+                    .append("\\b0\\c&HF6F6F6&\\1a").append(textAlphaTag).append('}')
                     .append(bodyText).append('\n')
 
                 cursorBottom = cardTop - cardGap
@@ -368,17 +420,113 @@ object DanmakuExport {
         return lines
     }
 
+    private fun appendGiftBannerEvents(
+        out: StringBuilder,
+        banners: List<GiftBannerEntry>,
+        width: Int,
+        height: Int,
+        style: DanmakuStyleConfig = DanmakuStyleConfig(),
+    ) {
+        val safeStyle = style.sanitized()
+        val ordered = banners.filter { it.endMillis > it.startMillis.coerceAtLeast(0L) }.sortedBy { it.startMillis }
+        if (ordered.isEmpty()) return
+        val bounds = sortedSetOf<Long>()
+        for (entry in ordered) {
+            bounds += entry.startMillis.coerceAtLeast(0L)
+            bounds += entry.endMillis
+        }
+
+        val baseScale = (minOf(width, height) / 720f).coerceIn(0.6f, 2.5f) * safeStyle.fontScale
+        val cardWidth = (320f * baseScale).coerceAtMost(width * GiftBannerLogic.MAX_WIDTH_RATIO)
+        val scale = cardWidth / 320f
+        val xRight = width * 0.975f
+        val xLeft = xRight - cardWidth
+        val yBottom = height * 0.96f
+        val cardHeight = 52f * scale
+        val padX = 12f * scale
+        val cardGap = 6f * scale
+        val mainFontSize = (14f * scale).roundToInt().coerceAtLeast(1)
+        val subFontSize = (12f * scale).roundToInt().coerceAtLeast(1)
+        val times = bounds.toList()
+
+        // 同一时间片内横幅的顺序是固定的，只把尚未过期的横幅交给堆叠逻辑。
+        val candidates = mutableListOf<GiftBannerEntry>()
+        var next = 0
+        for (i in 0 until times.lastIndex) {
+            val start = times[i]
+            while (next < ordered.size && ordered[next].startMillis <= start) candidates.add(ordered[next++])
+            candidates.removeAll { it.endMillis <= start }
+            if (candidates.isEmpty()) continue
+            val startText = assTime(start)
+            val endText = assTime(times[i + 1])
+            if (startText == endText) continue  // ASS 的最小时间单位是厘秒。
+            val fields = "$startText,$endText,GiftBannerText,,0,0,0,,"
+            var bottom = yBottom
+            for (active in GiftBannerLogic.activeBanners(candidates, start).asReversed()) {
+                val entry = active.entry
+                val top = bottom - cardHeight
+                if (top < 0f) break
+                val colors = GiftBannerLogic.tierColorsFor(entry.priceYuan, entry.guardLevel, entry.isSilver)
+
+                fun appendBlock(right: Float, argb: Int) {
+                    val color = DanmakuLayout.scaleArgbAlpha(argb, safeStyle.opacity)
+                    out.append("Dialogue: 3,").append(fields).append("{\\an7\\pos(0,0)\\bord0\\shad0")
+                        .append("\\1c").append(assInlineColor(color)).append("\\1a").append(assAlphaTag(color)).append("\\p1}")
+                        .append(assRectPath(xLeft, top, right, bottom)).append("{\\p0}\n")
+                }
+                appendBlock(xRight, colors.containerBgArgb)
+                appendBlock(xLeft + 5f * scale, colors.accentBgArgb)
+
+                val amount = escapeAss(GiftBannerLogic.formatYuan(entry.priceYuan, entry.isSilver, entry.guardLevel))
+                val textLeft = xLeft + padX
+                val amountRight = xRight - padX
+                val amountWidth = (estimateTextWidth(amount, mainFontSize) + 4f * scale).coerceAtMost(cardWidth * 0.35f)
+                val textRight = amountRight - amountWidth - 6f * scale
+                val maxTextWidth = textRight - textLeft
+                val textClip = assCardClip(xLeft, top, textRight, bottom)
+                val amountClip = assCardClip(textRight, top, xRight, bottom)
+
+                fun appendLabel(text: String, x: Float, y: Float, size: Int, argb: Int, clip: String, align: Int = 7) {
+                    if (text.isEmpty()) return
+                    val color = DanmakuLayout.scaleArgbAlpha(argb, safeStyle.opacity)
+                    out.append("Dialogue: 4,").append(fields).append("{\\an").append(align)
+                        .append("\\pos(").append(fmt(x)).append(',').append(fmt(y)).append(')').append(clip)
+                        .append("\\fs").append(size).append("\\1c").append(assInlineColor(color))
+                        .append("\\1a").append(assAlphaTag(color)).append('}').append(text).append('\n')
+                }
+                val heading = SuperChatLogic.ellipsizeText(escapeAss(entry.giftBannerHeading()), maxTextWidth) {
+                    estimateTextWidth(it, subFontSize)
+                }
+                val quantity = " ×${entry.count}"
+                val giftName = SuperChatLogic.ellipsizeText(
+                    escapeAss(entry.giftName), maxTextWidth - estimateTextWidth(quantity, mainFontSize),
+                ) { estimateTextWidth(it, mainFontSize) }
+                appendLabel(heading, textLeft, top + 7f * scale, subFontSize, colors.subText.toArgb(), textClip)
+                appendLabel(giftName + quantity, textLeft, top + 26f * scale, mainFontSize, colors.text.toArgb(), textClip)
+                appendLabel(amount, amountRight, (top + bottom) / 2f, mainFontSize, colors.text.toArgb(), amountClip, align = 6)
+                bottom = top - cardGap
+            }
+        }
+    }
+
     internal fun assAlphaTag(argb: Int): String {
         val alpha = 255 - ((argb ushr 24) and 0xFF)
         return "&H%02X&".format(Locale.ROOT, alpha.coerceIn(0, 255))
     }
 
     private fun assRectPath(x1: Float, y1: Float, x2: Float, y2: Float): String {
-        val l = kotlin.math.round(x1).toInt()
-        val t = kotlin.math.round(y1).toInt()
-        val r = kotlin.math.round(x2).toInt()
-        val b = kotlin.math.round(y2).toInt()
+        // 横向向内取整，ASS 向量坐标量化后也不能突破卡片宽度上限。
+        val l = ceil(x1).toInt()
+        val t = y1.roundToInt()
+        val r = floor(x2).toInt().coerceAtLeast(l)
+        val b = y2.roundToInt()
         return "m $l $t l $r $t $r $b $l $b"
+    }
+
+    private fun assCardClip(x1: Float, y1: Float, x2: Float, y2: Float): String {
+        val l = ceil(x1).toInt()
+        val r = floor(x2).toInt().coerceAtLeast(l)
+        return "\\clip($l,${y1.roundToInt()},$r,${y2.roundToInt()})"
     }
 
     /**
@@ -524,3 +672,10 @@ object DanmakuExport {
         return "%d.%03d".format(Locale.ROOT, safe / 1000L, safe % 1000L)
     }
 }
+
+/** ASS 与 Skia 横幅共用的首行，保留上舰和盲盒来源。 */
+internal fun GiftBannerEntry.giftBannerHeading(): String = buildString {
+    append(user.ifBlank { "观众" })
+    GiftBannerLogic.guardLabel(guardLevel)?.let { append(" · ").append(it) }
+    blindBoxName?.takeIf { it.isNotBlank() }?.let { append(" · 盲盒：").append(it) }
+}.replace('\n', ' ').replace('\r', ' ')

@@ -1,6 +1,14 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -46,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +70,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -69,15 +80,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.SubtitleStyleConfig
+import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.totalDurationMs
+import com.liverec.desktop.translate.SubtitleCue
+import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopGhostButton
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopSwitch
+import com.liverec.desktop.ui.components.animateHoverWash
+import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.player.SubtitleStyleEditorFields
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -87,6 +107,27 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+enum class InspectorTab(val label: String) {
+    CLIP("片段"),
+    OVERLAY("字幕弹幕"),
+    EXPORT("导出"),
+}
+
+private val SUBTITLE_EXPORT_MODES: List<Pair<String?, String>> = listOf(
+    null to "跟随全局",
+    "none" to "不导出",
+    "soft" to "软字幕",
+    "burn" to "硬压制",
+)
+
+private val GPU_EXPORT_CHANNELS: List<Pair<String?, String>> = listOf(
+    null to "跟随全局",
+    "auto" to "自动探测",
+    "nvenc" to "NVENC",
+    "qsv" to "QSV",
+    "amf" to "AMF",
+)
 
 private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
 
@@ -164,9 +205,33 @@ fun InspectorPanel(
     subtitleRecognizing: Boolean = false,
     selectedSegmentHasSubtitles: Boolean = false,
     onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
+    activeTab: InspectorTab = InspectorTab.CLIP,
+    onSelectTab: (InspectorTab) -> Unit = {},
+    subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    subtitleCues: List<SubtitleCue> = emptyList(),
+    subtitleStyleDirty: Boolean = false,
+    onSubtitleStyleChange: (SubtitleStyleConfig) -> Unit = {},
+    onSaveSubtitleStyle: () -> Unit = {},
+    onResetSubtitleStyle: () -> Unit = {},
+    exportOptions: ClipExportOptions = ClipExportOptions(),
+    onExportOptionsChange: (ClipExportOptions) -> Unit = {},
+    onExportClick: () -> Unit = {},
+    canExport: Boolean = segments.isNotEmpty(),
+    globalHardwareAcceleration: String? = null,
+    exportMarkedRangeOnly: Boolean = false,
+    exportMarkInMs: Long? = null,
+    exportMarkOutMs: Long? = null,
+    onClearExportRange: () -> Unit = {},
 ) {
     val segment = segments.getOrNull(selectedIndex)
+    var currentTab by remember { mutableStateOf(activeTab) }
+    var lastExternalTab by remember { mutableStateOf(activeTab) }
+    if (activeTab != lastExternalTab) {
+        lastExternalTab = activeTab
+        currentTab = activeTab
+    }
     val scrollState = rememberScrollState()
+    LaunchedEffect(currentTab) { scrollState.scrollTo(0) }
 
     Surface(
         color = EditorColors.Panel,
@@ -190,7 +255,7 @@ fun InspectorPanel(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                val scrollHint = if (segment != null && scrollState.maxValue > 0) {
+                val scrollHint = if (currentTab == InspectorTab.CLIP && segment != null && scrollState.maxValue > 0) {
                     if (scrollState.value < scrollState.maxValue - 8) "下滑调区间/音量" else "可上滑回看详情"
                 } else null
                 if (scrollHint != null) {
@@ -204,6 +269,35 @@ fun InspectorPanel(
             }
             HorizontalDivider(color = EditorColors.Divider, thickness = 0.7.dp)
 
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(EditorColors.Track)
+                    .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+            ) {
+                val fitsEvenly = maxWidth >= 198.dp
+                Row(
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (fitsEvenly) Modifier else Modifier.horizontalScroll(rememberScrollState()),
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    InspectorTab.entries.forEach { tab ->
+                        InspectorTabPill(
+                            label = tab.label,
+                            selected = currentTab == tab,
+                            onClick = {
+                                currentTab = tab
+                                onSelectTab(tab)
+                            },
+                            modifier = if (fitsEvenly) Modifier.weight(1f) else Modifier,
+                        )
+                    }
+                }
+            }
+
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -213,31 +307,56 @@ fun InspectorPanel(
                         .padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (segment == null) {
-                        EmptyState(segments)
-                    } else {
-                        SegmentDetails(
-                            index = selectedIndex,
-                            totalCount = segments.size,
-                            segment = segment,
-                            offsetMs = clipOffsetOf(segments, selectedIndex),
-                            materialLabel = materialLabel,
-                            onJumpTo = onJumpTo,
-                            onDelete = onDelete,
-                            onStillDurationChange = onStillDurationChange,
-                            onStillDurationChangeById = onStillDurationChangeById,
-                            onVideoTrimById = onVideoTrimById,
-                            onVideoResetTrimById = onVideoResetTrimById,
-                            onVideoAudioSpeedChangeById = onVideoAudioSpeedChangeById,
-                            canResetTrim = canResetTrim,
-                            canSplit = canSplit,
-                            onSplit = onSplit,
-                            onMoveLeft = onMoveLeft,
-                            onMoveRight = onMoveRight,
-                            onTextEditingChange = onTextEditingChange,
-                            subtitleRecognizing = subtitleRecognizing,
-                            selectedSegmentHasSubtitles = selectedSegmentHasSubtitles,
-                            onRecognizeSegmentSubtitles = onRecognizeSegmentSubtitles,
+                    when (currentTab) {
+                        InspectorTab.CLIP -> {
+                            if (segment == null) {
+                                EmptyState(segments)
+                            } else {
+                                SegmentDetails(
+                                    index = selectedIndex,
+                                    totalCount = segments.size,
+                                    segment = segment,
+                                    offsetMs = clipOffsetOf(segments, selectedIndex),
+                                    materialLabel = materialLabel,
+                                    onJumpTo = onJumpTo,
+                                    onDelete = onDelete,
+                                    onStillDurationChange = onStillDurationChange,
+                                    onStillDurationChangeById = onStillDurationChangeById,
+                                    onVideoTrimById = onVideoTrimById,
+                                    onVideoResetTrimById = onVideoResetTrimById,
+                                    onVideoAudioSpeedChangeById = onVideoAudioSpeedChangeById,
+                                    canResetTrim = canResetTrim,
+                                    canSplit = canSplit,
+                                    onSplit = onSplit,
+                                    onMoveLeft = onMoveLeft,
+                                    onMoveRight = onMoveRight,
+                                    onTextEditingChange = onTextEditingChange,
+                                    subtitleRecognizing = subtitleRecognizing,
+                                    selectedSegmentHasSubtitles = selectedSegmentHasSubtitles,
+                                    onRecognizeSegmentSubtitles = onRecognizeSegmentSubtitles,
+                                )
+                            }
+                        }
+                        InspectorTab.OVERLAY -> OverlayInspectorTab(
+                            subtitleStyle = subtitleStyle,
+                            subtitleCues = subtitleCues,
+                            subtitleStyleDirty = subtitleStyleDirty,
+                            onSubtitleStyleChange = onSubtitleStyleChange,
+                            onSaveSubtitleStyle = onSaveSubtitleStyle,
+                            onResetSubtitleStyle = onResetSubtitleStyle,
+                        )
+                        InspectorTab.EXPORT -> ExportInspectorTab(
+                            segments = segments,
+                            subtitleCues = subtitleCues,
+                            exportOptions = exportOptions,
+                            onExportOptionsChange = onExportOptionsChange,
+                            onExportClick = onExportClick,
+                            canExport = canExport,
+                            globalHardwareAcceleration = globalHardwareAcceleration,
+                            exportMarkedRangeOnly = exportMarkedRangeOnly,
+                            exportMarkInMs = exportMarkInMs,
+                            exportMarkOutMs = exportMarkOutMs,
+                            onClearExportRange = onClearExportRange,
                         )
                     }
                 }
@@ -252,8 +371,8 @@ fun InspectorPanel(
                 }
             }
 
-            // 底部核心操作条常驻可见：即使不滚动也能随时「跳到此段 / 删除这一段」
-            if (segment != null) {
+            // 片段标签保留主线常驻底栏，导出/字幕标签不混入会改动草稿的操作。
+            if (segment != null && currentTab == InspectorTab.CLIP) {
                 HorizontalDivider(color = EditorColors.Divider, thickness = 0.7.dp)
                 InspectorFooterActions(
                     onJumpTo = onJumpTo,
@@ -261,6 +380,430 @@ fun InspectorPanel(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun InspectorTabPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val hoverWash = animateHoverWash(hovered = !selected && hovered, darkAlpha = 0.07f)
+    val bg = if (selected) EditorColors.Accent else hoverWash
+    val textColor = when {
+        selected -> EditorColors.OnAccent
+        hovered -> EditorColors.TextPrimary
+        else -> EditorColors.TextSecondary
+    }
+    Box(
+        modifier = modifier
+            .desktopPressScale(interaction, targetScale = 0.97f)
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .semantics { this.selected = selected }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun OverlayInspectorTab(
+    subtitleStyle: SubtitleStyleConfig,
+    subtitleCues: List<SubtitleCue>,
+    subtitleStyleDirty: Boolean,
+    onSubtitleStyleChange: (SubtitleStyleConfig) -> Unit,
+    onSaveSubtitleStyle: () -> Unit,
+    onResetSubtitleStyle: () -> Unit,
+) {
+    InspectorCardGroup {
+        InfoRow("时间线字幕", if (subtitleCues.isEmpty()) "暂无字幕" else "${subtitleCues.size} 条")
+        InspectorHairline()
+        InfoRow("样式状态", if (subtitleStyleDirty) "待保存修改" else "已同步全局")
+    }
+
+    Text(
+        text = "支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。",
+        color = EditorColors.TextSecondary,
+        fontSize = 10.5.sp,
+        lineHeight = 15.sp,
+    )
+
+    SubtitleStyleEditorFields(
+        style = subtitleStyle,
+        onChange = onSubtitleStyleChange,
+        useEditorPalette = true,
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AppTooltip("恢复字幕默认样式") {
+            DesktopSecondaryButton(
+                onClick = onResetSubtitleStyle,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.weight(1f).height(32.dp),
+            ) {
+                Text("恢复默认", fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+        AppTooltip("将字幕样式保存到全局配置") {
+            DesktopPrimaryButton(
+                onClick = onSaveSubtitleStyle,
+                enabled = subtitleStyleDirty,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.weight(1f).height(32.dp),
+            ) {
+                Text(if (subtitleStyleDirty) "保存样式" else "已保存", fontSize = 11.5.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExportInspectorTab(
+    segments: List<ClipSegment>,
+    subtitleCues: List<SubtitleCue>,
+    exportOptions: ClipExportOptions,
+    onExportOptionsChange: (ClipExportOptions) -> Unit,
+    onExportClick: () -> Unit,
+    canExport: Boolean,
+    globalHardwareAcceleration: String?,
+    exportMarkedRangeOnly: Boolean,
+    exportMarkInMs: Long?,
+    exportMarkOutMs: Long?,
+    onClearExportRange: () -> Unit,
+) {
+    val hasValidExportRange = exportMarkedRangeOnly && exportMarkInMs != null &&
+        exportMarkOutMs != null && exportMarkOutMs > exportMarkInMs
+    val currentMode = exportOptions.subtitleMode?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+    val currentHw = exportOptions.hardwareAcceleration?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+    val normalizedGlobalHw = globalHardwareAcceleration?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+    val effectiveHw = currentHw ?: normalizedGlobalHw ?: "auto"
+    val gpuEnabled = effectiveHw != "none"
+    val globalHwLabel = hardwareAccelerationLabel(normalizedGlobalHw)
+    val gpuSubtitle = when {
+        currentHw == null && normalizedGlobalHw == "none" ->
+            "跟随系统设置 (CPU x264)，未启用 GPU 加速"
+        currentHw == null && normalizedGlobalHw != null ->
+            "跟随系统设置 ($globalHwLabel)，不可用时自动回退 CPU x264"
+        currentHw == null ->
+            "跟随系统设置 (默认自动探测)，不可用时自动回退 CPU x264"
+        gpuEnabled ->
+            "硬件编码不可用时自动回退 CPU x264"
+        else ->
+            "已切为仅 CPU (x264) 软件编码"
+    }
+
+    if (hasValidExportRange) {
+        InspectorCardGroup {
+            Text(
+                text = "仅导出标记区间 ${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}（原草稿保持完整）",
+                color = EditorColors.Accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 16.sp,
+            )
+            DesktopSecondaryButton(
+                onClick = onClearExportRange,
+                contentPadding = PaddingValues(horizontal = 10.dp),
+                modifier = Modifier.fillMaxWidth().height(30.dp),
+            ) {
+                Text("清除区间，改为导出整条时间轴", fontSize = 10.5.sp, maxLines = 1)
+            }
+        }
+    }
+
+    // 1. 字幕导出方式
+    InspectorCardGroup {
+        Text(
+            text = "字幕导出模式",
+            color = EditorColors.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SUBTITLE_EXPORT_MODES.forEach { (modeKey, modeLabel) ->
+                InspectorOptionChip(
+                    label = modeLabel,
+                    selected = currentMode == modeKey,
+                    onClick = { onExportOptionsChange(exportOptions.copy(subtitleMode = modeKey)) },
+                )
+            }
+        }
+        Text(
+            text = when (currentMode) {
+                "none" -> "不导出字幕轨道，也不生成外挂 SRT"
+                "soft" -> "内嵌可开关软字幕轨道，并附带同名 .srt"
+                "burn" -> if (subtitleCues.isEmpty()) {
+                    "硬压制模式：当前时间线暂无字幕，导出时将自动跳过"
+                } else {
+                    "按当前字幕样式硬压制到视频画面（共 ${subtitleCues.size} 条）"
+                }
+                else -> "跟随系统设置中的「剪辑成片字幕」偏好"
+            },
+            color = EditorColors.TextSecondary,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+        )
+    }
+
+    // 2. 高能弹幕压制
+    InspectorCardGroup {
+        InspectorSwitchRow(
+            title = "烧录高能弹幕",
+            subtitle = "将时间轴投影的弹幕压制进成片画面",
+            checked = exportOptions.burnDanmaku,
+            onCheckedChange = { onExportOptionsChange(exportOptions.copy(burnDanmaku = it)) },
+        )
+        AnimatedVisibility(
+            visible = exportOptions.burnDanmaku,
+            enter = fadeIn(tween(AppMotion.QuickDurationMs)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(AppMotion.QuickDurationMs)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                InspectorHairline()
+                InspectorSwitchRow(
+                    title = "包含普通弹幕",
+                    subtitle = null,
+                    checked = exportOptions.includeNormalDanmaku,
+                    onCheckedChange = { onExportOptionsChange(exportOptions.copy(includeNormalDanmaku = it)) },
+                )
+                InspectorSwitchRow(
+                    title = "包含醒目留言 (SC)",
+                    subtitle = null,
+                    checked = exportOptions.includeSuperChat,
+                    onCheckedChange = { onExportOptionsChange(exportOptions.copy(includeSuperChat = it)) },
+                )
+                InspectorSwitchRow(
+                    title = "压制礼物横幅",
+                    subtitle = "显示符合条件的 B站礼物与大航海横幅（SC 仍由上方开关控制）",
+                    checked = exportOptions.burnGiftBanners,
+                    onCheckedChange = { onExportOptionsChange(exportOptions.copy(burnGiftBanners = it)) },
+                )
+            }
+        }
+    }
+
+    // 3. GPU 加速开关与通道选择
+    InspectorCardGroup {
+        InspectorSwitchRow(
+            title = "GPU 硬件加速",
+            subtitle = gpuSubtitle,
+            checked = gpuEnabled,
+            onCheckedChange = { enabled ->
+                onExportOptionsChange(
+                    exportOptions.copy(hardwareAcceleration = if (enabled) "auto" else "none"),
+                )
+            },
+        )
+        AnimatedVisibility(
+            visible = gpuEnabled,
+            enter = fadeIn(tween(AppMotion.QuickDurationMs)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(AppMotion.QuickDurationMs)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                InspectorHairline()
+                Text(
+                    text = "编码后端",
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.5.sp,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    GPU_EXPORT_CHANNELS.forEach { (hwKey, hwLabel) ->
+                        InspectorOptionChip(
+                            label = hwLabel,
+                            selected = currentHw == hwKey,
+                            onClick = { onExportOptionsChange(exportOptions.copy(hardwareAcceleration = hwKey)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. 导出摘要
+    val modeSummary = SUBTITLE_EXPORT_MODES.firstOrNull { it.first == currentMode }?.second ?: "跟随全局"
+    val selectedDanmakuTypes = buildList {
+        if (exportOptions.includeNormalDanmaku) add("普通弹幕")
+        if (exportOptions.includeSuperChat) add("SC")
+        if (exportOptions.burnGiftBanners) add("礼物横幅")
+    }
+    val hasSelectedDanmakuType = selectedDanmakuTypes.isNotEmpty()
+    val danmakuSummary = when {
+        !exportOptions.burnDanmaku -> "关闭"
+        hasSelectedDanmakuType -> selectedDanmakuTypes.joinToString(" + ")
+        else -> "未选类型"
+    }
+    val exportEnabled = canExport && (!exportOptions.burnDanmaku || hasSelectedDanmakuType)
+    val hwSummary = when (currentHw) {
+        "none" -> "CPU (x264)"
+        null -> if (normalizedGlobalHw != null) "跟随全局 ($globalHwLabel)" else "跟随全局"
+        else -> GPU_EXPORT_CHANNELS.firstOrNull { it.first == currentHw }?.second ?: currentHw.uppercase(Locale.ROOT)
+    }
+
+    InspectorCardGroup {
+        InfoRow("成片片段", "${segments.size} 段")
+        InspectorHairline()
+        InfoRow(
+            "成片总时长",
+            timecode(if (hasValidExportRange) exportMarkOutMs!! - exportMarkInMs!! else totalDurationMs(segments)),
+        )
+        InspectorHairline()
+        InfoRow("字幕方案", modeSummary)
+        InspectorHairline()
+        InfoRow("弹幕压制", danmakuSummary)
+        if (exportOptions.burnDanmaku && !hasSelectedDanmakuType) {
+            Text(
+                text = "请至少选择普通弹幕、SC 或礼物横幅中的一项。",
+                color = EditorColors.Danger,
+                fontSize = 10.sp,
+            )
+        }
+        if (hasValidExportRange) {
+            InspectorHairline()
+            InfoRow("导出范围", "${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}")
+        }
+        InspectorHairline()
+        InfoRow("编码通道", hwSummary)
+    }
+
+    DesktopPrimaryButton(
+        onClick = onExportClick,
+        enabled = exportEnabled,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        modifier = Modifier.fillMaxWidth().height(34.dp),
+    ) {
+        Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("导出成片", fontSize = 12.sp, maxLines = 1)
+    }
+}
+
+private fun exportRangeTimecode(millis: Long): String {
+    val seconds = millis.coerceAtLeast(0L) / 1000L
+    return String.format(Locale.ROOT, "%02d:%02d", seconds / 60L, seconds % 60L)
+}
+
+private fun hardwareAccelerationLabel(hw: String?): String = when (hw) {
+    "none" -> "CPU x264"
+    "nvenc" -> "NVENC"
+    "qsv" -> "QSV"
+    "amf" -> "AMF"
+    "auto", null -> "自动探测"
+    else -> hw.uppercase(Locale.ROOT)
+}
+
+@Composable
+private fun InspectorOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> EditorColors.AccentSoft
+            hovered -> EditorColors.Raised
+            else -> EditorColors.Track
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "inspector_chip_bg",
+    )
+    val borderColor = when {
+        selected -> EditorColors.Accent.copy(alpha = 0.6f)
+        hovered -> EditorColors.TextSecondary.copy(alpha = 0.45f)
+        else -> EditorColors.Divider
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .border(0.7.dp, borderColor, RoundedCornerShape(7.dp))
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 9.dp, vertical = 4.5.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (selected) EditorColors.Accent else EditorColors.TextPrimary.copy(alpha = 0.88f),
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun InspectorSwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                color = EditorColors.TextPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                )
+            }
+        }
+        DesktopSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
     }
 }
 

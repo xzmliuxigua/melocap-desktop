@@ -4,9 +4,13 @@ import com.liverec.desktop.translate.subtitleOptions
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuClient
 import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.danmaku.DanmakuExport
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.effectivePriceCoin
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.INHERIT_SWITCH
 import com.liverec.desktop.data.MarkerSource
@@ -591,11 +595,15 @@ object RecordingController {
                                     } else {
                                         rawItems
                                     }
-                                    val assText = DanmakuExport.toAss(
+                                    val assText = DanmakuExport.toCombinedAss(
                                         items = items,
                                         width = 1920,
                                         height = 1080,
                                         title = finalMeta.roomTitle ?: finalMeta.label,
+                                        includeNormal = true,
+                                        includeSuperChat = true,
+                                        includeGiftBanners = true,
+                                        sessionPlatform = finalMeta.platform,
                                     )
                                     AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
 
@@ -672,7 +680,7 @@ object RecordingController {
 
 /** 实际采集、过滤与收尾入口；传入协议客户端便于离线回放验证。 */
 internal suspend fun collectRecordedDanmaku(
-    client: com.liverec.desktop.danmaku.DanmakuClient,
+    client: DanmakuClient,
     roomId: String,
     sessionDir: File,
     overrides: RoomOverrides,
@@ -687,12 +695,14 @@ internal suspend fun collectRecordedDanmaku(
     val store = DanmakuStore.open(sessionDir)
     try {
         client.run(roomId) { item ->
-            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.GIFT &&
-                (!allowGift || (item.price >= 0 && item.price < minPrice))
-            ) {
-                return@run
+            if (item.kind == DanmakuKind.GIFT) {
+                if (!allowGift) return@run
+                // 零门槛包含免费银瓜子；其他平台未知价保留，已知价按金瓜子精度比较。
+                if (minPrice > 0 && item.price != DanmakuItem.PRICE_UNKNOWN &&
+                    item.effectivePriceCoin() < minPrice.toLong() * 1000L
+                ) return@run
             }
-            if (item.kind == com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT && !allowSc) return@run
+            if (item.kind == DanmakuKind.SUPER_CHAT && !allowSc) return@run
             store.append(item)
             store.syncIfDue()
         }
@@ -703,7 +713,7 @@ internal suspend fun collectRecordedDanmaku(
     } finally {
         val file = store.finish()
         if (file != null) {
-            AppLog.i("RecordingController", "弹幕已保存：${store.count} 条（其中带表情 ${store.emoteCount} 条）")
+            AppLog.i("RecordingController", "弹幕已保存：${store.count} 条（含表情 ${store.emoteCount} 条、礼物/大航海 ${store.giftCount} 条）")
         }
     }
 }

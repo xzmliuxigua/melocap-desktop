@@ -1,6 +1,7 @@
 package com.liverec.desktop.danmaku
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.platform.PlatformId
 import org.json.JSONObject
 import java.io.BufferedWriter
 import java.io.File
@@ -24,6 +25,7 @@ import java.io.OutputStreamWriter
  * - l: 粉丝勋章等级
  * - p: 价格
  * - e: 表情 Map
+ * - g: 结构化礼物元数据（可选）
  */
 class DanmakuStore private constructor(private val file: File) {
 
@@ -36,6 +38,9 @@ class DanmakuStore private constructor(private val file: File) {
         private set
 
     var emoteCount: Long = 0L
+        private set
+
+    var giftCount: Long = 0L
         private set
 
     init {
@@ -57,9 +62,10 @@ class DanmakuStore private constructor(private val file: File) {
                 put("k", item.kind.key)
                 if (item.medalName != null) put("m", item.medalName)
                 if (item.medalLevel > 0) put("l", item.medalLevel)
-                if (item.price > 0) put("p", item.price)
+                if (item.price != 0) put("p", item.price)
                 if (item.holdMillis > 0L) put("h", item.holdMillis)
                 if (item.emotes.isNotEmpty()) put("e", encodeEmotes(item.emotes))
+                item.gift?.let { put("g", encodeGift(it)) }
             }
             try {
                 out.write(json.toString())
@@ -67,6 +73,7 @@ class DanmakuStore private constructor(private val file: File) {
                 out.flush()
                 count++
                 if (item.emotes.isNotEmpty()) emoteCount++
+                if (item.isGiftBannerEvent()) giftCount++
             } catch (e: IOException) {
                 AppLog.w(TAG, "弹幕写入失败：${e.message}", e)
             }
@@ -138,6 +145,23 @@ class DanmakuStore private constructor(private val file: File) {
             }
         }
 
+        /** 先按种类快筛，再只解析候选行；旧礼物由会话平台兜底，其他平台元数据不会误判。 */
+        fun hasGiftBanners(sessionDir: File, platform: PlatformId? = null): Boolean {
+            val file = fileOf(sessionDir)
+            if (!file.isFile || file.length() <= 0L) return false
+            return try {
+                file.useLines { lines ->
+                    lines.any { line ->
+                        (line.contains("\"k\":\"gift\"") || line.contains("\"k\":\"member\"")) &&
+                            parseLine(line)?.isGiftBannerEvent(platform) == true
+                    }
+                }
+            } catch (e: IOException) {
+                AppLog.w(TAG, "礼物横幅读取失败：${e.message}", e)
+                false
+            }
+        }
+
         fun read(sessionDir: File): List<DanmakuItem> {
             val file = fileOf(sessionDir)
             if (!file.isFile) return emptyList()
@@ -166,11 +190,40 @@ class DanmakuStore private constructor(private val file: File) {
                     price = o.optInt("p", 0),
                     emotes = decodeEmotes(o),
                     holdMillis = o.optLong("h", 0L),
+                    gift = o.optJSONObject("g")?.let(::decodeGift),
                 )
             } catch (e: Exception) {
                 null
             }
         }
+
+        private fun encodeGift(gift: GiftMeta): JSONObject = JSONObject().apply {
+            if (gift.sourcePlatform.isNotEmpty()) put("sp", gift.sourcePlatform)
+            if (gift.giftId != 0) put("id", gift.giftId)
+            if (gift.giftName.isNotEmpty()) put("n", gift.giftName)
+            if (gift.count != 1) put("c", gift.count)
+            if (gift.coinType.isNotEmpty()) put("ct", gift.coinType)
+            if (gift.totalCoin != 0) put("tc", gift.totalCoin)
+            gift.comboId?.let { put("cb", it) }
+            gift.iconUrl?.let { put("ic", it) }
+            if (gift.guardLevel != 0) put("gl", gift.guardLevel)
+            gift.blindBoxName?.let { put("bn", it) }
+            if (gift.blindBoxPriceCoin != 0) put("bp", gift.blindBoxPriceCoin)
+        }
+
+        private fun decodeGift(gift: JSONObject): GiftMeta = GiftMeta(
+            sourcePlatform = gift.optString("sp", ""),
+            giftId = gift.optInt("id", 0),
+            giftName = gift.optString("n", ""),
+            count = gift.optInt("c", 1),
+            coinType = gift.optString("ct", ""),
+            totalCoin = gift.optInt("tc", 0),
+            comboId = if (gift.isNull("cb")) null else gift.optString("cb", ""),
+            iconUrl = if (gift.isNull("ic")) null else gift.optString("ic", ""),
+            guardLevel = gift.optInt("gl", 0),
+            blindBoxName = if (gift.isNull("bn")) null else gift.optString("bn", ""),
+            blindBoxPriceCoin = gift.optInt("bp", 0),
+        )
 
         private fun encodeEmotes(emotes: Map<String, EmoteSpec>): JSONObject {
             val out = JSONObject()

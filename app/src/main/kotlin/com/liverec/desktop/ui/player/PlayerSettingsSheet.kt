@@ -72,6 +72,7 @@ import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.player.countActiveDanmakuFilters
 import com.liverec.desktop.player.formatDanmakuAreaReadout
 import com.liverec.desktop.player.formatDanmakuScaleFactor
+import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -130,6 +131,12 @@ fun PlayerSettingsSheet(
     filteredDanmakuCount: Int = 0,
     rawDanmakuCount: Int = 0,
     scrollState: ScrollState = rememberScrollState(),
+    giftBannersOn: Boolean = true,
+    onGiftBannersOn: (Boolean) -> Unit = {},
+    hasGiftBanners: Boolean = false,
+    superChatOn: Boolean = true,
+    onSuperChatOn: (Boolean) -> Unit = {},
+    hasSuperChat: Boolean = false,
 ) {
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     val safeStyle = remember(danmakuStyle) { danmakuStyle.sanitized() }
@@ -244,6 +251,21 @@ fun PlayerSettingsSheet(
                             onDanmakuOn = onDanmakuOn,
                             onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
                             onFilterChange = { onDanmakuFilterChange(it.sanitized()) },
+                        )
+                        SectionHeaderWithAction(title = "事件叠层", actionLabel = null, onAction = {})
+                        PlayerOverlayToggleRow(
+                            title = "礼物/上舰横幅",
+                            description = if (hasGiftBanners) "右下角显示礼物与大航海事件" else "这一场没有可显示的礼物或大航海事件",
+                            checked = giftBannersOn,
+                            enabled = hasGiftBanners,
+                            onCheckedChange = onGiftBannersOn,
+                        )
+                        PlayerOverlayToggleRow(
+                            title = "醒目留言 SC",
+                            description = if (hasSuperChat) "左下角显示醒目留言卡片" else "这一场没有抓到醒目留言（SC）",
+                            checked = superChatOn,
+                            enabled = hasSuperChat,
+                            onCheckedChange = onSuperChatOn,
                         )
                     }
 
@@ -859,6 +881,40 @@ private fun PlayerDanmakuSettingsBody(
                 modifier = Modifier.testTag("player-danmaku-rate-$limit"),
             )
         }
+    }
+}
+
+@Composable
+private fun PlayerOverlayToggleRow(
+    title: String,
+    description: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = title,
+                color = if (enabled) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = description,
+                color = AppleColors.LabelSecondary.copy(alpha = if (enabled) 0.78f else 0.62f),
+                fontSize = 10.sp,
+            )
+        }
+        androidx.compose.material3.Switch(
+            checked = checked && enabled,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
     }
 }
 

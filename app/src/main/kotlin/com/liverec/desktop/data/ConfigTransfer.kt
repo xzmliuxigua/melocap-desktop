@@ -108,6 +108,7 @@ internal object ConfigTransfer {
             // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关
             deleteSourceAfterConvert = local.deleteSourceAfterConvert,
             recordDanmakuGift = if (raw.has("recordDanmakuGift")) decoded.recordDanmakuGift else local.recordDanmakuGift,
+            // 按字段是否存在区分增量导入；显式的 0 元是有效门槛，不能当成缺省值。
             minGiftPriceRmb = if (raw.has("minGiftPriceRmb")) decoded.minGiftPriceRmb else local.minGiftPriceRmb,
             recordDanmakuSuperChat = if (hasSuperChatKey) decoded.recordDanmakuSuperChat else local.recordDanmakuSuperChat,
             filterDuplicateDanmaku = resolvedCollapseDuplicates,

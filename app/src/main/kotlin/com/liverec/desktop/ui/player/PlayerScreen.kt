@@ -52,7 +52,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +81,9 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftMarkers
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.WindowCaptionButtons
@@ -130,6 +132,7 @@ import com.liverec.desktop.translate.BuiltInSubtitleRuntime
 import com.liverec.desktop.translate.BuiltInSubtitleState
 import com.liverec.desktop.translate.BuiltInSubtitleStatus
 import com.liverec.desktop.translate.SubtitleStorageUsage
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.CancellationException
@@ -174,11 +177,20 @@ fun PlayerScreen(
     subtitle: String? = null,
     startAtMillis: Long = 0L,
     initialClipping: Boolean = false,
+    initialClipStartMs: Long? = null,
+    initialClipEndMs: Long? = null,
+    sourceAlreadyBurned: Boolean = false,
     windowState: WindowState? = null,
     initialMarker: PlaybackMarkerTarget? = null,
     onBack: () -> Unit,
 ) {
     val config by MonitorHost.config.collectAsState()
+    val playbackSourceAlreadyBurned = remember(files, sourceAlreadyBurned) {
+        sourceAlreadyBurned || files.any { RecordingStorage.isBurnedVideo(it) }
+    }
+    val sessionPlatform = remember(sessionDir) {
+        sessionDir?.let { dir -> runCatching { SessionMetaStore.read(dir)?.platform }.getOrNull() }
+    }
     val ffmpegPath = remember(config.ffmpegPath) {
         FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
     }
@@ -195,7 +207,15 @@ fun PlayerScreen(
     var night by remember { mutableStateOf(PlaybackNightFilter.OFF) }
     var warm by remember { mutableStateOf(PlaybackWarmFilter.OFF) }
     var resizeMode by remember { mutableStateOf(PlaybackResizeMode.FIT) }
-    var danmakuOn by remember(sessionDir) { mutableStateOf(config.autoLoadDanmaku) }
+    var danmakuOn by remember(sessionDir, playbackSourceAlreadyBurned) {
+        mutableStateOf(config.autoLoadDanmaku && !playbackSourceAlreadyBurned)
+    }
+    var giftBannersOn by remember(sessionDir, playbackSourceAlreadyBurned) {
+        mutableStateOf(config.autoLoadDanmaku && !playbackSourceAlreadyBurned)
+    }
+    var superChatOn by remember(sessionDir, playbackSourceAlreadyBurned) {
+        mutableStateOf(config.autoLoadDanmaku && !playbackSourceAlreadyBurned)
+    }
     val danmakuStyle = remember(config.danmakuStyle) { config.danmakuStyle.sanitized() }
     val danmakuFilter = remember(config.danmakuFilter) { config.danmakuFilter.sanitized() }
     val updateDanmakuStyle: (DanmakuStyleConfig) -> Unit = { next ->
@@ -211,6 +231,9 @@ fun PlayerScreen(
             )
         }
     }
+    val liveDanmakuEnabled = danmakuOn && !playbackSourceAlreadyBurned
+    val liveGiftBannersEnabled = liveDanmakuEnabled && giftBannersOn
+    val liveSuperChatEnabled = liveDanmakuEnabled && superChatOn && danmakuStyle.showSuperChat
     var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
     var nudgeStep by remember { mutableStateOf(PlaybackNudgeStep.DEFAULT) }
     var sleepTimer by remember { mutableStateOf(PlaybackSleepTimer.OFF) }
@@ -243,6 +266,7 @@ fun PlayerScreen(
     var settingsInitialTab by remember { mutableStateOf(PlayerSettingsTab.DANMAKU) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
+    var giftHighlightsMenuOpen by remember { mutableStateOf(false) }
     // 弹幕密度条展开状态。
     var densityOpen by remember { mutableStateOf(false) }
 
@@ -263,6 +287,8 @@ fun PlayerScreen(
     var clipConfirm by remember { mutableStateOf(false) }
     var clipBurn by remember { mutableStateOf(false) }
     var clipBurnSuperChat by remember { mutableStateOf(false) }
+    var clipBurnGiftBanners by remember { mutableStateOf(false) }
+    var clipBurnGiftTouched by remember(sessionDir) { mutableStateOf(false) }
     var clipBurnSubtitles by remember { mutableStateOf(false) }
     var clipAutoRecognizeSubtitles by remember { mutableStateOf(false) }
     var reopenClipConfirmAfterStyle by remember { mutableStateOf(false) }
@@ -298,7 +324,7 @@ fun PlayerScreen(
             activeQuickClipJobId = null
         }
     }
-    val coroutineScope = rememberCoroutineScope()
+    var initialClipConsumed by remember(controller, initialClipStartMs, initialClipEndMs) { mutableStateOf(false) }
 
     val clipPickerKey = remember(sessionDir, files) {
         val dirKey = sessionDir?.let { d -> runCatching { d.canonicalPath }.getOrElse { d.absolutePath } }.orEmpty()
@@ -320,17 +346,19 @@ fun PlayerScreen(
             value = withContext(Dispatchers.Default) { DanmakuFilter.apply(rawDanmaku, danmakuFilter) }
         }
     }
-    // 表情图：url -> 位图。先毫秒级推本地缓存，再增量补齐网络下载，避免单个慢链拖死整场。
     var emoteBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(controller) {
+    var giftIconBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    LaunchedEffect(controller, sessionDir, sessionPlatform, ffmpegPath) {
         val dir = sessionDir
         if (dir == null) {
             danmakuOn = false
+            giftBannersOn = false
+            superChatOn = false
             return@LaunchedEffect
         }
         val loaded = try {
             withContext(Dispatchers.IO) {
-                val source = DanmakuStore.read(dir)
+                val source = if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
                 if (source.isEmpty()) return@withContext source
 
                 // 与 QuickClip 一样使用播放器探测后实际接受的文件顺序。
@@ -352,18 +380,86 @@ fun PlayerScreen(
             emptyList()
         }
         loadedDanmaku = loaded
-        if (loaded.isEmpty()) danmakuOn = false
+        if (loaded.isEmpty()) {
+            danmakuOn = false
+            giftBannersOn = false
+            superChatOn = false
+        }
 
-        if (loaded.any { it.emotes.isNotEmpty() }) {
-            try {
-                EmoteImages.preloadProgressive(loaded) { snapshot ->
-                    emoteBitmaps = snapshot
+        launch {
+            if (loaded.any { it.emotes.isNotEmpty() }) {
+                try {
+                    EmoteImages.preloadProgressive(loaded) { snapshot -> emoteBitmaps = snapshot }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.w("PlayerScreen", "加载弹幕表情失败：${e.message}")
                 }
+            }
+        }
+        launch {
+            try {
+                EmoteImages.preloadProgressiveUrls(
+                    GiftBannerLogic.iconUrlsOf(loaded, sessionPlatform),
+                ) { snapshot -> giftIconBitmaps = snapshot }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.w("PlayerScreen", "加载弹幕表情失败：${e.message}")
+                AppLog.w("PlayerScreen", "加载礼物图标失败：${e.message}")
             }
+        }
+    }
+
+    val hasGiftBanners = remember(danmaku, sessionPlatform) {
+        GiftBannerLogic.buildBanners(danmaku, sessionPlatform).isNotEmpty()
+    }
+    val hasSuperChat = remember(danmaku) { danmaku.any { it.kind == DanmakuKind.SUPER_CHAT } }
+    val giftMarkers = remember(danmaku, state.durationMillis, sessionPlatform) {
+        if (state.durationMillis > 0L) {
+            GiftMarkers.extractMarkers(danmaku, state.durationMillis, sessionPlatform)
+        } else {
+            emptyList()
+        }
+    }
+    LaunchedEffect(hasGiftBanners, clipBurnGiftTouched, playbackSourceAlreadyBurned) {
+        if (playbackSourceAlreadyBurned) {
+            clipBurn = false
+            clipBurnSuperChat = false
+            clipBurnGiftBanners = false
+        } else if (!clipBurnGiftTouched) {
+            clipBurnGiftBanners = hasGiftBanners
+        }
+    }
+
+    val seekTo: (Long) -> Unit = { controller.seekTo(it) }
+    val triggerPresetGiftClip: (Long, Long, Long) -> Unit = { startMs, endMs, focusMs ->
+        val duration = state.durationMillis
+        if (duration > 0L) {
+            val (start, end) = GiftMarkers.clampClipRange(
+                centerStartMs = startMs,
+                centerEndMs = endMs,
+                durationMillis = duration,
+                preRollMs = 0L,
+                postRollMs = 0L,
+            )
+            if (end > start) {
+                controller.pause()
+                seekTo(focusMs.coerceIn(0L, duration))
+                clipPicker.onInjectRange(com.liverec.desktop.editing.ClipRange(start, end))
+                clipBurnGiftBanners = !playbackSourceAlreadyBurned
+                clipBurnGiftTouched = true
+                clipConfirm = true
+                controlsVisible = true
+            }
+        }
+    }
+    LaunchedEffect(controller, initialClipStartMs, initialClipEndMs, state.durationMillis) {
+        val start = initialClipStartMs ?: return@LaunchedEffect
+        val end = initialClipEndMs ?: return@LaunchedEffect
+        if (!initialClipConsumed && state.durationMillis > 0L) {
+            initialClipConsumed = true
+            val focusMs = if (startAtMillis in start..end) startAtMillis else start + (end - start) / 2L
+            triggerPresetGiftClip(start, end, focusMs)
         }
     }
 
@@ -475,6 +571,7 @@ fun PlayerScreen(
         settingsOpen,
         speedMenuOpen,
         bookmarkMenuOpen,
+        giftHighlightsMenuOpen,
         densityOpen,
         isClipping,
         mediaInfoOpen,
@@ -484,7 +581,7 @@ fun PlayerScreen(
         pointerActivityTick,
     ) {
         if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
-            !bookmarkMenuOpen && !densityOpen && !isClipping && !mediaInfoOpen &&
+            !bookmarkMenuOpen && !giftHighlightsMenuOpen && !densityOpen && !isClipping && !mediaInfoOpen &&
             !subtitleAdjusting && !clipConfirm && !boostActive
         ) {
             delay(2_500)
@@ -575,6 +672,7 @@ fun PlayerScreen(
                             }
                             highlightsOpen -> highlightsOpen = false
                             settingsOpen -> settingsOpen = false
+                            giftHighlightsMenuOpen -> giftHighlightsMenuOpen = false
                             bookmarkMenuOpen -> bookmarkMenuOpen = false
                             speedMenuOpen -> speedMenuOpen = false
                             clipConfirm -> clipConfirm = false
@@ -590,13 +688,17 @@ fun PlayerScreen(
     ) {
         val activeSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
         val videoContent: @Composable BoxScope.() -> Unit = {
+            // PlayerViewportLayout 已为控制栏预留独立空间，浮层无需再额外避让控制栏。
+            val overlayExtraBottom = 0f
             PlayerVideoLayer(
                 frameFlow = controller.frame,
                 media = state.media,
                 positionMillis = state.positionMillis,
                 danmaku = danmaku,
                 emoteBitmaps = emoteBitmaps,
-                danmakuEnabled = danmakuOn,
+                sessionPlatform = sessionPlatform,
+                danmakuEnabled = liveDanmakuEnabled,
+                superChatEnabled = liveSuperChatEnabled,
                 danmakuStyle = danmakuStyle,
                 mirror = mirror,
                 rotation = rotation,
@@ -604,8 +706,36 @@ fun PlayerScreen(
                 nightFilter = night,
                 warmFilter = warm,
                 resizeMode = resizeMode,
+                extraBottomInsetPx = overlayExtraBottom,
                 modifier = Modifier.fillMaxSize(),
             )
+
+            if (playbackSourceAlreadyBurned) {
+                Box(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        "当前播放已压制弹幕成片，已自动隐藏实时叠层防重影",
+                        color = Color.White.copy(alpha = 0.86f),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            if (liveGiftBannersEnabled && hasGiftBanners) {
+                GiftBannerOverlay(
+                    items = danmaku,
+                    videoWidth = state.media.width,
+                    videoHeight = state.media.height,
+                    positionMillis = state.positionMillis,
+                    giftIconBitmaps = giftIconBitmaps,
+                    modifier = Modifier.fillMaxSize(),
+                    sessionPlatform = sessionPlatform,
+                    extraBottomInsetPx = overlayExtraBottom,
+                )
+            }
 
             val showStaticSubtitle = config.subtitleEnabled && !subtitleAdjusting && subtitleCues.isNotEmpty()
             if (showStaticSubtitle) {
@@ -825,12 +955,12 @@ fun PlayerScreen(
                             PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
                             if (rawDanmaku.isNotEmpty()) {
                                 PlayerDanmakuQuickControls(
-                                    enabled = danmakuOn,
+                                    enabled = liveDanmakuEnabled,
                                     style = danmakuStyle,
                                     filter = danmakuFilter,
                                     filteredCount = danmaku.size,
                                     rawCount = rawDanmaku.size,
-                                    onToggleEnabled = { danmakuOn = !danmakuOn },
+                                    onToggleEnabled = { danmakuOn = !danmakuOn && !playbackSourceAlreadyBurned },
                                     onOpenDanmakuSettings = {
                                         settingsInitialTab = PlayerSettingsTab.DANMAKU
                                         settingsOpen = true
@@ -900,15 +1030,20 @@ fun PlayerScreen(
                             .border(0.8.dp, Color.White.copy(alpha = 0.14f), bottomCapsuleShape)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
-                    // 弹幕密度条：放在进度条**上方**，两者同宽同坐标系，点哪儿跳哪儿。
-                    if (densityOpen && danmaku.isNotEmpty()) {
+                    // 密度条与进度条共用播放坐标，礼物标记只预填切片确认框。
+                    if (densityOpen && (danmaku.isNotEmpty() || giftMarkers.isNotEmpty())) {
                         DanmakuDensityStrip(
                             timestamps = remember(danmaku) { danmaku.map { it.atMillis } },
                             totalMillis = state.durationMillis,
                             height = 40.dp,
                             playheadMillis = state.positionMillis,
-                            onSeek = { controller.seekTo(it) },
+                            onSeek = seekTo,
                             onDarkSurface = true,
+                            viewportStartFraction = 0f,
+                            viewportEndFraction = 1f,
+                            giftMarkers = giftMarkers,
+                            onGiftMarkerClick = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
+                            onGiftMarkerClip = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
                             modifier = Modifier.padding(bottom = 6.dp),
                         )
                     }
@@ -918,7 +1053,10 @@ fun PlayerScreen(
                         durationMillis = state.durationMillis,
                         abRepeat = state.abRepeat,
                         bookmarks = state.bookmarks,
-                        onSeek = { controller.seekTo(it) },
+                        onSeek = seekTo,
+                        giftMarkers = giftMarkers,
+                        onGiftMarkerClick = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
+                        onGiftMarkerClip = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
                     )
 
                     if (isClipping && !subtitleAdjusting) {
@@ -926,7 +1064,7 @@ fun PlayerScreen(
                             picker = clipPicker,
                             positionMillis = state.positionMillis,
                             totalMillis = state.durationMillis,
-                            onSeek = { controller.seekTo(it) },
+                            onSeek = seekTo,
                         )
                     }
 
@@ -960,14 +1098,48 @@ fun PlayerScreen(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // 弹幕密度下拉图。没弹幕时不出现，否则点了也是一片空白。
-                        if (rawDanmaku.isNotEmpty()) {
+                        // 密度图在本场只有礼物打点时也可展开，继续同步弹幕过滤。
+                        if (rawDanmaku.isNotEmpty() || giftMarkers.isNotEmpty()) {
                             PlayerIconButton(
                                 icon = Icons.Default.BarChart,
                                 onClick = { densityOpen = !densityOpen },
-                                contentDescription = if (densityOpen) "收起弹幕密度" else "展开弹幕密度（已同步过滤）",
+                                contentDescription = if (densityOpen) "收起弹幕密度与礼物高光" else "展开弹幕密度与礼物高光（已同步过滤）",
                                 active = densityOpen,
                             )
+                        }
+                        if (giftMarkers.isNotEmpty()) {
+                            Box {
+                                PlayerPillButton(
+                                    text = "礼物高光 (${giftMarkers.size})",
+                                    onClick = { giftHighlightsMenuOpen = true },
+                                    active = giftHighlightsMenuOpen,
+                                )
+                                DropdownMenu(
+                                    expanded = giftHighlightsMenuOpen,
+                                    onDismissRequest = { giftHighlightsMenuOpen = false },
+                                ) {
+                                    giftMarkers.forEach { marker ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(marker.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, fontSize = 12.sp)
+                                                    Text("${formatPlayerClock(marker.atMillis)} · ${marker.subtitle}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                androidx.compose.material3.Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp), tint = EditorColors.Accent)
+                                            },
+                                            trailingIcon = {
+                                                Text("切高光", color = EditorColors.Accent, fontSize = 10.sp)
+                                            },
+                                            onClick = {
+                                                triggerPresetGiftClip(marker.clipStartMs, marker.clipEndMs, marker.atMillis)
+                                                giftHighlightsMenuOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // 倍速
@@ -1098,8 +1270,15 @@ fun PlayerScreen(
 
         // ---- 切片确认导出弹窗 ----
         if (clipConfirm) {
-            val hasNormalDanmaku = remember(danmaku) { danmaku.any { it.kind != DanmakuKind.SUPER_CHAT } }
-            val hasSuperChat = remember(danmaku) { danmaku.any { it.kind == DanmakuKind.SUPER_CHAT } }
+            val hasNormalDanmaku = remember(danmaku, sessionPlatform) {
+                danmaku.any { it.isScrollingDanmaku(sessionPlatform) }
+            }
+            val hasGiftBannersInRanges = remember(danmaku, sessionPlatform, clipPicker.ranges) {
+                val banners = GiftBannerLogic.buildBanners(danmaku, sessionPlatform)
+                clipPicker.ranges.any { range ->
+                    banners.any { it.startMillis < range.endMillis && it.endMillis > range.startMillis }
+                }
+            }
             val hasSubtitles = remember(subtitleCues, clipPicker.ranges) {
                 clipPicker.ranges.any { range ->
                     com.liverec.desktop.translate.sliceCues(subtitleCues, range.startMillis, range.endMillis).isNotEmpty()
@@ -1108,12 +1287,12 @@ fun PlayerScreen(
             ClipConfirmDialog(
                 label = title,
                 ranges = clipPicker.ranges,
-                burnDanmaku = clipBurn,
-                hasDanmaku = hasNormalDanmaku,
-                onBurnChange = { clipBurn = it },
-                burnSuperChat = clipBurnSuperChat,
-                hasSuperChat = hasSuperChat,
-                onBurnSuperChatChange = { clipBurnSuperChat = it },
+                burnDanmaku = clipBurn && !playbackSourceAlreadyBurned,
+                hasDanmaku = hasNormalDanmaku && !playbackSourceAlreadyBurned,
+                onBurnChange = { clipBurn = it && !playbackSourceAlreadyBurned },
+                burnSuperChat = clipBurnSuperChat && !playbackSourceAlreadyBurned,
+                hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
+                onBurnSuperChatChange = { clipBurnSuperChat = it && !playbackSourceAlreadyBurned },
                 burnSubtitles = clipBurnSubtitles,
                 hasSubtitles = hasSubtitles,
                 onBurnSubtitlesChange = { clipBurnSubtitles = it },
@@ -1133,6 +1312,12 @@ fun PlayerScreen(
                     subtitleAdjusting = true
                 },
                 onOpenSubtitleConfig = { subtitleOpen = true },
+                burnGiftBanners = clipBurnGiftBanners && !playbackSourceAlreadyBurned,
+                hasGiftBanners = hasGiftBannersInRanges && !playbackSourceAlreadyBurned,
+                onBurnGiftBannersChange = {
+                    clipBurnGiftBanners = it && !playbackSourceAlreadyBurned
+                    clipBurnGiftTouched = true
+                },
                 onRemove = { idx -> clipPicker.onRemoveAt(idx) },
                 onDismiss = { clipConfirm = false },
                 onStart = {
@@ -1141,11 +1326,13 @@ fun PlayerScreen(
                         showHud("未找到可供截取的视频文件", false)
                     } else {
                         val rangesSnapshot = clipPicker.ranges.toList()
-                        val burnNormalSnapshot = clipBurn && hasNormalDanmaku
-                        val burnScSnapshot = clipBurnSuperChat && hasSuperChat
+                        val burnNormalSnapshot = clipBurn && hasNormalDanmaku && !playbackSourceAlreadyBurned
+                        val burnScSnapshot = clipBurnSuperChat && hasSuperChat && !playbackSourceAlreadyBurned
+                        val burnGiftBanners = clipBurnGiftBanners && hasGiftBannersInRanges && !playbackSourceAlreadyBurned
                         val burnSubSnapshot = clipBurnSubtitles && hasSubtitles
                         val autoRecognizeSnapshot = !hasSubtitles && clipAutoRecognizeSubtitles && subtitleEngineState.ready
                         // 传入已对齐播放坐标、但尚未过滤的弹幕，由导出端按同一份预览配置过滤一次。
+                        // 礼物也走统一队列，沿用独立视频、源租约、取消和字幕导出的完整语义。
                         val jobId = EditingExportController.startQuickClip(
                             QuickClipExportRequest(
                                 title = title,
@@ -1156,6 +1343,8 @@ fun PlayerScreen(
                                 existingSubtitles = subtitleCues,
                                 burnDanmaku = burnNormalSnapshot,
                                 burnSuperChat = burnScSnapshot,
+                                burnGiftBanners = burnGiftBanners && !sourceAlreadyBurned,
+                                sessionPlatform = sessionPlatform,
                                 burnSubtitles = burnSubSnapshot,
                                 autoRecognizeSubtitles = autoRecognizeSnapshot,
                                 subtitleStyle = config.subtitleStyle.sanitized(),
@@ -1295,7 +1484,7 @@ fun PlayerScreen(
                     currentSegmentIndex = state.segmentIndex,
                     totalSegments = state.segmentCount.coerceAtLeast(1),
                     danmakuTotal = danmaku.size,
-                    danmakuEnabled = danmakuOn,
+                    danmakuEnabled = liveDanmakuEnabled,
                     danmakuOpacity = DanmakuOpacity.nearestFor(danmakuStyle.opacity),
                     danmakuArea = DanmakuArea.nearestFor(danmakuStyle.areaRatio),
                     subtitleTotal = subtitleCues.size,
@@ -1314,9 +1503,15 @@ fun PlayerScreen(
                 zoom = zoom,
                 night = night,
                 warm = warm,
-                danmakuOn = danmakuOn,
+                danmakuOn = liveDanmakuEnabled,
                 danmakuStyle = danmakuStyle,
                 danmakuFilter = danmakuFilter,
+                giftBannersOn = liveGiftBannersEnabled,
+                onGiftBannersOn = { giftBannersOn = it && !playbackSourceAlreadyBurned },
+                hasGiftBanners = hasGiftBanners && !playbackSourceAlreadyBurned,
+                superChatOn = liveSuperChatEnabled,
+                onSuperChatOn = { superChatOn = it && !playbackSourceAlreadyBurned },
+                hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
                 timeDisplay = timeDisplay,
                 nudgeStep = nudgeStep,
                 sleepTimer = sleepTimer,
@@ -1327,7 +1522,7 @@ fun PlayerScreen(
                 onZoom = { zoom = it },
                 onNight = { night = it },
                 onWarm = { warm = it },
-                onDanmakuOn = { danmakuOn = it },
+                onDanmakuOn = { danmakuOn = it && !playbackSourceAlreadyBurned },
                 onDanmakuStyleChange = updateDanmakuStyle,
                 onDanmakuFilterChange = updateDanmakuFilter,
                 onTimeDisplay = { timeDisplay = it },
@@ -1358,6 +1553,29 @@ fun PlayerScreen(
 
 }
 
+/** 直接以完整播放请求打开播放器，保留时光机传入的预填区间与已压制标记。 */
+@Composable
+fun PlayerScreen(
+    request: PlaybackRequest,
+    windowState: WindowState? = null,
+    onBack: () -> Unit,
+) {
+    PlayerScreen(
+        files = request.files,
+        sessionDir = request.sessionDir,
+        title = request.title,
+        subtitle = request.subtitle,
+        startAtMillis = request.startAtMillis,
+        initialMarker = request.initialMarker,
+        initialClipping = request.isClipping,
+        initialClipStartMs = request.initialClipStartMs,
+        initialClipEndMs = request.initialClipEndMs,
+        sourceAlreadyBurned = request.sourceAlreadyBurned,
+        windowState = windowState,
+        onBack = onBack,
+    )
+}
+
 @Composable
 internal fun PlayerViewportLayout(
     topBar: @Composable () -> Unit,
@@ -1382,7 +1600,9 @@ private fun PlayerVideoLayer(
     positionMillis: Long,
     danmaku: List<DanmakuItem>,
     emoteBitmaps: Map<String, ImageBitmap>,
+    sessionPlatform: PlatformId?,
     danmakuEnabled: Boolean,
+    superChatEnabled: Boolean,
     danmakuStyle: DanmakuStyleConfig,
     mirror: PlaybackMirrorMode,
     rotation: PlaybackRotation,
@@ -1390,6 +1610,7 @@ private fun PlayerVideoLayer(
     nightFilter: PlaybackNightFilter,
     warmFilter: PlaybackWarmFilter,
     resizeMode: PlaybackResizeMode,
+    extraBottomInsetPx: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val frame by frameFlow.collectAsState()
@@ -1399,6 +1620,7 @@ private fun PlayerVideoLayer(
         positionMillis = positionMillis,
         danmaku = danmaku,
         emoteBitmaps = emoteBitmaps,
+        sessionPlatform = sessionPlatform,
         danmakuEnabled = danmakuEnabled,
         danmakuStyle = danmakuStyle,
         mirror = mirror,
@@ -1409,7 +1631,7 @@ private fun PlayerVideoLayer(
         resizeMode = resizeMode,
         modifier = modifier,
     )
-    if (danmakuEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {
+    if (danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {
         // 分段切换时媒体信息可能先于新帧到达，SC 与视频必须使用同一帧的宽高。
         SuperChatOverlay(
             items = danmaku,
@@ -1419,6 +1641,7 @@ private fun PlayerVideoLayer(
             resizeMode = resizeMode,
             rotation = rotation,
             zoom = zoom,
+            extraBottomInsetPx = extraBottomInsetPx,
             style = danmakuStyle,
             modifier = modifier,
             mirror = mirror,
@@ -1470,28 +1693,41 @@ internal fun sliceDanmakuForClip(
     includeNormal: Boolean,
     includeSuperChat: Boolean,
     travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
+    includeGiftBanners: Boolean = false,
+    sessionPlatform: PlatformId? = null,
 ): List<DanmakuItem> {
+    if (startMs >= endMs) return emptyList()
     val leadWindowStart = startMs - travelMillis.coerceAtLeast(1L)
-    return danmaku.mapNotNull { item ->
-        if (item.kind == DanmakuKind.SUPER_CHAT) {
-            if (!includeSuperChat) {
-                null
-            } else {
-                val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
-                if (effEnd <= startMs || item.atMillis >= endMs) {
+    val clipped = danmaku.mapNotNull { item ->
+        when {
+            item.kind == DanmakuKind.SUPER_CHAT -> {
+                if (!includeSuperChat) {
                     null
                 } else {
-                    val cs = maxOf(item.atMillis, startMs) - startMs
-                    val ce = minOf(effEnd, endMs) - startMs
-                    item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1L))
+                    val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
+                    if (effEnd <= startMs || item.atMillis >= endMs) {
+                        null
+                    } else {
+                        val cs = maxOf(item.atMillis, startMs) - startMs
+                        val ce = minOf(effEnd, endMs) - startMs
+                        item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1L))
+                    }
                 }
             }
-        } else {
-            if (includeNormal && item.atMillis > leadWindowStart && item.atMillis < endMs) {
-                item.copy(atMillis = item.atMillis - startMs)
-            } else {
-                null
+            item.isScrollingDanmaku(sessionPlatform) -> {
+                if (includeNormal && item.atMillis > leadWindowStart && item.atMillis < endMs) {
+                    item.copy(atMillis = item.atMillis - startMs)
+                } else {
+                    null
+                }
             }
+            else -> null
         }
     }
+    val clippedGiftBanners = if (includeGiftBanners) {
+        GiftBannerLogic.sliceBannersForClip(danmaku, startMs, endMs, sessionPlatform)
+    } else {
+        emptyList()
+    }
+    return (clipped + clippedGiftBanners).sortedBy { it.atMillis }
 }

@@ -2,11 +2,17 @@ package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuStore
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftMeta
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
@@ -16,6 +22,7 @@ import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.DanmakuOverlaySpec
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.SessionMediaTimeline
@@ -87,6 +94,8 @@ data class QuickClipExportRequest(
     val exportRoot: File? = null,
     /** 弹幕已在整场时间轴上过滤，切片后不得再次折叠或限流。 */
     val danmakuPreFiltered: Boolean = false,
+    val burnGiftBanners: Boolean = false,
+    val sessionPlatform: PlatformId? = null,
 )
 
 internal fun formatQuickClipSummary(request: QuickClipExportRequest): String {
@@ -105,6 +114,7 @@ internal fun formatQuickClipSummary(request: QuickClipExportRequest): String {
     val tags = buildList {
         if (request.burnDanmaku) add("烧录弹幕")
         if (request.burnSuperChat) add("烧录SC")
+        if (request.burnGiftBanners) add("烧录礼物")
         if (request.autoRecognizeSubtitles && hasAnyRangeMissingSub) {
             add("识别并烧录字幕")
         } else if (request.burnSubtitles && hasAnyRangeWithSub) {
@@ -120,6 +130,29 @@ enum class ExportPhase {
     COMPLETED,
     FAILED,
     CANCELLED,
+}
+
+/**
+ * 单次成片导出的选项（导出弹窗里选的）。前三项为 null 或空白时回落到全局设置。
+ *
+ * @param hardwareAcceleration 编码通道（auto / nvenc / qsv / amf / none），回落 `MonitorConfig.hardwareAcceleration`
+ * @param subtitleMode 字幕导出方式（none / soft / burn），回落 `MonitorConfig.subtitleExportMode`
+ * @param subtitleStyle 硬压字幕的样式，回落 `MonitorConfig.subtitleStyle`
+ * @param burnDanmaku 是否把弹幕压进画面
+ * @param includeNormalDanmaku 压制时是否包含普通弹幕
+ * @param includeSuperChat 压制时是否包含醒目留言（SC）
+ * @param burnGiftBanners 压制时是否包含礼物横幅
+ */
+data class ClipExportOptions(
+    val hardwareAcceleration: String? = null,
+    val subtitleMode: String? = null,
+    val subtitleStyle: SubtitleStyleConfig? = null,
+    val burnDanmaku: Boolean = false,
+    val includeNormalDanmaku: Boolean = true,
+    val includeSuperChat: Boolean = true,
+    val burnGiftBanners: Boolean = true,
+) {
+    val hasAnyDanmakuLayer: Boolean get() = includeNormalDanmaku || includeSuperChat || burnGiftBanners
 }
 
 /**
@@ -254,7 +287,7 @@ object EditingExportController {
         }
     }
 
-    /** 按实际 `travelMillis` 回溯切片弹幕与 SC（不做内容过滤，交给下游 `DanmakuOverlaySpec` 统一单次过滤）。 */
+    /** 按实际 `travelMillis` 回溯切片滚动弹幕与 SC；内容过滤由调用方单次执行，礼物横幅另行切片。 */
     internal fun sliceDanmakuForQuickClip(
         danmaku: List<DanmakuItem>,
         startMs: Long,
@@ -262,7 +295,9 @@ object EditingExportController {
         includeNormal: Boolean,
         includeSuperChat: Boolean,
         travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
+        sessionPlatform: PlatformId? = null,
     ): List<DanmakuItem> {
+        if (endMs <= startMs) return emptyList()
         val safeTravel = travelMillis.coerceAtLeast(1_000L)
         val leadWindowStart = startMs - safeTravel
         return danmaku.mapNotNull { item ->
@@ -280,7 +315,9 @@ object EditingExportController {
                     }
                 }
             } else {
-                if (includeNormal && item.atMillis > leadWindowStart && item.atMillis < endMs) {
+                if (includeNormal && item.isScrollingDanmaku(sessionPlatform) &&
+                    item.atMillis > leadWindowStart && item.atMillis < endMs
+                ) {
                     item.copy(atMillis = item.atMillis - startMs)
                 } else {
                     null
@@ -304,13 +341,22 @@ object EditingExportController {
         danmakuFilter: DanmakuFilterConfig? = null,
         subtitleModeOverride: String? = null,
         explicitSubtitles: List<SubtitleCue>? = null,
+        options: ClipExportOptions? = null,
+        segmentsForDanmaku: List<ClipSegment> = emptyList(),
     ): String? {
         if (plan !is ExportPlan.Ready) return null
         val snapshot = plan.copy(slices = plan.slices.toList())
         val configSnapshot = MonitorHost.currentConfigOrNull()
+        val config = configSnapshot ?: MonitorHost.currentConfigOrNull()
         val resolvedDanmakuStyle = resolveDanmakuStyle(danmakuStyle, configSnapshot)
         val resolvedDanmakuFilter = resolveDanmakuFilter(danmakuFilter, configSnapshot)
-        val effectiveSubtitleMode = subtitleModeOverride ?: (configSnapshot?.subtitleExportMode ?: "soft")
+        val effectiveBurnDanmaku = options?.burnDanmaku ?: burnDanmaku
+        val effectiveHw = options?.hardwareAcceleration?.takeIf { it.isNotBlank() }
+            ?: config?.hardwareAcceleration ?: "auto"
+        val effectiveSubtitleMode = subtitleModeOverride
+            ?: options?.subtitleMode?.takeIf { it.isNotBlank() }
+            ?: configSnapshot?.subtitleExportMode ?: "soft"
+        val effectiveSubtitleStyle = options?.subtitleStyle ?: config?.subtitleStyle
         val subtitlesSnapshot = explicitSubtitles?.toList()
 
         val id: String
@@ -330,7 +376,12 @@ object EditingExportController {
             }
             val subtitleTags = buildList {
                 add("剪辑成片")
-                if (burnDanmaku) add("含弹幕烧录")
+                if (effectiveBurnDanmaku && (options?.hasAnyDanmakuLayer != false)) {
+                    add("含弹幕烧录")
+                    if (options?.includeNormalDanmaku == true) add("含普通弹幕")
+                    if (options?.includeSuperChat == true) add("含醒目留言")
+                    if (options?.burnGiftBanners == true) add("含礼物横幅")
+                }
                 if (effectiveSubtitleMode == "burn" && !subtitlesSnapshot.isNullOrEmpty()) add("含字幕烧录")
             }
             val job = ExportJob(
@@ -345,29 +396,42 @@ object EditingExportController {
 
             handle = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val config = configSnapshot ?: MonitorHost.currentConfigOrNull()
+                    val danmakuBurn = options?.let {
+                        prepareDanmakuBurn(
+                            options = it.copy(burnDanmaku = effectiveBurnDanmaku),
+                            segments = segmentsForDanmaku,
+                            collapseDuplicates = resolvedDanmakuFilter.collapseDuplicates,
+                            danmakuFilter = resolvedDanmakuFilter,
+                        )
+                    }
+                    val burnDanmakuOverlay = danmakuBurn?.overlay?.copy(style = resolvedDanmakuStyle)
                     val outcome = FilmExporter.export(
                         plan = snapshot,
                         output = output,
                         ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) }
                             ?: FFmpegEngine.resolveFfmpegPath(),
-                        hardwareAcceleration = config?.hardwareAcceleration ?: "auto",
+                        hardwareAcceleration = effectiveHw,
                         subtitleMode = effectiveSubtitleMode,
-                        subtitleStyle = config?.subtitleStyle,
-                        burnDanmaku = burnDanmaku,
+                        subtitleStyle = effectiveSubtitleStyle,
+                        burnDanmakuOverlay = burnDanmakuOverlay,
+                        burnDanmaku = if (options != null) burnDanmakuOverlay != null else effectiveBurnDanmaku,
                         danmakuStyle = resolvedDanmakuStyle,
-                        danmakuFilter = resolvedDanmakuFilter,
+                        // options 分支已在 prepareDanmakuBurn 中完成过滤，避免导出器再次过滤；旧调用保留原过滤路径。
+                        danmakuFilter = if (options == null) resolvedDanmakuFilter else null,
                         explicitSubtitles = subtitlesSnapshot,
                         onStage = { stage -> mutate(id) { it.copy(message = stage) } },
                         onProgress = { p -> mutate(id) { it.copy(progress = p) } },
                     )
                     when (outcome) {
                         is FilmOutcome.Done -> withContext(NonCancellable) {
+                            val completedOutcome = danmakuBurn?.note?.let { note ->
+                                outcome.copy(notes = outcome.notes + note)
+                            } ?: outcome
                             mutate(id) {
                                 it.copy(
                                     phase = ExportPhase.COMPLETED,
                                     progress = 1f,
-                                    message = formatExportDoneMessage(outcome),
+                                    message = formatExportDoneMessage(completedOutcome),
                                     output = outcome.output,
                                 )
                             }
@@ -457,8 +521,9 @@ object EditingExportController {
         field(request.files.size); request.files.forEach { field(canonicalPathOf(it)) }
         field(request.ranges.size); request.ranges.forEach { field(it.startMillis); field(it.endMillis) }
         field(request.burnDanmaku); field(request.burnSuperChat); field(request.danmakuPreFiltered)
+        field(request.burnGiftBanners); field(request.sessionPlatform?.key)
         field(request.burnSubtitles); field(request.autoRecognizeSubtitles)
-        if (request.burnDanmaku || request.burnSuperChat) {
+        if (request.burnDanmaku || request.burnSuperChat || request.burnGiftBanners) {
             field(resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot))
             field(resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot))
         }
@@ -601,6 +666,45 @@ object EditingExportController {
             return
         }
 
+        val effectivePlatform = request.sessionPlatform ?: dir?.let { SessionMetaStore.read(it)?.platform }
+        val resolvedDanmakuStyle = resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot)
+        val resolvedDanmakuFilter = resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot)
+        val effectiveBurnNormal = request.burnDanmaku && resolvedDanmakuStyle.showNormal
+        val effectiveBurnSc = request.burnSuperChat && resolvedDanmakuStyle.showSuperChat
+        val scrollingAndSuperChats = request.danmaku.filter { item ->
+            if (item.kind == DanmakuKind.SUPER_CHAT) effectiveBurnSc
+            else effectiveBurnNormal && item.isScrollingDanmaku(effectivePlatform)
+        }
+        // 先在整场坐标中过滤，再切片；已过滤的快照绝不再次折叠或限流。
+        val filteredScrollingAndSuperChats = if (request.danmakuPreFiltered) {
+            scrollingAndSuperChats
+        } else {
+            DanmakuFilter.apply(scrollingAndSuperChats, resolvedDanmakuFilter)
+        }
+        val giftBanners = if (request.burnGiftBanners) {
+            val sourceGifts = request.danmaku.filter {
+                it.kind != DanmakuKind.SUPER_CHAT && it.isGiftBannerEvent(effectivePlatform)
+            }
+            if (request.danmakuPreFiltered) {
+                // 只能保留调用方快照中仍存在的礼物，不能用未对齐的原始场次弹幕回填。
+                sourceGifts
+            } else {
+                DanmakuFilter.apply(
+                    sourceGifts,
+                    resolvedDanmakuFilter.copy(
+                        // 礼物层由本次勾选决定；仍遵守关键词、用户等内容规则。
+                        allowGift = true,
+                        allowMember = true,
+                        // 礼物事件交给横幅连击聚合，不挤占滚动弹幕密度，也不折叠丢失金额/数量。
+                        collapseDuplicates = false,
+                        maxPerSecond = 0,
+                    ),
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         val targetExportRoot = request.exportRoot ?: ExportLibrary.root()
         val standaloneStageDir = if (dir == null) File(File(targetExportRoot, ".clip-tmp"), id) else null
         val stageDir = dir ?: checkNotNull(standaloneStageDir)
@@ -706,33 +810,39 @@ object EditingExportController {
                     val effectiveBurnSub = (request.burnSubtitles || recognizeThisRange) && clipSubtitles.isNotEmpty()
                     val encodeStart = if (recognizeThisRange) 0.44f else 0.05f
 
-                    // 2) 截取切片时间轴上的弹幕 / SC（携带实时解析的 danmakuStyle + danmakuFilter，由 FilmExporter 统一单次过滤并 1:1 压制）
-                    val resolvedDanmakuStyle = resolveDanmakuStyle(request.danmakuStyle, request.configSnapshot)
-                    val resolvedDanmakuFilter = resolveDanmakuFilter(request.danmakuFilter, request.configSnapshot)
-                    val effectiveBurnNormal = request.burnDanmaku && resolvedDanmakuStyle.showNormal
-                    val effectiveBurnSc = request.burnSuperChat && resolvedDanmakuStyle.showSuperChat
-                    val danmakuOverlay = if (effectiveBurnNormal || effectiveBurnSc) {
+                    // 2) 分别截取滚动弹幕/SC 与跨入点仍有效的礼物横幅，统一归零到当前切片。
+                    val danmakuOverlay = if (effectiveBurnNormal || effectiveBurnSc || request.burnGiftBanners) {
                         mutate(id) {
                             it.copy(
                                 progress = rangeProgress(encodeStart),
-                                message = "${prefix}准备弹幕/SC 烧录轨…",
+                                message = "${prefix}准备弹幕/SC/礼物烧录轨…",
                             )
                         }
                         val sliced = sliceDanmakuForQuickClip(
-                            danmaku = request.danmaku,
+                            danmaku = filteredScrollingAndSuperChats,
                             startMs = range.startMillis,
                             endMs = range.endMillis,
                             includeNormal = effectiveBurnNormal,
                             includeSuperChat = effectiveBurnSc,
                             travelMillis = DanmakuLayout.travelMillisFor(resolvedDanmakuStyle.speedFactor),
+                            sessionPlatform = effectivePlatform,
+                        )
+                        // sliceBannersForClip 已将时间减去入点，不再重复平移。
+                        val slicedGifts = GiftBannerLogic.sliceBannersForClip(
+                            items = giftBanners,
+                            clipStartMs = range.startMillis,
+                            clipEndMs = range.endMillis,
+                            sessionPlatform = effectivePlatform,
                         )
                         DanmakuOverlaySpec(
-                            items = sliced,
+                            items = (sliced + slicedGifts).sortedBy { it.atMillis },
                             includeNormal = effectiveBurnNormal,
                             includeSuperChat = effectiveBurnSc,
                             style = resolvedDanmakuStyle,
-                            filter = if (request.danmakuPreFiltered) null else resolvedDanmakuFilter,
-                        )
+                            filter = null,
+                            includeGiftBanners = request.burnGiftBanners,
+                            sessionPlatform = effectivePlatform,
+                        ).takeIf { it.items.isNotEmpty() }
                     } else null
 
                     // 3) 仅按实际命中的切片数与烧录开关决定是否重编码
@@ -753,7 +863,8 @@ object EditingExportController {
                             subtitleMode = subMode,
                             burnDanmakuOverlay = danmakuOverlay,
                             danmakuStyle = resolvedDanmakuStyle,
-                            danmakuFilter = resolvedDanmakuFilter,
+                            // 快照已在上游过滤，禁止 FilmExporter 回退到全局规则后再次折叠或误删礼物。
+                            danmakuFilter = null,
                             subtitleStyle = if (effectiveBurnSub) request.subtitleStyle else null,
                             explicitSubtitles = clipSubtitles,
                             onStage = { stage ->
@@ -972,6 +1083,230 @@ object EditingExportController {
     fun clearFinished() {
         _jobs.update { list -> list.filter { it.phase == ExportPhase.RUNNING } }
     }
+
+    /** 弹幕压制的准备结果：[overlay] 为 null 时不压；[note] 不为 null 时补进导出结果的说明里。 */
+    internal data class DanmakuBurn(val overlay: DanmakuOverlaySpec?, val note: String? = null)
+
+    /**
+     * 按 [options] 准备要压进成片的弹幕。
+     *
+     * 读不到弹幕不拦导出：成片照常出，只在结果里说一句「已按无弹幕导出」——
+     * 勾了压制却拿到一份没有弹幕的成片，不说一声的话看起来就像压制坏了。
+     *
+     * [collapseDuplicates] 跟随设置里的「重复弹幕折叠」，与播放页切片、整场压制保持一致。
+     */
+    internal suspend fun prepareDanmakuBurn(
+        options: ClipExportOptions,
+        segments: List<ClipSegment>,
+        collapseDuplicates: Boolean,
+        recordingsRoot: File = RecordingStorage.root(),
+        danmakuFilter: DanmakuFilterConfig? = null,
+        materialOf: ((ClipSource) -> ClipMaterial?)? = null,
+    ): DanmakuBurn {
+        if (!options.burnDanmaku) return DanmakuBurn(overlay = null)
+        if (!options.hasAnyDanmakuLayer) {
+            return DanmakuBurn(overlay = null, note = "没有勾选普通弹幕、礼物横幅或醒目留言，已按无弹幕导出")
+        }
+        if (segments.isEmpty()) {
+            AppLog.w(TAG, "要求压制弹幕，但调用方没有传 segmentsForDanmaku")
+            return DanmakuBurn(overlay = null, note = NO_DANMAKU_NOTE)
+        }
+
+        val projection = withContext(Dispatchers.IO) {
+            projectDanmakuForBurn(options, segments, recordingsRoot, danmakuFilter, materialOf)
+        }
+        val cleanFilter = danmakuFilter?.sanitized()
+        val filteredScrollingAndSuperChats = when {
+            cleanFilter != null -> {
+                // 图层选择与每场平台已先判定；滚动弹幕与 SC 保留通用折叠和密度限流。
+                val filterForSelectedLayers = cleanFilter.copy(
+                    allowChat = true,
+                    allowGift = true,
+                    allowSuperChat = true,
+                    allowMember = true,
+                    allowOther = true,
+                    collapseDuplicates = cleanFilter.collapseDuplicates || collapseDuplicates,
+                    duplicateWindowMillis = if (cleanFilter.collapseDuplicates) {
+                        cleanFilter.duplicateWindowMillis
+                    } else {
+                        DanmakuFilterConfig.DEFAULT_DUPLICATE_WINDOW_MILLIS
+                    },
+                )
+                DanmakuFilter.apply(projection.scrollingAndSuperChats, filterForSelectedLayers)
+            }
+            collapseDuplicates -> collapseDuplicateDanmaku(projection.scrollingAndSuperChats)
+            else -> projection.scrollingAndSuperChats
+        }
+        val filteredGiftBanners = if (cleanFilter != null) {
+            val filterForSelectedLayers = cleanFilter.copy(
+                allowChat = true,
+                allowGift = true,
+                allowSuperChat = true,
+                allowMember = true,
+                allowOther = true,
+                collapseDuplicates = false,
+                maxPerSecond = 0,
+            )
+            DanmakuFilter.apply(projection.giftBanners, filterForSelectedLayers)
+        } else {
+            projection.giftBanners
+        }
+        val items = (filteredScrollingAndSuperChats + filteredGiftBanners).sortedBy { it.atMillis }
+        if (items.isEmpty()) return DanmakuBurn(overlay = null, note = NO_DANMAKU_NOTE)
+
+        return DanmakuBurn(
+            overlay = DanmakuOverlaySpec(
+                items = items,
+                includeNormal = options.includeNormalDanmaku,
+                includeSuperChat = options.includeSuperChat,
+                includeGiftBanners = options.burnGiftBanners,
+                sessionPlatform = projection.sessionPlatform,
+            ),
+        )
+    }
+
+    private data class SessionDanmaku(
+        val platform: PlatformId?,
+        val scrollingAndSuperChats: List<DanmakuItem>,
+        val giftBanners: List<DanmakuItem>,
+    )
+
+    private data class ProjectedBurnDanmaku(
+        val scrollingAndSuperChats: List<DanmakuItem>,
+        val giftBanners: List<DanmakuItem>,
+        val sessionPlatform: PlatformId?,
+    )
+
+    private fun projectDanmakuForBurn(
+        options: ClipExportOptions,
+        segments: List<ClipSegment>,
+        recordingsRoot: File,
+        danmakuFilter: DanmakuFilterConfig?,
+        materialOf: ((ClipSource) -> ClipMaterial?)?,
+    ): ProjectedBurnDanmaku {
+        val cache = mutableMapOf<File, SessionDanmaku>()
+        val materialCache = mutableMapOf<ClipSource, ClipMaterial?>()
+        val resolveMaterial = materialOf ?: ClipMaterialResolver(
+            recordingsRoot = recordingsRoot,
+            projectDir = recordingsRoot,
+        )::resolve
+        val platforms = mutableSetOf<PlatformId?>()
+        val projectedScrollingAndSuperChats = ArrayList<DanmakuItem>()
+        val projectedGiftBanners = ArrayList<DanmakuItem>()
+        var projectOffset = 0L
+        for (segment in segments) {
+            if (segment !is ClipSegment.Video || segment.source.kind != ClipSourceKind.SESSION) {
+                projectOffset += segment.durationMillis
+                continue
+            }
+            if (segment.inMillis >= segment.outMillis) continue
+
+            val dir = RecordingStorage.resolveRelative(recordingsRoot, segment.source.ref)
+            if (dir == null) {
+                projectOffset += segment.durationMillis
+                continue
+            }
+            val source = cache.getOrPut(dir) {
+                val platform = SessionMetaStore.read(dir)?.platform
+                val scrollingAndSuperChats = ArrayList<DanmakuItem>()
+                val giftBanners = ArrayList<DanmakuItem>()
+                for (item in DanmakuStore.read(dir)) {
+                    when {
+                        item.kind == DanmakuKind.SUPER_CHAT -> if (
+                            options.includeSuperChat && (danmakuFilter?.allowSuperChat != false)
+                        ) scrollingAndSuperChats += item
+                        item.isGiftBannerEvent(platform) -> if (options.burnGiftBanners) giftBanners += item
+                        options.includeNormalDanmaku && item.isScrollingDanmaku(platform) &&
+                            isAllowedByDanmakuFilterKind(item.kind, danmakuFilter) -> scrollingAndSuperChats += item
+                    }
+                }
+                SessionDanmaku(platform, scrollingAndSuperChats, giftBanners)
+            }
+            platforms += source.platform
+            val speed = sanitizeSpeed(segment.speed)
+            val usableParts = materialCache.getOrPut(segment.source) { resolveMaterial(segment.source) }
+                ?.parts
+                .orEmpty()
+                .filter { it.endMillis > it.startMillis }
+            val contiguousSpans = ArrayList<Pair<Long, Long>>(usableParts.size)
+            for (part in usableParts.sortedBy { it.startMillis }) {
+                val last = contiguousSpans.lastOrNull()
+                if (last != null && part.startMillis <= last.second) {
+                    contiguousSpans[contiguousSpans.lastIndex] = last.first to maxOf(last.second, part.endMillis)
+                } else {
+                    contiguousSpans += part.startMillis to part.endMillis
+                }
+            }
+            val windows = if (usableParts.isEmpty()) {
+                listOf(Triple(Long.MIN_VALUE, segment.inMillis, segment.outMillis))
+            } else {
+                contiguousSpans.mapNotNull { (spanStart, spanEnd) ->
+                    val start = maxOf(segment.inMillis, spanStart)
+                    val end = minOf(segment.outMillis, spanEnd)
+                    if (end > start) Triple(spanStart, start, end) else null
+                }
+            }
+            var partOffset = projectOffset
+            for ((spanStart, start, end) in windows) {
+                for (item in source.scrollingAndSuperChats) {
+                    if (item.kind == DanmakuKind.SUPER_CHAT) {
+                        val hold = SuperChatLogic.effectiveHoldMillis(item)
+                        val visibleStart = maxOf(start, item.atMillis)
+                        val visibleEnd = minOf(end, item.atMillis.coerceAtMost(Long.MAX_VALUE - hold) + hold)
+                        if (visibleEnd > visibleStart) {
+                            projectedScrollingAndSuperChats += item.copy(
+                                atMillis = partOffset + scaledOffsetMillis(visibleStart - start, speed),
+                                holdMillis = scaledDurationMillis(visibleEnd - visibleStart, speed),
+                            )
+                        }
+                    } else if (item.atMillis >= start && item.atMillis < end) {
+                        projectedScrollingAndSuperChats += item.copy(
+                            atMillis = partOffset + scaledOffsetMillis(item.atMillis - start, speed),
+                        )
+                    }
+                }
+                val spanGifts = if (spanStart == Long.MIN_VALUE) {
+                    source.giftBanners
+                } else {
+                    source.giftBanners.filter { it.atMillis in spanStart until end }
+                }
+                for (banner in GiftBannerLogic.sliceBannersForClip(spanGifts, start, end, source.platform)) {
+                    // 混合项目没有统一平台；只给依赖会话兜底的旧 B 站礼物补来源。
+                    val retainedGift = if (source.platform == PlatformId.BILIBILI && !banner.isGiftBannerEvent()) {
+                        // 数量仍由旧文本中「×N」解析，不用 GiftMeta 默认值覆盖。
+                        GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, count = 0)
+                    } else banner.gift
+                    projectedGiftBanners += banner.copy(
+                        atMillis = partOffset + scaledOffsetMillis(banner.atMillis, speed),
+                        holdMillis = if (banner.holdMillis > 0L) {
+                            scaledDurationMillis(banner.holdMillis, speed)
+                        } else {
+                            0L
+                        },
+                        gift = retainedGift,
+                    )
+                }
+                partOffset += scaledDurationMillis(end - start, speed)
+            }
+            projectOffset = partOffset
+        }
+        return ProjectedBurnDanmaku(
+            scrollingAndSuperChats = projectedScrollingAndSuperChats.sortedBy { it.atMillis },
+            giftBanners = projectedGiftBanners.sortedBy { it.atMillis },
+            sessionPlatform = platforms.singleOrNull(),
+        )
+    }
+
+    private fun isAllowedByDanmakuFilterKind(kind: DanmakuKind, filter: DanmakuFilterConfig?): Boolean =
+        when (kind) {
+            DanmakuKind.CHAT -> filter?.allowChat != false
+            DanmakuKind.GIFT -> filter?.allowGift != false
+            DanmakuKind.SUPER_CHAT -> filter?.allowSuperChat != false
+            DanmakuKind.MEMBER -> filter?.allowMember != false
+            DanmakuKind.OTHER -> filter?.allowOther != false
+        }
+
+    private const val NO_DANMAKU_NOTE = "所选片段里没有可压制的弹幕，已按无弹幕导出"
 
     private fun mutate(id: String, transform: (ExportJob) -> ExportJob) {
         _jobs.update { current ->

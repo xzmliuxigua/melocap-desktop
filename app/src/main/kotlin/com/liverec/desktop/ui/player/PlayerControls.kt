@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -86,9 +89,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -102,6 +108,8 @@ import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.player.PlaybackAbRepeat
+import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.player.PlaybackBookmark
 import com.liverec.desktop.player.countActiveDanmakuFilters
 import com.liverec.desktop.player.findNearestBookmarkInPixels
@@ -114,6 +122,7 @@ import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class SeekBarHoverState(
@@ -171,10 +180,15 @@ fun PlayerSeekBar(
     bookmarks: List<PlaybackBookmark>,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    giftMarkers: List<GiftHighlightMarker> = emptyList(),
+    onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)? = null,
+    onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)? = null,
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragPreview by remember { mutableStateOf(0L) }
     var hoverX by remember { mutableStateOf<Float?>(null) }
+    var hoverMarker by remember { mutableStateOf<GiftHighlightMarker?>(null) }
+    var giftHoverX by remember { mutableFloatStateOf(0f) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
     val hoverInteraction = remember { MutableInteractionSource() }
     val hovered by hoverInteraction.collectIsHoveredAsState()
@@ -207,7 +221,13 @@ fun PlayerSeekBar(
         if (!dragging || dragPreviewX == null) null
         else resolveSeekBarHover(dragPreviewX, barWidthPx, durationMillis, bookmarks, hitRadiusPx)
     }
-
+    val density = LocalDensity.current
+    val markerTolerancePx = with(density) { 10.dp.toPx() }
+    val markerRadiusPx = with(density) { 5.dp.toPx() }
+    val textMeasurer = rememberTextMeasurer()
+    val visibleMarkers = remember(giftMarkers, durationMillis) {
+        giftMarkers.filter { it.atMillis in 0L..durationMillis.coerceAtLeast(0L) }
+    }
     val shown = if (dragging) dragPreview else positionMillis
     val ratio = if (durationMillis > 0) (shown.toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
 
@@ -218,58 +238,84 @@ fun PlayerSeekBar(
             .onSizeChanged { barWidthPx = it.width.toFloat() }
             .hoverable(hoverInteraction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .pointerInput(Unit) {
+            .pointerInput(durationMillis, visibleMarkers, markerTolerancePx) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        when (event.type) {
-                            PointerEventType.Enter, PointerEventType.Move -> {
-                                hoverX = event.changes.firstOrNull()?.position?.x
-                            }
-                            PointerEventType.Exit -> {
-                                hoverX = null
+                        val pointer = event.changes.firstOrNull()?.position
+                        if (event.type == PointerEventType.Exit || pointer == null || size.width <= 0 || durationMillis <= 0L) {
+                            hoverX = null
+                            hoverMarker = null
+                        } else {
+                            hoverX = pointer.x
+                            giftHoverX = pointer.x
+                            hoverMarker = visibleMarkers.minByOrNull {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - pointer.x)
+                            }?.takeIf {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - pointer.x) <= markerTolerancePx
                             }
                         }
                     }
                 }
             }
-            .pointerInput(durationMillis, bookmarks, hitRadiusPx) {
-                detectTapGestures { offset ->
-                    if (durationMillis > 0 && size.width > 0) {
-                        val hit = resolveSeekBarHover(
-                            hoverX = offset.x,
-                            barWidthPx = size.width.toFloat(),
-                            durationMillis = durationMillis,
-                            bookmarks = bookmarks,
-                            hitRadiusPx = hitRadiusPx,
-                        )
-                        val target = hit?.bookmark?.positionMs
-                            ?: (offset.x / size.width * durationMillis).toLong().coerceIn(0L, durationMillis)
-                        onSeek(target)
-                    }
-                }
+            .pointerInput(durationMillis, bookmarks, visibleMarkers, hitRadiusPx, markerTolerancePx, onGiftMarkerClick, onGiftMarkerClip) {
+                detectTapGestures(
+                    onLongPress = { offset ->
+                        if (durationMillis > 0L && size.width > 0) {
+                            val marker = visibleMarkers.minByOrNull {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x)
+                            }?.takeIf {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x) <= markerTolerancePx
+                            }
+                            if (marker != null) onGiftMarkerClip?.invoke(marker)
+                        }
+                    },
+                    onTap = { offset ->
+                        if (durationMillis > 0L && size.width > 0) {
+                            val giftMarker = visibleMarkers.minByOrNull {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x)
+                            }?.takeIf {
+                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x) <= markerTolerancePx
+                            }
+                            if (giftMarker != null && onGiftMarkerClick != null) {
+                                onGiftMarkerClick.invoke(giftMarker)
+                            } else {
+                                val hit = resolveSeekBarHover(
+                                    hoverX = offset.x,
+                                    barWidthPx = size.width.toFloat(),
+                                    durationMillis = durationMillis,
+                                    bookmarks = bookmarks,
+                                    hitRadiusPx = hitRadiusPx,
+                                )
+                                val target = hit?.bookmark?.positionMs
+                                    ?: (offset.x / size.width * durationMillis).toLong().coerceIn(0L, durationMillis)
+                                onSeek(target)
+                            }
+                        }
+                    },
+                )
             }
-            .pointerInput(durationMillis) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
+                .pointerInput(durationMillis) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (durationMillis > 0 && size.width > 0) {
+                                dragging = true
+                                dragPreview = (offset.x / size.width * durationMillis)
+                                    .toLong().coerceIn(0L, durationMillis)
+                            }
+                        },
+                        onDragEnd = {
+                            dragging = false
+                            onSeek(dragPreview)
+                        },
+                        onDragCancel = { dragging = false },
+                    ) { change, _ ->
                         if (durationMillis > 0 && size.width > 0) {
-                            dragging = true
-                            dragPreview = (offset.x / size.width * durationMillis)
+                            dragPreview = (change.position.x / size.width * durationMillis)
                                 .toLong().coerceIn(0L, durationMillis)
                         }
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        onSeek(dragPreview)
-                    },
-                    onDragCancel = { dragging = false },
-                ) { change, _ ->
-                    if (durationMillis > 0 && size.width > 0) {
-                        dragPreview = (change.position.x / size.width * durationMillis)
-                            .toLong().coerceIn(0L, durationMillis)
                     }
                 }
-            },
     ) {
         val accentColor = EditorColors.Accent
         val liveMarkerColor = StatusColors.Queued
@@ -290,8 +336,8 @@ fun PlayerSeekBar(
 
             // A-B 区间
             if (abRepeat.isActive && durationMillis > 0) {
-                val startRatio = (abRepeat.startMs ?: 0L).toFloat() / durationMillis
-                val endRatio = (abRepeat.endMs ?: 0L).toFloat() / durationMillis
+                val startRatio = ((abRepeat.startMs ?: 0L).toFloat() / durationMillis).coerceIn(0f, 1f)
+                val endRatio = ((abRepeat.endMs ?: 0L).toFloat() / durationMillis).coerceIn(startRatio, 1f)
                 drawRoundRect(
                     color = StatusColors.Queued.copy(alpha = 0.45f),
                     topLeft = Offset(size.width * startRatio, cy - trackHeight / 2f),
@@ -344,6 +390,64 @@ fun PlayerSeekBar(
                         center = headCenter,
                     )
                 }
+            }
+
+            visibleMarkers.forEach { marker ->
+                val x = size.width * (marker.atMillis.toFloat() / durationMillis).coerceIn(0f, 1f)
+                val markerColor = GiftBannerLogic.tierColorsFor(
+                    marker.totalYuan,
+                    if (marker.hasMember) 3 else 0,
+                ).accentBg
+                val r = markerRadiusPx
+                val markerCenterY = cy + 8.dp.toPx()
+                drawLine(
+                    color = markerColor,
+                    start = Offset(x, cy + trackHeight / 2f),
+                    end = Offset(x, markerCenterY - r),
+                    strokeWidth = 1.5.dp.toPx(),
+                )
+                val diamond = Path().apply {
+                    moveTo(x, markerCenterY - r)
+                    lineTo(x + r, markerCenterY)
+                    lineTo(x, markerCenterY + r)
+                    lineTo(x - r, markerCenterY)
+                    close()
+                }
+                drawPath(diamond, markerColor)
+                if (hoverMarker?.id == marker.id) {
+                    drawPath(
+                        diamond,
+                        Color.White.copy(alpha = 0.9f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
+
+            hoverMarker?.let { marker ->
+                val tooltip = "${marker.title}\n${marker.subtitle}"
+                val padding = 5.dp.toPx()
+                val tooltipStyle = TextStyle(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 9.sp,
+                    color = Color.White,
+                )
+                val layout = textMeasurer.measure(
+                    text = tooltip,
+                    style = tooltipStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
+                    constraints = Constraints(maxWidth = (size.width - padding * 2).toInt().coerceAtLeast(1)),
+                )
+                val boxWidth = layout.size.width + padding * 2
+                val boxHeight = layout.size.height + padding
+                val left = (giftHoverX - boxWidth / 2).coerceIn(0f, (size.width - boxWidth).coerceAtLeast(0f))
+                drawRoundRect(
+                    color = Color(0xE622252D),
+                    topLeft = Offset(left, 0f),
+                    size = Size(boxWidth, boxHeight),
+                    cornerRadius = CornerRadius(5.dp.toPx()),
+                )
+                drawText(layout, topLeft = Offset(left + padding, padding / 2f))
             }
 
             // 拖柄（悬浮/拖拽时微放大并泛柔和光晕）
@@ -753,6 +857,81 @@ private fun PlayerBookmarkRow(
                 contentDescription = "删除书签",
                 modifier = Modifier.size(24.dp),
             )
+/*
+                drawRoundRect(
+                    color = EditorColors.Accent,
+                    topLeft = Offset(0f, cy - trackHeight / 2f),
+                    size = Size(size.width * ratio, trackHeight),
+                    cornerRadius = radius,
+                )
+
+                bookmarks.forEach { bm ->
+                    if (durationMillis > 0) {
+                        val x = size.width * (bm.positionMs.toFloat() / durationMillis).coerceIn(0f, 1f)
+                        drawCircle(
+                            color = StatusColors.Live,
+                            radius = 2.5.dp.toPx(),
+                            center = Offset(x, cy - trackHeight / 2f - 5.dp.toPx()),
+                        )
+                    }
+                }
+
+                visibleMarkers.forEach { marker ->
+                    val x = size.width * (marker.atMillis.toFloat() / durationMillis).coerceIn(0f, 1f)
+                    val markerColor = GiftBannerLogic.tierColorsFor(marker.totalYuan, if (marker.hasMember) 3 else 0).accentBg
+                    val r = markerRadiusPx
+                    val markerCenterY = cy + 8.dp.toPx()
+                    drawLine(
+                        color = markerColor,
+                        start = Offset(x, cy + trackHeight / 2f),
+                        end = Offset(x, markerCenterY - r),
+                        strokeWidth = 1.5.dp.toPx(),
+                    )
+                    val diamond = Path().apply {
+                        moveTo(x, markerCenterY - r)
+                        lineTo(x + r, markerCenterY)
+                        lineTo(x, markerCenterY + r)
+                        lineTo(x - r, markerCenterY)
+                        close()
+                    }
+                    drawPath(diamond, markerColor)
+                    if (hoverMarker?.id == marker.id) {
+                        drawPath(diamond, Color.White.copy(alpha = 0.9f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()))
+                    }
+                }
+
+                hoverMarker?.let { marker ->
+                    val tooltip = "${marker.title}\n${marker.subtitle}"
+                    val padding = 5.dp.toPx()
+                    val style = TextStyle(
+                        fontFamily = DesktopFontFamily,
+                        fontSize = 9.sp,
+                        color = Color.White,
+                    )
+                    val layout = textMeasurer.measure(
+                        text = tooltip,
+                        style = style,
+                        overflow = TextOverflow.Ellipsis,
+                        maxLines = 2,
+                        constraints = Constraints(maxWidth = (size.width - padding * 2).toInt().coerceAtLeast(1)),
+                    )
+                    val boxWidth = layout.size.width + padding * 2
+                    val boxHeight = layout.size.height + padding
+                    val left = (hoverX - boxWidth / 2).coerceIn(0f, (size.width - boxWidth).coerceAtLeast(0f))
+                    drawRoundRect(
+                        color = Color(0xE622252D),
+                        topLeft = Offset(left, 0f),
+                        size = Size(boxWidth, boxHeight),
+                        cornerRadius = CornerRadius(5.dp.toPx()),
+                    )
+                    drawText(layout, topLeft = Offset(left + padding, padding / 2f))
+                }
+
+                val thumbX = size.width * ratio
+                drawCircle(color = Color.White, radius = 6.dp.toPx(), center = Offset(thumbX, cy))
+                drawCircle(color = EditorColors.Accent, radius = 4.dp.toPx(), center = Offset(thumbX, cy))
+            }
+*/
         }
     }
 }

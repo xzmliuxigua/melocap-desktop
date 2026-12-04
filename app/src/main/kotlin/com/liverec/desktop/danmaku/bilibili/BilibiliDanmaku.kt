@@ -104,9 +104,17 @@ class BilibiliDanmaku(
         return withContext(Dispatchers.IO) {
             suspendCancellableCoroutine { cont ->
                 val bridge = SocketBridge(cont, realRoomId, identity.uid, info.token, onItem)
-                val socket = client.newWebSocket(request, bridge)
+                val socket = try {
+                    client.newWebSocket(request, bridge)
+                } catch (e: Exception) {
+                    bridge.cancelBackgroundWork()
+                    throw e
+                }
                 activeSocket = socket
-                cont.invokeOnCancellation { socket.cancel() }
+                cont.invokeOnCancellation {
+                    bridge.cancelBackgroundWork()
+                    socket.cancel()
+                }
             }
         }
     }
@@ -122,6 +130,7 @@ class BilibiliDanmaku(
         private var delivered = 0
         private val finished = AtomicBoolean(false)
         private val splitter = FrameSplitter()
+        private val giftTracker = BilibiliGiftTracker()
         private val warnedUnsupported = mutableSetOf<String>()
 
         private fun warnUnsupported(cmd: String) {
@@ -133,6 +142,15 @@ class BilibiliDanmaku(
         private var socket: WebSocket? = null
 
         private val heartbeatScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        init {
+            // connectOnce 已解析出真实房间号；目录预热不阻塞建连、认证或心跳。
+            heartbeatScope.launch { BilibiliGiftCatalog.warmUp(realRoomId) }
+        }
+
+        fun cancelBackgroundWork() {
+            heartbeatScope.cancel()
+        }
 
         private fun finish(result: Result<Int>) {
             if (!finished.compareAndSet(false, true)) return
@@ -244,6 +262,8 @@ class BilibiliDanmaku(
                         val parsed = DanmakuParser.parse(
                             json = String(body, Charsets.UTF_8),
                             atMillis = positionMillis(),
+                            giftIconResolver = { BilibiliGiftCatalog.resolve(realRoomId, it) },
+                            giftTracker = giftTracker,
                         )
                     ) {
                         is Parsed.Item -> {

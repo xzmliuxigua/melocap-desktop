@@ -665,6 +665,7 @@ private fun RecordingSettingsTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstantReplaySettings(
     config: MonitorConfig,
@@ -965,7 +966,7 @@ internal fun DanmakuSettingsTab(
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("录制送礼打赏信息", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "默认关闭以防止免费小心心/辣条刷屏撑爆磁盘；开启后金黄色高亮显示打赏",
+                            "开启后记录 B 站礼物图标、连击合并、盲盒与大航海；舰长/提督/总督默认保留，不受小礼物门槛过滤",
                             style = MaterialTheme.typography.bodySmall,
                             color = AppleColors.LabelSecondary,
                         )
@@ -985,29 +986,37 @@ internal fun DanmakuSettingsTab(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-                        // 最低礼物价值门槛
-                        Row(
+                        // 最低礼物价值门槛：说明与档位分行，窄视口下也不会相互挤压。
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("最低礼物价值门槛", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                 Text(
-                                    "低于该金额（元）的小额免费礼物将自动忽略，仅保留大额打赏",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    "设为 0 元保留全部免费银瓜子与付费礼物；其他档位过滤低于门槛的小礼物",
+                                    style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                                     color = AppleColors.LabelSecondary,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0, 1, 5, 10, 50).forEach { price ->
-                                    DesktopFilterPill(
-                                        selected = config.minGiftPriceRmb == price,
-                                        onClick = {
-                                            onUpdateConfig { it.copy(minGiftPriceRmb = price) }
-                                        },
-                                        label = if (price == 0) "全收" else "≥${price}元",
-                                    )
+                            CompositionLocalProvider(
+                                androidx.compose.material3.LocalTextStyle provides
+                                    MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.widthIn(max = 360.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    listOf(0, 1, 5, 10, 50, 100).forEach { price ->
+                                        DesktopFilterPill(
+                                            selected = config.minGiftPriceRmb == price,
+                                            onClick = {
+                                                onUpdateConfig { it.copy(minGiftPriceRmb = price) }
+                                            },
+                                            label = if (price == 0) "0 元(全部)" else "≥${price} 元",
+                                        )
+                                    }
                                 }
                             }
                         }

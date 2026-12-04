@@ -4,11 +4,16 @@ import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.platform.PlatformId
 import java.io.File
 import java.util.TreeSet
 
 /** 按媒体时间轴保留最近的弹幕；不依赖弹幕按时间戳顺序到达。 */
-class ReplayDanmakuBuffer(windowMillis: Long) {
+class ReplayDanmakuBuffer(
+    windowMillis: Long,
+    val sessionPlatform: PlatformId? = null,
+    val includeGiftBanners: Boolean = true,
+) {
     private class Entry(val item: DanmakuItem, val endAt: Long, val sequence: Long)
 
     private val lock = Any()
@@ -77,7 +82,13 @@ class ReplayDanmakuBuffer(windowMillis: Long) {
         val items = snapshotSlice(sliceStartOutTs, sliceEndOutTs)
         if (items.isEmpty()) return false
         // ASS 按 PlayRes 缩放；独立回放缓冲没有视频尺寸，使用固定的参考画布。
-        val ass = DanmakuExport.toCombinedAss(items, width = 1920, height = 1080)
+        val ass = DanmakuExport.toCombinedAss(
+            items = items,
+            width = 1920,
+            height = 1080,
+            includeGiftBanners = includeGiftBanners,
+            sessionPlatform = sessionPlatform,
+        )
         if (ass.lineSequence().none { it.startsWith("Dialogue: ") }) return false
         targetAss.writeText(ass, Charsets.UTF_8)
         return true

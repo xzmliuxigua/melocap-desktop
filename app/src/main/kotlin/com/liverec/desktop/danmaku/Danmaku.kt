@@ -34,6 +34,27 @@ data class EmoteSpec(
     val descript: String,
 )
 
+/** 礼物的原始计价与展示信息；缺省字段兼容历史 JSONL 和其他平台。 */
+data class GiftMeta(
+    val sourcePlatform: String = "",
+    val giftId: Int = 0,
+    val giftName: String = "",
+    val count: Int = 1,
+    val coinType: String = "",
+    val totalCoin: Int = 0,
+    val comboId: String? = null,
+    val iconUrl: String? = null,
+    val guardLevel: Int = 0,
+    val blindBoxName: String? = null,
+    val blindBoxPriceCoin: Int = 0,
+) {
+    val isPaidGold: Boolean
+        get() = coinType.equals("gold", ignoreCase = true) || (coinType.isEmpty() && totalCoin > 0)
+
+    val priceYuan: Double
+        get() = if (totalCoin > 0 && !coinType.equals("silver", ignoreCase = true)) totalCoin / 1000.0 else 0.0
+}
+
 /**
  * 一条统一格式的弹幕。
  *
@@ -60,12 +81,42 @@ data class DanmakuItem(
     val price: Int = 0,
     val emotes: Map<String, EmoteSpec> = emptyMap(),
     val holdMillis: Long = 0L,
+    val gift: GiftMeta? = null,
 ) {
     companion object {
         /** 平台报文未携带礼物价格（如斗鱼/快手）；与「明确为 0 元的免费银瓜子礼物」区分。 */
         const val PRICE_UNKNOWN = -1
     }
 }
+
+/** 统一使用金瓜子精度计价；旧记录只有整数元时回退，未知价/免费礼物为零。 */
+fun DanmakuItem.effectivePriceCoin(): Long {
+    val meta = gift
+    return when {
+        meta != null && !meta.coinType.equals("silver", ignoreCase = true) && meta.totalCoin > 0 ->
+            meta.totalCoin.toLong()
+        price > 0 -> price * 1000L
+        else -> 0L
+    }
+}
+
+fun DanmakuItem.effectivePriceYuan(): Double = effectivePriceCoin() / 1000.0
+
+/** 新记录以明确来源为准；历史礼物以价格或会话平台兜底，不把其他平台免费礼物当 B站横幅。 */
+fun DanmakuItem.isGiftBannerEvent(sessionPlatform: PlatformId? = null): Boolean {
+    val meta = gift
+    return when {
+        meta != null -> meta.sourcePlatform.equals("bilibili", ignoreCase = true)
+        kind == DanmakuKind.MEMBER -> true
+        kind == DanmakuKind.GIFT -> price > 0 || sessionPlatform == PlatformId.BILIBILI
+        else -> false
+    }
+}
+
+fun DanmakuItem.isScrollingDanmaku(sessionPlatform: PlatformId? = null): Boolean =
+    kind != DanmakuKind.SUPER_CHAT && !isGiftBannerEvent(sessionPlatform)
+
+fun DanmakuItem.giftIconUrl(): String? = gift?.iconUrl?.takeIf { it.isNotBlank() }
 
 /**
  * 弹幕精简去重算法：在指定滑动窗口（默认 3 秒）内将连续相同的弹幕合并折叠为一条，
