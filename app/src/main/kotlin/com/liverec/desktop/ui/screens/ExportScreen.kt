@@ -73,7 +73,6 @@ import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
-import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
@@ -113,7 +112,6 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val runningExportJobs = remember(exportJobs) { exportJobs.filter { it.phase == ExportPhase.RUNNING } }
     val exportRevision by ExportLibrary.revision.collectAsState()
     var refreshTrigger by remember { mutableIntStateOf(0) }
-    var subtitleRevision by remember { mutableIntStateOf(0) }
     val initialRootKey = remember { ExportLibrary.root().absolutePath }
     val cachedItems = remember(initialRootKey) { MediaScreenCache.exportItemsByRoot[initialRootKey] }
     var items by remember { mutableStateOf(cachedItems.orEmpty()) }
@@ -122,7 +120,6 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var scanError by remember { mutableStateOf<Throwable?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var viewMode by remember { mutableStateOf(MediaViewMode.Grid) }
-    var subtitleTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
     var propertiesTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
     var deleteTarget by remember { mutableStateOf<ExportLibrary.Item?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
@@ -306,7 +303,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 val hasSub by produceState(
                                     initialValue = false,
                                     key1 = itemKey,
-                                    key2 = subtitleRevision to exportRevision,
+                                    key2 = exportRevision,
                                     key3 = subJob?.busy to refreshTrigger,
                                 ) {
                                     value = withContext(Dispatchers.IO) { ExportLibrary.hasSubtitle(item) }
@@ -329,7 +326,6 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         subtitleJob = subJob,
                                         onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
                                         onQuickClip = { onRequestPlay(playbackRequestOf(item, zone).copy(isClipping = true)) },
-                                        onSubtitles = { subtitleTarget = item },
                                         onProperties = { propertiesTarget = item },
                                         onOpenExternal = {
                                             coroutineScope.launch {
@@ -356,15 +352,6 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 }
             }
             }
-        }
-
-        subtitleTarget?.let { target ->
-            SubtitleDialog(
-                files = listOf(target.file),
-                sessionDir = null,
-                onDismiss = { subtitleTarget = null },
-                onChanged = { subtitleRevision++ },
-            )
         }
 
         propertiesTarget?.let { target ->
@@ -409,7 +396,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
 }
 
 /** 一条作品的预览图与时长。读盘贵，按文件缓存。 */
-private data class ExportMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = thumbnail?.lastModified() ?: 0L)
+internal data class ExportMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = thumbnail?.lastModified() ?: 0L)
 
 private suspend fun loadExportMedia(
     item: ExportLibrary.Item,
@@ -432,7 +419,7 @@ private suspend fun loadExportMedia(
     ExportMedia(thumbnail, duration)
 }
 
-private fun playbackRequestOf(item: ExportLibrary.Item, zone: TimeZone): PlaybackRequest {
+internal fun playbackRequestOf(item: ExportLibrary.Item, zone: TimeZone = TimeZone.getDefault()): PlaybackRequest {
     val time = sessionTimeText(item.atMillis, zone)
     val title = item.label.ifBlank { item.originName ?: "导出作品" }
     return PlaybackRequest(
@@ -440,11 +427,12 @@ private fun playbackRequestOf(item: ExportLibrary.Item, zone: TimeZone): Playbac
         sessionDir = null,
         title = title,
         subtitle = "$time · ${Format.formatBytes(item.sizeBytes)}",
+        allowSubtitleTools = false,
     )
 }
 
 @Composable
-private fun ExportGridCard(
+internal fun ExportGridCard(
     item: ExportLibrary.Item,
     zone: TimeZone,
     ffmpegPath: String,
@@ -455,7 +443,6 @@ private fun ExportGridCard(
     subtitleJob: SubtitleTaskState?,
     onPlay: () -> Unit,
     onQuickClip: () -> Unit = {},
-    onSubtitles: () -> Unit,
     onProperties: () -> Unit,
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
@@ -511,7 +498,6 @@ private fun ExportGridCard(
                 if (item.isPlayable) ContextMenuItem("播放") { onPlay() } else null,
                 if (item.isPlayable) ContextMenuItem("快速切片") { onQuickClip() } else null,
                 if (item.isPlayable) ContextMenuItem("用外部播放器打开") { onOpenExternal() } else null,
-                if (item.isPlayable) ContextMenuItem(if (hasSubtitle) "查看/更新语音字幕" else "生成语音字幕") { onSubtitles() } else null,
                 ContextMenuItem("视频属性") { onProperties() },
                 ContextMenuItem("在文件夹中显示") { DesktopUtils.openDirectory(item.file.parentFile) },
                 ContextMenuItem("删除作品") { onDelete() },
@@ -715,16 +701,6 @@ private fun ExportGridCard(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (item.isPlayable) {
-                                AppTooltip(if (hasSubtitle) "查看/更新语音字幕" else "语音字幕识别") {
-                                    IconButton(onClick = onSubtitles, modifier = Modifier.size(26.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Default.Subtitles,
-                                            contentDescription = "语音字幕",
-                                            tint = if (hasSubtitle) AppleColors.Accent else AppleColors.LabelSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
-                                }
                                 AppTooltip("用外部播放器打开") {
                                     IconButton(onClick = onOpenExternal, modifier = Modifier.size(26.dp)) {
                                         Icon(

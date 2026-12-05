@@ -28,6 +28,8 @@ data class PlaybackRequest(
     val initialClipEndMs: Long? = null,
     /** 源视频已经烧录叠层，避免预览或导出时重复叠加。 */
     val sourceAlreadyBurned: Boolean = false,
+    /** 是否允许在播放器及快速切片弹窗中展示字幕识别/导入与样式调节入口；导出作品成片设为 false。 */
+    val allowSubtitleTools: Boolean = true,
 ) {
     fun atPosition(positionMillis: Long): PlaybackRequest =
         copy(startAtMillis = positionMillis.coerceAtLeast(0L), initialMarker = null)

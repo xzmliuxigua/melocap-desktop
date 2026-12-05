@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import com.liverec.desktop.data.SubtitleAlign
 import com.liverec.desktop.data.SubtitleStyleConfig
@@ -223,5 +225,84 @@ class ClipPickerTest {
                 scene.layout("当前视频无醒目留言（SC）数据")
             }
         }
+    }
+
+    @Test
+    fun `ClipConfirmDialog 导出成片无字幕且禁用字幕工具时彻底隐去字幕识别与样式入口`() {
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(760, 560), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    ClipConfirmDialog(
+                        label = "导出成片",
+                        ranges = listOf(ClipRange(0L, 15_000L)),
+                        burnDanmaku = false,
+                        hasDanmaku = false,
+                        onBurnChange = {},
+                        onRemove = {},
+                        onDismiss = {},
+                        onStart = {},
+                        hasSuperChat = false,
+                        hasSubtitles = false,
+                        autoRecognizeSubtitles = true,
+                        canAutoRecognizeSubtitles = true,
+                        subtitleEngineHint = "SenseVoice 本地离线识别已就绪",
+                        isRecordingSession = false,
+                        allowSubtitleTools = false,
+                        onAdjustSubtitleStyle = {},
+                        onOpenSubtitleConfig = {},
+                    )
+                }
+            }.use { scene ->
+                scene.render()
+                val texts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue(texts.any { it.contains("当前视频无弹幕文件，不可烧录") })
+                assertFalse(texts.any { it.contains("识别所选片段字幕") })
+                assertFalse(texts.any { it.contains("查看字幕配置") })
+                assertFalse(texts.any { it.contains("字幕烧录样式与位置") })
+                assertFalse(texts.any { it.contains("调整样式与位置") })
+            }
+        }
+    }
+
+    @Test
+    fun `ClipConfirmDialog 导出成片已有字幕且禁用字幕工具时保留已有字幕勾选并隐藏样式入口`() {
+        var toggled = false
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(760, 560), 1f) {
+                LiveRecDesktopTheme(isDark = false) {
+                    ClipConfirmDialog(
+                        label = "带历史字幕的成片",
+                        ranges = listOf(ClipRange(0L, 20_000L)),
+                        burnDanmaku = false,
+                        hasDanmaku = false,
+                        onBurnChange = {},
+                        onRemove = {},
+                        onDismiss = {},
+                        onStart = {},
+                        burnSubtitles = true,
+                        hasSubtitles = true,
+                        onBurnSubtitlesChange = { toggled = true },
+                        isRecordingSession = false,
+                        allowSubtitleTools = false,
+                        onAdjustSubtitleStyle = {},
+                        onOpenSubtitleConfig = {},
+                    )
+                }
+            }.use { scene ->
+                scene.render()
+                val texts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue(texts.any { it.contains("将已有字幕烧录进画面（需重编码）") })
+                assertTrue(texts.any { it.contains("已启用画面烧录") })
+                assertFalse(texts.any { it.contains("识别所选片段字幕") })
+                assertFalse(texts.any { it.contains("字幕烧录样式与位置") })
+                assertFalse(texts.any { it.contains("调整样式与位置") })
+                scene.click("将已有字幕烧录进画面（需重编码）")
+            }
+        }
+        assertTrue("已有历史字幕时仍应允许勾选烧录已有字幕", toggled)
     }
 }

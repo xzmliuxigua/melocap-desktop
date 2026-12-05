@@ -180,6 +180,7 @@ fun PlayerScreen(
     initialClipStartMs: Long? = null,
     initialClipEndMs: Long? = null,
     sourceAlreadyBurned: Boolean = false,
+    allowSubtitleTools: Boolean = true,
     windowState: WindowState? = null,
     initialMarker: PlaybackMarkerTarget? = null,
     onBack: () -> Unit,
@@ -293,6 +294,15 @@ fun PlayerScreen(
     var clipAutoRecognizeSubtitles by remember { mutableStateOf(false) }
     var reopenClipConfirmAfterStyle by remember { mutableStateOf(false) }
     var activeQuickClipJobId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(allowSubtitleTools) {
+        if (!allowSubtitleTools) {
+            subtitleOpen = false
+            subtitleAdjusting = false
+            draftSubtitleStyle = null
+            clipAutoRecognizeSubtitles = false
+            reopenClipConfirmAfterStyle = false
+        }
+    }
     val subtitleEngineState by produceState(
         initialValue = BuiltInSubtitleState(
             status = if (config.subtitleModuleEnabled) BuiltInSubtitleStatus.RUNTIME_MISSING else BuiltInSubtitleStatus.DISABLED,
@@ -301,10 +311,10 @@ fun PlayerScreen(
             storage = SubtitleStorageUsage(BuiltInSubtitleRuntime.root(), 0L, 0L, 0L, emptyList(), emptyList()),
         ),
         key1 = config,
-        key2 = subtitleOpen,
-        key3 = isClipping || clipConfirm,
+        key2 = allowSubtitleTools && subtitleOpen,
+        key3 = allowSubtitleTools && (isClipping || clipConfirm),
     ) {
-        if (isClipping || clipConfirm || subtitleOpen) {
+        if (allowSubtitleTools && (isClipping || clipConfirm || subtitleOpen)) {
             value = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.inspect(config) }
         }
     }
@@ -335,7 +345,7 @@ fun PlayerScreen(
     }
     val clipPicker = rememberClipPicker(
         key = clipPickerKey,
-        onDone = { if (!subtitleAdjusting) clipConfirm = true },
+        onDone = { if (!(allowSubtitleTools && subtitleAdjusting)) clipConfirm = true },
     )
 
     // ---- 弹幕 ----
@@ -662,7 +672,7 @@ fun PlayerScreen(
                     Key.Escape -> {
                         when {
                             mediaInfoOpen -> mediaInfoOpen = false
-                            subtitleAdjusting -> {
+                            allowSubtitleTools && subtitleAdjusting -> {
                                 draftSubtitleStyle = null
                                 subtitleAdjusting = false
                                 if (reopenClipConfirmAfterStyle) {
@@ -737,7 +747,7 @@ fun PlayerScreen(
                 )
             }
 
-            val showStaticSubtitle = config.subtitleEnabled && !subtitleAdjusting && subtitleCues.isNotEmpty()
+            val showStaticSubtitle = config.subtitleEnabled && !(allowSubtitleTools && subtitleAdjusting) && subtitleCues.isNotEmpty()
             if (showStaticSubtitle) {
                 com.liverec.desktop.ui.components.SubtitleOverlay(
                     cues = subtitleCues,
@@ -794,7 +804,7 @@ fun PlayerScreen(
                     },
             )
 
-            if (subtitleAdjusting) {
+            if (allowSubtitleTools && subtitleAdjusting) {
                 com.liverec.desktop.ui.components.SubtitleOverlay(
                     cues = subtitleCues,
                     positionMillis = state.positionMillis,
@@ -930,28 +940,25 @@ fun PlayerScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
-                            PlayerPillButton(text = "字幕", onClick = { subtitleOpen = true }, active = config.subtitleEnabled)
-                            if (subtitleCues.isNotEmpty() || config.subtitleEnabled) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                PlayerPillButton(
-                                    text = "字幕样式",
-                                    onClick = {
+                            PlayerTopBarSubtitleActions(
+                                allowSubtitleTools = allowSubtitleTools,
+                                hasSubtitles = subtitleCues.isNotEmpty(),
+                                subtitleEnabled = config.subtitleEnabled,
+                                subtitleAdjusting = subtitleAdjusting,
+                                onOpenSubtitles = { if (allowSubtitleTools) subtitleOpen = true },
+                                onAdjustSubtitleStyle = {
+                                    if (allowSubtitleTools) {
                                         draftSubtitleStyle = config.subtitleStyle
                                         subtitleAdjusting = true
-                                    },
-                                    active = subtitleAdjusting,
-                                )
-                            }
-                            if (subtitleCues.isNotEmpty()) {
+                                    }
+                                },
+                                onToggleSubtitles = {
+                                    MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
+                                },
+                            )
+                            if (allowSubtitleTools || subtitleCues.isNotEmpty()) {
                                 Spacer(modifier = Modifier.width(4.dp))
-                                PlayerPillButton(
-                                    text = if (config.subtitleEnabled) "隐藏字幕" else "显示字幕",
-                                    onClick = {
-                                        MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
-                                    },
-                                )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
                             PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
                             if (rawDanmaku.isNotEmpty()) {
                                 PlayerDanmakuQuickControls(
@@ -1059,7 +1066,7 @@ fun PlayerScreen(
                         onGiftMarkerClip = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
                     )
 
-                    if (isClipping && !subtitleAdjusting) {
+                    if (isClipping && !(allowSubtitleTools && subtitleAdjusting)) {
                         ClipMarkBar(
                             picker = clipPicker,
                             positionMillis = state.positionMillis,
@@ -1296,22 +1303,25 @@ fun PlayerScreen(
                 burnSubtitles = clipBurnSubtitles,
                 hasSubtitles = hasSubtitles,
                 onBurnSubtitlesChange = { clipBurnSubtitles = it },
-                autoRecognizeSubtitles = clipAutoRecognizeSubtitles,
-                canAutoRecognizeSubtitles = subtitleEngineState.ready,
-                subtitleEngineHint = subtitleEngineState.message,
-                onAutoRecognizeSubtitlesChange = { clipAutoRecognizeSubtitles = it },
+                autoRecognizeSubtitles = allowSubtitleTools && clipAutoRecognizeSubtitles,
+                canAutoRecognizeSubtitles = allowSubtitleTools && subtitleEngineState.ready,
+                subtitleEngineHint = if (allowSubtitleTools) subtitleEngineState.message else null,
+                onAutoRecognizeSubtitlesChange = { clipAutoRecognizeSubtitles = it && allowSubtitleTools },
                 subtitleStyle = config.subtitleStyle,
                 danmakuStyle = danmakuStyle,
                 danmakuFilter = danmakuFilter,
                 isRecordingSession = sessionDir != null,
-                onAdjustSubtitleStyle = {
-                    controller.pause()
-                    clipConfirm = false
-                    reopenClipConfirmAfterStyle = true
-                    draftSubtitleStyle = config.subtitleStyle
-                    subtitleAdjusting = true
-                },
-                onOpenSubtitleConfig = { subtitleOpen = true },
+                allowSubtitleTools = allowSubtitleTools,
+                onAdjustSubtitleStyle = if (allowSubtitleTools) {
+                    {
+                        controller.pause()
+                        clipConfirm = false
+                        reopenClipConfirmAfterStyle = true
+                        draftSubtitleStyle = config.subtitleStyle
+                        subtitleAdjusting = true
+                    }
+                } else null,
+                onOpenSubtitleConfig = if (allowSubtitleTools) { { subtitleOpen = true } } else null,
                 burnGiftBanners = clipBurnGiftBanners && !playbackSourceAlreadyBurned,
                 hasGiftBanners = hasGiftBannersInRanges && !playbackSourceAlreadyBurned,
                 onBurnGiftBannersChange = {
@@ -1330,7 +1340,7 @@ fun PlayerScreen(
                         val burnScSnapshot = clipBurnSuperChat && hasSuperChat && !playbackSourceAlreadyBurned
                         val burnGiftBanners = clipBurnGiftBanners && hasGiftBannersInRanges && !playbackSourceAlreadyBurned
                         val burnSubSnapshot = clipBurnSubtitles && hasSubtitles
-                        val autoRecognizeSnapshot = !hasSubtitles && clipAutoRecognizeSubtitles && subtitleEngineState.ready
+                        val autoRecognizeSnapshot = allowSubtitleTools && !hasSubtitles && clipAutoRecognizeSubtitles && subtitleEngineState.ready
                         // 传入已对齐播放坐标、但尚未过滤的弹幕，由导出端按同一份预览配置过滤一次。
                         // 礼物也走统一队列，沿用独立视频、源租约、取消和字幕导出的完整语义。
                         val jobId = EditingExportController.startQuickClip(
@@ -1422,10 +1432,10 @@ fun PlayerScreen(
             }
         }
 
-        if (subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(files, sessionDir,
+        if (allowSubtitleTools && subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(files, sessionDir,
             onDismiss = { subtitleOpen = false }, onChanged = { subtitleRevision++ })
 
-        if (subtitleAdjusting) {
+        if (allowSubtitleTools && subtitleAdjusting) {
             SubtitleStylePanel(
                 style = activeSubtitleStyle,
                 onChange = { draftSubtitleStyle = it },
@@ -1532,10 +1542,12 @@ fun PlayerScreen(
                 onDismiss = { settingsOpen = false },
                 boostSpeed = boostSpeed,
                 onBoostSpeed = { boostSpeed = it },
-                onOpenSubtitleStyle = {
-                    draftSubtitleStyle = config.subtitleStyle
-                    subtitleAdjusting = true
-                },
+                onOpenSubtitleStyle = if (allowSubtitleTools) {
+                    {
+                        draftSubtitleStyle = config.subtitleStyle
+                        subtitleAdjusting = true
+                    }
+                } else null,
                 onOpenMediaInfo = { mediaInfoOpen = true },
                 initialTab = settingsInitialTab,
                 filteredDanmakuCount = danmaku.size,
@@ -1571,6 +1583,7 @@ fun PlayerScreen(
         initialClipStartMs = request.initialClipStartMs,
         initialClipEndMs = request.initialClipEndMs,
         sourceAlreadyBurned = request.sourceAlreadyBurned,
+        allowSubtitleTools = request.allowSubtitleTools,
         windowState = windowState,
         onBack = onBack,
     )
@@ -1645,6 +1658,36 @@ private fun PlayerVideoLayer(
             style = danmakuStyle,
             modifier = modifier,
             mirror = mirror,
+        )
+    }
+}
+
+@Composable
+internal fun PlayerTopBarSubtitleActions(
+    allowSubtitleTools: Boolean,
+    hasSubtitles: Boolean,
+    subtitleEnabled: Boolean,
+    subtitleAdjusting: Boolean,
+    onOpenSubtitles: () -> Unit,
+    onAdjustSubtitleStyle: () -> Unit,
+    onToggleSubtitles: () -> Unit,
+) {
+    if (allowSubtitleTools) {
+        PlayerPillButton(text = "字幕", onClick = onOpenSubtitles, active = subtitleEnabled)
+        if (hasSubtitles || subtitleEnabled) {
+            Spacer(modifier = Modifier.width(4.dp))
+            PlayerPillButton(
+                text = "字幕样式",
+                onClick = onAdjustSubtitleStyle,
+                active = subtitleAdjusting,
+            )
+        }
+    }
+    if (hasSubtitles) {
+        if (allowSubtitleTools) Spacer(modifier = Modifier.width(4.dp))
+        PlayerPillButton(
+            text = if (subtitleEnabled) "隐藏字幕" else "显示字幕",
+            onClick = onToggleSubtitles,
         )
     }
 }

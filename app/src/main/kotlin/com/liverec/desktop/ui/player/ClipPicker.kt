@@ -565,13 +565,14 @@ fun ClipConfirmDialog(
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     isRecordingSession: Boolean = true,
+    allowSubtitleTools: Boolean = true,
     onAdjustSubtitleStyle: (() -> Unit)? = null,
     onOpenSubtitleConfig: (() -> Unit)? = null,
 ) {
     val totalDuration = ranges.sumOf { (it.endMillis - it.startMillis).coerceAtLeast(0L) }
     val effectiveBurnDanmaku = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat)
     val effectiveBurnExistingSub = burnSubtitles && hasSubtitles
-    val effectiveAutoRecognizeSub = autoRecognizeSubtitles && !hasSubtitles && canAutoRecognizeSubtitles
+    val effectiveAutoRecognizeSub = allowSubtitleTools && autoRecognizeSubtitles && !hasSubtitles && canAutoRecognizeSubtitles
     val effectiveBurnSub = effectiveBurnExistingSub || effectiveAutoRecognizeSub
     val effectiveBurnGiftBanners = burnGiftBanners && hasGiftBanners
     val needReencode = effectiveBurnDanmaku || effectiveBurnSub || effectiveBurnGiftBanners
@@ -746,12 +747,16 @@ fun ClipConfirmDialog(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "将字幕烧录进画面（按当前自定义位置与样式硬编码）",
+                        text = if (allowSubtitleTools) {
+                            "将字幕烧录进画面（按当前自定义位置与样式硬编码）"
+                        } else {
+                            "将已有字幕烧录进画面（需重编码）"
+                        },
                         fontSize = 12.sp,
                         color = AppleColors.LabelPrimary,
                     )
                 }
-            } else {
+            } else if (allowSubtitleTools) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -811,7 +816,7 @@ fun ClipConfirmDialog(
                 }
             }
 
-            if (effectiveBurnSub) {
+            if (effectiveBurnSub && allowSubtitleTools) {
                 val styleSummary = remember(subtitleStyle) { formatStyleSummary(subtitleStyle.sanitized()) }
                 Row(
                     modifier = Modifier
