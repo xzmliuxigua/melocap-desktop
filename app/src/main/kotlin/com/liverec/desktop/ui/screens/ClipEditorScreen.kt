@@ -197,7 +197,6 @@ import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.editing.EditorLeftPanelMode
-import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.editing.EditorLeftPanelModeSwitch
 import com.liverec.desktop.ui.editing.EditorShortcut
 import com.liverec.desktop.ui.editing.FRAME_STEP_MILLIS

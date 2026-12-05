@@ -104,6 +104,68 @@ class ReplayDanmakuSurgeDetectorTest {
     }
 
     @Test
+    fun `stream activity requires running recorder and a positive recent tag timestamp`() {
+        assertFalse(isReplayStreamActive(running = true, lastTagAtMillis = 0L, nowMillis = 10_000L))
+        assertFalse(isReplayStreamActive(running = true, lastTagAtMillis = -1L, nowMillis = 10_000L))
+        assertFalse(isReplayStreamActive(running = false, lastTagAtMillis = 10_000L, nowMillis = 10_000L))
+        assertFalse(isReplayStreamActive(running = true, lastTagAtMillis = 10_001L, nowMillis = 10_000L))
+        assertTrue(isReplayStreamActive(running = true, lastTagAtMillis = 10_000L, nowMillis = 10_000L))
+    }
+
+    @Test
+    fun `stream activity expires only after four seconds without a tag`() {
+        assertTrue(isReplayStreamActive(running = true, lastTagAtMillis = 10_000L, nowMillis = 13_999L))
+        assertTrue(isReplayStreamActive(running = true, lastTagAtMillis = 10_000L, nowMillis = 14_000L))
+        assertFalse(isReplayStreamActive(running = true, lastTagAtMillis = 10_000L, nowMillis = 14_001L))
+        // 媒体时间不再前进时，即使录制器仍在重连运行，也不能把后续弹幕当作新画面的激增。
+        assertFalse(isReplayStreamActive(running = true, lastTagAtMillis = 10_000L, nowMillis = 70_000L))
+        assertTrue(isReplayStreamActive(running = true, lastTagAtMillis = 70_000L, nowMillis = 70_001L))
+    }
+
+    @Test
+    fun `collector restart after stream recovery enforces a fresh media time warmup`() {
+        val d = detector(warmupMillis = 0L)
+        val stallTracker = ReplayStreamStallTracker()
+        d.markCollectorStarted(0L)
+        assertTrue(stallTracker.observe(streamIsActive = true))
+        // 断流前短窗已接近门槛，恢复时的弹幕不能借用旧累计立即触发。
+        val beforeStall = feedWindow(d, startMillis = 30_000L, count = 7, stepMillis = 0L)
+        assertTrue(beforeStall.all { it is Decision.Ignored && it.reason == IgnoreReason.BELOW_ABSOLUTE_THRESHOLD })
+
+        assertFalse(stallTracker.observe(streamIsActive = false))
+        var recoveryResets = 0
+        assertTrue(stallTracker.observe(streamIsActive = true) {
+            recoveryResets++
+            d.markCollectorStarted(31_000L)
+        })
+        assertTrue("持续活跃仍应保持活跃", stallTracker.observe(streamIsActive = true) { recoveryResets++ })
+        assertEquals("一次停滞恢复只重设一次预热起点", 1, recoveryResets)
+        val onRecovery = feedWindow(d, startMillis = 31_000L, count = 20, stepMillis = 0L)
+        assertTrue(onRecovery.all { it is Decision.Ignored && it.reason == IgnoreReason.WARMUP })
+        val justBeforeReady = d.onDanmaku(chat(45_999L), bufferedMillis = 60_000L)
+        assertEquals(IgnoreReason.WARMUP, (justBeforeReady as Decision.Ignored).reason)
+
+        // 预热按媒体时间走满 15 秒才结束；恢复瞬间的同时间戳弹幕已经退出短窗。
+        val ready = d.onDanmaku(chat(46_000L), bufferedMillis = 60_000L)
+        assertEquals(IgnoreReason.BELOW_ABSOLUTE_THRESHOLD, (ready as Decision.Ignored).reason)
+        assertEquals(2, ready.burstCount)
+        val realSurge = feedWindow(d, startMillis = 60_000L, count = 8, stepMillis = 100L)
+        assertEquals(1, realSurge.count { it is Decision.Triggered })
+    }
+
+    @Test
+    fun `collector restart preserves cooldown from an earlier save`() {
+        val d = detector(cooldownSeconds = 60, warmupMillis = 0L)
+        d.markSaved(30_000L)
+        d.markCollectorStarted(31_000L)
+
+        val afterWarmup = feedWindow(d, startMillis = 46_000L, count = 20, stepMillis = 0L)
+        assertTrue(afterWarmup.all { it is Decision.Ignored && it.reason == IgnoreReason.COOLDOWN })
+        val afterCooldown = feedWindow(d, startMillis = 90_000L, count = 8, stepMillis = 100L)
+        assertEquals(1, afterCooldown.count { it is Decision.Triggered })
+    }
+
+    @Test
     fun `insufficient buffer duration or non-buffering state prevents saving`() {
         val d = detector(warmupMillis = 20_000L, minBufferedMillis = 15_000L)
         val notBuffering = d.onDanmaku(chat(25_000L), bufferedMillis = 20_000L, isBuffering = false)
@@ -266,6 +328,43 @@ class ReplayDanmakuSurgeDetectorTest {
         // 补齐到 14 条以上即触发
         assertTrue(feedWindow(high, 92_000L, 14, 150L, 95_000L).any { it is Decision.Triggered })
     }
+
+    @Test
+    fun `applyConfigUpdate stores disabled auto-save policy for sessions created afterward`() {
+        ReplayController.configure(
+            replayDurationSeconds = { 111 },
+            replayMaxBufferBytes = { 111L },
+            replayAutoSaveOnDanmakuSurge = { true },
+            replaySurgeSensitivity = { ReplaySurgeSensitivity.HIGH },
+            replaySurgeCooldownSeconds = { 11 },
+        )
+
+        try {
+            ReplayController.applyConfigUpdate(
+                globalDurationSeconds = 222,
+                maxBufferBytes = 22_222L,
+                autoSaveOnDanmakuSurge = false,
+                surgeSensitivity = ReplaySurgeSensitivity.LOW,
+                surgeCooldownSeconds = 42,
+            )
+
+            assertEquals(222, replayControllerProvider<Int>("replayDurationSecondsProvider")())
+            assertEquals(22_222L, replayControllerProvider<Long>("replayMaxBufferBytesProvider")())
+            assertFalse(replayControllerProvider<Boolean>("replayAutoSaveOnDanmakuSurgeProvider")())
+            assertEquals(
+                ReplaySurgeSensitivity.LOW,
+                replayControllerProvider<ReplaySurgeSensitivity>("replaySurgeSensitivityProvider")(),
+            )
+            assertEquals(42, replayControllerProvider<Int>("replaySurgeCooldownSecondsProvider")())
+        } finally {
+            ReplayController.configure()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> replayControllerProvider(name: String): () -> T =
+        ReplayController.javaClass.getDeclaredField(name).apply { isAccessible = true }
+            .get(ReplayController) as () -> T
 
     @Test
     fun `ReplayController config hooks and ReplaySaveEvent toast distinguish auto surge saves`() {

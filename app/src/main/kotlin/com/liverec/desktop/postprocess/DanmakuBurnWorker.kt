@@ -204,6 +204,7 @@ object DanmakuBurnWorker {
         var burnAssTmpFile: File? = null
         var loadedEmotes: LoadedSkiaEmotes? = null
         var loadedGiftIcons: LoadedSkiaEmotes? = null
+        var loadedScAvatars: LoadedSkiaEmotes? = null
         var pendingOverlayResources: DanmakuOverlayResourceOwner? = null
 
         try {
@@ -257,6 +258,16 @@ object DanmakuBurnWorker {
                             loadedGiftIcons = EmoteImages.preloadSkiaUrls(GiftBannerLogic.iconUrlsOf(spec.items, sessionPlatform))
                         }
                     }
+                    if (spec.effectiveIncludeSuperChat) {
+                        val scAvatarUrls = EmoteImages.avatarUrlsOf(
+                            spec.items.filter { it.kind == DanmakuKind.SUPER_CHAT && !it.text.isNullOrBlank() },
+                        )
+                        if (scAvatarUrls.isNotEmpty()) {
+                            runInterruptible {
+                                loadedScAvatars = EmoteImages.preloadSkiaAvatars(scAvatarUrls)
+                            }
+                        }
+                    }
                     val emotes = loadedEmotes?.images.orEmpty()
                     val renderer = DanmakuOverlayRenderer(
                         videoWidth = videoWidth,
@@ -269,14 +280,17 @@ object DanmakuBurnWorker {
                         includeGiftBanners = spec.effectiveIncludeGiftBanners,
                         sessionPlatform = spec.sessionPlatform,
                         giftIcons = loadedGiftIcons?.images.orEmpty(),
+                        scAvatars = loadedScAvatars?.images.orEmpty(),
+                        preloadMissingScAvatars = false,
                     )
-                    val resources = DanmakuOverlayResourceOwner(listOfNotNull(renderer, loadedEmotes, loadedGiftIcons))
+                    val resources = DanmakuOverlayResourceOwner(listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars))
                     pendingOverlayResources = resources
                     loadedEmotes = null
                     loadedGiftIcons = null
+                    loadedScAvatars = null
                     AppLog.i(TAG, "表情诊断（硬压制）：${renderer.emoteStatsReport(emotes.size)}")
                     val session = DanmakuOverlayStreamSession(renderer, totalDurationMillis, videoFps, resources)
-                    // 线程启动成功后，renderer、表情和礼物图标均由同一个资源令牌确定性释放。
+                    // 线程启动成功后，renderer、表情、礼物图标和 SC 头像均由同一个资源令牌确定性释放。
                     pendingOverlayResources = null
                     val execOk = try {
                         coroutineScope {
@@ -354,7 +368,7 @@ object DanmakuBurnWorker {
         } finally {
             try {
                 DanmakuOverlayResourceOwner(
-                    listOfNotNull(pendingOverlayResources, loadedEmotes, loadedGiftIcons),
+                    listOfNotNull(pendingOverlayResources, loadedEmotes, loadedGiftIcons, loadedScAvatars),
                 ).close()
             } finally {
                 if (tmpFile.exists()) tmpFile.delete()

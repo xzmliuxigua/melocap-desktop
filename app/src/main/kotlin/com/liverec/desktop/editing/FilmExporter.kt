@@ -382,6 +382,7 @@ object FilmExporter {
 
         var loadedEmotes: LoadedSkiaEmotes? = null
         var loadedGiftIcons: LoadedSkiaEmotes? = null
+        var loadedScAvatars: LoadedSkiaEmotes? = null
         var overlayRenderer: DanmakuOverlayRenderer? = null
 
         try {
@@ -429,22 +430,6 @@ object FilmExporter {
                 )
             } ?: com.liverec.desktop.postprocess.DanmakuBurnStrategy.SKIP
             val useSkiaDanmakuOverlay = burnStrategy == com.liverec.desktop.postprocess.DanmakuBurnStrategy.SKIA
-
-            if (useSkiaDanmakuOverlay) {
-                val spec = checkNotNull(resolvedOverlaySpec)
-                if (spec.hasAnyEmotes()) {
-                    loadedEmotes = EmoteImages.preloadSkia(
-                        spec.resolvedItems().filter { it.isScrollingDanmaku(spec.sessionPlatform) },
-                    )
-                }
-                if (spec.hasAnyGiftBanners()) {
-                    runInterruptible(Dispatchers.IO) {
-                        loadedGiftIcons = EmoteImages.preloadSkiaUrls(
-                            GiftBannerLogic.iconUrlsOf(spec.resolvedItems(), spec.sessionPlatform),
-                        )
-                    }
-                }
-            }
 
             val effectiveDanmakuFile: File? = when {
                 useSkiaDanmakuOverlay -> null
@@ -544,6 +529,29 @@ object FilmExporter {
                 }
                 val overlaySession = if (useSkiaDanmakuOverlay) {
                     val spec = checkNotNull(resolvedOverlaySpec)
+                    // 每轮资源由本轮推流线程关闭；降级重试须重新预载，不能复用已释放的图片。
+                    if (spec.hasAnyEmotes()) {
+                        loadedEmotes = EmoteImages.preloadSkia(
+                            spec.resolvedItems().filter { it.isScrollingDanmaku(spec.sessionPlatform) },
+                        )
+                    }
+                    if (spec.hasAnyGiftBanners()) {
+                        runInterruptible(Dispatchers.IO) {
+                            loadedGiftIcons = EmoteImages.preloadSkiaUrls(
+                                GiftBannerLogic.iconUrlsOf(spec.resolvedItems(), spec.sessionPlatform),
+                            )
+                        }
+                    }
+                    if (spec.effectiveIncludeSuperChat) {
+                        val scAvatarUrls = EmoteImages.avatarUrlsOf(
+                            spec.resolvedItems().filter { it.kind == DanmakuKind.SUPER_CHAT && !it.text.isNullOrBlank() },
+                        )
+                        if (scAvatarUrls.isNotEmpty()) {
+                            runInterruptible(Dispatchers.IO) {
+                                loadedScAvatars = EmoteImages.preloadSkiaAvatars(scAvatarUrls)
+                            }
+                        }
+                    }
                     val emoteImages = loadedEmotes?.images.orEmpty()
                     val giftIcons = loadedGiftIcons?.images.orEmpty()
                     val renderer = DanmakuOverlayRenderer(
@@ -557,20 +565,23 @@ object FilmExporter {
                         includeGiftBanners = spec.effectiveIncludeGiftBanners,
                         sessionPlatform = spec.sessionPlatform,
                         giftIcons = giftIcons,
+                        scAvatars = loadedScAvatars?.images.orEmpty(),
+                        preloadMissingScAvatars = false,
                     )
                     overlayRenderer = renderer
                     val resources = DanmakuOverlayResourceOwner(
-                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons),
+                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars),
                     )
                     pendingOverlayResources = resources
                     overlayRenderer = null
                     loadedEmotes = null
                     loadedGiftIcons = null
+                    loadedScAvatars = null
                     if (emoteImages.isNotEmpty()) {
                         AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${renderer.emoteStatsReport(emoteImages.size)}")
                     }
                     val session = DanmakuOverlayStreamSession(renderer, plan.filmMillis, canvas.fps, resources)
-                    // 线程启动成功后，renderer、表情图与礼物图均由推流线程释放。
+                    // 线程启动成功后，renderer、表情图、礼物图和 SC 头像均由推流线程释放。
                     pendingOverlayResources = null
                     session
                 } else {
@@ -619,7 +630,7 @@ object FilmExporter {
                     if (overlaySession != null && !overlaySession.closeAndAwait(5_000L)) {
                         AppLog.w(TAG, "切片弹幕叠层推流线程超时未退出，中止重试以保护 Skia 资源")
                         abortRetryOnStuckWorker = true
-                        // 推流线程仍持有资源所有权，会在自身 finally 中释放 renderer、表情图与礼物图。
+                        // 推流线程仍持有资源所有权，会在自身 finally 中释放 renderer、表情图、礼物图和 SC 头像。
                     }
                 }
                 if (okOrTimeout == null) {
@@ -694,6 +705,11 @@ object FilmExporter {
                 loadedGiftIcons?.close()
             } catch (t: Throwable) {
                 AppLog.w(TAG, "礼物图标清理失败：${t.message}", t)
+            }
+            try {
+                loadedScAvatars?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "SC 头像清理失败：${t.message}", t)
             }
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这里收尾。
             if (tmp.exists()) tmp.delete()

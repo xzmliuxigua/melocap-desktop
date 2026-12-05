@@ -120,6 +120,7 @@ internal class DanmakuOverlayRenderer(
     // 保留 2317059 的具名参数兼容；新调用统一使用 giftIcons。
     private val giftIconImages: Map<String, SkiaImage> = giftIcons,
     private val scAvatars: Map<String, SkiaImage> = emptyMap(),
+    private val preloadMissingScAvatars: Boolean = true,
 ) : AutoCloseable {
 
     val appliedStyle: DanmakuStyleConfig = style.sanitized()
@@ -215,7 +216,7 @@ internal class DanmakuOverlayRenderer(
     private val giftBanners = if (includeGiftBanners) GiftBannerLogic.buildBanners(preparedItems, sessionPlatform) else emptyList()
     private val hasSuperChats = scItems.isNotEmpty()
     private val hasGiftBanners = giftBanners.isNotEmpty()
-    private val ownedScAvatars: LoadedSkiaEmotes? = if (hasSuperChats) {
+    private val ownedScAvatars: LoadedSkiaEmotes? = if (preloadMissingScAvatars && hasSuperChats) {
         val missingUrls = scItems.mapNotNull { sc ->
             val raw = sc.userFaceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val norm = EmoteImages.normalizeAvatarUrl(raw) ?: return@mapNotNull null

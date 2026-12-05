@@ -21,6 +21,8 @@ import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.recorder.FlvRecorder
+import com.liverec.desktop.recorder.FlvTag
+import com.liverec.desktop.recorder.FlvTagSink
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.RoomOverrides
@@ -47,9 +49,40 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ReplayPhase { PREPARING, BUFFERING, STOPPING }
+
+internal const val STREAM_STALL_THRESHOLD_MILLIS = 4_000L
+
+internal fun isReplayStreamActive(
+    running: Boolean,
+    lastTagAtMillis: Long,
+    nowMillis: Long,
+): Boolean {
+    if (!running || lastTagAtMillis <= 0L || nowMillis < lastTagAtMillis) return false
+    return nowMillis - lastTagAtMillis <= STREAM_STALL_THRESHOLD_MILLIS
+}
+
+/** Tracks stream activity transitions across the recorder monitor and danmaku callback threads. */
+internal class ReplayStreamStallTracker {
+    private var streamWasStalled = false
+
+    /** Runs [onResumed] once on recovery, before any observer can treat the stream as active. */
+    @Synchronized
+    fun observe(streamIsActive: Boolean, onResumed: () -> Unit = {}): Boolean {
+        if (!streamIsActive) {
+            streamWasStalled = true
+            return false
+        }
+        if (streamWasStalled) {
+            onResumed()
+            streamWasStalled = false
+        }
+        return true
+    }
+}
 
 data class ReplaySession(
     val key: String,
@@ -289,12 +322,13 @@ object ReplayController {
                     cooldownSeconds = cleanCooldown,
                 )
             }
+            // 新句柄在同一把锁内读取这些 provider 后发布；配置快照也必须在锁内一并替换。
+            replayDurationSecondsProvider = { globalDurationSeconds }
+            replayMaxBufferBytesProvider = { maxBufferBytes.coerceAtLeast(0L) }
+            replayAutoSaveOnDanmakuSurgeProvider = { autoSaveOnDanmakuSurge }
+            replaySurgeSensitivityProvider = { surgeSensitivity }
+            replaySurgeCooldownSecondsProvider = { cleanCooldown }
         }
-        replayDurationSecondsProvider = { globalDurationSeconds }
-        replayMaxBufferBytesProvider = { maxBufferBytes.coerceAtLeast(0L) }
-        replayAutoSaveOnDanmakuSurgeProvider = { autoSaveOnDanmakuSurge }
-        replaySurgeSensitivityProvider = { surgeSensitivity }
-        replaySurgeCooldownSecondsProvider = { cleanCooldown }
     }
 
     fun start(
@@ -688,6 +722,17 @@ object ReplayController {
                 )
             } else null
 
+            val lastTagAtMillis = AtomicLong(0L)
+            val replayTagSink = object : FlvTagSink {
+                override fun onTag(tag: FlvTag, outTs: Long, wallClockMillis: Long): Long {
+                    lastTagAtMillis.set(wallClockMillis)
+                    return chunkBuffer.onTag(tag, outTs, wallClockMillis)
+                }
+
+                override fun onStreamReset(reason: String) = chunkBuffer.onStreamReset(reason)
+
+                override fun close(finalOutTs: Long) = chunkBuffer.close(finalOutTs)
+            }
             val recorder = FlvRecorder(
                 sessionDir = dir,
                 resolve = {
@@ -695,7 +740,7 @@ object ReplayController {
                         .also(lastInfo::set)
                 },
                 ffmpegBinProvider = { ffmpegPathProvider() },
-                tagSink = chunkBuffer,
+                tagSink = replayTagSink,
             )
             val replayHandle = Handle(key, dir, chunkBuffer, replayDanmaku, surgeDetector, recorder, directoryKey)
             handle = replayHandle
@@ -747,6 +792,7 @@ object ReplayController {
                     collectReplayDanmaku(
                         sessionKey = key,
                         recorder = recorder,
+                        lastTagAtMillis = lastTagAtMillis,
                         roomId = roomId,
                         platform = platform,
                         target = replayDanmaku,
@@ -801,6 +847,7 @@ object ReplayController {
     private suspend fun collectReplayDanmaku(
         sessionKey: String,
         recorder: FlvRecorder,
+        lastTagAtMillis: AtomicLong,
         roomId: String,
         platform: PlatformId,
         target: ReplayDanmakuBuffer,
@@ -815,14 +862,32 @@ object ReplayController {
             return
         }
         surgeDetector?.markCollectorStarted(position())
+        val streamStallTracker = ReplayStreamStallTracker()
+        fun observeStreamActivity(): Boolean {
+            val active = isReplayStreamActive(
+                running = recorder.stats.value.running,
+                lastTagAtMillis = lastTagAtMillis.get(),
+                nowMillis = System.currentTimeMillis(),
+            )
+            return streamStallTracker.observe(active) {
+                surgeDetector?.markCollectorStarted(position())
+            }
+        }
         val allowGift = effectiveSwitch(overrides.recordDanmakuGift, runCatching(recordDanmakuGiftProvider).getOrDefault(false))
         val allowSuperChat = effectiveSwitch(
             overrides.recordDanmakuSuperChat,
             runCatching(recordDanmakuSuperChatProvider).getOrDefault(true),
         )
         val minPrice = runCatching(minGiftPriceRmbProvider).getOrDefault(1).coerceAtLeast(0)
+        val streamMonitor = scope.launch {
+            while (isActive) {
+                observeStreamActivity()
+                delay(STATS_REFRESH_MILLIS)
+            }
+        }
         try {
             client.run(roomId) { item: DanmakuItem ->
+                val videoStreamActive = observeStreamActivity()
                 if (item.kind == DanmakuKind.GIFT) {
                     if (!allowGift) return@run
                     // 零门槛包含免费银瓜子；其他平台未知价保留，已知价按金瓜子精度比较。
@@ -833,7 +898,7 @@ object ReplayController {
                 if (item.kind == DanmakuKind.SUPER_CHAT && !allowSuperChat) return@run
                 target.append(item)
 
-                if (surgeDetector != null) {
+                if (surgeDetector != null && videoStreamActive) {
                     val sessionState = session(sessionKey)
                     val bufferStats = buffer.snapshotStats()
                     val isBuffering = sessionState?.phase == ReplayPhase.BUFFERING && bufferStats.hasContent
@@ -860,6 +925,8 @@ object ReplayController {
             throw error
         } catch (error: Exception) {
             AppLog.w(TAG, "回放弹幕采集结束：${error.message}", error)
+        } finally {
+            withContext(NonCancellable) { streamMonitor.cancelAndJoin() }
         }
     }
 

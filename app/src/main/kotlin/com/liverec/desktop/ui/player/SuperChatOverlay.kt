@@ -181,25 +181,32 @@ internal fun WebSuperChatStack(
     if (activeSCs.isEmpty()) return
     val density = LocalDensity.current
     val faceUrls = remember(activeSCs) { EmoteImages.avatarUrlsOf(activeSCs) }
+    val activeUrlSet = remember(faceUrls) { faceUrls.toSet() }
     var avatarBitmaps by remember {
         mutableStateOf(
-            faceUrls.mapNotNull { url -> EmoteImages.cachedAvatarBitmap(url)?.let { url to it } }.toMap(),
+            faceUrls.mapNotNull { url -> EmoteImages.cachedAvatarBitmap(url)?.let { url to it } }
+                .toMap().filterKeys { it in activeUrlSet },
         )
     }
 
     LaunchedEffect(faceUrls) {
-        if (faceUrls.isEmpty()) return@LaunchedEffect
+        // 只保留当前卡片的头像引用，避免已退场头像绕过独立 LRU 的淘汰。
+        avatarBitmaps = avatarBitmaps.filterKeys { it in activeUrlSet }
+        if (faceUrls.isEmpty()) {
+            avatarBitmaps = emptyMap()
+            return@LaunchedEffect
+        }
         val memoryHits = faceUrls.mapNotNull { url ->
             EmoteImages.cachedAvatarBitmap(url)?.let { url to it }
         }.toMap()
         if (memoryHits.isNotEmpty()) {
-            avatarBitmaps = avatarBitmaps + memoryHits
+            avatarBitmaps = (avatarBitmaps + memoryHits).filterKeys { it in activeUrlSet }
         }
         val missing = faceUrls.filterNot { it in memoryHits }
         if (missing.isNotEmpty()) {
             EmoteImages.preloadProgressiveAvatars(missing) { snapshot ->
                 if (snapshot.isNotEmpty()) {
-                    avatarBitmaps = avatarBitmaps + snapshot
+                    avatarBitmaps = (avatarBitmaps + snapshot).filterKeys { it in activeUrlSet }
                 }
             }
         }
