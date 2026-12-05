@@ -12,6 +12,7 @@ import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.GiftBannerEntry
 import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.LoadedSkiaEmotes
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.giftBannerHeading
@@ -118,6 +119,7 @@ internal class DanmakuOverlayRenderer(
     giftIcons: Map<String, SkiaImage> = emptyMap(),
     // 保留 2317059 的具名参数兼容；新调用统一使用 giftIcons。
     private val giftIconImages: Map<String, SkiaImage> = giftIcons,
+    private val scAvatars: Map<String, SkiaImage> = emptyMap(),
 ) : AutoCloseable {
 
     val appliedStyle: DanmakuStyleConfig = style.sanitized()
@@ -213,6 +215,16 @@ internal class DanmakuOverlayRenderer(
     private val giftBanners = if (includeGiftBanners) GiftBannerLogic.buildBanners(preparedItems, sessionPlatform) else emptyList()
     private val hasSuperChats = scItems.isNotEmpty()
     private val hasGiftBanners = giftBanners.isNotEmpty()
+    private val ownedScAvatars: LoadedSkiaEmotes? = if (hasSuperChats) {
+        val missingUrls = scItems.mapNotNull { sc ->
+            val raw = sc.userFaceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val norm = EmoteImages.normalizeAvatarUrl(raw) ?: return@mapNotNull null
+            if (raw in scAvatars || norm in scAvatars) null else norm
+        }.distinct()
+        if (missingUrls.isNotEmpty()) EmoteImages.preloadSkiaAvatars(missingUrls) else null
+    } else {
+        null
+    }
 
     val overlayWidth: Int = evenCeil(safeVideoWidth, safeVideoWidth)
 
@@ -394,6 +406,15 @@ internal class DanmakuOverlayRenderer(
         }
     }
 
+    private fun resolveScAvatar(sc: DanmakuItem): SkiaImage? {
+        val raw = sc.userFaceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val direct = scAvatars[raw]?.takeIf { !it.isClosed && it.width > 0 && it.height > 0 }
+        if (direct != null) return direct
+        val norm = EmoteImages.normalizeAvatarUrl(raw) ?: return null
+        return (scAvatars[norm] ?: ownedScAvatars?.images?.get(norm))
+            ?.takeIf { !it.isClosed && it.width > 0 && it.height > 0 }
+    }
+
     private fun drawSuperChatCards(canvas: Canvas, active: List<DanmakuItem>) {
         val metrics = DanmakuLayout.superChatMetricsFor(
             videoWidthPx = safeVideoWidth.toFloat(),
@@ -411,8 +432,13 @@ internal class DanmakuOverlayRenderer(
         val bodyPadX = metrics.bodyPadX
         val bodyPadY = metrics.bodyPadY
         val corner = metrics.cornerRadius
+        val borderW = metrics.borderWidth
+        val avatarSize = metrics.avatarSize
+        val avatarGap = metrics.avatarGap
         val cardFontSize = metrics.fontSizePx
         val lineHeight = metrics.lineHeightPx
+        val userFontSize = metrics.headerUserFontSizePx
+        val priceFontSize = metrics.headerPriceFontSizePx
 
         // active 按时间升序；从底边往上绘制时先放最新的卡片。
         var cursorBottom = yBottomStart
@@ -426,49 +452,110 @@ internal class DanmakuOverlayRenderer(
             val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
             val headerBottom = cardTop + headerH
 
-            val (headerArgb, bodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
+            val tier = SuperChatLogic.tierColorsFor(sc.price)
+            val headerArgb = tier.headerBg.toArgb()
+            val bodyArgb = tier.bodyBg.toArgb()
+            val borderArgb = tier.borderColor.toArgb()
+            val userTextArgb = tier.headerUserText.toArgb()
+            val priceTextArgb = tier.headerPriceText.toArgb()
+            val bodyTextArgb = tier.bodyText.toArgb()
             val cardBounds = Rect.makeXYWH(xLeft, cardTop, cardWidth, totalH)
+            val cardRRect = RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner)
 
-            // 用户名 + 价格先完成测宽（避免在 saveLayer 内额外状态切换）。
-            val priceText = SuperChatLogic.formatPrice(sc.price)
-            val priceW = measureParagraph(priceText, cardFontSize, boldFontStyle).first
-            val maxUserW = cardWidth - bodyPadX * 2f - priceW - 8f * scale
-            val userText = SuperChatLogic.ellipsizeText(sc.user.ifBlank { "观众" }, maxUserW) { s ->
-                measureParagraph(s, cardFontSize, boldFontStyle).first
+            // 用户名 + 电池数先完成测宽（避免在 saveLayer 内额外状态切换）。
+            val displayUser = sc.user.ifBlank { "观众" }
+            val maxHeaderTextW = (cardWidth - bodyPadX * 2f - avatarSize - avatarGap).coerceAtLeast(16f)
+            val userText = SuperChatLogic.ellipsizeText(displayUser, maxHeaderTextW) { s ->
+                measureParagraph(s, userFontSize, mediumFontStyle).first
             }
+            val batteryText = SuperChatLogic.formatBattery(sc.price)
+            val avatarImg = resolveScAvatar(sc)
 
             // 整张 SC 卡片仅应用一次 style.opacity；窄画面或长字形也不能越出左侧分区。
             canvas.saveLayer(cardBounds, imagePaint)
             try {
-                canvas.clipRect(cardBounds)
-                scBgPaint.color = bodyArgb
-                canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, totalH, corner), scBgPaint)
-
-                // 顶部标题栏（仅裁出上半区圆角）。
                 canvas.save()
                 try {
-                    canvas.clipRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH))
+                    canvas.clipRRect(cardRRect, true)
+
+                    // 下半部分深色实体背景 + 上半部分浅色柔和顶栏
+                    scBgPaint.mode = PaintMode.FILL
+                    scBgPaint.color = bodyArgb
+                    canvas.drawRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, totalH), scBgPaint)
                     scBgPaint.color = headerArgb
-                    canvas.drawRRect(RRect.makeXYWH(xLeft, cardTop, cardWidth, headerH + corner, corner), scBgPaint)
-                } finally {
-                    canvas.restore()
-                }
+                    canvas.drawRect(Rect.makeXYWH(xLeft, cardTop, cardWidth, headerH), scBgPaint)
 
-                val headerTextY = cardTop + ((headerH - cardFontSize * 1.2f) * 0.5f).coerceAtLeast(1f)
-                fillPaint.color = 0xFFFFFFFF.toInt()
-                buildParagraph(userText, cardFontSize, boldFontStyle, fillPaint).use { it.paint(canvas, xLeft + bodyPadX, headerTextY) }
-                buildParagraph(priceText, cardFontSize, boldFontStyle, fillPaint).use {
-                    it.paint(canvas, xLeft + cardWidth - bodyPadX - priceW, headerTextY)
-                }
-
-                // 正文多行。
-                fillPaint.color = 0xFFF6F6F6.toInt()
-                var lineY = headerBottom + bodyPadY * 0.85f
-                for (line in lines) {
-                    buildParagraph(line, cardFontSize, normalFontStyle, fillPaint).use {
-                        it.paint(canvas, xLeft + bodyPadX, lineY)
+                    // 左侧圆形头像（真实 face 裁切圆形，无 URL 或未加载时显示同色调首字圆形占位）
+                    val avatarX = xLeft + bodyPadX
+                    val avatarY = cardTop + (headerH - avatarSize) * 0.5f
+                    val avatarRRect = RRect.makeXYWH(avatarX, avatarY, avatarSize, avatarSize, avatarSize * 0.5f)
+                    canvas.save()
+                    try {
+                        canvas.clipRRect(avatarRRect, true)
+                        if (avatarImg != null) {
+                            val side = minOf(avatarImg.width, avatarImg.height).toFloat()
+                            val src = Rect.makeXYWH(
+                                (avatarImg.width - side) * 0.5f,
+                                (avatarImg.height - side) * 0.5f,
+                                side,
+                                side,
+                            )
+                            val dst = Rect.makeXYWH(avatarX, avatarY, avatarSize, avatarSize)
+                            val sampling = if (side > avatarSize * 2f) DOWNSCALE_SAMPLING else SamplingMode.MITCHELL
+                            canvas.drawImageRect(avatarImg, src, dst, sampling, spriteEmotePaint, true)
+                        } else {
+                            scBgPaint.color = bodyArgb
+                            canvas.drawRRect(avatarRRect, scBgPaint)
+                            fillPaint.color = 0xFFFFFFFF.toInt()
+                            buildParagraph(
+                                SuperChatLogic.avatarInitial(displayUser),
+                                avatarSize * 0.48f,
+                                boldFontStyle,
+                                fillPaint,
+                            ).use { p ->
+                                p.paint(
+                                    canvas,
+                                    avatarX + (avatarSize - p.maxIntrinsicWidth) * 0.5f,
+                                    avatarY + (avatarSize - p.height) * 0.5f,
+                                )
+                            }
+                        }
+                    } finally {
+                        canvas.restore()
                     }
-                    lineY += lineHeight
+
+                    // 头像右侧双行纵向排布：上行深灰青用户名，下行深黑加粗电池数
+                    val headerTextX = avatarX + avatarSize + avatarGap
+                    val lineGap = 1.5f * scale
+                    fillPaint.color = userTextArgb
+                    buildParagraph(userText, userFontSize, mediumFontStyle, fillPaint, maxHeaderTextW).use { pUser ->
+                        fillPaint.color = priceTextArgb
+                        buildParagraph(batteryText, priceFontSize, boldFontStyle, fillPaint, maxHeaderTextW).use { pPrice ->
+                            val stackH = pUser.height + lineGap + pPrice.height
+                            val stackTop = cardTop + (headerH - stackH) * 0.5f
+                            pUser.paint(canvas, headerTextX, stackTop)
+                            pPrice.paint(canvas, headerTextX, stackTop + pUser.height + lineGap)
+                        }
+                    }
+
+                    // 正文多行（最多 2 行，白色）
+                    fillPaint.color = bodyTextArgb
+                    var lineY = headerBottom + bodyPadY * 0.85f
+                    for (line in lines) {
+                        buildParagraph(line, cardFontSize, normalFontStyle, fillPaint).use {
+                            it.paint(canvas, xLeft + bodyPadX, lineY)
+                        }
+                        lineY += lineHeight
+                    }
+
+                    // 同色调圆角实线边框（先 clipRRect 再画 2 倍线宽，得到平滑内描边）
+                    scBgPaint.mode = PaintMode.STROKE
+                    scBgPaint.strokeWidth = borderW * 2f
+                    scBgPaint.color = borderArgb
+                    canvas.drawRRect(cardRRect, scBgPaint)
+                } finally {
+                    scBgPaint.mode = PaintMode.FILL
+                    canvas.restore()
                 }
             } finally {
                 canvas.restore()
@@ -712,7 +799,8 @@ internal class DanmakuOverlayRenderer(
         runCatching { scBgPaint.close() }
         runCatching { giftImagePaint.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放礼物绘制画笔失败", it) }
         runCatching { fontCollection.close() }
-        // emoteImages 与 giftIconImages 由调用方管理，本渲染器只关闭自己创建的位图。
+        runCatching { ownedScAvatars?.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放 SC 头像缓存失败", it) }
+        // emoteImages、giftIconImages 与 scAvatars 由调用方管理，本渲染器只关闭自己创建的位图。
     }
 
     companion object {

@@ -1,11 +1,17 @@
 package com.liverec.desktop.danmaku
 
+import com.liverec.desktop.danmaku.bilibili.DanmakuParser
+import com.liverec.desktop.danmaku.bilibili.Parsed
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class DanmakuStoreTest {
 
@@ -111,5 +117,172 @@ class DanmakuStoreTest {
         assertTrue(xml.contains("<chatserver>chat.bilibili.com</chatserver>"))
         assertTrue(xml.contains("666666</d>"))
         assertTrue(xml.contains("12345,0\">"))
+    }
+
+    @Test
+    fun testSuperChatFaceFieldRoundTripAndLegacyCompat() {
+        val sessionDir = tempFolder.newFolder("sc_face_session")
+        val faceUrl = "https://i0.hdslb.com/bfs/face/member_sc_50.jpg"
+        val store = DanmakuStore.open(sessionDir)
+        store.append(
+            DanmakuItem(
+                atMillis = 2_000L,
+                text = "网页版 SC 测试",
+                user = "打赏老板",
+                uid = 888L,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = 50,
+                holdMillis = 60_000L,
+                userFaceUrl = faceUrl,
+            ),
+        )
+        store.append(
+            DanmakuItem(
+                atMillis = 3_000L,
+                text = "普通弹幕无头像",
+                user = "路人",
+                uid = 889L,
+            ),
+        )
+        store.finish()
+
+        val jsonlFile = DanmakuStore.fileOf(sessionDir)
+        val rawLines = jsonlFile.readLines(Charsets.UTF_8)
+        assertTrue("SC 行应写出 face 字段", rawLines[0].contains("\"face\":\"$faceUrl\""))
+        assertTrue("无头像弹幕不应写出 face 字段", !rawLines[1].contains("\"face\""))
+
+        // 追加老版本无 face、face=null 与空白 face 的历史行验证向后兼容
+        jsonlFile.appendText(
+            """{"t":4000,"x":"旧SC无face","u":"旧用户","i":1,"k":"sc","p":30}""" + "\n" +
+                """{"t":5000,"x":"SC空face","u":"空用户","i":2,"k":"sc","p":50,"face":null}""" + "\n" +
+                """{"t":6000,"x":"SC空白face","u":"空白用户","i":3,"k":"sc","p":50,"face":"   "}""" + "\n",
+            Charsets.UTF_8,
+        )
+
+        val loaded = DanmakuStore.read(sessionDir)
+        assertEquals(5, loaded.size)
+        assertEquals(faceUrl, loaded[0].userFaceUrl)
+        assertNull(loaded[1].userFaceUrl)
+        assertNull(loaded[2].userFaceUrl)
+        assertNull(loaded[3].userFaceUrl)
+        assertNull(loaded[4].userFaceUrl)
+    }
+
+    @Test
+    fun testBilibiliParserExtractsAndNormalizesSuperChatFace() {
+        val httpJson = """
+            {
+              "cmd": "SUPER_CHAT_MESSAGE",
+              "data": {
+                "uid": 1001,
+                "price": 50,
+                "time": 60,
+                "message": "50元网页版测试",
+                "user_info": {
+                  "uname": "舰长A",
+                  "face": "http://i1.hdslb.com/bfs/face/avatar_http.jpg"
+                }
+              }
+            }
+        """.trimIndent()
+        val protoRelativeJson = """
+            {
+              "cmd": "SUPER_CHAT_MESSAGE",
+              "data": {
+                "uid": 1002,
+                "price": 100,
+                "time": 120,
+                "message": "100元协议相对",
+                "user_info": {
+                  "uname": "舰长B",
+                  "face": "//i2.hdslb.com/bfs/face/avatar_proto.png"
+                }
+              }
+            }
+        """.trimIndent()
+        val unsafeJson = """
+            {
+              "cmd": "SUPER_CHAT_MESSAGE",
+              "data": {
+                "uid": 1003,
+                "price": 30,
+                "time": 60,
+                "message": "非法头像地址",
+                "user_info": {
+                  "uname": "用户C",
+                  "face": "file:///tmp/evil.png"
+                }
+              }
+            }
+        """.trimIndent()
+
+        val httpItem = (DanmakuParser.parse(httpJson, 1_000L) as Parsed.Item).value
+        assertEquals("https://i1.hdslb.com/bfs/face/avatar_http.jpg", httpItem.userFaceUrl)
+        assertEquals("舰长A", httpItem.user)
+        assertEquals(50, httpItem.price)
+
+        val protoItem = (DanmakuParser.parse(protoRelativeJson, 2_000L) as Parsed.Item).value
+        assertEquals("https://i2.hdslb.com/bfs/face/avatar_proto.png", protoItem.userFaceUrl)
+
+        val unsafeItem = (DanmakuParser.parse(unsafeJson, 3_000L) as Parsed.Item).value
+        assertNull(unsafeItem.userFaceUrl)
+    }
+
+    @Test
+    fun testSuperChatWebTiersBatteryFormattingAndAvatarCache() = runBlocking {
+        // 6 档 B 站网页版配色精确校验（含 50 元真实采样色值）
+        val t30 = SuperChatLogic.tierColorsFor(30)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFEDF5FF), t30.headerBg)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF2A60B2), t30.bodyBg)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF2A60B2), t30.borderColor)
+
+        val t50 = SuperChatLogic.tierColorsFor(50)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFDBFFFD), t50.headerBg)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF427D9E), t50.bodyBg)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF427D9E), t50.borderColor)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF5F6867), t50.headerUserText)
+
+        assertEquals(SuperChatLogic.GOLD_TIER, SuperChatLogic.tierColorsFor(100))
+        assertEquals(SuperChatLogic.ORANGE_TIER, SuperChatLogic.tierColorsFor(500))
+        assertEquals(SuperChatLogic.RED_TIER, SuperChatLogic.tierColorsFor(1000))
+        assertEquals(SuperChatLogic.MAGENTA_TIER, SuperChatLogic.tierColorsFor(2000))
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFFFDBE5), SuperChatLogic.MAGENTA_TIER.headerBg)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFAB1A32), SuperChatLogic.MAGENTA_TIER.bodyBg)
+
+        // 电池数换算与 <=0 兜底
+        assertEquals("300电池", SuperChatLogic.formatBattery(-1))
+        assertEquals("300电池", SuperChatLogic.formatBattery(0))
+        assertEquals("300电池", SuperChatLogic.formatBattery(30))
+        assertEquals("500电池", SuperChatLogic.formatBattery(50))
+        assertEquals("1000电池", SuperChatLogic.formatBattery(100))
+        assertEquals("5000电池", SuperChatLogic.formatBattery(500))
+        assertEquals("10000电池", SuperChatLogic.formatBattery(1000))
+        assertEquals("20000电池", SuperChatLogic.formatBattery(2000))
+
+        // 头像 URL 规范化与 Compose/Skia 独立缓存
+        val dir = tempFolder.newFolder("sc_avatar_cache_test")
+        val avatarUrl = "https://i0.hdslb.com/bfs/face/cache_test_avatar.png"
+        val pngBytes = org.jetbrains.skia.Surface.makeRaster(
+            org.jetbrains.skia.ImageInfo(16, 16, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL),
+        ).use { s ->
+            s.canvas.clear(0xFF33AAEE.toInt())
+            s.makeImageSnapshot().use { it.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes }
+        }
+        File(dir, EmoteImages.cacheName(avatarUrl)).writeBytes(pngBytes)
+
+        val scList = listOf(
+            DanmakuItem(0L, "带头像", "U1", 1L, DanmakuKind.SUPER_CHAT, price = 50, userFaceUrl = "//i0.hdslb.com/bfs/face/cache_test_avatar.png"),
+            DanmakuItem(0L, "非法链", "U2", 2L, DanmakuKind.SUPER_CHAT, price = 50, userFaceUrl = "https://evil.com/x.png"),
+        )
+        val urls = EmoteImages.avatarUrlsOf(scList)
+        assertEquals(listOf(avatarUrl), urls)
+
+        val loadedCompose = EmoteImages.preloadProgressiveAvatars(urls, cacheDir = dir) {}
+        assertEquals(16, loadedCompose.getValue(avatarUrl).width)
+        assertSame(loadedCompose.getValue(avatarUrl), EmoteImages.cachedAvatarBitmap("http://i0.hdslb.com/bfs/face/cache_test_avatar.png"))
+
+        EmoteImages.preloadSkiaAvatars(urls, cacheDir = dir).use { skiaLoaded ->
+            assertEquals(16, skiaLoaded.images.getValue(avatarUrl).width)
+        }
     }
 }

@@ -82,6 +82,7 @@ data class DanmakuItem(
     val emotes: Map<String, EmoteSpec> = emptyMap(),
     val holdMillis: Long = 0L,
     val gift: GiftMeta? = null,
+    val userFaceUrl: String? = null,
 ) {
     companion object {
         /** 平台报文未携带礼物价格（如斗鱼/快手）；与「明确为 0 元的免费银瓜子礼物」区分。 */

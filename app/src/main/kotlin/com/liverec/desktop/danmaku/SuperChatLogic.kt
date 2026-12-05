@@ -1,20 +1,26 @@
 package com.liverec.desktop.danmaku
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import java.util.Locale
 
 /**
- * B站官方醒目留言（SC）按金额阶梯的配色体系：
- * - 30 ~ 49 元：经典蓝
- * - 50 ~ 99 元：青绿色
- * - 100 ~ 499 元：金黄色
- * - 500 ~ 999 元：橙红色
- * - 1000 元以上：艳红色
+ * B站官方网页版醒目留言（SC）按金额阶梯的配色体系（浅色顶栏 + 同色调边框 + 深色正文）：
+ * - 30 ~ 49 元：经典蓝 (`#EDF5FF` / `#2A60B2`)
+ * - 50 ~ 99 元：青绿色 (`#DBFFFD` / `#427D9E`)
+ * - 100 ~ 499 元：金黄色 (`#FFF1C5` / `#E2B52B`)
+ * - 500 ~ 999 元：橙红色 (`#FFEAD2` / `#E09443`)
+ * - 1000 ~ 1999 元：正红色 (`#FFD8D8` / `#E54D4D`)
+ * - 2000 元以上：深品红 (`#FFDBE5` / `#AB1A32`)
  */
 data class SuperChatTierColors(
     val headerBg: Color,
     val bodyBg: Color,
-    val headerText: Color = Color.White,
-    val bodyText: Color = Color(0xFFF6F6F6),
+    val borderColor: Color = bodyBg,
+    val headerUserText: Color = Color(0xFF5F6867),
+    val headerPriceText: Color = Color(0xFF1A1A1A),
+    val headerText: Color = headerPriceText,
+    val bodyText: Color = Color.White,
 )
 
 object SuperChatLogic {
@@ -22,27 +28,50 @@ object SuperChatLogic {
     const val DEFAULT_HOLD_MILLIS = 60_000L
 
     val BLUE_TIER = SuperChatTierColors(
-        headerBg = Color(0xFF2A60B2),
-        bodyBg = Color(0xF2183A6D),
+        headerBg = Color(0xFFEDF5FF),
+        bodyBg = Color(0xFF2A60B2),
+        borderColor = Color(0xFF2A60B2),
+        headerUserText = Color(0xFF606975),
+        headerPriceText = Color(0xFF1A1A1A),
     )
     val TEAL_TIER = SuperChatTierColors(
-        headerBg = Color(0xFF00A381),
-        bodyBg = Color(0xF2005C49),
+        headerBg = Color(0xFFDBFFFD),
+        bodyBg = Color(0xFF427D9E),
+        borderColor = Color(0xFF427D9E),
+        headerUserText = Color(0xFF5F6867),
+        headerPriceText = Color(0xFF1A1A1A),
     )
     val GOLD_TIER = SuperChatTierColors(
-        headerBg = Color(0xFFE29A10),
-        bodyBg = Color(0xF27D5209),
+        headerBg = Color(0xFFFFF1C5),
+        bodyBg = Color(0xFFE2B52B),
+        borderColor = Color(0xFFE2B52B),
+        headerUserText = Color(0xFF6C624B),
+        headerPriceText = Color(0xFF1A1A1A),
     )
     val ORANGE_TIER = SuperChatTierColors(
-        headerBg = Color(0xFFE56024),
-        bodyBg = Color(0xF28E3812),
+        headerBg = Color(0xFFFFEAD2),
+        bodyBg = Color(0xFFE09443),
+        borderColor = Color(0xFFE09443),
+        headerUserText = Color(0xFF6D5F52),
+        headerPriceText = Color(0xFF1A1A1A),
     )
     val RED_TIER = SuperChatTierColors(
-        headerBg = Color(0xFFE03D3D),
-        bodyBg = Color(0xF2872020),
+        headerBg = Color(0xFFFFD8D8),
+        bodyBg = Color(0xFFE54D4D),
+        borderColor = Color(0xFFE54D4D),
+        headerUserText = Color(0xFF6D5757),
+        headerPriceText = Color(0xFF1A1A1A),
+    )
+    val MAGENTA_TIER = SuperChatTierColors(
+        headerBg = Color(0xFFFFDBE5),
+        bodyBg = Color(0xFFAB1A32),
+        borderColor = Color(0xFFAB1A32),
+        headerUserText = Color(0xFF6B565D),
+        headerPriceText = Color(0xFF1A1A1A),
     )
 
     fun tierColorsFor(price: Int): SuperChatTierColors = when {
+        price >= 2000 -> MAGENTA_TIER
         price >= 1000 -> RED_TIER
         price >= 500 -> ORANGE_TIER
         price >= 100 -> GOLD_TIER
@@ -50,13 +79,10 @@ object SuperChatLogic {
         else -> BLUE_TIER
     }
 
-    /** B站官方 5 档 SC 金额色彩（0xAARRGGBB Int）：headerBg to bodyBg。 */
-    fun tierColorsArgbFor(price: Int): Pair<Int, Int> = when {
-        price >= 1000 -> 0xFFE03D3D.toInt() to 0xF2872020.toInt()
-        price >= 500 -> 0xFFE56024.toInt() to 0xF28E3812.toInt()
-        price >= 100 -> 0xFFE29A10.toInt() to 0xF27D5209.toInt()
-        price >= 50 -> 0xFF00A381.toInt() to 0xF2005C49.toInt()
-        else -> 0xFF2A60B2.toInt() to 0xF2183A6D.toInt()
+    /** B站官方 6 档 SC 金额色彩（0xAARRGGBB Int）：headerBg to bodyBg。 */
+    fun tierColorsArgbFor(price: Int): Pair<Int, Int> {
+        val tier = tierColorsFor(price)
+        return tier.headerBg.toArgb() to tier.bodyBg.toArgb()
     }
 
     fun effectiveHoldMillis(item: DanmakuItem): Long =
@@ -80,8 +106,23 @@ object SuperChatLogic {
             .take(maxCount)
     }
 
+    /** 格式化 B 站网页版 SC 电池数（`price * 10 + "电池"`，`price <= 0` 按 30 元兜底显示 `"300电池"`）。 */
+    fun formatBattery(price: Int): String {
+        val effectivePrice = if (price <= 0) 30L else price.toLong()
+        return "${effectivePrice * 10L}电池"
+    }
+
+    /** 保留旧方法兼容既有调用；网页版 SC 卡片与 ASS 导出请统一使用 [formatBattery]。 */
     fun formatPrice(price: Int): String =
         if (price <= 0) "¥ 30" else "¥ $price"
+
+    /** 取用户名首字符用于无头像/加载失败时的圆形占位头像。 */
+    fun avatarInitial(user: String): String {
+        val trimmed = user.trim()
+        if (trimmed.isEmpty()) return "观"
+        val end = trimmed.offsetByCodePoints(0, 1)
+        return trimmed.substring(0, end).uppercase(Locale.ROOT)
+    }
 
     fun ellipsizeText(
         text: String,

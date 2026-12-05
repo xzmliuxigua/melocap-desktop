@@ -29,6 +29,7 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.EmoteSpec
 import com.liverec.desktop.danmaku.densityBuckets
 import com.liverec.desktop.data.DanmakuFilterConfig
@@ -420,6 +421,10 @@ class PlayerDanmakuParityTest {
                 assertEquals("SC fontSize/dh", burnSc.fontSizePx / vh, previewSc.fontSizePx / view.height, 1e-4f)
                 assertEquals("SC headerHeight/dh", burnSc.headerHeight / vh, previewSc.headerHeight / view.height, 1e-4f)
                 assertEquals("SC cardGap/dh", burnSc.cardGap / vh, previewSc.cardGap / view.height, 1e-4f)
+                assertEquals("SC avatarSize/dh", burnSc.avatarSize / vh, previewSc.avatarSize / view.height, 1e-4f)
+                assertEquals("SC borderWidth/dh", burnSc.borderWidth / vh, previewSc.borderWidth / view.height, 1e-4f)
+                assertEquals("SC headerUserFontSize/dh", burnSc.headerUserFontSizePx / vh, previewSc.headerUserFontSizePx / view.height, 1e-4f)
+                assertEquals("SC headerPriceFontSize/dh", burnSc.headerPriceFontSizePx / vh, previewSc.headerPriceFontSizePx / view.height, 1e-4f)
             }
         }
     }
@@ -847,6 +852,147 @@ class PlayerDanmakuParityTest {
                 assertTrue(texts.any { it.contains("字号 125%") && it.contains("透明度 75%") && it.contains("与预览 1:1 一致") })
                 assertTrue(texts.any { it.contains("关键词 1 项") && it.contains("SC 豁免") })
             }
+        }
+    }
+
+    @Test
+    fun `WebSuperChatStack 1比1 还原 B站网页版双行头像卡片并支持头像缓存与首字占位`() = runBlocking {
+        val tempAvatarDir = java.nio.file.Files.createTempDirectory("web_sc_avatar_test").toFile()
+        val prevOverride = EmoteImages.avatarCacheDirOverride
+        EmoteImages.avatarCacheDirOverride = tempAvatarDir
+        val faceUrl = "https://i0.hdslb.com/bfs/face/web_sc_50_test_${System.nanoTime()}.png"
+
+        try {
+            // 生成带辨识度环形图案的头像 PNG 预置进独立头像缓存
+            val avatarBytes = org.jetbrains.skia.Surface.makeRaster(
+                org.jetbrains.skia.ImageInfo(96, 96, org.jetbrains.skia.ColorType.BGRA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL),
+            ).use { surface ->
+                val c = surface.canvas
+                c.clear(0xFFFB7299.toInt()) // B站粉底
+                org.jetbrains.skia.Paint().use { p ->
+                    p.isAntiAlias = true
+                    p.color = 0xFFFFFFFF.toInt()
+                    c.drawCircle(48f, 38f, 16f, p)
+                    c.drawCircle(48f, 76f, 26f, p)
+                }
+                surface.makeImageSnapshot().use { it.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes }
+            }
+            File(tempAvatarDir, EmoteImages.cacheName(faceUrl)).writeBytes(avatarBytes)
+            EmoteImages.preloadProgressiveAvatars(listOf(faceUrl), cacheDir = tempAvatarDir) {}
+
+            val scCards = listOf(
+                // 上：30元（price=0 兜底 300电池）+ 无头像 URL（首字圆形占位）
+                DanmakuItem(
+                    atMillis = 1_000L,
+                    text = "无头像时展示同色调首字圆形占位，金额<=0按30元兜底显示300电池",
+                    user = "林深见鹿",
+                    uid = 101L,
+                    kind = DanmakuKind.SUPER_CHAT,
+                    price = 0,
+                    holdMillis = 60_000L,
+                ),
+                // 中：50元（1:1 参考图档位 #DBFFFD + #427D9E + 真实头像 + 500电池）
+                DanmakuItem(
+                    atMillis = 2_000L,
+                    text = "谢谢主播今晚的精彩直播！这段高能操作真的太帅了，50元醒目留言两行折行省略测试超长正文溢出末尾省略号效果",
+                    user = "西瓜直播头号大舰长用户名超长省略测试",
+                    uid = 102L,
+                    kind = DanmakuKind.SUPER_CHAT,
+                    price = 50,
+                    holdMillis = 60_000L,
+                    userFaceUrl = faceUrl,
+                ),
+                // 下：1000元（#FFD8D8 + #E54D4D + 10000电池）
+                DanmakuItem(
+                    atMillis = 3_000L,
+                    text = "10000电池支持一波，排面拉满！",
+                    user = "Apex榜一",
+                    uid = 103L,
+                    kind = DanmakuKind.SUPER_CHAT,
+                    price = 1000,
+                    holdMillis = 60_000L,
+                    userFaceUrl = faceUrl,
+                ),
+            )
+
+            SwingUtilities.invokeAndWait {
+                val frame = ImageBitmap(640, 360).also { bmp ->
+                    val paint = Paint()
+                    Canvas(bmp).apply {
+                        paint.color = Color(0xFF141821)
+                        drawRect(Rect(0f, 0f, 640f, 360f), paint)
+                        paint.color = Color(0xFF1E2634)
+                        drawRect(Rect(0f, 180f, 640f, 360f), paint)
+                    }
+                }
+                TypographyScene(IntSize(1280, 720), 1f) {
+                    LiveRecDesktopTheme(isDark = true) {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF101218))) {
+                            PlayerSurface(
+                                frame = frame,
+                                media = MediaInfo(1280, 720, 60.0, 60_000L, true, true, "h264", "aac"),
+                                positionMillis = 4_000L,
+                                danmaku = scCards,
+                                danmakuEnabled = true,
+                                danmakuStyle = DanmakuStyleConfig(opacity = 1.0f),
+                                mirror = PlaybackMirrorMode.NORMAL,
+                                rotation = PlaybackRotation.ROTATION_0,
+                                zoom = PlaybackZoomLevel.ZOOM_100,
+                                nightFilter = PlaybackNightFilter.OFF,
+                                warmFilter = PlaybackWarmFilter.OFF,
+                                resizeMode = PlaybackResizeMode.FIT,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            SuperChatOverlay(
+                                items = scCards,
+                                videoWidth = 1280,
+                                videoHeight = 720,
+                                positionMillis = 4_000L,
+                                style = DanmakuStyleConfig(opacity = 1.0f),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val shot = scene.snapshot()
+                    saveCaptureIfRequested(shot, "web-sc-card-verify.png")
+                    System.getProperty("sc.verify.capture")?.takeIf { it.isNotBlank() }?.let { path ->
+                        val outFile = File(path)
+                        outFile.parentFile?.mkdirs()
+                        ImageIO.write(shot, "png", outFile)
+                    }
+
+                    val texts = allTexts(scene)
+                    assertTrue("应显示 300电池（price<=0 兜底）", "300电池" in texts)
+                    assertTrue("应显示 500电池", "500电池" in texts)
+                    assertTrue("应显示 10000电池", "10000电池" in texts)
+                    assertFalse("不应再出现旧 ¥ 价格格式", texts.any { it.contains("¥") })
+                    assertFalse("不应出现交互式三点假按钮", texts.any { it == "⋮" || it == "•••" || it == "..." })
+
+                    // 验证 50 元卡片顶栏 #DBFFFD、正文 #427D9E 与圆形头像粉底像素均真实绘制在左下区域
+                    var hasHeaderCyan = false
+                    var hasBodyTeal = false
+                    var hasAvatarPink = false
+                    for (y in 280 until 710) {
+                        for (x in 15 until 320) {
+                            val rgb = shot.getRGB(x, y)
+                            val r = (rgb ushr 16) and 0xFF
+                            val g = (rgb ushr 8) and 0xFF
+                            val b = rgb and 0xFF
+                            if (r in 205..232 && g >= 242 && b >= 240) hasHeaderCyan = true
+                            if (r in 55..80 && g in 112..138 && b in 145..172) hasBodyTeal = true
+                            if (r >= 235 && g in 95..135 && b in 135..175) hasAvatarPink = true
+                        }
+                    }
+                    assertTrue("50元卡片应绘制 #DBFFFD 浅色顶栏", hasHeaderCyan)
+                    assertTrue("50元卡片应绘制 #427D9E 深色正文/边框", hasBodyTeal)
+                    assertTrue("50元卡片应绘制真实圆形头像", hasAvatarPink)
+                }
+            }
+        } finally {
+            EmoteImages.avatarCacheDirOverride = prevOverride
+            tempAvatarDir.deleteRecursively()
         }
     }
 }

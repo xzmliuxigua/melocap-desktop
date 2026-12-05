@@ -329,6 +329,10 @@ object DanmakuExport {
         val bodyPadY = metrics.bodyPadY
         val fontSizePx = metrics.fontSizePx
         val fontSize = fontSizePx.roundToInt().coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX.toInt())
+        val userFontSizePx = metrics.headerUserFontSizePx
+        val userFontSize = userFontSizePx.roundToInt().coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX.toInt())
+        val priceFontSizePx = metrics.headerPriceFontSizePx
+        val priceFontSize = priceFontSizePx.roundToInt().coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX.toInt())
         val lineHeight = metrics.lineHeightPx
         val textAlphaTag = "&H${DanmakuLayout.assAlphaHex(safeStyle.opacity)}&"
 
@@ -355,40 +359,64 @@ object DanmakuExport {
                 val cardBottom = cardTop + totalH
                 val clip = assCardClip(xLeft, cardTop, cardRight, cardBottom)
 
-                val (rawHeaderArgb, rawBodyArgb) = SuperChatLogic.tierColorsArgbFor(sc.price)
-                val headerArgb = DanmakuLayout.scaleArgbAlpha(rawHeaderArgb, safeStyle.opacity)
-                val bodyArgb = DanmakuLayout.scaleArgbAlpha(rawBodyArgb, safeStyle.opacity)
+                val tier = SuperChatLogic.tierColorsFor(sc.price)
+                val headerArgb = DanmakuLayout.scaleArgbAlpha(tier.headerBg.toArgb(), safeStyle.opacity)
+                val bodyArgb = DanmakuLayout.scaleArgbAlpha(tier.bodyBg.toArgb(), safeStyle.opacity)
+                val borderArgb = DanmakuLayout.scaleArgbAlpha(tier.borderColor.toArgb(), safeStyle.opacity)
+                val userArgb = DanmakuLayout.scaleArgbAlpha(tier.headerUserText.toArgb(), safeStyle.opacity)
+                val priceArgb = DanmakuLayout.scaleArgbAlpha(tier.headerPriceText.toArgb(), safeStyle.opacity)
 
-                // Header rectangle (Layer 1)
-                out.append("Dialogue: 1,").append(startStr).append(',').append(endStr)
-                    .append(",SuperChatText,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0")
-                    .append("\\1c").append(assInlineColor(headerArgb and 0xFFFFFF))
-                    .append("\\1a").append(assAlphaTag(headerArgb))
-                    .append("\\p1}")
-                    .append(assRectPath(xLeft, cardTop, cardRight, headerBottom))
-                    .append("{\\p0}\n")
+                val borderInset = metrics.borderWidth.roundToInt().coerceAtLeast(1).toFloat()
+                    .coerceAtMost(((cardWidth - 4f) * 0.5f).coerceAtLeast(0f))
+                val innerLeft = xLeft + borderInset
+                val innerRight = (cardRight - borderInset).coerceAtLeast(innerLeft)
+                val innerTop = cardTop + borderInset
+                val innerBottom = (cardBottom - borderInset).coerceAtLeast(headerBottom)
 
-                // Body rectangle (Layer 1)
-                out.append("Dialogue: 1,").append(startStr).append(',').append(endStr)
-                    .append(",SuperChatText,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0")
-                    .append("\\1c").append(assInlineColor(bodyArgb and 0xFFFFFF))
-                    .append("\\1a").append(assAlphaTag(bodyArgb))
-                    .append("\\p1}")
-                    .append(assRectPath(xLeft, headerBottom, cardRight, cardBottom))
-                    .append("{\\p0}\n")
+                fun appendBox(x1: Float, y1: Float, x2: Float, y2: Float, argb: Int) {
+                    if (x2 <= x1 || y2 <= y1) return
+                    out.append("Dialogue: 1,").append(startStr).append(',').append(endStr)
+                        .append(",SuperChatText,,0,0,0,,{\\an7\\pos(0,0)\\bord0\\shad0")
+                        .append("\\1c").append(assInlineColor(argb and 0xFFFFFF))
+                        .append("\\1a").append(assAlphaTag(argb))
+                        .append("\\p1}")
+                        .append(assRectPath(x1, y1, x2, y2))
+                        .append("{\\p0}\n")
+                }
 
-                // Header label text (Layer 2)
-                val userLabel = SuperChatLogic.ellipsizeText(
-                    sc.user.ifBlank { "观众" },
-                    maxWidth = (cardWidth - bodyPadX * 2 - 54f * scale).coerceAtLeast(24f),
-                ) { s -> estimateTextWidth(s, fontSizePx) }
-                val headerText = escapeAss("$userLabel  ${SuperChatLogic.formatPrice(sc.price)}")
+                // 外框 4 条不重叠描边条 + 浅色顶栏 + 深色正文底框（避免半透明下叠色透暗）
+                appendBox(xLeft, cardTop, cardRight, innerTop, borderArgb)
+                appendBox(xLeft, innerBottom, cardRight, cardBottom, borderArgb)
+                appendBox(xLeft, innerTop, innerLeft, innerBottom, borderArgb)
+                appendBox(innerRight, innerTop, cardRight, innerBottom, borderArgb)
+                appendBox(innerLeft, innerTop, innerRight, headerBottom, headerArgb)
+                appendBox(innerLeft, headerBottom, innerRight, innerBottom, bodyArgb)
+
+                // Header dual-line text (Layer 2): dark username + bold battery count
+                val maxHeaderTextW = (cardWidth - bodyPadX * 2f).coerceAtLeast(24f)
+                val userLabel = escapeAss(
+                    SuperChatLogic.ellipsizeText(sc.user.ifBlank { "观众" }, maxHeaderTextW) { s ->
+                        estimateTextWidth(s, userFontSizePx)
+                    },
+                )
+                val batteryText = escapeAss(SuperChatLogic.formatBattery(sc.price))
+                val lineGap = 1.5f * scale
+                val stackH = userFontSizePx + lineGap + priceFontSizePx
+                val stackTop = cardTop + ((headerH - stackH) * 0.5f).coerceAtLeast(1f)
                 out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
                     .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
-                    .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(cardTop + (headerH - fontSizePx) * 0.45f))
-                    .append(')').append(clip).append("\\fs").append(fontSize)
-                    .append("\\b1\\c&HFFFFFF&\\1a").append(textAlphaTag).append('}')
-                    .append(headerText).append('\n')
+                    .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(stackTop))
+                    .append(')').append(clip).append("\\fs").append(userFontSize)
+                    .append("\\b0\\c").append(assInlineColor(userArgb and 0xFFFFFF))
+                    .append("\\1a").append(assAlphaTag(userArgb)).append('}')
+                    .append(userLabel).append('\n')
+                out.append("Dialogue: 2,").append(startStr).append(',').append(endStr)
+                    .append(",SuperChatText,,0,0,0,,{\\an7\\pos(")
+                    .append(fmt(xLeft + bodyPadX)).append(',').append(fmt(stackTop + userFontSizePx + lineGap))
+                    .append(')').append(clip).append("\\fs").append(priceFontSize)
+                    .append("\\b1\\c").append(assInlineColor(priceArgb and 0xFFFFFF))
+                    .append("\\1a").append(assAlphaTag(priceArgb)).append('}')
+                    .append(batteryText).append('\n')
 
                 // Body text (Layer 2)
                 val bodyText = lines.joinToString("\\N") { escapeAss(it) }

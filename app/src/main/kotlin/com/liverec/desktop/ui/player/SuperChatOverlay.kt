@@ -1,35 +1,48 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.SuperChatMetrics
 import com.liverec.desktop.data.DanmakuStyleConfig
@@ -65,7 +78,7 @@ internal fun superChatOverlayCardWidth(
 ): Float = DanmakuLayout.superChatMetricsFor(view.width, view.height, fontScale).cardWidth
 
 /**
- * 醒目留言（Super Chat）左下角分层悬浮卡片。
+ * 醒目留言（Super Chat）左下角分层悬浮卡片（1:1 还原 B 站网页版展开卡片）。
  *
  * 严格限定在实际视频内容矩形 `(dx, dy, dw, dh)` 内渲染，所有尺寸、圆角、内边距与字号均复用
  * [DanmakuLayout.superChatMetricsFor]，并通过离屏单次合成应用 [DanmakuStyleConfig.opacity]，
@@ -138,34 +151,88 @@ fun SuperChatOverlay(
                 )
                 .clipToBounds(),
         ) {
-            Column(
+            WebSuperChatStack(
+                activeSCs = activeSCs,
+                metrics = metrics,
+                opacity = safeStyle.opacity,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(
                         start = with(density) { metrics.xLeft.toDp() },
                         bottom = with(density) { bottomInsideView.toDp() },
-                    )
-                    .width(with(density) { metrics.cardWidth.toDp() }),
-                verticalArrangement = Arrangement.spacedBy(with(density) { metrics.cardGap.toDp() }),
-            ) {
-                // Column 自上而下布局；最新的一张最后绘制，贴住底部。
-                activeSCs.forEach { sc ->
-                    SuperChatCard(
-                        item = sc,
-                        metrics = metrics,
-                        opacity = safeStyle.opacity,
-                    )
+                    ),
+            )
+        }
+    }
+}
+
+/**
+ * 可复用的 B 站网页版左下角展开 SC 卡片栈（播放器叠层与剪辑预览共用）。
+ *
+ * 自动按 `userFaceUrl` 异步缓存加载圆形头像；无 URL 或加载失败时显示同色调首字圆形占位头像。
+ */
+@Composable
+internal fun WebSuperChatStack(
+    activeSCs: List<DanmakuItem>,
+    metrics: SuperChatMetrics,
+    opacity: Float,
+    modifier: Modifier = Modifier,
+) {
+    if (activeSCs.isEmpty()) return
+    val density = LocalDensity.current
+    val faceUrls = remember(activeSCs) { EmoteImages.avatarUrlsOf(activeSCs) }
+    var avatarBitmaps by remember {
+        mutableStateOf(
+            faceUrls.mapNotNull { url -> EmoteImages.cachedAvatarBitmap(url)?.let { url to it } }.toMap(),
+        )
+    }
+
+    LaunchedEffect(faceUrls) {
+        if (faceUrls.isEmpty()) return@LaunchedEffect
+        val memoryHits = faceUrls.mapNotNull { url ->
+            EmoteImages.cachedAvatarBitmap(url)?.let { url to it }
+        }.toMap()
+        if (memoryHits.isNotEmpty()) {
+            avatarBitmaps = avatarBitmaps + memoryHits
+        }
+        val missing = faceUrls.filterNot { it in memoryHits }
+        if (missing.isNotEmpty()) {
+            EmoteImages.preloadProgressiveAvatars(missing) { snapshot ->
+                if (snapshot.isNotEmpty()) {
+                    avatarBitmaps = avatarBitmaps + snapshot
                 }
             }
+        }
+    }
+
+    Column(
+        modifier = modifier.width(with(density) { metrics.cardWidth.toDp() }),
+        verticalArrangement = Arrangement.spacedBy(with(density) { metrics.cardGap.toDp() }),
+    ) {
+        // Column 自上而下布局；最新的一张最后绘制，贴住底部。
+        activeSCs.forEach { sc ->
+            val normalizedFace = remember(sc.userFaceUrl) {
+                sc.userFaceUrl?.let(EmoteImages::normalizeAvatarUrl)
+            }
+            val avatarBitmap = normalizedFace?.let {
+                avatarBitmaps[it] ?: EmoteImages.cachedAvatarBitmap(it)
+            }
+            WebSuperChatCard(
+                item = sc,
+                metrics = metrics,
+                opacity = opacity,
+                avatarBitmap = avatarBitmap,
+            )
         }
     }
 }
 
 @Composable
-private fun SuperChatCard(
+private fun WebSuperChatCard(
     item: DanmakuItem,
     metrics: SuperChatMetrics,
     opacity: Float,
+    avatarBitmap: ImageBitmap?,
 ) {
     val density = LocalDensity.current
     val tierColors = remember(item.price) {
@@ -174,15 +241,25 @@ private fun SuperChatCard(
     val shape = remember(metrics.cornerRadius, density) {
         RoundedCornerShape(with(density) { metrics.cornerRadius.toDp() })
     }
-    val fontSizeSp = with(density) { metrics.fontSizePx.toSp() }
-    val lineHeightSp = with(density) { metrics.lineHeightPx.toSp() }
+    val borderWidthDp = with(density) { metrics.borderWidth.toDp() }
     val headerHeightDp = with(density) { metrics.headerHeight.toDp() }
     val bodyPadXDp = with(density) { metrics.bodyPadX.toDp() }
     val bodyPadYDp = with(density) { metrics.bodyPadY.toDp() }
-    val headerGapDp = with(density) { (8f * metrics.scale).toDp() }
+    val avatarSizeDp = with(density) { metrics.avatarSize.toDp() }
+    val avatarGapDp = with(density) { metrics.avatarGap.toDp() }
+    val lineGapDp = with(density) { (1.5f * metrics.scale).toDp() }
 
-    // 整张卡片通过离屏层统一应用一次 opacity，与 DanmakuOverlayRenderer.saveLayer 完全一致，避免底色与文字叠色透暗
-    Column(
+    val userFontSizeSp = with(density) { metrics.headerUserFontSizePx.toSp() }
+    val userLineHeightSp = with(density) { (metrics.headerUserFontSizePx * 1.22f).toSp() }
+    val priceFontSizeSp = with(density) { metrics.headerPriceFontSizePx.toSp() }
+    val priceLineHeightSp = with(density) { (metrics.headerPriceFontSizePx * 1.2f).toSp() }
+    val bodyFontSizeSp = with(density) { metrics.fontSizePx.toSp() }
+    val bodyLineHeightSp = with(density) { metrics.lineHeightPx.toSp() }
+    val avatarInitialSp = with(density) { (metrics.avatarSize * 0.48f).toSp() }
+    val displayUser = item.user.ifBlank { "观众" }
+
+    // 整张卡片通过离屏层统一应用一次 opacity，与 DanmakuOverlayRenderer.saveLayer 完全一致，避免底色、边框与文字叠色透暗
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
@@ -191,49 +268,91 @@ private fun SuperChatCard(
             }
             .clip(shape),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(headerHeightDp)
-                .background(tierColors.headerBg)
-                .padding(horizontal = bodyPadXDp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(headerGapDp),
-        ) {
-            Text(
-                text = item.user.ifBlank { "观众" },
-                fontFamily = DesktopFontFamily,
-                fontSize = fontSizeSp,
-                fontWeight = FontWeight.Bold,
-                color = tierColors.headerText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = SuperChatLogic.formatPrice(item.price),
-                style = TabularNumberStyle,
-                fontSize = fontSizeSp,
-                fontWeight = FontWeight.Bold,
-                color = tierColors.headerText,
-                maxLines = 1,
-            )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 上半部分：浅色柔和顶栏（左侧圆形头像 + 右侧双行用户名与电池数）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(headerHeightDp)
+                    .background(tierColors.headerBg)
+                    .padding(horizontal = bodyPadXDp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(avatarGapDp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(avatarSizeDp)
+                        .clip(CircleShape)
+                        .background(tierColors.bodyBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            text = SuperChatLogic.avatarInitial(displayUser),
+                            fontFamily = DesktopFontFamily,
+                            fontSize = avatarInitialSp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            modifier = Modifier.clearAndSetSemantics {},
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(lineGapDp, Alignment.CenterVertically),
+                ) {
+                    Text(
+                        text = displayUser,
+                        fontFamily = DesktopFontFamily,
+                        fontSize = userFontSizeSp,
+                        lineHeight = userLineHeightSp,
+                        fontWeight = FontWeight.Medium,
+                        color = tierColors.headerUserText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = SuperChatLogic.formatBattery(item.price),
+                        style = TabularNumberStyle,
+                        fontSize = priceFontSizeSp,
+                        lineHeight = priceLineHeightSp,
+                        fontWeight = FontWeight.Bold,
+                        color = tierColors.headerPriceText,
+                        maxLines = 1,
+                    )
+                }
+            }
+            // 下半部分：深色实体正文区
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tierColors.bodyBg)
+                    .padding(horizontal = bodyPadXDp, vertical = bodyPadYDp),
+            ) {
+                Text(
+                    text = item.text,
+                    fontFamily = DesktopFontFamily,
+                    fontSize = bodyFontSizeSp,
+                    lineHeight = bodyLineHeightSp,
+                    color = tierColors.bodyText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
+        // 同色调圆角实线外框绘于内容之上，保证外框在顶栏与底框交界处连续完整
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(tierColors.bodyBg)
-                .padding(horizontal = bodyPadXDp, vertical = bodyPadYDp),
-        ) {
-            Text(
-                text = item.text,
-                fontFamily = DesktopFontFamily,
-                fontSize = fontSizeSp,
-                lineHeight = lineHeightSp,
-                color = tierColors.bodyText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+                .matchParentSize()
+                .border(width = borderWidthDp, color = tierColors.borderColor, shape = shape),
+        )
     }
 }

@@ -232,6 +232,52 @@ class GiftOverlayAndAssTest {
         }
     }
 
+    @Test
+    fun `ASS 醒目留言同步 6 档网页版配色与电池文案并兼容零元兜底`() {
+        val tiers = listOf(
+            0 to "300电池",
+            30 to "300电池",
+            50 to "500电池",
+            100 to "1000电池",
+            500 to "5000电池",
+            1000 to "10000电池",
+            2000 to "20000电池",
+        )
+        tiers.forEach { (price, expectedBattery) ->
+            val sc = DanmakuItem(
+                atMillis = 1_000L,
+                text = "档位_${price}_正文",
+                user = "用户_$price",
+                uid = 100L + price,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = price,
+                holdMillis = 10_000L,
+            )
+            val ass = DanmakuExport.toCombinedAss(
+                items = listOf(sc),
+                width = 1280,
+                height = 720,
+                includeNormal = false,
+                includeSuperChat = true,
+            )
+            assertTrue("price=$price 应输出 $expectedBattery", ass.contains(expectedBattery))
+            assertFalse("price=$price 不应再输出旧 ¥ 价格", ass.contains("¥"))
+        }
+
+        val sc50 = DanmakuExport.toCombinedAss(
+            items = listOf(superChat()),
+            width = 1280,
+            height = 720,
+            includeNormal = false,
+            includeSuperChat = true,
+        )
+        // 50 元浅色顶栏 #DBFFFD (BGR: FDFFDB) 与深色底框/描边 #427D9E (BGR: 9E7D42) 及深灰青用户名 #5F6867 (BGR: 67685F)
+        assertTrue("50 元 ASS 应包含顶栏色 &HFDFFDB&", sc50.contains("\\1c&HFDFFDB&"))
+        assertTrue("50 元 ASS 应包含底框与边框色 &H9E7D42&", sc50.contains("\\1c&H9E7D42&"))
+        assertTrue("50 元 ASS 应包含暗色用户名 &H67685F&", sc50.contains("\\c&H67685F&"))
+        assertTrue("50 元 ASS 应包含深黑电池数 &H1A1A1A&", sc50.contains("\\c&H1A1A1A&"))
+    }
+
     private fun bilibiliGift() = DanmakuItem(
         atMillis = 1_000L,
         text = "本条送礼不能滚动",

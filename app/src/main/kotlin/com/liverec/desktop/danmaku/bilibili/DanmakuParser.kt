@@ -140,14 +140,20 @@ internal object DanmakuParser {
         val d = obj.optJSONObject("data") ?: return null
         val text = d.optString("message", "")
         if (text.isEmpty()) return null
+        val userInfo = d.optJSONObject("user_info")
+        val faceUrl = userInfo
+            ?.takeUnless { it.isNull("face") }
+            ?.optString("face", "")
+            ?.let(::normalizeBilibiliGiftIconUrl)
         return DanmakuItem(
             atMillis = atMillis,
             text = text,
-            user = d.optJSONObject("user_info")?.optString("uname", "") ?: "",
+            user = userInfo?.optString("uname", "") ?: "",
             uid = d.optLong("uid", 0L),
             kind = DanmakuKind.SUPER_CHAT,
             price = d.optInt("price", 0),
             holdMillis = d.optLong("time", 0L) * 1000L,
+            userFaceUrl = faceUrl,
         )
     }
 

@@ -26,6 +26,7 @@ import java.io.OutputStreamWriter
  * - p: 价格
  * - e: 表情 Map
  * - g: 结构化礼物元数据（可选）
+ * - face: 用户头像 URL（可选）
  */
 class DanmakuStore private constructor(private val file: File) {
 
@@ -145,6 +146,7 @@ class DanmakuStore private constructor(private val file: File) {
             if (item.holdMillis > 0L) put("h", item.holdMillis)
             if (item.emotes.isNotEmpty()) put("e", encodeEmotes(item.emotes))
             item.gift?.let { put("g", encodeGift(it)) }
+            item.userFaceUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { put("face", it) }
         }
 
         fun hasDanmaku(sessionDir: File): Boolean =
@@ -209,6 +211,7 @@ class DanmakuStore private constructor(private val file: File) {
                     emotes = decodeEmotes(o),
                     holdMillis = o.optLong("h", 0L),
                     gift = o.optJSONObject("g")?.let(::decodeGift),
+                    userFaceUrl = if (o.isNull("face")) null else o.optString("face", "").trim().takeIf { it.isNotEmpty() },
                 )
             } catch (e: Exception) {
                 null

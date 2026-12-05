@@ -21,6 +21,11 @@ data class SuperChatMetrics(
     val cornerRadius: Float,
     val fontSizePx: Float,
     val lineHeightPx: Float,
+    val avatarSize: Float = 28f * scale,
+    val avatarGap: Float = 8f * scale,
+    val borderWidth: Float = 1.25f * scale,
+    val headerUserFontSizePx: Float = (10f * scale).coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX),
+    val headerPriceFontSizePx: Float = fontSizePx,
 )
 
 /**
@@ -241,6 +246,7 @@ object DanmakuLayout {
         val baseScale = (minOf(safeW, safeH) / 720f).coerceIn(0.25f, 3.0f)
         val scale = baseScale * safeFontScale
         val fontSize = (11.5f * scale).coerceAtLeast(MIN_FONT_SIZE_PX)
+        val userFontSize = (10f * scale).coerceAtLeast(MIN_FONT_SIZE_PX)
         return SuperChatMetrics(
             scale = scale,
             cardWidth = (240f * scale).coerceAtMost(safeW * 0.9f),
@@ -248,12 +254,17 @@ object DanmakuLayout {
             yBottomStart = safeH * 0.96f,
             bottomMargin = safeH * 0.04f,
             cardGap = 6f * scale,
-            headerHeight = 22f * scale,
-            bodyPadX = 8f * scale,
-            bodyPadY = 6f * scale,
-            cornerRadius = 7f * scale,
+            headerHeight = 42f * scale,
+            bodyPadX = 10f * scale,
+            bodyPadY = 7f * scale,
+            cornerRadius = 8f * scale,
             fontSizePx = fontSize,
             lineHeightPx = fontSize * 1.32f,
+            avatarSize = 28f * scale,
+            avatarGap = 8f * scale,
+            borderWidth = 1.25f * scale,
+            headerUserFontSizePx = userFontSize,
+            headerPriceFontSizePx = fontSize,
         )
     }
 }

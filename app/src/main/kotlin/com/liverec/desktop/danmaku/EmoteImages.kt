@@ -65,6 +65,7 @@ internal object EmoteImages {
 
     const val DIR_NAME = "emote_cache"
     const val GIFT_DIR_NAME = "gift_icon_cache"
+    const val AVATAR_DIR_NAME = "sc_avatar_cache"
     const val MAX_CONCURRENCY = 8
     const val MEMORY_MAX = 512
     const val MAX_SESSION_EMOTES = 1024
@@ -82,6 +83,13 @@ internal object EmoteImages {
     /** 礼物图标独立于聊天表情磁盘缓存，避免两类资源互相影响淘汰。 */
     fun defaultGiftCacheDir(): File =
         File(System.getProperty("user.home") ?: ".", ".liverec/$GIFT_DIR_NAME")
+
+    @Volatile
+    internal var avatarCacheDirOverride: File? = null
+
+    /** SC 用户头像独立磁盘缓存目录，避免被海量聊天表情淘汰。 */
+    fun defaultAvatarCacheDir(): File =
+        avatarCacheDirOverride ?: File(System.getProperty("user.home") ?: ".", ".liverec/$AVATAR_DIR_NAME")
 
     /** 检查 B 站官方静态资源图床 HTTPS 地址；HTTP 升级只由 [normalizeGiftIconUrl] 执行。 */
     fun isAllowedBilibiliAssetUrl(rawUrl: String): Boolean {
@@ -128,6 +136,21 @@ internal object EmoteImages {
         if (!isAllowedBilibiliAssetUrl(candidate)) return null
         return canonicalHttpsUrl(candidate)
     }
+
+    /** 规范化 SC 用户头像 URL（同样仅放行 B 站官方静态资源域名并统一升级为 HTTPS）。 */
+    fun normalizeAvatarUrl(rawUrl: String): String? = normalizeGiftIconUrl(rawUrl)
+
+    /** 提取 SC 弹幕中待预载的头像地址列表（去重，默认过滤非 B 站官方域名）。 */
+    fun avatarUrlsOf(
+        items: List<DanmakuItem>,
+        requireBilibiliHost: Boolean = true,
+    ): List<String> = normalizeAssetUrls(
+        items.asSequence()
+            .filter { it.kind == DanmakuKind.SUPER_CHAT }
+            .mapNotNull { it.userFaceUrl }
+            .toList(),
+        requireBilibiliHost = requireBilibiliHost,
+    )
 
     fun urlsOf(items: List<DanmakuItem>): List<String> {
         val seen = LinkedHashSet<String>()
@@ -255,6 +278,44 @@ internal object EmoteImages {
         requireBilibiliHost: Boolean = true,
         emitIntervalMillis: Long = PROGRESSIVE_EMIT_INTERVAL_MS,
         onUpdate: (Map<String, ImageBitmap>) -> Unit,
+    ): Map<String, ImageBitmap> = preloadProgressiveFromCache(
+        urls = urls,
+        cacheDir = cacheDir,
+        memory = giftMemory,
+        memoryLock = giftMemoryLock,
+        resourceLabel = "礼物图标",
+        requireBilibiliHost = requireBilibiliHost,
+        emitIntervalMillis = emitIntervalMillis,
+        onUpdate = onUpdate,
+    )
+
+    /** SC 用户头像按 URL 渐进预载到独立内存 LRU 与磁盘缓存。 */
+    suspend fun preloadProgressiveAvatars(
+        urls: Collection<String>,
+        cacheDir: File = defaultAvatarCacheDir(),
+        requireBilibiliHost: Boolean = true,
+        emitIntervalMillis: Long = PROGRESSIVE_EMIT_INTERVAL_MS,
+        onUpdate: (Map<String, ImageBitmap>) -> Unit,
+    ): Map<String, ImageBitmap> = preloadProgressiveFromCache(
+        urls = urls,
+        cacheDir = cacheDir,
+        memory = avatarMemory,
+        memoryLock = avatarMemoryLock,
+        resourceLabel = "SC 头像",
+        requireBilibiliHost = requireBilibiliHost,
+        emitIntervalMillis = emitIntervalMillis,
+        onUpdate = onUpdate,
+    )
+
+    private suspend fun preloadProgressiveFromCache(
+        urls: Collection<String>,
+        cacheDir: File,
+        memory: Lru<String, ImageBitmap>,
+        memoryLock: Any,
+        resourceLabel: String,
+        requireBilibiliHost: Boolean,
+        emitIntervalMillis: Long,
+        onUpdate: (Map<String, ImageBitmap>) -> Unit,
     ): Map<String, ImageBitmap> {
         val normalizedUrls = normalizeAssetUrls(urls, requireBilibiliHost)
         if (normalizedUrls.isEmpty()) {
@@ -263,9 +324,9 @@ internal object EmoteImages {
         }
         val out = LinkedHashMap<String, ImageBitmap>(normalizedUrls.size)
         val afterMemory = ArrayList<String>(normalizedUrls.size)
-        synchronized(giftMemoryLock) {
+        synchronized(memoryLock) {
             normalizedUrls.forEach { url ->
-                val hit = giftMemory.get(url)
+                val hit = memory.get(url)
                 if (hit != null) out[url] = hit else afterMemory += url
             }
         }
@@ -277,14 +338,14 @@ internal object EmoteImages {
             emptyMap()
         }
         if (diskHits.isNotEmpty()) {
-            synchronized(giftMemoryLock) { diskHits.forEach { (url, image) -> giftMemory.put(url, image) } }
+            synchronized(memoryLock) { diskHits.forEach { (url, image) -> memory.put(url, image) } }
             out.putAll(diskHits)
         }
         if (out.isNotEmpty()) onUpdate(out.toMap())
 
         val allMissing = afterMemory.filterNot { it in diskHits }
         val missing = if (allMissing.size > MAX_SESSION_EMOTES) {
-            AppLog.w(TAG, "礼物图标待下载数 ${allMissing.size} 超过上限 $MAX_SESSION_EMOTES，只下载前 $MAX_SESSION_EMOTES 张")
+            AppLog.w(TAG, "${resourceLabel}待下载数 ${allMissing.size} 超过上限 $MAX_SESSION_EMOTES，只下载前 $MAX_SESSION_EMOTES 张")
             allMissing.take(MAX_SESSION_EMOTES)
         } else {
             allMissing
@@ -298,13 +359,13 @@ internal object EmoteImages {
                 emitIntervalMillis = emitIntervalMillis,
                 initial = out,
                 onProgress = { snapshot ->
-                    synchronized(giftMemoryLock) {
-                        snapshot.forEach { (url, image) -> if (url !in out) giftMemory.put(url, image) }
+                    synchronized(memoryLock) {
+                        snapshot.forEach { (url, image) -> if (url !in out) memory.put(url, image) }
                     }
                     onUpdate(snapshot)
                 },
             )
-            synchronized(giftMemoryLock) { fetched.forEach { (url, image) -> giftMemory.put(url, image) } }
+            synchronized(memoryLock) { fetched.forEach { (url, image) -> memory.put(url, image) } }
             out.putAll(fetched)
         }
         val finalSnapshot = out.toMap()
@@ -318,10 +379,26 @@ internal object EmoteImages {
         return synchronized(giftMemoryLock) { giftMemory.get(normalized) }
     }
 
+    /** 查 SC 头像独立内存 LRU；协议相对与大小写差异会先归一到相同 URL key。 */
+    fun cachedAvatarBitmap(url: String): ImageBitmap? {
+        val normalized = normalizeAvatarUrl(url) ?: return null
+        return synchronized(avatarMemoryLock) { avatarMemory.get(normalized) }
+    }
+
     /** 同步礼物图标 Skia 预载；返回的原生图像必须由调用方关闭。 */
     fun preloadSkiaUrls(
         urls: Collection<String>,
         cacheDir: File = defaultGiftCacheDir(),
+        requireBilibiliHost: Boolean = true,
+        budgetMillis: Long = DEFAULT_SKIA_BUDGET_MILLIS,
+    ): LoadedSkiaEmotes = runBlocking {
+        preloadSkiaUrlsSuspend(urls, cacheDir, requireBilibiliHost, budgetMillis)
+    }
+
+    /** 同步 SC 用户头像 Skia 预载；返回的原生图像必须由调用方关闭。 */
+    fun preloadSkiaAvatars(
+        urls: Collection<String>,
+        cacheDir: File = defaultAvatarCacheDir(),
         requireBilibiliHost: Boolean = true,
         budgetMillis: Long = DEFAULT_SKIA_BUDGET_MILLIS,
     ): LoadedSkiaEmotes = runBlocking {
@@ -892,6 +969,8 @@ internal object EmoteImages {
     private val memory = Lru<String, ImageBitmap>(MEMORY_MAX)
     private val giftMemoryLock = Any()
     private val giftMemory = Lru<String, ImageBitmap>(MEMORY_MAX)
+    private val avatarMemoryLock = Any()
+    private val avatarMemory = Lru<String, ImageBitmap>(MEMORY_MAX)
 
     internal class Lru<K : Any, V : Any>(private val maxSize: Int) {
         private val map = LinkedHashMap<K, V>(32, 0.75f, true)

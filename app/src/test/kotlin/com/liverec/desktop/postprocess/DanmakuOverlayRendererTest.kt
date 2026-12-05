@@ -446,6 +446,80 @@ class DanmakuOverlayRendererTest {
         }
     }
 
+    @Test
+    fun `50元网页版SC硬压制渲染浅色顶栏圆形头像首字占位与实色边框`() {
+        val faceUrl = "https://i0.hdslb.com/bfs/face/skia_sc_50.png"
+        val avatarImg = makeSolidSkiaImage(64, 64, 0xFFFF00FF.toInt())
+        val items = listOf(
+            // 旧卡（无头像 URL -> 同色调首字圆形占位）
+            DanmakuItem(
+                atMillis = 1_000L,
+                text = "30元首字圆形占位测试",
+                user = "陈同学",
+                uid = 10L,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = 30,
+                holdMillis = 60_000L,
+            ),
+            // 新卡（50 元 + 真实头像 URL -> #DBFFFD 顶栏 + 圆形裁切头像 + #427D9E 边框/正文）
+            DanmakuItem(
+                atMillis = 1_500L,
+                text = "恭喜开播！这条50元SC测试网页版双行顶栏与白色正文两行折行省略效果到底长什么样子",
+                user = "超级超级长用户名需要尾部省略显示测试",
+                uid = 20L,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = 50,
+                holdMillis = 60_000L,
+                userFaceUrl = faceUrl,
+            ),
+        )
+
+        try {
+            DanmakuOverlayRenderer(
+                videoWidth = 1280,
+                videoHeight = 720,
+                items = items,
+                emoteImages = emptyMap(),
+                includeNormal = false,
+                includeSuperChat = true,
+                style = com.liverec.desktop.data.DanmakuStyleConfig(opacity = 1.0f),
+                scAvatars = mapOf(faceUrl to avatarImg),
+            ).use { renderer ->
+                val pixels = renderer.snapshotPixels(2_000L)
+                // 50 元浅色顶栏 #DBFFFD (R=219, G=255, B=253)
+                assertTrue(
+                    "应绘制出 50 元浅青色顶栏 #DBFFFD",
+                    hasColorPixel(pixels, minR = 205, maxR = 232, minG = 242, maxG = 255, minB = 240, maxB = 255),
+                )
+                // 50 元底框及边框 #427D9E (R=66, G=125, B=158)
+                assertTrue(
+                    "应绘制出 50 元深青蓝底框/边框 #427D9E",
+                    hasColorPixel(pixels, minR = 55, maxR = 80, minG = 112, maxG = 138, minB = 145, maxB = 172),
+                )
+                // 30 元浅蓝顶栏 #EDF5FF (R=237, G=245, B=255)
+                assertTrue(
+                    "应绘制出 30 元浅蓝顶栏 #EDF5FF",
+                    hasColorPixel(pixels, minR = 225, maxR = 248, minG = 235, maxG = 252, minB = 245, maxB = 255),
+                )
+                // 圆形裁切后的洋红头像必须在左下卡片区域内出现且范围近似圆形直径（28px）
+                val avatarBox = colorBoundingBox(
+                    pixels, 1280, 720,
+                    minR = 220, maxR = 255, minG = 0, maxG = 30, minB = 220, maxB = 255,
+                )
+                assertNotNull("应绘制出圆形头像", avatarBox)
+                val expectedAvatarSize = DanmakuLayout.superChatMetricsFor(1280f, 720f).avatarSize
+                assertEquals(expectedAvatarSize, avatarBox!!.width.toFloat(), 2.5f)
+                assertEquals(expectedAvatarSize, avatarBox.height.toFloat(), 2.5f)
+                // 验证矩形左上角点未被洋红方框铺满（证明是圆形裁切而非方形头像）
+                val cornerIdx = (avatarBox.minY * 1280 + avatarBox.minX) * 4
+                val cornerG = pixels[cornerIdx + 1].toInt() and 0xFF
+                assertTrue("头像外接矩形角点应保留浅色顶栏底色而非洋红，实际 G=$cornerG", cornerG > 180)
+            }
+        } finally {
+            avatarImg.close()
+        }
+    }
+
     private fun makeSolidPngBytes(width: Int, height: Int, argb: Int): ByteArray {
         val surface = Surface.makeRaster(ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
         try {
