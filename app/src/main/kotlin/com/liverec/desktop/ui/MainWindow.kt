@@ -463,6 +463,7 @@ fun MainWindow(
                                     initialClipStartMs = current.initialClipStartMs,
                                     initialClipEndMs = current.initialClipEndMs,
                                     sourceAlreadyBurned = current.sourceAlreadyBurned,
+                                    allowSubtitleTools = current.allowSubtitleTools,
                                     windowState = windowState,
                                     onBack = { playback = null },
                                 )

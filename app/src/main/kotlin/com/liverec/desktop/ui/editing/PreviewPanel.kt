@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,13 +44,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -81,6 +78,7 @@ import com.liverec.desktop.danmaku.SuperChatMetrics
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.player.WebSuperChatStack
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -631,16 +629,8 @@ private fun PreviewSuperChatLayer(
     val sc = metrics.superChat
     val rectWidthDp = with(density) { rect.width.toDp() }
     val rectHeightDp = with(density) { rect.height.toDp() }
-    val cardWidthDp = with(density) { sc.cardWidth.toDp() }
     val startPadDp = with(density) { sc.xLeft.toDp() }
     val bottomPadDp = with(density) { sc.bottomMargin.toDp() }
-    val gapDp = with(density) { sc.cardGap.toDp() }
-    val cornerDp = with(density) { sc.cornerRadius.toDp() }
-    val headerHDp = with(density) { sc.headerHeight.toDp() }
-    val bodyPadXDp = with(density) { sc.bodyPadX.toDp() }
-    val bodyPadYDp = with(density) { sc.bodyPadY.toDp() }
-    val fontSp = with(density) { sc.fontSizePx.toSp() }
-    val lineHeightSp = with(density) { sc.lineHeightPx.toSp() }
 
     Box(
         modifier = Modifier
@@ -648,79 +638,14 @@ private fun PreviewSuperChatLayer(
             .size(width = rectWidthDp, height = rectHeightDp)
             .clipToBounds(),
     ) {
-        Column(
+        WebSuperChatStack(
+            activeSCs = activeSCs,
+            metrics = sc,
+            opacity = metrics.fillAlpha,
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = startPadDp, bottom = bottomPadDp)
-                .width(cardWidthDp),
-            verticalArrangement = Arrangement.spacedBy(gapDp),
-        ) {
-            activeSCs.forEach { item ->
-                val tier = remember(item.price) { SuperChatLogic.tierColorsFor(item.price) }
-                val cardShape = RoundedCornerShape(cornerDp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            alpha = metrics.fillAlpha
-                            compositingStrategy = CompositingStrategy.Offscreen
-                        }
-                        .clip(cardShape),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(headerHDp)
-                            .background(tier.headerBg)
-                            .padding(horizontal = bodyPadXDp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = item.user.ifBlank { "观众" },
-                            style = TextStyle(
-                                fontFamily = DesktopFontFamily,
-                                fontSize = fontSp,
-                                lineHeight = fontSp * 1.15f,
-                                fontWeight = FontWeight.Bold,
-                                color = tier.headerText,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 4.dp),
-                        )
-                        Text(
-                            text = SuperChatLogic.formatPrice(item.price),
-                            style = TabularNumberStyle.copy(
-                                fontSize = fontSp,
-                                lineHeight = fontSp * 1.15f,
-                                fontWeight = FontWeight.Bold,
-                                color = tier.headerText,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(tier.bodyBg)
-                            .padding(horizontal = bodyPadXDp, vertical = bodyPadYDp),
-                    ) {
-                        Text(
-                            text = item.text,
-                            style = TextStyle(
-                                fontFamily = DesktopFontFamily,
-                                fontSize = fontSp,
-                                lineHeight = lineHeightSp,
-                                color = tier.bodyText,
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
+                .padding(start = startPadDp, bottom = bottomPadDp),
+        )
     }
 }
 

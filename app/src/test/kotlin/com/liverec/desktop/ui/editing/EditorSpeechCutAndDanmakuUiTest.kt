@@ -547,11 +547,15 @@ class EditorSpeechCutAndDanmakuUiTest {
                 assertFalse("PreviewPanel 底栏不得再出现重复的「显示弹幕」按钮", "显示弹幕" in texts)
                 assertTrue("应显示弹幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_danmaku_overlay" })
                 assertTrue("应显示字幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_subtitle_overlay" })
+                assertTrue("预览 SC 应渲染网页版电池文案", "500电池" in texts)
+                assertFalse("预览 SC 不应再出现旧 ¥ 价格格式", texts.any { it.contains("¥") })
 
                 showDanmakuState = false
                 scene.render()
                 nodes = scene.semanticsNodes()
+                val hiddenTexts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text } }
                 assertFalse("关闭 showDanmaku 后应隐藏弹幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_danmaku_overlay" })
+                assertFalse("关闭 showDanmaku 后应隐藏网页版 SC 卡片", "500电池" in hiddenTexts)
                 assertTrue("关闭弹幕不应影响字幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_subtitle_overlay" })
 
                 showSubtitlesState = false
@@ -1054,6 +1058,7 @@ class EditorSpeechCutAndDanmakuUiTest {
                 }
                 assertTrue("工作台应呈现剪口播、片段字幕与集中开关组", texts.any { it == "智能剪口播" } && texts.any { it == "片段字幕" } && texts.any { it == "礼物高能" } && texts.any { it == "弹幕" } && texts.any { it == "字幕" })
                 assertTrue("主轨轨头应标明高能", texts.any { it == "主轨 · 高能" })
+                assertTrue("剪辑预览区应渲染网页版 SC 电池卡片", texts.any { it == "500电池" } && texts.any { it == "咖啡重度爱好者" })
                 assertFalse("底栏与顶栏不得再出现重复按钮", texts.any { it in listOf("显示弹幕", "烧录弹幕", "烧录字幕", "字幕样式") })
                 if (captureDir != null) {
                     ImageIO.write(scene.snapshot(), "png", File(captureDir, "clip-editor-speech-cut-and-danmaku.png"))

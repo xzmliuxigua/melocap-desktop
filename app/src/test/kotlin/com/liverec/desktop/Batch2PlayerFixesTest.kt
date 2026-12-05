@@ -238,7 +238,7 @@ class Batch2PlayerFixesTest {
         assertTrue(combined.contains("Style: SuperChatText"))
         assertTrue(combined.contains("普通弹幕"))
         assertTrue(combined.contains("老板"))
-        assertTrue(combined.contains("¥ 100"))
+        assertTrue(combined.contains("1000电池"))
         assertTrue(combined.contains("主播加油"))
 
         val normalOnly = DanmakuExport.toCombinedAss(
