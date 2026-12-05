@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
@@ -57,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -200,14 +200,13 @@ fun PreviewPanel(
     onSubtitlePositionChange: ((Float, Int) -> Unit)? = null,
     playheadMsProvider: (() -> Long)? = null,
     showDanmaku: Boolean = false,
-    hasDanmaku: Boolean = false,
+    showSubtitles: Boolean = true,
     danmakuItems: List<DanmakuItem> = emptyList(),
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     danmakuEmoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
     canvasWidth: Int = 1920,
     canvasHeight: Int = 1080,
-    onToggleShowDanmaku: (() -> Unit)? = null,
     onDanmakuStyleChange: ((DanmakuStyleConfig) -> Unit)? = null,
     onDanmakuFilterChange: ((DanmakuFilterConfig) -> Unit)? = null,
     onDanmakuTextEditingChange: (Boolean) -> Unit = {},
@@ -224,11 +223,8 @@ fun PreviewPanel(
         onTogglePlay = onTogglePlay,
         onSeek = onSeek,
         onSeekFinished = onSeekFinished,
-        showDanmaku = showDanmaku,
-        hasDanmaku = hasDanmaku,
         danmakuStyle = danmakuStyle,
         danmakuFilter = danmakuFilter,
-        onToggleShowDanmaku = onToggleShowDanmaku,
         onDanmakuStyleChange = onDanmakuStyleChange,
         onDanmakuFilterChange = onDanmakuFilterChange,
         onDanmakuTextEditingChange = onDanmakuTextEditingChange,
@@ -246,6 +242,7 @@ fun PreviewPanel(
             subtitleAdjusting = subtitleAdjusting,
             onSubtitlePositionChange = onSubtitlePositionChange,
             showDanmaku = showDanmaku,
+            showSubtitles = showSubtitles,
             danmakuItems = danmakuItems,
             danmakuStyle = danmakuStyle,
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
@@ -273,14 +270,13 @@ fun PreviewPanel(
     onSubtitlePositionChange: ((Float, Int) -> Unit)? = null,
     playheadMsProvider: (() -> Long)? = null,
     showDanmaku: Boolean = false,
-    hasDanmaku: Boolean = false,
+    showSubtitles: Boolean = true,
     danmakuItems: List<DanmakuItem> = emptyList(),
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     danmakuEmoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
     canvasWidth: Int = 1920,
     canvasHeight: Int = 1080,
-    onToggleShowDanmaku: (() -> Unit)? = null,
     onDanmakuStyleChange: ((DanmakuStyleConfig) -> Unit)? = null,
     onDanmakuFilterChange: ((DanmakuFilterConfig) -> Unit)? = null,
     onDanmakuTextEditingChange: (Boolean) -> Unit = {},
@@ -297,11 +293,8 @@ fun PreviewPanel(
         onTogglePlay = onTogglePlay,
         onSeek = onSeek,
         onSeekFinished = onSeekFinished,
-        showDanmaku = showDanmaku,
-        hasDanmaku = hasDanmaku,
         danmakuStyle = danmakuStyle,
         danmakuFilter = danmakuFilter,
-        onToggleShowDanmaku = onToggleShowDanmaku,
         onDanmakuStyleChange = onDanmakuStyleChange,
         onDanmakuFilterChange = onDanmakuFilterChange,
         onDanmakuTextEditingChange = onDanmakuTextEditingChange,
@@ -318,6 +311,7 @@ fun PreviewPanel(
             subtitleAdjusting = subtitleAdjusting,
             onSubtitlePositionChange = onSubtitlePositionChange,
             showDanmaku = showDanmaku,
+            showSubtitles = showSubtitles,
             danmakuItems = danmakuItems,
             danmakuStyle = danmakuStyle,
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
@@ -337,6 +331,7 @@ private fun PreviewVideoViewport(
     subtitleAdjusting: Boolean,
     onSubtitlePositionChange: ((Float, Int) -> Unit)?,
     showDanmaku: Boolean,
+    showSubtitles: Boolean,
     danmakuItems: List<DanmakuItem>,
     danmakuStyle: DanmakuStyleConfig,
     danmakuEmoteBitmaps: Map<String, ImageBitmap>,
@@ -380,18 +375,22 @@ private fun PreviewVideoViewport(
                 contentWidth = contentW,
                 contentHeight = contentH,
                 emoteBitmaps = danmakuEmoteBitmaps,
+                modifier = Modifier.testTag("preview_danmaku_overlay"),
             )
         }
 
-        PreviewSubtitleLayer(
-            subtitleCues = subtitleCues,
-            playheadMsProvider = playheadMsProvider,
-            subtitleStyle = subtitleStyle,
-            frameWidth = contentW,
-            frameHeight = contentH,
-            subtitleAdjusting = subtitleAdjusting,
-            onSubtitlePositionChange = onSubtitlePositionChange,
-        )
+        if (showSubtitles) {
+            PreviewSubtitleLayer(
+                subtitleCues = subtitleCues,
+                playheadMsProvider = playheadMsProvider,
+                subtitleStyle = subtitleStyle,
+                frameWidth = contentW,
+                frameHeight = contentH,
+                subtitleAdjusting = subtitleAdjusting,
+                onSubtitlePositionChange = onSubtitlePositionChange,
+                modifier = Modifier.testTag("preview_subtitle_overlay"),
+            )
+        }
     }
 }
 
@@ -408,11 +407,12 @@ private fun PreviewDanmakuOverlay(
     contentWidth: Int,
     contentHeight: Int,
     emoteBitmaps: Map<String, ImageBitmap>,
+    modifier: Modifier = Modifier,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
     if (!safeStyle.showNormal && !safeStyle.showSuperChat) return
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val density = LocalDensity.current
         val containerW = constraints.maxWidth.toFloat()
         val containerH = constraints.maxHeight.toFloat()
@@ -733,10 +733,12 @@ private fun PreviewSubtitleLayer(
     frameHeight: Int,
     subtitleAdjusting: Boolean,
     onSubtitlePositionChange: ((Float, Int) -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
     com.liverec.desktop.ui.components.SubtitleOverlay(
         cues = subtitleCues,
         positionMillis = playheadMsProvider(),
+        modifier = modifier,
         bottomInset = 12,
         style = subtitleStyle,
         videoWidth = frameWidth,
@@ -756,11 +758,8 @@ private fun PreviewPanelShell(
     onTogglePlay: () -> Unit,
     onSeek: (Long) -> Unit,
     onSeekFinished: () -> Unit,
-    showDanmaku: Boolean,
-    hasDanmaku: Boolean,
     danmakuStyle: DanmakuStyleConfig,
     danmakuFilter: DanmakuFilterConfig,
-    onToggleShowDanmaku: (() -> Unit)?,
     onDanmakuStyleChange: ((DanmakuStyleConfig) -> Unit)?,
     onDanmakuFilterChange: ((DanmakuFilterConfig) -> Unit)?,
     onDanmakuTextEditingChange: (Boolean) -> Unit,
@@ -790,7 +789,7 @@ private fun PreviewPanelShell(
             val itemGap = if (compact) 4.dp else 8.dp
             val playBtnSize = if (compact) 28.dp else 34.dp
             val playIconSize = if (compact) 16.dp else 19.dp
-            val showDanmakuControls = onToggleShowDanmaku != null || onDanmakuStyleChange != null || onDanmakuFilterChange != null
+            val showDanmakuSettings = onDanmakuStyleChange != null || onDanmakuFilterChange != null
 
             Column(
                 modifier = Modifier.fillMaxSize().padding(outerPad),
@@ -819,13 +818,13 @@ private fun PreviewPanelShell(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (showDanmakuControls) {
+                    horizontalArrangement = if (showDanmakuSettings) {
                         Arrangement.spacedBy(8.dp)
                     } else {
                         Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                     },
                 ) {
-                    if (showDanmakuControls && wide) {
+                    if (showDanmakuSettings && wide) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
@@ -880,38 +879,23 @@ private fun PreviewPanelShell(
                         )
                     }
 
-                    if (showDanmakuControls) {
+                    if (showDanmakuSettings) {
                         Spacer(modifier = Modifier.weight(1f))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            if (onToggleShowDanmaku != null) {
-                                PreviewDanmakuToggleButton(
-                                    checked = showDanmaku,
-                                    hasDanmaku = hasDanmaku,
-                                    compact = compact,
-                                    onClick = onToggleShowDanmaku,
-                                )
-                            }
-                            if (onDanmakuStyleChange != null || onDanmakuFilterChange != null) {
-                                Box {
-                                    PreviewDanmakuSettingsButton(
-                                        active = popoverOpen,
-                                        compact = compact,
-                                        onClick = { setPopoverOpen(!popoverOpen) },
-                                    )
-                                    DanmakuControlPopover(
-                                        expanded = popoverOpen,
-                                        onDismissRequest = { setPopoverOpen(false) },
-                                        style = danmakuStyle,
-                                        filter = danmakuFilter,
-                                        onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
-                                        onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
-                                        onTextEditingChange = onDanmakuTextEditingChange,
-                                    )
-                                }
-                            }
+                        Box {
+                            PreviewDanmakuSettingsButton(
+                                active = popoverOpen,
+                                compact = compact,
+                                onClick = { setPopoverOpen(!popoverOpen) },
+                            )
+                            DanmakuControlPopover(
+                                expanded = popoverOpen,
+                                onDismissRequest = { setPopoverOpen(false) },
+                                style = danmakuStyle,
+                                filter = danmakuFilter,
+                                onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
+                                onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
+                                onTextEditingChange = onDanmakuTextEditingChange,
+                            )
                         }
                     }
                 }
@@ -929,66 +913,6 @@ private fun PreviewPanelShell(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PreviewDanmakuToggleButton(
-    checked: Boolean,
-    hasDanmaku: Boolean,
-    compact: Boolean,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
-    val bg = when {
-        checked && hovered -> EditorColors.Accent.copy(alpha = 0.24f)
-        checked -> EditorColors.AccentSoft
-        hovered -> EditorColors.Hover
-        else -> EditorColors.Raised
-    }
-    val border = if (checked) EditorColors.Accent.copy(alpha = 0.58f) else EditorColors.Divider
-    val ink = if (checked) EditorColors.Accent else EditorColors.TextSecondary
-    val tooltip = when {
-        !hasDanmaku -> "当前时间线暂无录制弹幕，导入含弹幕录播后可 1:1 实时预览"
-        checked -> "已开启预览弹幕（与导出成片 1:1 一致），点击隐藏"
-        else -> "点击在预览画面中 1:1 实时叠加弹幕与 SC"
-    }
-
-    AppTooltip(tooltip) {
-        Row(
-            modifier = Modifier
-                .height(if (compact) 26.dp else 28.dp)
-                .clip(shape)
-                .background(bg)
-                .border(0.8.dp, border, shape)
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    role = Role.Switch,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.ChatBubbleOutline,
-                contentDescription = "显示弹幕",
-                tint = ink,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = "显示弹幕",
-                color = ink,
-                fontSize = 11.sp,
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-            )
         }
     }
 }

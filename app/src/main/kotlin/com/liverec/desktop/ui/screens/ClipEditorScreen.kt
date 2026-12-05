@@ -1,6 +1,5 @@
 package com.liverec.desktop.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +7,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,17 +33,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MovieFilter
-import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,8 +67,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -94,6 +92,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -102,14 +101,23 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
+import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipMaterialResolver
@@ -187,7 +195,9 @@ import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
+import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.editing.EditorLeftPanelMode
+import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.editing.EditorLeftPanelModeSwitch
 import com.liverec.desktop.ui.editing.EditorShortcut
 import com.liverec.desktop.ui.editing.FRAME_STEP_MILLIS
@@ -561,7 +571,7 @@ internal fun ClipEditorSplitLayout(
     val density = LocalDensity.current
     val dividerHeight = 8.dp
     val minStageHeight = 160.dp
-    val minTimelineHeight = (minTimelineHeightDp(hasDanmaku || hasGiftMarkers) + if (hasGiftMarkers) 28f else 0f).dp
+    val minTimelineHeight = (minTimelineHeightDp(hasDanmaku) + if (hasGiftMarkers) 28f else 0f).dp
     BoxWithConstraints(modifier.fillMaxSize()) {
         val netHeightPx = (constraints.maxHeight - with(density) { dividerHeight.roundToPx() }).toFloat()
         val minTimelinePx = with(density) { minTimelineHeight.roundToPx().toFloat() }
@@ -636,13 +646,14 @@ fun ClipEditorScreen(
         if (!windowFocused) altPressed = false
     }
     var exportOptions by remember(projectId) { mutableStateOf(ClipExportOptions(burnGiftBanners = false)) }
-    val burnDanmaku = exportOptions.burnDanmaku
-    var burnSubtitles by remember(projectId) { mutableStateOf(config.subtitleExportMode == "burn") }
     var activeInspectorTab by remember(projectId) { mutableStateOf(InspectorTab.CLIP) }
     var markInMs by remember(projectId) { mutableStateOf<Long?>(null) }
     var markOutMs by remember(projectId) { mutableStateOf<Long?>(null) }
     var exportMarkedRangeOnly by remember(projectId) { mutableStateOf(false) }
+    var showGiftHighlights by remember(projectId) { mutableStateOf(false) }
+    var giftHighlightsUserToggled by remember(projectId) { mutableStateOf(false) }
     var showDanmaku by remember(projectId) { mutableStateOf(true) }
+    var showSubtitles by remember(projectId) { mutableStateOf(true) }
     var danmakuPopoverOpen by remember(projectId) { mutableStateOf(false) }
     var leftPanelMode by remember(projectId) { mutableStateOf(EditorLeftPanelMode.MATERIALS) }
     var speechCutOptions by remember(projectId) { mutableStateOf(SpeechCutOptions()) }
@@ -656,7 +667,6 @@ fun ClipEditorScreen(
     var subtitleRecognitionError by remember(projectId) { mutableStateOf<String?>(null) }
     var activeSubtitleJob by remember(projectId) { mutableStateOf<Job?>(null) }
     var subtitleRecognitionSeq by remember(projectId) { mutableLongStateOf(0L) }
-    var topBarRecognizeMenuExpanded by remember(projectId) { mutableStateOf(false) }
     var planningExport by remember(projectId) { mutableStateOf(false) }
     var feedback by remember(projectId) { mutableStateOf<FeedbackMessage?>(null) }
     val showFeedback by rememberUpdatedState<(FeedbackMessage) -> Unit>({ feedback = it })
@@ -664,7 +674,6 @@ fun ClipEditorScreen(
     var saveFailed by remember(projectId) { mutableStateOf(false) }
     var trackScrollPx by remember(projectId) { mutableFloatStateOf(0f) }
     var sourceMaxDurations by remember(projectId) { mutableStateOf<Map<ClipSource, Long>>(emptyMap()) }
-    var subtitleAdjusting by remember(projectId) { mutableStateOf(false) }
     var draftSubtitleStyle by remember(projectId) {
         mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
     }
@@ -675,7 +684,7 @@ fun ClipEditorScreen(
         projectSubtitles ?: mappedSessionSubtitles
     }
     val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != config.subtitleStyle.sanitized()
-    val effectiveSubtitleAdjusting = subtitleAdjusting || activeInspectorTab == InspectorTab.OVERLAY
+    val subtitleAdjusting = activeInspectorTab == InspectorTab.OVERLAY
     val focusManager = LocalFocusManager.current
     val parentWindow = LocalWindowDragScope.current?.window
 
@@ -697,6 +706,11 @@ fun ClipEditorScreen(
     var rawSessionDanmakuCount by remember(projectId) { mutableIntStateOf(0) }
     var previewDanmakuEmotes by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var giftMarkers by remember(projectId) { mutableStateOf<List<GiftHighlightMarker>>(emptyList()) }
+    LaunchedEffect(giftMarkers.isNotEmpty()) {
+        if (!giftHighlightsUserToggled) {
+            showGiftHighlights = giftMarkers.isNotEmpty()
+        }
+    }
 
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
@@ -1050,7 +1064,7 @@ fun ClipEditorScreen(
         } else {
             configuredSubtitleMode ?: resolveEditorSubtitleExportMode(
                 globalMode = config.subtitleExportMode,
-                burnSubtitles = burnSubtitles,
+                burnSubtitles = false,
                 projectSubtitlesStale = false,
             )
         }
@@ -1062,7 +1076,7 @@ fun ClipEditorScreen(
             activeSubtitles.toList()
         }
         val hasExplicitSubtitles = !projectSubtitlesStale &&
-            (projectSubtitles != null || burnSubtitles || effectiveSubMode == "burn")
+            (projectSubtitles != null || effectiveSubMode == "burn")
         val styleSnapshot = config.danmakuStyle.sanitized()
         val filterSnapshot = config.danmakuFilter.sanitized()
         val optionsSnapshot = exportOptions.copy(
@@ -1639,7 +1653,6 @@ fun ClipEditorScreen(
         markOutMs = end
         exportMarkedRangeOnly = true
         exportOptions = exportOptions.copy(burnDanmaku = true, burnGiftBanners = true)
-        subtitleAdjusting = false
         activeInspectorTab = InspectorTab.EXPORT
         feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已预填礼物高光导出区间；确认后再点击「导出成片」")
     }
@@ -1929,18 +1942,11 @@ fun ClipEditorScreen(
                 runCatching { editorFocus.requestFocus() }
             }
             EditorShortcut.BACK -> {
-                when {
-                    danmakuPopoverOpen -> {
-                        danmakuPopoverOpen = false
-                    }
-                    subtitleAdjusting -> {
-                        draftSubtitleStyle = null
-                        subtitleAdjusting = false
-                    }
-                    else -> {
-                        flushIfDirty()
-                        onBack()
-                    }
+                if (danmakuPopoverOpen) {
+                    danmakuPopoverOpen = false
+                } else {
+                    flushIfDirty()
+                    onBack()
                 }
             }
         }
@@ -1992,218 +1998,89 @@ fun ClipEditorScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // ── 顶栏（54dp，带窗口拖拽区与右侧窗控前分割线） ──
-                val editorChromeActions = LocalWindowChromeActions.current
-                WindowDragHandleArea(
-                    modifier = Modifier.fillMaxWidth().height(54.dp),
-                    onDoubleClick = editorChromeActions?.onToggleMaximize,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AppTooltip(text = "返回剪辑列表 (Esc)") {
-                            val backInteraction = remember { MutableInteractionSource() }
-                            val backHovered by backInteraction.collectIsHoveredAsState()
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (backHovered) EditorColors.Raised else EditorColors.Panel)
-                                    .border(
-                                        width = 0.8.dp,
-                                        color = if (backHovered) EditorColors.Accent.copy(alpha = 0.50f) else EditorColors.Divider,
-                                        shape = RoundedCornerShape(9.dp),
+                ClipEditorTopBar(
+                    title = current?.name ?: if (loading) "读取中…" else "草稿不可用",
+                    subtitle = when {
+                        current != null -> "${current.segments.size} 段 · ${Format.formatDuration(current.durationMillis)}"
+                        loading -> "读取中…"
+                        else -> "草稿文件不存在或已损坏"
+                    },
+                    canRename = current != null,
+                    renamingTitle = renamingTitle && current != null,
+                    onBack = { flushIfDirty(); onBack() },
+                    onStartRename = { renamingTitle = true },
+                    onCommitRename = { updated ->
+                        renameProjectInline(updated)
+                        renamingTitle = false
+                        setTextEditing("title", false)
+                        runCatching { editorFocus.requestFocus() }
+                    },
+                    onCancelRename = {
+                        renamingTitle = false
+                        setTextEditing("title", false)
+                        runCatching { editorFocus.requestFocus() }
+                    },
+                    onTitleFocusChanged = { setTextEditing("title", it) },
+                    hasVideoSegment = selectedSegment is ClipSegment.Video,
+                    onAiHighlightsClick = {
+                        val origin = selectedSegment as? ClipSegment.Video ?: return@ClipEditorTopBar
+                        previewPlayer.pause()
+                        scope.launch {
+                            val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
+                            if (material == null) {
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "素材不可用")
+                                return@launch
+                            }
+                            highlightFiles = material.parts.map { it.file }
+                            highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
+                            highlightSource = origin
+                        }
+                    },
+                    showGiftHighlights = showGiftHighlights,
+                    giftHighlightCount = giftMarkers.size,
+                    onToggleGiftHighlights = {
+                        giftHighlightsUserToggled = true
+                        showGiftHighlights = !showGiftHighlights
+                    },
+                    showDanmaku = showDanmaku,
+                    danmakuCount = previewDanmakuItems.size,
+                    danmakuPopoverOpen = danmakuPopoverOpen,
+                    onToggleDanmaku = { showDanmaku = !showDanmaku },
+                    onToggleDanmakuPopover = { danmakuPopoverOpen = !danmakuPopoverOpen },
+                    danmakuPopover = {
+                        EditorDanmakuPopover(
+                            expanded = danmakuPopoverOpen,
+                            onDismissRequest = { danmakuPopoverOpen = false },
+                            style = config.danmakuStyle,
+                            filter = config.danmakuFilter,
+                            burnDanmaku = exportOptions.burnDanmaku,
+                            onStyleChange = { nextStyle ->
+                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = nextStyle.sanitized()) }
+                            },
+                            onFilterChange = { nextFilter ->
+                                val clean = nextFilter.sanitized()
+                                MonitorHost.store.updateConfig {
+                                    it.copy(
+                                        danmakuFilter = clean,
+                                        filterDuplicateDanmaku = clean.collapseDuplicates,
                                     )
-                                    .hoverable(backInteraction)
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(
-                                        interactionSource = backInteraction,
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = { flushIfDirty(); onBack() },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "返回剪辑列表",
-                                    tint = EditorColors.TextPrimary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-
-                        // 行内可重命名项目标题 + 时长副标
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            if (renamingTitle && current != null) {
-                                InlineTitleField(
-                                    initial = current.name,
-                                    onCommit = { updated ->
-                                        renameProjectInline(updated)
-                                        renamingTitle = false
-                                        setTextEditing("title", false)
-                                        runCatching { editorFocus.requestFocus() }
-                                    },
-                                    onCancel = {
-                                        renamingTitle = false
-                                        setTextEditing("title", false)
-                                        runCatching { editorFocus.requestFocus() }
-                                    },
-                                    onFocusChanged = { setTextEditing("title", it) },
-                                )
-                            } else {
-                                val titleInteraction = remember { MutableInteractionSource() }
-                                val titleHovered by titleInteraction.collectIsHoveredAsState()
-                                AppTooltip(if (current != null) "点击重命名剪辑草稿" else "") {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (titleHovered && current != null) EditorColors.Raised.copy(alpha = 0.7f) else androidx.compose.ui.graphics.Color.Transparent)
-                                            .hoverable(titleInteraction)
-                                            .pointerHoverIcon(if (current != null) PointerIcon.Hand else PointerIcon.Default)
-                                            .clickable(
-                                                interactionSource = titleInteraction,
-                                                indication = null,
-                                                enabled = current != null,
-                                                onClick = { renamingTitle = true },
-                                            )
-                                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Text(
-                                            text = current?.name ?: if (loading) "读取中…" else "草稿不可用",
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = EditorColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        if (current != null) {
-                                            Icon(
-                                                imageVector = Icons.Default.Edit,
-                                                contentDescription = "重命名草稿",
-                                                tint = if (titleHovered) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.6f),
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Text(
-                                text = when {
-                                    current != null -> "${current.segments.size} 段 · ${Format.formatDuration(current.durationMillis)}"
-                                    loading -> "读取中…"
-                                    else -> "草稿文件不存在或已损坏"
-                                },
-                                fontSize = 11.sp,
-                                color = EditorColors.TextSecondary,
-                                style = TabularNumberStyle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                            )
-                        }
-
-                        ClipAiHighlightsAction(selectedSegment is ClipSegment.Video) {
-                            val origin = selectedSegment as? ClipSegment.Video ?: return@ClipAiHighlightsAction
-                            previewPlayer.pause()
-                            scope.launch {
-                                val material = withContext(Dispatchers.IO) { resolver.resolve(origin.source) }
-                                if (material == null) {
-                                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "素材不可用")
-                                    return@launch
-                                }
-                                highlightFiles = material.parts.map { it.file }
-                                highlightDir = if (origin.source.kind == ClipSourceKind.SESSION) highlightFiles.firstOrNull()?.parentFile else null
-                                highlightSource = origin
-                            }
-                        }
-
-                        // 剪辑工作台直连识别字幕（全部 / 选中片段 / 重新识别）
-                        TopBarRecognizeSubtitlesButton(
-                            expanded = topBarRecognizeMenuExpanded,
-                            onExpandedChange = { topBarRecognizeMenuExpanded = it },
-                            enabled = current != null && segments.isNotEmpty() && subtitleProgress == null,
-                            recognizing = subtitleProgress != null,
-                            hasSubtitles = activeSubtitles.isNotEmpty(),
-                            selectedSegment = selectedSegmentInfo,
-                            onRecognize = { scopeKind, force -> recognizeSubtitles(scopeKind, force) },
-                        )
-
-                        // 同步弹幕烧录开关（过滤后有可烧录弹幕时启用，导出按 1:1 样式与过滤规则硬压制）
-                        val hasFilteredDanmaku = previewDanmakuItems.isNotEmpty()
-                        val hasGiftHighlights = giftMarkers.isNotEmpty()
-                        BurnDanmakuChip(
-                            checked = burnDanmaku && (hasFilteredDanmaku || hasGiftHighlights),
-                            enabled = (hasFilteredDanmaku || hasGiftHighlights) && current != null,
-                            filteredOutAll = !hasFilteredDanmaku && rawSessionDanmakuCount > 0 && !hasGiftHighlights,
-                            rawCount = rawSessionDanmakuCount,
-                            onToggle = { exportOptions = exportOptions.copy(burnDanmaku = !burnDanmaku) },
-                        )
-
-                        // 同步字幕烧录开关（支持烧录剪辑项目 editor_subtitles.jsonl）
-                        val hasAnySubtitles = activeSubtitles.isNotEmpty()
-                        BurnSubtitlesChip(
-                            checked = burnSubtitles && hasAnySubtitles,
-                            enabled = hasAnySubtitles && current != null,
-                            subtitleCount = activeSubtitles.size,
-                            onToggle = { burnSubtitles = !burnSubtitles },
-                        )
-
-                        DesktopSecondaryButton(
-                            onClick = {
-                                if (subtitleAdjusting) {
-                                    draftSubtitleStyle = null
-                                    subtitleAdjusting = false
-                                } else {
-                                    draftSubtitleStyle = config.subtitleStyle
-                                    subtitleAdjusting = true
                                 }
                             },
-                            enabled = current != null,
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Text(if (subtitleAdjusting) "收起字幕" else "字幕样式", fontSize = 12.sp, maxLines = 1)
-                        }
-
-                        DesktopPrimaryButton(
-                            onClick = { exportNow() },
-                            enabled = current != null && segments.isNotEmpty() && !planningExport && job?.phase != ExportPhase.RUNNING,
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier.height(32.dp),
-                        ) {
-                            Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = when {
-                                    job?.phase == ExportPhase.RUNNING -> "导出中…"
-                                    planningExport -> "准备中…"
-                                    else -> "导出成片"
-                                },
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                            )
-                        }
-
-                        if (editorChromeActions != null) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 2.dp)
-                                    .width(0.8.dp)
-                                    .height(16.dp)
-                                    .background(EditorColors.Divider),
-                            )
-                            WindowCaptionButtons()
-                        }
-                    }
-                }
+                            onTextEditingChange = { setTextEditing("danmaku-filter", it) },
+                            onGoToExportSettings = {
+                                danmakuPopoverOpen = false
+                                activeInspectorTab = InspectorTab.EXPORT
+                            },
+                        )
+                    },
+                    showSubtitles = showSubtitles,
+                    subtitleCount = activeSubtitles.size,
+                    onToggleSubtitles = { showSubtitles = !showSubtitles },
+                    canExport = current != null && segments.isNotEmpty() && !planningExport && job?.phase != ExportPhase.RUNNING,
+                    exportRunning = job?.phase == ExportPhase.RUNNING,
+                    planningExport = planningExport,
+                    onExportClick = { exportNow() },
+                )
                 HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
 
                 // ── 工作区主体容器（所有侧边浮层与 Toast 均在此容器内，绝不遮盖顶栏与窗控按钮） ──
@@ -2315,11 +2192,14 @@ fun ClipEditorScreen(
                                 }
                             }
                             else -> {
-                                val hasDanmaku = danmakuTimestamps.isNotEmpty()
+                                val showDensityStripInTimeline = showDanmaku && (
+                                    danmakuTimestamps.isNotEmpty() || (showGiftHighlights && giftMarkers.isNotEmpty())
+                                )
+                                val showGiftStripInTimeline = showGiftHighlights && giftMarkers.isNotEmpty()
                                 ClipEditorSplitLayout(
-                                    hasDanmaku = hasDanmaku,
+                                    hasDanmaku = showDensityStripInTimeline,
                                     modifier = Modifier.weight(1f),
-                                    hasGiftMarkers = giftMarkers.isNotEmpty(),
+                                    hasGiftMarkers = showGiftStripInTimeline,
                                     stage = { stageSize ->
                                     // ── 工作区：素材 / 预览 / 属性（按安全 dp 下限水平拉伸） ──
                                     Row(
@@ -2469,34 +2349,18 @@ fun ClipEditorScreen(
                                             onSeekFinished = { endTimelineScrub() },
                                             subtitleCues = activeSubtitles,
                                             subtitleStyle = activeSubtitleStyle,
-                                            subtitleAdjusting = subtitleAdjusting,
+                                            subtitleAdjusting = showSubtitles && subtitleAdjusting,
                                             onSubtitlePositionChange = { xPct, yPct ->
                                                 draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
                                                     .copy(posXPercent = xPct, posYPercent = yPct)
                                                     .sanitized()
                                             },
                                             showDanmaku = showDanmaku,
-                                            hasDanmaku = rawSessionDanmakuCount > 0 || previewDanmakuItems.isNotEmpty(),
+                                            showSubtitles = showSubtitles,
                                             danmakuItems = previewDanmakuItems,
                                             danmakuStyle = config.danmakuStyle,
                                             danmakuFilter = config.danmakuFilter,
                                             danmakuEmoteBitmaps = previewDanmakuEmotes,
-                                            onToggleShowDanmaku = { showDanmaku = !showDanmaku },
-                                            onDanmakuStyleChange = { nextStyle ->
-                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = nextStyle.sanitized()) }
-                                            },
-                                            onDanmakuFilterChange = { nextFilter ->
-                                                val clean = nextFilter.sanitized()
-                                                MonitorHost.store.updateConfig {
-                                                    it.copy(
-                                                        danmakuFilter = clean,
-                                                        filterDuplicateDanmaku = clean.collapseDuplicates,
-                                                    )
-                                                }
-                                            },
-                                            onDanmakuTextEditingChange = { setTextEditing("danmaku-filter", it) },
-                                            danmakuPopoverExpanded = danmakuPopoverOpen,
-                                            onDanmakuPopoverExpandedChange = { danmakuPopoverOpen = it },
                                             modifier = Modifier.weight(previewWeight).fillMaxSize(),
                                         )
 
@@ -2614,7 +2478,6 @@ fun ClipEditorScreen(
                                                 if (tab == InspectorTab.OVERLAY && draftSubtitleStyle == null) {
                                                     draftSubtitleStyle = config.subtitleStyle
                                                 }
-                                                subtitleAdjusting = tab == InspectorTab.OVERLAY
                                                 activeInspectorTab = tab
                                             },
                                             subtitleStyle = activeSubtitleStyle,
@@ -2642,6 +2505,11 @@ fun ClipEditorScreen(
                                             exportMarkInMs = markInMs,
                                             exportMarkOutMs = markOutMs,
                                             onClearExportRange = { clearExportMarkedRange() },
+                                            showSubtitlesPreview = showSubtitles,
+                                            subtitlesStale = projectSubtitlesStale,
+                                            danmakuStyle = config.danmakuStyle,
+                                            danmakuFilter = config.danmakuFilter,
+                                            onOpenDanmakuSettings = { danmakuPopoverOpen = true },
                                             modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
                                         )
                                     }
@@ -2747,6 +2615,8 @@ fun ClipEditorScreen(
                                         giftMarkers = giftMarkers,
                                         onGiftMarkerClick = { marker -> seekTo(marker.atMillis) },
                                         onApplyGiftRange = { marker -> applyGiftRangeToExport(marker) },
+                                        showDanmaku = showDanmaku,
+                                        showGiftHighlights = showGiftHighlights,
                                         modifier = timelineSize
                                             .fillMaxWidth()
                                             .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
@@ -2754,26 +2624,6 @@ fun ClipEditorScreen(
                                 }
                             }
                         }
-                    }
-
-                    // 字幕样式微调浮层位于顶栏下方，绝不覆盖右上角窗控按钮与「导出成片」
-                    if (subtitleAdjusting) {
-                        com.liverec.desktop.ui.player.SubtitleStylePanel(
-                            style = activeSubtitleStyle,
-                            onChange = { draftSubtitleStyle = it },
-                            onSave = {
-                                val savedStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
-                                MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
-                                draftSubtitleStyle = null
-                                subtitleAdjusting = false
-                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "字幕样式已保存")
-                            },
-                            onCancel = {
-                                draftSubtitleStyle = null
-                                subtitleAdjusting = false
-                            },
-                            modifier = Modifier.align(Alignment.CenterEnd),
-                        )
                     }
 
                     // 分语义自动淡出 Toast，不永久抢占工作台垂直高度
@@ -2964,312 +2814,460 @@ internal fun InlineTitleField(
     }
 }
 
+/**
+ * 剪辑工作台精简顶栏：返回 + 行内可改名标题 + AI 爆点占位 + 集中视图开关胶囊组 + 导出成片 + 窗口控制。
+ */
 @Composable
-private fun TopBarRecognizeSubtitlesButton(
-    expanded: Boolean,
-    onExpandedChange: (Boolean) -> Unit,
-    enabled: Boolean,
-    recognizing: Boolean,
-    hasSubtitles: Boolean,
-    selectedSegment: SpeechCutSelectedSegmentInfo?,
-    onRecognize: (EditorSubtitleScope, Boolean) -> Unit,
+internal fun ClipEditorTopBar(
+    title: String,
+    subtitle: String,
+    canRename: Boolean,
+    renamingTitle: Boolean,
+    onBack: () -> Unit,
+    onStartRename: () -> Unit,
+    onCommitRename: (String) -> Unit,
+    onCancelRename: () -> Unit,
+    onTitleFocusChanged: (Boolean) -> Unit,
+    hasVideoSegment: Boolean,
+    onAiHighlightsClick: () -> Unit,
+    showGiftHighlights: Boolean,
+    giftHighlightCount: Int,
+    onToggleGiftHighlights: () -> Unit,
+    showDanmaku: Boolean,
+    danmakuCount: Int,
+    danmakuPopoverOpen: Boolean,
+    onToggleDanmaku: () -> Unit,
+    onToggleDanmakuPopover: () -> Unit,
+    danmakuPopover: @Composable () -> Unit = {},
+    showSubtitles: Boolean,
+    subtitleCount: Int,
+    onToggleSubtitles: () -> Unit,
+    canExport: Boolean,
+    exportRunning: Boolean,
+    planningExport: Boolean,
+    onExportClick: () -> Unit,
+) {
+    val editorChromeActions = LocalWindowChromeActions.current
+    WindowDragHandleArea(
+        modifier = Modifier.fillMaxWidth().height(54.dp),
+        onDoubleClick = editorChromeActions?.onToggleMaximize,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AppTooltip(text = "返回剪辑列表 (Esc)") {
+                val backInteraction = remember { MutableInteractionSource() }
+                val backHovered by backInteraction.collectIsHoveredAsState()
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (backHovered) EditorColors.Raised else EditorColors.Panel)
+                        .border(
+                            width = 0.8.dp,
+                            color = if (backHovered) EditorColors.Accent.copy(alpha = 0.50f) else EditorColors.Divider,
+                            shape = RoundedCornerShape(9.dp),
+                        )
+                        .hoverable(backInteraction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            interactionSource = backInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onBack,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "返回剪辑列表",
+                        tint = EditorColors.TextPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                if (renamingTitle && canRename) {
+                    InlineTitleField(
+                        initial = title,
+                        onCommit = onCommitRename,
+                        onCancel = onCancelRename,
+                        onFocusChanged = onTitleFocusChanged,
+                    )
+                } else {
+                    val titleInteraction = remember { MutableInteractionSource() }
+                    val titleHovered by titleInteraction.collectIsHoveredAsState()
+                    AppTooltip(if (canRename) "点击重命名剪辑草稿" else "") {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (titleHovered && canRename) EditorColors.Raised.copy(alpha = 0.7f) else Color.Transparent)
+                                .hoverable(titleInteraction)
+                                .pointerHoverIcon(if (canRename) PointerIcon.Hand else PointerIcon.Default)
+                                .clickable(
+                                    interactionSource = titleInteraction,
+                                    indication = null,
+                                    enabled = canRename,
+                                    onClick = onStartRename,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = title,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = EditorColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (canRename) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "重命名草稿",
+                                    tint = if (titleHovered) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = EditorColors.TextSecondary,
+                    style = TabularNumberStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                )
+            }
+
+            ClipAiHighlightsAction(hasVideoSegment, onAiHighlightsClick)
+
+            EditorViewToggleGroup(
+                showGiftHighlights = showGiftHighlights,
+                giftHighlightCount = giftHighlightCount,
+                onToggleGiftHighlights = onToggleGiftHighlights,
+                showDanmaku = showDanmaku,
+                danmakuCount = danmakuCount,
+                danmakuPopoverOpen = danmakuPopoverOpen,
+                onToggleDanmaku = onToggleDanmaku,
+                onToggleDanmakuPopover = onToggleDanmakuPopover,
+                danmakuPopover = danmakuPopover,
+                showSubtitles = showSubtitles,
+                subtitleCount = subtitleCount,
+                onToggleSubtitles = onToggleSubtitles,
+            )
+
+            DesktopPrimaryButton(
+                onClick = onExportClick,
+                enabled = canExport,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                modifier = Modifier.height(32.dp),
+            ) {
+                Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = when {
+                        exportRunning -> "导出中…"
+                        planningExport -> "准备中…"
+                        else -> "导出成片"
+                    },
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+            }
+
+            if (editorChromeActions != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .width(0.8.dp)
+                        .height(16.dp)
+                        .background(EditorColors.Divider),
+                )
+                WindowCaptionButtons()
+            }
+        }
+    }
+}
+
+/** 顶栏集中视图开关胶囊组：礼物高能 / 弹幕（含样式过滤与导出设置入口）/ 字幕。 */
+@Composable
+internal fun EditorViewToggleGroup(
+    showGiftHighlights: Boolean,
+    giftHighlightCount: Int,
+    onToggleGiftHighlights: () -> Unit,
+    showDanmaku: Boolean,
+    danmakuCount: Int,
+    danmakuPopoverOpen: Boolean,
+    onToggleDanmaku: () -> Unit,
+    onToggleDanmakuPopover: () -> Unit,
+    showSubtitles: Boolean,
+    subtitleCount: Int,
+    onToggleSubtitles: () -> Unit,
+    modifier: Modifier = Modifier,
+    danmakuPopover: @Composable () -> Unit = {},
+) {
+    val giftAccent = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(EditorColors.Track)
+            .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
+            .padding(horizontal = 3.dp, vertical = 3.dp)
+            .testTag("editor_view_toggle_group"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        EditorViewTogglePill(
+            label = "礼物高能",
+            checked = showGiftHighlights,
+            tooltip = when {
+                giftHighlightCount <= 0 -> "当前时间线暂无礼物高能数据（点击可预设显示状态）"
+                showGiftHighlights -> "已显示礼物高能条与高能菱形（共 $giftHighlightCount 处），点击隐藏"
+                else -> "点击显示礼物高能条与高能菱形（共 $giftHighlightCount 处）"
+            },
+            indicatorColor = if (showGiftHighlights) giftAccent else null,
+            onToggle = onToggleGiftHighlights,
+            modifier = Modifier.testTag("toggle_gift_highlights"),
+        )
+
+        Box(modifier = Modifier.padding(horizontal = 2.dp).width(0.8.dp).height(14.dp).background(EditorColors.Divider))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            EditorViewTogglePill(
+                label = "弹幕",
+                checked = showDanmaku,
+                tooltip = when {
+                    danmakuCount <= 0 -> if (showDanmaku) "已开启弹幕预览与时间线密度条（当前时间线暂无弹幕）" else "已关闭弹幕预览与时间线密度条"
+                    showDanmaku -> "已显示预览弹幕与时间线密度条（共 $danmakuCount 条），点击隐藏"
+                    else -> "点击显示预览弹幕与时间线密度条（共 $danmakuCount 条）"
+                },
+                onToggle = onToggleDanmaku,
+                modifier = Modifier.testTag("toggle_danmaku"),
+            )
+
+            Box {
+                val settingsInteraction = remember { MutableInteractionSource() }
+                val settingsHovered by settingsInteraction.collectIsHoveredAsState()
+                val settingsBg = when {
+                    danmakuPopoverOpen -> EditorColors.AccentSoft
+                    settingsHovered -> EditorColors.Hover
+                    else -> Color.Transparent
+                }
+                val settingsInk = when {
+                    danmakuPopoverOpen -> EditorColors.Accent
+                    settingsHovered -> EditorColors.TextPrimary
+                    else -> EditorColors.TextSecondary
+                }
+                AppTooltip("弹幕样式、过滤与导出烧录入口") {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(settingsBg)
+                            .hoverable(settingsInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = settingsInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onToggleDanmakuPopover,
+                            )
+                            .testTag("btn_danmaku_settings"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "弹幕样式与过滤设置",
+                            tint = settingsInk,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+                danmakuPopover()
+            }
+        }
+
+        Box(modifier = Modifier.padding(horizontal = 2.dp).width(0.8.dp).height(14.dp).background(EditorColors.Divider))
+
+        EditorViewTogglePill(
+            label = "字幕",
+            checked = showSubtitles,
+            tooltip = when {
+                subtitleCount <= 0 -> if (showSubtitles) "已开启预览画面字幕叠层（当前暂无字幕，可在左侧「剪口播」识别）" else "已隐藏预览画面字幕叠层"
+                showSubtitles -> "已显示预览画面字幕叠层（共 $subtitleCount 条），点击隐藏；样式请在右栏「属性 → 字幕弹幕」调整"
+                else -> "点击显示预览画面字幕叠层（共 $subtitleCount 条）"
+            },
+            onToggle = onToggleSubtitles,
+            modifier = Modifier.testTag("toggle_subtitles"),
+        )
+    }
+}
+
+@Composable
+private fun EditorViewTogglePill(
+    label: String,
+    checked: Boolean,
+    tooltip: String,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    indicatorColor: Color? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(7.dp)
     val bg = when {
-        recognizing -> EditorColors.AccentSoft
-        !enabled -> EditorColors.Panel
+        checked -> EditorColors.AccentSoft
         hovered -> EditorColors.Hover
-        else -> EditorColors.Panel
+        else -> Color.Transparent
     }
-    val border = when {
-        recognizing -> EditorColors.Accent.copy(alpha = 0.58f)
-        !enabled -> EditorColors.Divider.copy(alpha = 0.6f)
-        else -> EditorColors.Divider
-    }
+    val border = if (checked) EditorColors.Accent.copy(alpha = 0.55f) else Color.Transparent
     val ink = when {
-        recognizing -> EditorColors.Accent
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.50f)
+        checked -> EditorColors.Accent
         hovered -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
-    val canRecognizeSelected = selectedSegment != null && selectedSegment.isVideo
-    val selectedSegHint = when {
-        selectedSegment == null -> "请先在时间线选中一个片段"
-        !selectedSegment.isVideo -> "当前选中片段为静态图片，无语音"
-        else -> "第 ${selectedSegment.index + 1} 段 · ${timecode(selectedSegment.durationMillis)}"
+    AppTooltip(tooltip) {
+        Row(
+            modifier = modifier
+                .height(26.dp)
+                .clip(shape)
+                .background(bg)
+                .border(0.7.dp, border, shape)
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .toggleable(
+                    value = checked,
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Switch,
+                    onValueChange = { onToggle() },
+                )
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (indicatorColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .graphicsLayer { rotationZ = 45f }
+                        .background(indicatorColor, RoundedCornerShape(1.dp)),
+                )
+            }
+            Text(
+                text = label,
+                color = ink,
+                fontSize = 11.sp,
+                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** 顶栏弹幕设置弹出层：复用 1:1 样式与过滤面板，并附带直达右栏「导出」页的快捷入口。 */
+@Composable
+private fun EditorDanmakuPopover(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    style: DanmakuStyleConfig,
+    filter: DanmakuFilterConfig,
+    burnDanmaku: Boolean,
+    onStyleChange: (DanmakuStyleConfig) -> Unit,
+    onFilterChange: (DanmakuFilterConfig) -> Unit,
+    onTextEditingChange: (Boolean) -> Unit,
+    onGoToExportSettings: () -> Unit,
+) {
+    if (!expanded) return
+    val positionProvider = remember {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val margin = 10
+                val rawX = anchorBounds.right - popupContentSize.width
+                val x = rawX.coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin))
+                val belowY = anchorBounds.bottom + 8
+                val aboveY = anchorBounds.top - popupContentSize.height - 8
+                val y = if (belowY + popupContentSize.height <= windowSize.height - margin || aboveY < margin) {
+                    belowY.coerceIn(margin, (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin))
+                } else {
+                    aboveY
+                }
+                return IntOffset(x, y)
+            }
+        }
     }
 
-    Box {
-        AppTooltip(if (recognizing) "正在识别字幕，可在左侧剪口播面板查看进度与取消" else "直连内置字幕引擎识别全部或当前选中片段") {
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.width(348.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DanmakuControlPanel(
+                style = style,
+                filter = filter,
+                onStyleChange = onStyleChange,
+                onFilterChange = onFilterChange,
+                onClose = onDismissRequest,
+                onTextEditingChange = onTextEditingChange,
+                maxHeight = 460.dp,
+            )
+            val footerShape = RoundedCornerShape(10.dp)
             Row(
                 modifier = Modifier
-                    .height(32.dp)
-                    .clip(shape)
-                    .background(bg)
-                    .border(0.8.dp, border, shape)
-                    .hoverable(interaction)
-                    .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        enabled = enabled,
-                        role = Role.Button,
-                        onClick = { onExpandedChange(true) },
-                    )
-                    .padding(horizontal = 9.dp),
+                    .fillMaxWidth()
+                    .clip(footerShape)
+                    .background(EditorColors.OverlaySurface)
+                    .border(0.8.dp, EditorColors.Divider, footerShape)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = Icons.Default.Subtitles,
-                    contentDescription = "识别字幕",
-                    tint = ink,
-                    modifier = Modifier.size(14.dp),
+                Text(
+                    text = if (burnDanmaku) "成片导出：已开启弹幕烧录" else "成片导出：未开启弹幕烧录",
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.5.sp,
                 )
                 Text(
-                    text = if (recognizing) "识别中…" else "识别字幕",
-                    color = ink,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (recognizing) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = ink,
-                    modifier = Modifier.size(13.dp),
+                    text = "导出烧录设置 →",
+                    color = EditorColors.Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(role = Role.Button, onClick = onGoToExportSettings)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
             }
-        }
-
-        DropdownMenu(
-            expanded = expanded && enabled,
-            onDismissRequest = { onExpandedChange(false) },
-            containerColor = EditorColors.OverlaySurface,
-            border = BorderStroke(0.8.dp, EditorColors.Divider),
-            shape = RoundedCornerShape(10.dp),
-        ) {
-            DropdownMenuItem(
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text("识别全部", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text("整条时间线所有视频段（优先复用场次字幕）", color = EditorColors.TextSecondary, fontSize = 10.sp)
-                    }
-                },
-                onClick = {
-                    onExpandedChange(false)
-                    onRecognize(EditorSubtitleScope.All, false)
-                },
-            )
-            AppTooltip(if (canRecognizeSelected) "仅识别并更新当前选中片段的字幕区间" else selectedSegHint) {
-                DropdownMenuItem(
-                    enabled = canRecognizeSelected,
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "识别当前片段",
-                                color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.55f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = selectedSegHint,
-                                color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.9f else 0.55f),
-                                fontSize = 10.sp,
-                                style = TabularNumberStyle,
-                            )
-                        }
-                    },
-                    onClick = {
-                        val seg = selectedSegment ?: return@DropdownMenuItem
-                        onExpandedChange(false)
-                        onRecognize(EditorSubtitleScope.Segment(seg.segmentId), false)
-                    },
-                )
-            }
-            if (hasSubtitles) {
-                HorizontalDivider(
-                    color = EditorColors.Divider,
-                    thickness = 0.6.dp,
-                    modifier = Modifier.padding(vertical = 3.dp),
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("重新识别全部", color = EditorColors.Warning, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Text("忽略场次缓存，强制重新语音识别", color = EditorColors.TextSecondary, fontSize = 10.sp)
-                        }
-                    },
-                    onClick = {
-                        onExpandedChange(false)
-                        onRecognize(EditorSubtitleScope.All, true)
-                    },
-                )
-                DropdownMenuItem(
-                    enabled = canRecognizeSelected,
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "重新识别当前片段",
-                                color = if (canRecognizeSelected) EditorColors.Warning else EditorColors.TextSecondary.copy(alpha = 0.55f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = selectedSegHint,
-                                color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.9f else 0.55f),
-                                fontSize = 10.sp,
-                                style = TabularNumberStyle,
-                            )
-                        }
-                    },
-                    onClick = {
-                        val seg = selectedSegment ?: return@DropdownMenuItem
-                        onExpandedChange(false)
-                        onRecognize(EditorSubtitleScope.Segment(seg.segmentId), true)
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BurnDanmakuChip(
-    checked: Boolean,
-    enabled: Boolean,
-    filteredOutAll: Boolean = false,
-    rawCount: Int = 0,
-    onToggle: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(9.dp)
-    val bg = when {
-        !enabled -> EditorColors.Panel
-        checked -> EditorColors.AccentSoft
-        hovered -> EditorColors.Hover
-        else -> EditorColors.Panel
-    }
-    val border = when {
-        !enabled -> EditorColors.Divider.copy(alpha = 0.6f)
-        checked -> EditorColors.Accent.copy(alpha = 0.58f)
-        else -> EditorColors.Divider
-    }
-    val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.50f)
-        checked -> EditorColors.Accent
-        else -> EditorColors.TextSecondary
-    }
-    val tooltip = when {
-        filteredOutAll -> "当前过滤规则已屏蔽全部弹幕（原始共 $rawCount 条），可在预览栏调整弹幕过滤"
-        !enabled -> "当前时间线没有录制弹幕可烧录"
-        checked -> "已开启同步弹幕烧录：导出成片将按当前 1:1 样式与过滤规则硬压制弹幕"
-        else -> "开启后导出成片时按当前样式与过滤规则同步烧录录播弹幕"
-    }
-    AppTooltip(tooltip) {
-        Row(
-            modifier = Modifier
-                .height(32.dp)
-                .clip(shape)
-                .background(bg)
-                .border(0.8.dp, border, shape)
-                .hoverable(interaction)
-                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Switch,
-                    onClick = onToggle,
-                )
-                .padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Subtitles,
-                contentDescription = "烧录弹幕",
-                tint = ink,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "烧录弹幕",
-                color = ink,
-                fontSize = 11.5.sp,
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BurnSubtitlesChip(
-    checked: Boolean,
-    enabled: Boolean,
-    subtitleCount: Int,
-    onToggle: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(9.dp)
-    val bg = when {
-        !enabled -> EditorColors.Panel
-        checked -> EditorColors.AccentSoft
-        hovered -> EditorColors.Hover
-        else -> EditorColors.Panel
-    }
-    val border = when {
-        !enabled -> EditorColors.Divider.copy(alpha = 0.6f)
-        checked -> EditorColors.Accent.copy(alpha = 0.58f)
-        else -> EditorColors.Divider
-    }
-    val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.50f)
-        checked -> EditorColors.Accent
-        else -> EditorColors.TextSecondary
-    }
-    val tooltip = when {
-        !enabled -> "当前项目暂无字幕，可先点击「识别字幕」"
-        checked -> "已开启字幕烧录：导出成片将硬压制当前 $subtitleCount 条项目字幕"
-        else -> "开启后导出成片时硬压制当前 $subtitleCount 条项目字幕（关闭时导出为外挂/软字幕）"
-    }
-    AppTooltip(tooltip) {
-        Row(
-            modifier = Modifier
-                .height(32.dp)
-                .clip(shape)
-                .background(bg)
-                .border(0.8.dp, border, shape)
-                .hoverable(interaction)
-                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Switch,
-                    onClick = onToggle,
-                )
-                .padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.ClosedCaption,
-                contentDescription = "烧录字幕",
-                tint = ink,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = "烧录字幕",
-                color = ink,
-                fontSize = 11.5.sp,
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-            )
         }
     }
 }

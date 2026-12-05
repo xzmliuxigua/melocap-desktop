@@ -29,7 +29,10 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
+import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
@@ -47,6 +50,7 @@ import com.liverec.desktop.ui.components.WindowChromeActions
 import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.editing.EditorShortcut
 import com.liverec.desktop.ui.editing.InspectorPanel
+import com.liverec.desktop.ui.editing.InspectorTab
 import com.liverec.desktop.ui.editing.MaterialItem
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialTab
@@ -816,6 +820,75 @@ class EditingUiPolishTest {
                 }
                 assertEquals("Still B input must show its own duration (5s)", "5", inputB.config[SemanticsProperties.EditableText].text)
                 assertFalse("Text editing state must reset cleanly after old Still disposes", textEditing)
+            }
+        }
+    }
+
+    @Test
+    fun `InspectorPanel separates overlay style editing and authoritative export controls without duplicate toggles`() {
+        val seg = ClipSegment.Video("v1", ClipSource.session("a/1"), ClipRange(0L, 10_000L))
+        var activeTab by mutableStateOf(InspectorTab.OVERLAY)
+        var openedDanmakuSettings = 0
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(320, 620), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        InspectorPanel(
+                            segments = listOf(seg),
+                            selectedIndex = 0,
+                            materialLabel = "测试片段",
+                            onJumpTo = {},
+                            onDelete = {},
+                            activeTab = activeTab,
+                            onSelectTab = { activeTab = it },
+                            subtitleStyleDirty = true,
+                            showSubtitlesPreview = false,
+                            subtitlesStale = true,
+                            danmakuStyle = DanmakuStyleConfig(),
+                            danmakuFilter = DanmakuFilterConfig(collapseDuplicates = true),
+                            exportOptions = ClipExportOptions(burnDanmaku = true),
+                            onOpenDanmakuSettings = { openedDanmakuSettings++ },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val overlayTexts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue("字幕弹幕页应保留字幕样式编辑入口", "保存样式" in overlayTexts && "恢复默认" in overlayTexts)
+                assertTrue("预览字幕关闭时应给出提示", overlayTexts.any { it.contains("当前预览已关闭「字幕」叠加层") })
+                assertFalse("字幕弹幕页不应重复放置显示弹幕开关", "显示弹幕" in overlayTexts)
+
+                val scrollNode = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+                }
+                scrollNode.config[SemanticsActions.ScrollBy].action?.invoke(0f, 800f)
+                scene.render()
+
+                val adjustNode = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "调整" }
+                }
+                scene.pointerDown(adjustNode.boundsInRoot.center)
+                scene.pointerUp(adjustNode.boundsInRoot.center)
+                scene.render()
+                assertEquals(1, openedDanmakuSettings)
+
+                val goExportNode = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "去导出页" }
+                }
+                scene.pointerDown(goExportNode.boundsInRoot.center)
+                scene.pointerUp(goExportNode.boundsInRoot.center)
+                scene.render()
+                assertEquals(InspectorTab.EXPORT, activeTab)
+
+                val exportTexts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue("导出页作为唯一权威入口应保留字幕导出模式与烧录开关", "字幕导出模式" in exportTexts && "烧录高能弹幕" in exportTexts)
+                assertTrue("字幕失效时导出页应提醒", exportTexts.any { it.contains("现有字幕已失效") })
             }
         }
     }

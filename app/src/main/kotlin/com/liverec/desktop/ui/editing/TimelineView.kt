@@ -91,6 +91,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
@@ -210,6 +211,8 @@ fun TimelineView(
     giftMarkers: List<GiftHighlightMarker> = emptyList(),
     onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)? = null,
     onApplyGiftRange: ((GiftHighlightMarker) -> Unit)? = null,
+    showDanmaku: Boolean = true,
+    showGiftHighlights: Boolean = true,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -256,8 +259,14 @@ fun TimelineView(
         seamsMillis.map { MagnetTarget(it, priority = 2) }
     }
     val seamTargetsState = rememberUpdatedState(seamTargets)
-    val danmakuPeakMillis = remember(danmakuTimestamps, totalMs) {
-        MagnetSnap.extractDanmakuPeakMillis(danmakuTimestamps, totalMs)
+    val activeGiftMarkers = remember(giftMarkers, showGiftHighlights) {
+        if (showGiftHighlights) giftMarkers else emptyList()
+    }
+    val activeDanmakuTimestamps = remember(danmakuTimestamps, showDanmaku) {
+        if (showDanmaku) danmakuTimestamps else emptyList()
+    }
+    val danmakuPeakMillis = remember(activeDanmakuTimestamps, totalMs) {
+        MagnetSnap.extractDanmakuPeakMillis(activeDanmakuTimestamps, totalMs)
     }
     val danmakuPeakMillisState = rememberUpdatedState(danmakuPeakMillis)
     val danmakuPeakTargets = remember(danmakuPeakMillis) {
@@ -608,7 +617,9 @@ fun TimelineView(
             Spacer(modifier = Modifier.height(4.dp))
 
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                TrackHead(segmentCount = segments.size, showGiftMarkerTrack = giftMarkers.isNotEmpty())
+                val showGiftStrip = activeGiftMarkers.isNotEmpty() && totalMs > 0L
+                val showDensityStrip = showDanmaku && (danmakuTimestamps.isNotEmpty() || activeGiftMarkers.isNotEmpty())
+                TrackHead(segmentCount = segments.size, showGiftMarkerTrack = showGiftStrip)
 
                 Box(
                     modifier = Modifier
@@ -644,7 +655,7 @@ fun TimelineView(
                                         onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
                                     )
 
-                                    if ((danmakuTimestamps.isNotEmpty() || giftMarkers.isNotEmpty()) && totalMs > 0L && mediaWidthPx > 0f) {
+                                    if (showDensityStrip && totalMs > 0L && mediaWidthPx > 0f) {
                                         val visStartPx = effectiveScrollPx.coerceIn(0f, mediaWidthPx)
                                         val visEndPx = (effectiveScrollPx + effectiveViewport).coerceIn(0f, mediaWidthPx)
                                         val visWidthPx = (visEndPx - visStartPx).coerceAtLeast(0f)
@@ -655,7 +666,8 @@ fun TimelineView(
                                                 .height(30.dp)
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(EditorColors.Background.copy(alpha = 0.55f))
-                                                .clipToBounds(),
+                                                .clipToBounds()
+                                                .testTag("timeline_danmaku_strip"),
                                         ) {
                                             if (visWidthPx >= 1f) {
                                                 val stripOffsetPx = visStartPx - effectiveScrollPx
@@ -679,7 +691,7 @@ fun TimelineView(
                                                     onDarkSurface = isDarkTimeline,
                                                     viewportStartFraction = startFrac,
                                                     viewportEndFraction = endFrac,
-                                                    giftMarkers = giftMarkers,
+                                                    giftMarkers = activeGiftMarkers,
                                                     onGiftMarkerClick = onGiftMarkerClick,
                                                     onGiftMarkerClip = onApplyGiftRange,
                                                     modifier = Modifier
@@ -691,16 +703,16 @@ fun TimelineView(
                                         Spacer(modifier = Modifier.height(4.dp))
                                     }
 
-                                    if (giftMarkers.isNotEmpty()) {
+                                    if (showGiftStrip) {
                                         GiftMarkerStrip(
-                                            markers = giftMarkers,
+                                            markers = activeGiftMarkers,
                                             totalMillis = totalMs,
                                             pxPerSecond = pxPerSecond,
                                             scrollPx = effectiveScrollPx,
                                             viewportWidthPx = effectiveViewport,
                                             onMarkerClick = onGiftMarkerClick,
                                             onApplyRange = onApplyGiftRange,
-                                            modifier = Modifier.fillMaxWidth(),
+                                            modifier = Modifier.fillMaxWidth().testTag("timeline_gift_strip"),
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                     }
@@ -1091,13 +1103,13 @@ private fun TrackHead(segmentCount: Int, showGiftMarkerTrack: Boolean = false) {
             .padding(top = 2.dp, end = 6.dp)
             .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            text = if (showGiftMarkerTrack) "礼物高能 · 主轨" else "主轨",
+            text = if (showGiftMarkerTrack) "主轨 · 高能" else "主轨",
             color = if (showGiftMarkerTrack) GiftBannerLogic.tierColorsFor(50.0, 0).accentBg else EditorColors.TextPrimary,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

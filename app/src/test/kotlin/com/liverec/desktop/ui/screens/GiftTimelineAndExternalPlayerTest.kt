@@ -1,9 +1,26 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.IntSize
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.postprocess.MediaTimelineMap
 import com.liverec.desktop.postprocess.MediaTimelineSpan
 import com.liverec.desktop.postprocess.SessionMediaTimeline
+import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.editing.CoverFrameCache
+import com.liverec.desktop.ui.editing.TimelineView
+import com.liverec.desktop.ui.theme.EditorTheme
+import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -11,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import javax.swing.SwingUtilities
 
 class GiftTimelineAndExternalPlayerTest {
     @get:Rule
@@ -85,6 +103,108 @@ class GiftTimelineAndExternalPlayerTest {
         assertEquals(150_000L, timing.focusMillis)
         assertEquals(140_000L, timing.clipStartMillis)
         assertEquals(170_000L, timing.clipEndMillis)
+    }
+
+    @Test
+    fun `TimelineView toggles gift highlights and danmaku strips cleanly with track head label`() {
+        val cacheDir = tmp.newFolder("covers-gift-toggle")
+        val cache = CoverFrameCache(cacheDir)
+        val seg = ClipSegment.Video("v1", ClipSource.session("bili_1/s1"), ClipRange(0L, 60_000L))
+        val gifts = listOf(
+            GiftHighlightMarker(
+                id = "g1",
+                atMillis = 20_000L,
+                endMillis = 23_000L,
+                clipStartMs = 12_000L,
+                clipEndMs = 30_000L,
+                title = "醒目礼物",
+                subtitle = "50元",
+                totalYuan = 50.0,
+                eventCount = 1,
+                hasMember = false,
+                hasSuperChat = true,
+                primaryKind = DanmakuKind.SUPER_CHAT,
+                iconUrl = null,
+            ),
+        )
+        val danmaku = listOf(5_000L, 12_000L, 20_000L, 35_000L)
+        var showGift by mutableStateOf(true)
+        var showDanmaku by mutableStateOf(true)
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(900, 240), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        TimelineView(
+                            segments = listOf(seg),
+                            selectedIndex = 0,
+                            playheadMs = 10_000L,
+                            pxPerSecond = 12f,
+                            magnetEnabled = true,
+                            canUndo = false,
+                            canRedo = false,
+                            canSplit = true,
+                            segmentCovers = emptyMap(),
+                            coverCache = cache,
+                            onSelect = {},
+                            onSeek = {},
+                            onScrubStart = {},
+                            onScrubEnd = {},
+                            onMove = { _, _ -> },
+                            onResizeStart = {},
+                            onResize = { _, _, _ -> },
+                            onResizeEnd = {},
+                            onZoomChange = {},
+                            onFit = {},
+                            onToggleMagnet = {},
+                            onSplit = {},
+                            onDelete = {},
+                            onUndo = {},
+                            onRedo = {},
+                            onTrackBounds = {},
+                            danmakuTimestamps = danmaku,
+                            giftMarkers = gifts,
+                            showDanmaku = showDanmaku,
+                            showGiftHighlights = showGift,
+                        )
+                    }
+                }
+            }.use { scene ->
+                fun hasTag(tag: String) = scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun hasText(label: String) = scene.semanticsNodes().any {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == label }
+                }
+
+                // 1) Both ON
+                scene.render()
+                assertTrue(hasTag("timeline_gift_strip"))
+                assertTrue(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨 · 高能"))
+
+                // 2) Gift OFF, Danmaku ON
+                showGift = false
+                scene.render()
+                assertFalse(hasTag("timeline_gift_strip"))
+                assertTrue(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨"))
+
+                // 3) Gift ON, Danmaku OFF
+                showGift = true
+                showDanmaku = false
+                scene.render()
+                assertTrue(hasTag("timeline_gift_strip"))
+                assertFalse(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨 · 高能"))
+
+                // 4) Both OFF
+                showGift = false
+                showDanmaku = false
+                scene.render()
+                assertFalse(hasTag("timeline_gift_strip"))
+                assertFalse(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨"))
+            }
+        }
     }
 
     private fun gapVideo(): File {

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
@@ -62,6 +63,7 @@ import com.liverec.desktop.postprocess.DanmakuOverlaySpec
 import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.screens.ClipEditorSplitLayout
+import com.liverec.desktop.ui.screens.ClipEditorTopBar
 import com.liverec.desktop.ui.screens.EditorSubtitlePersistenceCoordinator
 import com.liverec.desktop.ui.screens.EditorUndoSnapshot
 import com.liverec.desktop.ui.screens.clampThreeColumnWeights
@@ -503,16 +505,16 @@ class EditorSpeechCutAndDanmakuUiTest {
     }
 
     @Test
-    fun `PreviewPanel 显示弹幕切换按钮与弹幕设置入口交互正常`() {
+    fun `PreviewPanel 去除底部显示弹幕重复按钮并支持字幕与弹幕独立显隐`() {
         val frameFlow = MutableStateFlow<ImageBitmap?>(createTestPreviewFrame(640, 360))
-        var showDanmaku = true
         var popoverOpen = false
 
         SwingUtilities.invokeAndWait {
+            var showDanmakuState by mutableStateOf(true)
+            var showSubtitlesState by mutableStateOf(true)
             TypographyScene(IntSize(620, 420), 1f) {
                 LiveRecDesktopTheme(isDark = true) {
                     EditorTheme {
-                        var showState by remember { mutableStateOf(showDanmaku) }
                         var popState by remember { mutableStateOf(popoverOpen) }
                         PreviewPanel(
                             frameFlow = frameFlow,
@@ -522,15 +524,12 @@ class EditorSpeechCutAndDanmakuUiTest {
                             totalMs = 24_000L,
                             hasContent = true,
                             onTogglePlay = {},
-                            showDanmaku = showState,
-                            hasDanmaku = true,
+                            subtitleCues = sampleCues(),
+                            showDanmaku = showDanmakuState,
+                            showSubtitles = showSubtitlesState,
                             danmakuItems = sampleDanmaku(),
                             danmakuStyle = DanmakuStyleConfig(),
                             danmakuFilter = DanmakuFilterConfig(),
-                            onToggleShowDanmaku = {
-                                showState = !showState
-                                showDanmaku = showState
-                            },
                             onDanmakuStyleChange = {},
                             onDanmakuFilterChange = {},
                             danmakuPopoverExpanded = popState,
@@ -543,14 +542,22 @@ class EditorSpeechCutAndDanmakuUiTest {
                 }
             }.use { scene ->
                 scene.render()
-                val nodes = scene.semanticsNodes()
-                val toggleNode = nodes.first {
-                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "显示弹幕" }
-                }
-                scene.pointerDown(toggleNode.boundsInRoot.center)
-                scene.pointerUp(toggleNode.boundsInRoot.center)
+                var nodes = scene.semanticsNodes()
+                val texts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text } }
+                assertFalse("PreviewPanel 底栏不得再出现重复的「显示弹幕」按钮", "显示弹幕" in texts)
+                assertTrue("应显示弹幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_danmaku_overlay" })
+                assertTrue("应显示字幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_subtitle_overlay" })
+
+                showDanmakuState = false
                 scene.render()
-                assertFalse("点击「显示弹幕」后应切换为关闭", showDanmaku)
+                nodes = scene.semanticsNodes()
+                assertFalse("关闭 showDanmaku 后应隐藏弹幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_danmaku_overlay" })
+                assertTrue("关闭弹幕不应影响字幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_subtitle_overlay" })
+
+                showSubtitlesState = false
+                scene.render()
+                nodes = scene.semanticsNodes()
+                assertFalse("关闭 showSubtitles 后应隐藏字幕叠层", nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == "preview_subtitle_overlay" })
 
                 val tuneNode = nodes.first {
                     it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { d -> d == "弹幕样式与过滤设置" }
@@ -829,14 +836,49 @@ class EditorSpeechCutAndDanmakuUiTest {
         val firstUtteranceId = demoDoc.utterances.first { !it.deleted }.id
         val demoDanmaku = sampleDanmaku()
         val demoTimestamps = demoDanmaku.map { it.atMillis } + (0..36).map { it * 600L }
+        val demoGiftMarkers = listOf(
+            GiftHighlightMarker(
+                id = "g1",
+                atMillis = 8_200L,
+                endMillis = 10_200L,
+                clipStartMs = 4_200L,
+                clipEndMs = 14_200L,
+                title = "醒目礼物 x1",
+                subtitle = "50元 · 观众D",
+                totalYuan = 50.0,
+                eventCount = 1,
+                hasMember = false,
+                hasSuperChat = true,
+                primaryKind = DanmakuKind.SUPER_CHAT,
+                iconUrl = null,
+            ),
+            GiftHighlightMarker(
+                id = "g2",
+                atMillis = 18_500L,
+                endMillis = 20_500L,
+                clipStartMs = 14_500L,
+                clipEndMs = 22_500L,
+                title = "舰长开通",
+                subtitle = "138元 · 观众E",
+                totalYuan = 138.0,
+                eventCount = 1,
+                hasMember = true,
+                hasSuperChat = false,
+                primaryKind = DanmakuKind.MEMBER,
+                iconUrl = null,
+            ),
+        )
         val previewFrame = createTestPreviewFrame(640, 360)
 
         SwingUtilities.invokeAndWait {
-            // 截图 1：完整暗黑剪辑工作台（剪口播面板 + 1:1 弹幕/SC 预览 + 显示弹幕开关 + 属性片段字幕）
+            // 截图 1：完整暗黑剪辑工作台（精简顶栏 + 礼物高能/弹幕/字幕集中开关组 + 剪口播 + 1:1 弹幕/SC/字幕预览 + 礼物高能时间线）
             TypographyScene(IntSize(1280, 760), 1f) {
                 LiveRecDesktopTheme(isDark = true) {
                     EditorTheme {
                         var px by remember { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
+                        var showGiftHighlights by remember { mutableStateOf(true) }
+                        var showDanmaku by remember { mutableStateOf(true) }
+                        var showSubtitles by remember { mutableStateOf(true) }
                         val safeW = (1280f - 24f - 16f)
                         val (mw, pw, iw) = clampThreeColumnWeights(
                             material = 0.27f,
@@ -847,31 +889,42 @@ class EditorSpeechCutAndDanmakuUiTest {
                             minInspector = 210f / safeW,
                         )
                         Column(Modifier.fillMaxSize().background(EditorColors.Background)) {
-                            // 顶栏
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column {
-                                    Text("手冲咖啡精华剪辑", color = EditorColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("2 段 · 00:23 · 已识别 5 句字幕", color = EditorColors.TextSecondary, fontSize = 10.5.sp, style = TabularNumberStyle)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TopPreviewPill("识别字幕", active = false)
-                                    TopPreviewPill("烧录弹幕", active = true)
-                                    TopPreviewPill("烧录字幕", active = true)
-                                    TopPreviewPill("字幕样式", active = false)
-                                    TopPreviewPill("导出成片", primary = true)
-                                }
-                            }
+                            ClipEditorTopBar(
+                                title = "手冲咖啡精华剪辑",
+                                subtitle = "2 段 · 00:23",
+                                canRename = true,
+                                renamingTitle = false,
+                                onBack = {},
+                                onStartRename = {},
+                                onCommitRename = {},
+                                onCancelRename = {},
+                                onTitleFocusChanged = {},
+                                hasVideoSegment = true,
+                                onAiHighlightsClick = {},
+                                showGiftHighlights = showGiftHighlights,
+                                giftHighlightCount = demoGiftMarkers.size,
+                                onToggleGiftHighlights = { showGiftHighlights = !showGiftHighlights },
+                                showDanmaku = showDanmaku,
+                                danmakuCount = demoDanmaku.size,
+                                danmakuPopoverOpen = false,
+                                onToggleDanmaku = { showDanmaku = !showDanmaku },
+                                onToggleDanmakuPopover = {},
+                                showSubtitles = showSubtitles,
+                                subtitleCount = cutDemo.cues.size,
+                                onToggleSubtitles = { showSubtitles = !showSubtitles },
+                                canExport = true,
+                                exportRunning = false,
+                                planningExport = false,
+                                onExportClick = {},
+                            )
                             HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
 
                             val splitMod = Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)
-                            ClipEditorSplitLayout(true, splitMod, stage = { stageSize ->
+                            ClipEditorSplitLayout(
+                                hasDanmaku = showDanmaku,
+                                modifier = splitMod,
+                                hasGiftMarkers = showGiftHighlights,
+                                stage = { stageSize ->
                                 Row(modifier = stageSize.fillMaxWidth().padding(horizontal = 12.dp)) {
                                     Surface(
                                         color = EditorColors.Panel,
@@ -925,14 +978,11 @@ class EditorSpeechCutAndDanmakuUiTest {
                                         hasContent = true,
                                         onTogglePlay = {},
                                         subtitleCues = cutDemo.cues,
-                                        showDanmaku = true,
-                                        hasDanmaku = true,
+                                        showDanmaku = showDanmaku,
+                                        showSubtitles = showSubtitles,
                                         danmakuItems = demoDanmaku,
                                         danmakuStyle = DanmakuStyleConfig(fontScale = 1.0f, opacity = 0.88f, areaRatio = 0.75f),
                                         danmakuFilter = DanmakuFilterConfig(),
-                                        onToggleShowDanmaku = {},
-                                        onDanmakuStyleChange = {},
-                                        onDanmakuFilterChange = {},
                                         modifier = Modifier.weight(pw).fillMaxHeight(),
                                     )
                                     VerticalSplitter(onDelta = {})
@@ -952,6 +1002,7 @@ class EditorSpeechCutAndDanmakuUiTest {
                                         onMoveRight = {},
                                         selectedSegmentHasSubtitles = true,
                                         onRecognizeSegmentSubtitles = { _, _ -> },
+                                        onOpenDanmakuSettings = {},
                                         modifier = Modifier.weight(iw).fillMaxHeight(),
                                     )
                                 }
@@ -987,6 +1038,9 @@ class EditorSpeechCutAndDanmakuUiTest {
                                     onTrackBounds = {},
                                     danmakuTimestamps = demoTimestamps,
                                     playheadMsProvider = { 4_600L },
+                                    giftMarkers = demoGiftMarkers,
+                                    showDanmaku = showDanmaku,
+                                    showGiftHighlights = showGiftHighlights,
                                     modifier = timelineSize.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                                 )
                             }
@@ -998,7 +1052,9 @@ class EditorSpeechCutAndDanmakuUiTest {
                 val texts = scene.semanticsNodes().flatMap {
                     it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
                 }
-                assertTrue("工作台应同时呈现剪口播、显示弹幕与片段字幕", texts.any { it == "智能剪口播" } && texts.any { it == "显示弹幕" } && texts.any { it == "片段字幕" })
+                assertTrue("工作台应呈现剪口播、片段字幕与集中开关组", texts.any { it == "智能剪口播" } && texts.any { it == "片段字幕" } && texts.any { it == "礼物高能" } && texts.any { it == "弹幕" } && texts.any { it == "字幕" })
+                assertTrue("主轨轨头应标明高能", texts.any { it == "主轨 · 高能" })
+                assertFalse("底栏与顶栏不得再出现重复按钮", texts.any { it in listOf("显示弹幕", "烧录弹幕", "烧录字幕", "字幕样式") })
                 if (captureDir != null) {
                     ImageIO.write(scene.snapshot(), "png", File(captureDir, "clip-editor-speech-cut-and-danmaku.png"))
                 }
@@ -1025,11 +1081,9 @@ class EditorSpeechCutAndDanmakuUiTest {
                                 hasContent = true,
                                 onTogglePlay = {},
                                 showDanmaku = true,
-                                hasDanmaku = true,
                                 danmakuItems = demoDanmaku,
                                 danmakuStyle = DanmakuStyleConfig(fontScale = 1.25f, opacity = 0.85f, areaRatio = 0.75f, speedFactor = 1.0f),
                                 danmakuFilter = DanmakuFilterConfig(),
-                                onToggleShowDanmaku = {},
                                 onDanmakuStyleChange = {},
                                 onDanmakuFilterChange = {},
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1069,31 +1123,6 @@ class EditorSpeechCutAndDanmakuUiTest {
                     ImageIO.write(scene.snapshot(), "png", File(captureDir, "clip-editor-danmaku-control-popover.png"))
                 }
             }
-        }
-    }
-
-    @androidx.compose.runtime.Composable
-    private fun TopPreviewPill(label: String, active: Boolean = false, primary: Boolean = false) {
-        val bg = when {
-            primary -> EditorColors.Accent
-            active -> EditorColors.AccentSoft
-            else -> EditorColors.Panel
-        }
-        val fg = when {
-            primary -> EditorColors.OnAccent
-            active -> EditorColors.Accent
-            else -> EditorColors.TextSecondary
-        }
-        val borderColor = if (active || primary) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider
-        Box(
-            modifier = Modifier
-                .height(30.dp)
-                .background(bg, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                .border(0.8.dp, borderColor, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(label, color = fg, fontSize = 11.5.sp, fontWeight = if (primary || active) FontWeight.SemiBold else FontWeight.Medium)
         }
     }
 

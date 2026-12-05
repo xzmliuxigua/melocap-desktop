@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -23,11 +25,18 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.WindowChromeActions
 import com.liverec.desktop.ui.screens.ClipEditorSplitLayout
+import com.liverec.desktop.ui.screens.ClipEditorTopBar
 import com.liverec.desktop.ui.screens.clampThreeColumnWeights
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.EditorTheme
@@ -254,6 +263,7 @@ class ClipEditorViewportTest {
         val previewFrame = createTestPreviewFrame()
         val captureDir = (System.getProperty("liverec.editor.captureDir")
             ?: System.getenv("LIVEREC_EDITOR_CAPTURE_DIR"))?.let(::File)?.apply { mkdirs() }
+        val chrome = WindowChromeActions(isMaximized = false, onMinimize = {}, onToggleMaximize = {}, onClose = {})
 
         for ((width, height) in listOf(980 to 640, 1160 to 720)) {
             for (dark in listOf(false, true)) {
@@ -264,116 +274,141 @@ class ClipEditorViewportTest {
                 var inspectorMaxBottom = Float.MAX_VALUE
                 var stageBottom = height.toFloat()
                 var fittedPx = 24f
+                var topControlsClear = false
+                var noDuplicateTopButtons = false
 
                 SwingUtilities.invokeAndWait {
                     TypographyScene(IntSize(width, height), 1f) {
                         LiveRecDesktopTheme(isDark = dark) {
-                            EditorTheme {
-                                var px by remember { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
-                                val safeW = (width - 24f - 16f).coerceAtLeast(1f)
-                                val (mw, pw, iw) = clampThreeColumnWeights(
-                                    material = 0.22f,
-                                    preview = 0.54f,
-                                    inspector = 0.24f,
-                                    minMaterial = (200f / safeW).coerceIn(0.18f, 0.30f),
-                                    minPreview = (300f / safeW).coerceIn(0.28f, 0.56f),
-                                    minInspector = (200f / safeW).coerceIn(0.18f, 0.30f),
-                                )
-                                Column(Modifier.fillMaxSize().background(EditorColors.Background)) {
-                                    // 顶栏占位 54dp
-                                    Row(
-                                        Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text("未命名剪辑", color = EditorColors.TextPrimary)
-                                        Text("导出成片", color = EditorColors.Accent)
-                                    }
-                                    val splitSize = Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)
-                                    ClipEditorSplitLayout(true, splitSize, stage = { stageSize ->
-                                        Row(
-                                            modifier = stageSize.fillMaxWidth().padding(horizontal = 12.dp),
-                                        ) {
-                                            MaterialLibraryPanel(
-                                                items = items,
-                                                loading = false,
-                                                addedIds = setOf(materialIdOf(source1)),
-                                                coverCache = cache,
-                                                onAdd = {},
-                                                onImport = {},
-                                                onDrag = { _, _ -> },
-                                                onDragEnd = { _, _ -> },
-                                                modifier = Modifier.weight(mw).fillMaxHeight(),
-                                            )
-                                            VerticalSplitter(onDelta = {})
-                                            PreviewPanel(
-                                                frameFlow = MutableStateFlow(previewFrame),
-                                                playing = false,
-                                                label = "第 1 段 · 16 分 59 秒",
-                                                playheadMsProvider = { 52_000L },
-                                                totalMs = total17m,
-                                                hasContent = true,
-                                                onTogglePlay = {},
-                                                modifier = Modifier.weight(pw).fillMaxHeight(),
-                                            )
-                                            VerticalSplitter(onDelta = {})
-                                            InspectorPanel(
+                            CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                                EditorTheme {
+                                    var px by remember { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
+                                    val safeW = (width - 24f - 16f).coerceAtLeast(1f)
+                                    val (mw, pw, iw) = clampThreeColumnWeights(
+                                        material = 0.22f,
+                                        preview = 0.54f,
+                                        inspector = 0.24f,
+                                        minMaterial = (200f / safeW).coerceIn(0.18f, 0.30f),
+                                        minPreview = (300f / safeW).coerceIn(0.28f, 0.56f),
+                                        minInspector = (200f / safeW).coerceIn(0.18f, 0.30f),
+                                    )
+                                    Column(Modifier.fillMaxSize().background(EditorColors.Background)) {
+                                        ClipEditorTopBar(
+                                            title = "17点瑞典烽火世界杯积分赛",
+                                            subtitle = "1 段 · 16 分 59 秒",
+                                            canRename = true,
+                                            renamingTitle = false,
+                                            onBack = {},
+                                            onStartRename = {},
+                                            onCommitRename = {},
+                                            onCancelRename = {},
+                                            onTitleFocusChanged = {},
+                                            hasVideoSegment = true,
+                                            onAiHighlightsClick = {},
+                                            showGiftHighlights = false,
+                                            giftHighlightCount = 0,
+                                            onToggleGiftHighlights = {},
+                                            showDanmaku = true,
+                                            danmakuCount = danmaku.size,
+                                            danmakuPopoverOpen = false,
+                                            onToggleDanmaku = {},
+                                            onToggleDanmakuPopover = {},
+                                            showSubtitles = true,
+                                            subtitleCount = 0,
+                                            onToggleSubtitles = {},
+                                            canExport = true,
+                                            exportRunning = false,
+                                            planningExport = false,
+                                            onExportClick = {},
+                                        )
+                                        HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
+                                        val splitSize = Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)
+                                        ClipEditorSplitLayout(true, splitSize, stage = { stageSize ->
+                                            Row(
+                                                modifier = stageSize.fillMaxWidth().padding(horizontal = 12.dp),
+                                            ) {
+                                                MaterialLibraryPanel(
+                                                    items = items,
+                                                    loading = false,
+                                                    addedIds = setOf(materialIdOf(source1)),
+                                                    coverCache = cache,
+                                                    onAdd = {},
+                                                    onImport = {},
+                                                    onDrag = { _, _ -> },
+                                                    onDragEnd = { _, _ -> },
+                                                    modifier = Modifier.weight(mw).fillMaxHeight(),
+                                                )
+                                                VerticalSplitter(onDelta = {})
+                                                PreviewPanel(
+                                                    frameFlow = MutableStateFlow(previewFrame),
+                                                    playing = false,
+                                                    label = "第 1 段 · 16 分 59 秒",
+                                                    playheadMsProvider = { 52_000L },
+                                                    totalMs = total17m,
+                                                    hasContent = true,
+                                                    onTogglePlay = {},
+                                                    modifier = Modifier.weight(pw).fillMaxHeight(),
+                                                )
+                                                VerticalSplitter(onDelta = {})
+                                                InspectorPanel(
+                                                    segments = listOf(videoSeg),
+                                                    selectedIndex = 0,
+                                                    materialLabel = items.first().title,
+                                                    onJumpTo = {},
+                                                    onDelete = {},
+                                                    onVideoTrimById = { _, _, _ -> },
+                                                    onVideoResetTrimById = {},
+                                                    onVideoAudioSpeedChangeById = { _, _, _, _ -> },
+                                                    canResetTrim = false,
+                                                    canSplit = true,
+                                                    onSplit = {},
+                                                    onMoveLeft = {},
+                                                    onMoveRight = {},
+                                                    modifier = Modifier.weight(iw).fillMaxHeight(),
+                                                )
+                                            }
+                                        }) { timelineSize ->
+                                            TimelineView(
                                                 segments = listOf(videoSeg),
                                                 selectedIndex = 0,
-                                                materialLabel = items.first().title,
-                                                onJumpTo = {},
-                                                onDelete = {},
-                                                onVideoTrimById = { _, _, _ -> },
-                                                onVideoResetTrimById = {},
-                                                onVideoAudioSpeedChangeById = { _, _, _, _ -> },
-                                                canResetTrim = false,
+                                                playheadMs = 52_000L,
+                                                pxPerSecond = px,
+                                                magnetEnabled = true,
+                                                canUndo = false,
+                                                canRedo = false,
                                                 canSplit = true,
+                                                segmentCovers = emptyMap(),
+                                                coverCache = cache,
+                                                onSelect = {},
+                                                onSeek = {},
+                                                onScrubStart = {},
+                                                onScrubEnd = {},
+                                                onMove = { _, _ -> },
+                                                onResizeStart = {},
+                                                onResize = { _, _, _ -> },
+                                                onResizeEnd = {},
+                                                onZoomChange = {
+                                                    px = it
+                                                    fittedPx = it
+                                                },
+                                                onFit = { vp ->
+                                                    val next = TimelineMetrics.fitPxPerSecond(total17m, (vp - 12f).coerceAtLeast(1f))
+                                                    px = next
+                                                    fittedPx = next
+                                                },
+                                                onToggleMagnet = {},
                                                 onSplit = {},
-                                                onMoveLeft = {},
-                                                onMoveRight = {},
-                                                modifier = Modifier.weight(iw).fillMaxHeight(),
+                                                onDelete = {},
+                                                onUndo = {},
+                                                onRedo = {},
+                                                onTrackBounds = { rect -> trackBottom = rect.bottom },
+                                                danmakuTimestamps = danmaku,
+                                                playheadMsProvider = { 52_000L },
+                                                modifier = timelineSize
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                                             )
                                         }
-                                    }) { timelineSize ->
-                                        TimelineView(
-                                            segments = listOf(videoSeg),
-                                            selectedIndex = 0,
-                                            playheadMs = 52_000L,
-                                            pxPerSecond = px,
-                                            magnetEnabled = true,
-                                            canUndo = false,
-                                            canRedo = false,
-                                            canSplit = true,
-                                            segmentCovers = emptyMap(),
-                                            coverCache = cache,
-                                            onSelect = {},
-                                            onSeek = {},
-                                            onScrubStart = {},
-                                            onScrubEnd = {},
-                                            onMove = { _, _ -> },
-                                            onResizeStart = {},
-                                            onResize = { _, _, _ -> },
-                                            onResizeEnd = {},
-                                            onZoomChange = {
-                                                px = it
-                                                fittedPx = it
-                                            },
-                                            onFit = { vp ->
-                                                val next = TimelineMetrics.fitPxPerSecond(total17m, (vp - 12f).coerceAtLeast(1f))
-                                                px = next
-                                                fittedPx = next
-                                            },
-                                            onToggleMagnet = {},
-                                            onSplit = {},
-                                            onDelete = {},
-                                            onUndo = {},
-                                            onRedo = {},
-                                            onTrackBounds = { rect -> trackBottom = rect.bottom },
-                                            danmakuTimestamps = danmaku,
-                                            playheadMsProvider = { 52_000L },
-                                            modifier = timelineSize
-                                                .fillMaxWidth()
-                                                .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
-                                        )
                                     }
                                 }
                             }
@@ -381,6 +416,7 @@ class ClipEditorViewportTest {
                     }.use { scene ->
                         scene.render()
                         val nodes = scene.semanticsNodes()
+                        val allTexts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text } }
                         val jumpNode = nodes.firstOrNull {
                             it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "跳到此段" }
                         }
@@ -396,6 +432,25 @@ class ClipEditorViewportTest {
                         val timelineHeader = nodes.firstOrNull {
                             it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "主轨" }
                         }
+                        val toggleGroup = nodes.firstOrNull {
+                            it.config.getOrNull(SemanticsProperties.TestTag) == "editor_view_toggle_group"
+                        }
+                        val exportBtn = nodes.firstOrNull {
+                            it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "导出成片" }
+                        }
+                        val minWinBtn = nodes.firstOrNull {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("最小化窗口")
+                        }
+                        val closeWinBtn = nodes.firstOrNull {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().contains("关闭窗口")
+                        }
+                        topControlsClear = toggleGroup != null && exportBtn != null && minWinBtn != null && closeWinBtn != null &&
+                            toggleGroup.boundsInRoot.width > 120f &&
+                            toggleGroup.boundsInRoot.right <= exportBtn.boundsInRoot.left &&
+                            exportBtn.boundsInRoot.right <= minWinBtn.boundsInRoot.left &&
+                            closeWinBtn.boundsInRoot.right <= width.toFloat() &&
+                            toggleGroup.boundsInRoot.bottom <= 54f
+                        noDuplicateTopButtons = listOf("识别字幕", "烧录弹幕", "烧录字幕", "字幕样式", "显示弹幕").none { it in allTexts }
                         jumpBtnBottom = jumpNode?.boundsInRoot?.bottom ?: Float.MAX_VALUE
                         deleteBtnBottom = deleteNode?.boundsInRoot?.bottom ?: Float.MAX_VALUE
                         labelBottom = previewLabelNode?.boundsInRoot?.bottom ?: Float.MAX_VALUE
@@ -412,15 +467,191 @@ class ClipEditorViewportTest {
                             val img = scene.snapshot()
                             ImageIO.write(img, "png", File(captureDir, "editor-after-${width}x${height}.png"))
                         }
+                        if (captureDir != null && dark && width == 980) {
+                            val img = scene.snapshot()
+                            ImageIO.write(img, "png", File(captureDir, "editor-after-dark-${width}x${height}.png"))
+                        }
                     }
                 }
 
+                assertTrue("[$width x $height dark=$dark] 顶栏开关组/导出/窗控不得挤爆重叠或截断", topControlsClear)
+                assertTrue("[$width x $height dark=$dark] 顶栏与预览底栏不得再有重复按钮", noDuplicateTopButtons)
                 assertTrue("[$width x $height dark=$dark] 跳到此段/删除这一段不得溢出上半区 ($inspectorMaxBottom vs $stageBottom)", inspectorMaxBottom <= stageBottom)
                 assertTrue("[$width x $height dark=$dark] 右侧属性底部「跳到此段」必须完整可见 (bottom=$jumpBtnBottom)", jumpBtnBottom <= height.toFloat())
                 assertTrue("[$width x $height dark=$dark] 右侧属性底部「删除这一段」必须完整可见 (bottom=$deleteBtnBottom)", deleteBtnBottom <= height.toFloat())
                 assertTrue("[$width x $height dark=$dark] 预览底部提示必须完整可见 (bottom=$labelBottom)", labelBottom <= height.toFloat())
                 assertTrue("[$width x $height dark=$dark] 时间线主轨底缘必须在窗口内 (trackBottom=$trackBottom)", trackBottom <= height - 6f)
                 assertTrue("[$width x $height dark=$dark] 17 分钟视频应自动适配进一屏 (fittedPx=$fittedPx)", fittedPx < 1.5f)
+            }
+        }
+    }
+
+    @Test
+    fun `980x640 顶栏集中开关组可联动显隐礼物高能、弹幕与字幕`() {
+        val cacheDir = temp.newFolder("covers-toggles")
+        val cache = CoverFrameCache(cacheDir)
+        val totalMs = 60_000L
+        val source1 = ClipSource.session("bili_1/s1")
+        val videoSeg = ClipSegment.Video("v1", source1, ClipRange(0L, totalMs))
+        val previewFrame = createTestPreviewFrame()
+        val gifts = listOf(
+            GiftHighlightMarker(
+                id = "g1",
+                atMillis = 18_000L,
+                endMillis = 21_000L,
+                clipStartMs = 12_000L,
+                clipEndMs = 28_000L,
+                title = "醒目礼物",
+                subtitle = "50元",
+                totalYuan = 50.0,
+                eventCount = 1,
+                hasMember = false,
+                hasSuperChat = true,
+                primaryKind = DanmakuKind.SUPER_CHAT,
+                iconUrl = null,
+            ),
+        )
+        val danmakuTimes = (1..20).map { it * 2_500L }
+        val danmakuItems = listOf(DanmakuItem(5_000L, "高能来啦", user = "观众1", uid = 1L, kind = DanmakuKind.CHAT))
+        val cues = listOf(SubtitleCue(1_000L, 10_000L, "测试实时字幕显示"))
+        val chrome = WindowChromeActions(isMaximized = false, onMinimize = {}, onToggleMaximize = {}, onClose = {})
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(980, 640), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                        EditorTheme {
+                            var showGift by remember { mutableStateOf(true) }
+                            var showDm by remember { mutableStateOf(true) }
+                            var showSub by remember { mutableStateOf(true) }
+                            Column(Modifier.fillMaxSize().background(EditorColors.Background)) {
+                                ClipEditorTopBar(
+                                    title = "精简开关联动测试",
+                                    subtitle = "1 段 · 01:00",
+                                    canRename = true,
+                                    renamingTitle = false,
+                                    onBack = {},
+                                    onStartRename = {},
+                                    onCommitRename = {},
+                                    onCancelRename = {},
+                                    onTitleFocusChanged = {},
+                                    hasVideoSegment = true,
+                                    onAiHighlightsClick = {},
+                                    showGiftHighlights = showGift,
+                                    giftHighlightCount = gifts.size,
+                                    onToggleGiftHighlights = { showGift = !showGift },
+                                    showDanmaku = showDm,
+                                    danmakuCount = danmakuItems.size,
+                                    danmakuPopoverOpen = false,
+                                    onToggleDanmaku = { showDm = !showDm },
+                                    onToggleDanmakuPopover = {},
+                                    showSubtitles = showSub,
+                                    subtitleCount = cues.size,
+                                    onToggleSubtitles = { showSub = !showSub },
+                                    canExport = true,
+                                    exportRunning = false,
+                                    planningExport = false,
+                                    onExportClick = {},
+                                )
+                                ClipEditorSplitLayout(
+                                    hasDanmaku = showDm,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    hasGiftMarkers = showGift,
+                                    stage = { stageSize ->
+                                        PreviewPanel(
+                                            frameFlow = MutableStateFlow(previewFrame),
+                                            playing = false,
+                                            label = "第 1 段 · 01:00",
+                                            playheadMs = 5_000L,
+                                            totalMs = totalMs,
+                                            hasContent = true,
+                                            onTogglePlay = {},
+                                            subtitleCues = cues,
+                                            showDanmaku = showDm,
+                                            showSubtitles = showSub,
+                                            danmakuItems = danmakuItems,
+                                            modifier = stageSize.fillMaxWidth().padding(horizontal = 12.dp),
+                                        )
+                                    },
+                                ) { timelineSize ->
+                                    TimelineView(
+                                        segments = listOf(videoSeg),
+                                        selectedIndex = 0,
+                                        playheadMs = 5_000L,
+                                        pxPerSecond = 12f,
+                                        magnetEnabled = true,
+                                        canUndo = false,
+                                        canRedo = false,
+                                        canSplit = true,
+                                        segmentCovers = emptyMap(),
+                                        coverCache = cache,
+                                        onSelect = {},
+                                        onSeek = {},
+                                        onScrubStart = {},
+                                        onScrubEnd = {},
+                                        onMove = { _, _ -> },
+                                        onResizeStart = {},
+                                        onResize = { _, _, _ -> },
+                                        onResizeEnd = {},
+                                        onZoomChange = {},
+                                        onFit = {},
+                                        onToggleMagnet = {},
+                                        onSplit = {},
+                                        onDelete = {},
+                                        onUndo = {},
+                                        onRedo = {},
+                                        onTrackBounds = {},
+                                        danmakuTimestamps = danmakuTimes,
+                                        giftMarkers = gifts,
+                                        showDanmaku = showDm,
+                                        showGiftHighlights = showGift,
+                                        modifier = timelineSize.fillMaxWidth().padding(horizontal = 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }.use { scene ->
+                fun hasTag(tag: String) = scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun hasText(text: String) = scene.semanticsNodes().any {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == text }
+                }
+                fun clickTag(tag: String) {
+                    val n = scene.semanticsNodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                    scene.pointerDown(n.boundsInRoot.center)
+                    scene.pointerUp(n.boundsInRoot.center)
+                    scene.render()
+                }
+
+                scene.render()
+                assertTrue(hasTag("timeline_gift_strip"))
+                assertTrue(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasTag("preview_danmaku_overlay"))
+                assertTrue(hasTag("preview_subtitle_overlay"))
+                assertTrue(hasText("主轨 · 高能"))
+
+                // 1) 关闭「礼物高能」：隐藏 GiftMarkerStrip，轨头变为「主轨」
+                clickTag("toggle_gift_highlights")
+                assertFalse(hasTag("timeline_gift_strip"))
+                assertTrue(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨"))
+
+                // 2) 关闭「弹幕」：隐藏预览弹幕叠层与 DanmakuDensityStrip
+                clickTag("toggle_danmaku")
+                assertFalse(hasTag("timeline_danmaku_strip"))
+                assertFalse(hasTag("preview_danmaku_overlay"))
+                assertTrue(hasTag("preview_subtitle_overlay"))
+
+                // 3) 仅开启「礼物高能」（弹幕仍关）：只显示 GiftMarkerStrip，不显示 DanmakuDensityStrip
+                clickTag("toggle_gift_highlights")
+                assertTrue(hasTag("timeline_gift_strip"))
+                assertFalse(hasTag("timeline_danmaku_strip"))
+                assertTrue(hasText("主轨 · 高能"))
+
+                // 4) 关闭「字幕」：隐藏预览字幕叠层
+                clickTag("toggle_subtitles")
+                assertFalse(hasTag("preview_subtitle_overlay"))
             }
         }
     }

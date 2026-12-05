@@ -80,6 +80,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.DanmakuFilterConfig
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipProject
@@ -222,6 +224,11 @@ fun InspectorPanel(
     exportMarkInMs: Long? = null,
     exportMarkOutMs: Long? = null,
     onClearExportRange: () -> Unit = {},
+    showSubtitlesPreview: Boolean = true,
+    subtitlesStale: Boolean = false,
+    danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
+    danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
+    onOpenDanmakuSettings: (() -> Unit)? = null,
 ) {
     val segment = segments.getOrNull(selectedIndex)
     var currentTab by remember { mutableStateOf(activeTab) }
@@ -341,13 +348,24 @@ fun InspectorPanel(
                             subtitleStyle = subtitleStyle,
                             subtitleCues = subtitleCues,
                             subtitleStyleDirty = subtitleStyleDirty,
+                            showSubtitlesPreview = showSubtitlesPreview,
+                            subtitlesStale = subtitlesStale,
+                            danmakuStyle = danmakuStyle,
+                            danmakuFilter = danmakuFilter,
+                            burnDanmaku = exportOptions.burnDanmaku,
                             onSubtitleStyleChange = onSubtitleStyleChange,
                             onSaveSubtitleStyle = onSaveSubtitleStyle,
                             onResetSubtitleStyle = onResetSubtitleStyle,
+                            onOpenDanmakuSettings = onOpenDanmakuSettings,
+                            onGoToExportTab = {
+                                currentTab = InspectorTab.EXPORT
+                                onSelectTab(InspectorTab.EXPORT)
+                            },
                         )
                         InspectorTab.EXPORT -> ExportInspectorTab(
                             segments = segments,
                             subtitleCues = subtitleCues,
+                            subtitlesStale = subtitlesStale,
                             exportOptions = exportOptions,
                             onExportOptionsChange = onExportOptionsChange,
                             onExportClick = onExportClick,
@@ -357,6 +375,11 @@ fun InspectorPanel(
                             exportMarkInMs = exportMarkInMs,
                             exportMarkOutMs = exportMarkOutMs,
                             onClearExportRange = onClearExportRange,
+                            onOpenDanmakuSettings = onOpenDanmakuSettings,
+                            onGoToOverlayTab = {
+                                currentTab = InspectorTab.OVERLAY
+                                onSelectTab(InspectorTab.OVERLAY)
+                            },
                         )
                     }
                 }
@@ -432,19 +455,37 @@ private fun OverlayInspectorTab(
     subtitleStyle: SubtitleStyleConfig,
     subtitleCues: List<SubtitleCue>,
     subtitleStyleDirty: Boolean,
+    showSubtitlesPreview: Boolean,
+    subtitlesStale: Boolean,
+    danmakuStyle: DanmakuStyleConfig,
+    danmakuFilter: DanmakuFilterConfig,
+    burnDanmaku: Boolean,
     onSubtitleStyleChange: (SubtitleStyleConfig) -> Unit,
     onSaveSubtitleStyle: () -> Unit,
     onResetSubtitleStyle: () -> Unit,
+    onOpenDanmakuSettings: (() -> Unit)?,
+    onGoToExportTab: () -> Unit,
 ) {
     InspectorCardGroup {
-        InfoRow("时间线字幕", if (subtitleCues.isEmpty()) "暂无字幕" else "${subtitleCues.size} 条")
+        InfoRow(
+            "时间线字幕",
+            when {
+                subtitlesStale -> "${subtitleCues.size} 条（已失效，待重识）"
+                subtitleCues.isEmpty() -> "暂无字幕"
+                else -> "${subtitleCues.size} 条"
+            },
+        )
         InspectorHairline()
         InfoRow("样式状态", if (subtitleStyleDirty) "待保存修改" else "已同步全局")
     }
 
     Text(
-        text = "支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。",
-        color = EditorColors.TextSecondary,
+        text = if (showSubtitlesPreview) {
+            "支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。"
+        } else {
+            "当前预览已关闭「字幕」叠加层，可在顶栏开启「字幕」查看实时样式效果。"
+        },
+        color = if (showSubtitlesPreview) EditorColors.TextSecondary else EditorColors.Warning,
         fontSize = 10.5.sp,
         lineHeight = 15.sp,
     )
@@ -479,6 +520,45 @@ private fun OverlayInspectorTab(
             }
         }
     }
+
+    InspectorCardGroup {
+        val cleanDanmakuStyle = danmakuStyle.sanitized()
+        val filterCount = activeDanmakuFilterCount(danmakuFilter)
+        if (onOpenDanmakuSettings != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("弹幕样式与过滤", color = EditorColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "字号 ${(cleanDanmakuStyle.fontScale * 100f).roundToInt()}% · 过滤 $filterCount 项",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 10.sp,
+                        style = TabularNumberStyle,
+                    )
+                }
+                InspectorChip(label = "调整", selected = false, onClick = onOpenDanmakuSettings)
+            }
+            InspectorHairline()
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text("导出压制设置", color = EditorColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = if (burnDanmaku) "已开启弹幕烧录（在导出页管理）" else "字幕导出模式与弹幕烧录统一在导出页配置",
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.sp,
+                )
+            }
+            InspectorChip(label = "去导出页", selected = false, onClick = onGoToExportTab)
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -486,6 +566,7 @@ private fun OverlayInspectorTab(
 private fun ExportInspectorTab(
     segments: List<ClipSegment>,
     subtitleCues: List<SubtitleCue>,
+    subtitlesStale: Boolean,
     exportOptions: ClipExportOptions,
     onExportOptionsChange: (ClipExportOptions) -> Unit,
     onExportClick: () -> Unit,
@@ -495,6 +576,8 @@ private fun ExportInspectorTab(
     exportMarkInMs: Long?,
     exportMarkOutMs: Long?,
     onClearExportRange: () -> Unit,
+    onOpenDanmakuSettings: (() -> Unit)?,
+    onGoToOverlayTab: () -> Unit,
 ) {
     val hasValidExportRange = exportMarkedRangeOnly && exportMarkInMs != null &&
         exportMarkOutMs != null && exportMarkOutMs > exportMarkInMs
@@ -538,12 +621,19 @@ private fun ExportInspectorTab(
 
     // 1. 字幕导出方式
     InspectorCardGroup {
-        Text(
-            text = "字幕导出模式",
-            color = EditorColors.TextPrimary,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "字幕导出模式",
+                color = EditorColors.TextPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            InspectorChip(label = "字幕样式", selected = false, onClick = onGoToOverlayTab)
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -557,17 +647,18 @@ private fun ExportInspectorTab(
             }
         }
         Text(
-            text = when (currentMode) {
-                "none" -> "不导出字幕轨道，也不生成外挂 SRT"
-                "soft" -> "内嵌可开关软字幕轨道，并附带同名 .srt"
-                "burn" -> if (subtitleCues.isEmpty()) {
+            text = when {
+                subtitlesStale -> "时间线已手动调整，现有字幕已失效；导出将自动跳过字幕，请先在「剪口播」重新识别"
+                currentMode == "none" -> "不导出字幕轨道，也不生成外挂 SRT"
+                currentMode == "soft" -> "内嵌可开关软字幕轨道，并附带同名 .srt"
+                currentMode == "burn" -> if (subtitleCues.isEmpty()) {
                     "硬压制模式：当前时间线暂无字幕，导出时将自动跳过"
                 } else {
                     "按当前字幕样式硬压制到视频画面（共 ${subtitleCues.size} 条）"
                 }
                 else -> "跟随系统设置中的「剪辑成片字幕」偏好"
             },
-            color = EditorColors.TextSecondary,
+            color = if (subtitlesStale) EditorColors.Warning else EditorColors.TextSecondary,
             fontSize = 10.sp,
             lineHeight = 14.sp,
         )
@@ -581,6 +672,14 @@ private fun ExportInspectorTab(
             checked = exportOptions.burnDanmaku,
             onCheckedChange = { onExportOptionsChange(exportOptions.copy(burnDanmaku = it)) },
         )
+        if (onOpenDanmakuSettings != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                InspectorChip(label = "调整弹幕样式与过滤", selected = false, onClick = onOpenDanmakuSettings)
+            }
+        }
         AnimatedVisibility(
             visible = exportOptions.burnDanmaku,
             enter = fadeIn(tween(AppMotion.QuickDurationMs)) + expandVertically(AppMotion.ExpandSpring),
