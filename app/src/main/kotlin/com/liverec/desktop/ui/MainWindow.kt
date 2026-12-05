@@ -533,12 +533,16 @@ fun MainWindow(
                         feedback = when (event) {
                             is ReplaySaveEvent.Saved -> FeedbackMessage(
                                 DesktopFeedbackTone.Success,
-                                "已保存「${event.label}」最近 ${Format.formatDuration(event.durationMillis)}回放",
+                                formatReplaySavedToastMessage(event),
                             )
-                            is ReplaySaveEvent.Failed -> FeedbackMessage(
-                                DesktopFeedbackTone.Warning,
-                                "即时回放保存失败：${event.reason}",
-                            )
+                            is ReplaySaveEvent.Failed -> if (event.autoTriggered) {
+                                null
+                            } else {
+                                FeedbackMessage(
+                                    DesktopFeedbackTone.Warning,
+                                    "即时回放保存失败：${event.reason}",
+                                )
+                            }
                             null -> null
                         },
                         onDismiss = { if (replaySaveEvent === event) replaySaveEvent = null },
@@ -558,6 +562,16 @@ fun MainWindow(
                 }
             }
         }
+    }
+}
+
+internal fun formatReplaySavedToastMessage(event: ReplaySaveEvent.Saved): String {
+    val durationText = Format.formatDuration(event.durationMillis)
+    return if (event.autoTriggered) {
+        val reasonSuffix = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
+        "弹幕激增！已自动保存「${event.label}」最近 ${durationText}回放$reasonSuffix"
+    } else {
+        "已保存「${event.label}」最近 ${durationText}回放"
     }
 }
 

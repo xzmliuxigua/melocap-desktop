@@ -103,6 +103,9 @@ internal object ConfigTransfer {
             segmentMinutes = if (raw.has("segmentMinutes")) decoded.segmentMinutes else local.segmentMinutes,
             replayDurationSeconds = if (raw.has("replayDurationSeconds")) decoded.replayDurationSeconds else local.replayDurationSeconds,
             replayMaxBufferBytes = if (raw.has("replayMaxBufferBytes")) decoded.replayMaxBufferBytes else local.replayMaxBufferBytes,
+            replayAutoSaveOnDanmakuSurge = if (raw.has("replayAutoSaveOnDanmakuSurge")) decoded.replayAutoSaveOnDanmakuSurge else local.replayAutoSaveOnDanmakuSurge,
+            replaySurgeSensitivity = if (raw.has("replaySurgeSensitivity")) decoded.replaySurgeSensitivity else local.replaySurgeSensitivity,
+            replaySurgeCooldownSeconds = if (raw.has("replaySurgeCooldownSeconds")) decoded.replaySurgeCooldownSeconds else local.replaySurgeCooldownSeconds,
             recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
             autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
             // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关

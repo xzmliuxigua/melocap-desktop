@@ -8,6 +8,7 @@ import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.Platforms
@@ -43,6 +44,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 让界面、系统托盘和后台任务能观察并控制全局监控状态。
  */
 object MonitorHost {
+
+    private data class ReplayPolicySnapshot(
+        val durationSeconds: Int,
+        val maxBufferBytes: Long,
+        val perRoomDurationByKey: Map<String, Int>,
+        val autoSaveOnSurge: Boolean,
+        val surgeSensitivity: ReplaySurgeSensitivity,
+        val surgeCooldownSeconds: Int,
+    )
 
     private const val TAG = "MonitorHost"
 
@@ -133,6 +143,9 @@ object MonitorHost {
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
             filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
             ffmpegPath = ffmpegPath,
+            replayAutoSaveOnDanmakuSurge = { storeInstance.config.value.replayAutoSaveOnDanmakuSurge },
+            replaySurgeSensitivity = { storeInstance.config.value.replaySurgeSensitivity },
+            replaySurgeCooldownSeconds = { storeInstance.config.value.replaySurgeCooldownSeconds },
         )
 
         replayStartupCleanupJob = scope.launch(Dispatchers.IO) {
@@ -144,16 +157,22 @@ object MonitorHost {
         // 覆盖项按会话键索引；房间资料或其他设置的变化不必重新裁剪缓冲区。
         scope.launch(Dispatchers.IO) {
             combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
-                Triple(
-                    cfg.replayDurationSeconds,
-                    cfg.replayMaxBufferBytes,
-                    streamers.associate { it.sessionKey to it.replayDurationSeconds },
+                ReplayPolicySnapshot(
+                    durationSeconds = cfg.replayDurationSeconds,
+                    maxBufferBytes = cfg.replayMaxBufferBytes,
+                    perRoomDurationByKey = streamers.associate { it.sessionKey to it.replayDurationSeconds },
+                    autoSaveOnSurge = cfg.replayAutoSaveOnDanmakuSurge,
+                    surgeSensitivity = cfg.replaySurgeSensitivity,
+                    surgeCooldownSeconds = cfg.replaySurgeCooldownSeconds,
                 )
-            }.distinctUntilChanged().collect { (durationSeconds, maxBufferBytes, perRoomDurationByKey) ->
+            }.distinctUntilChanged().collect { policy ->
                 ReplayController.applyConfigUpdate(
-                    globalDurationSeconds = durationSeconds,
-                    maxBufferBytes = maxBufferBytes,
-                    perRoomDurationByKey = perRoomDurationByKey,
+                    globalDurationSeconds = policy.durationSeconds,
+                    maxBufferBytes = policy.maxBufferBytes,
+                    perRoomDurationByKey = policy.perRoomDurationByKey,
+                    autoSaveOnDanmakuSurge = policy.autoSaveOnSurge,
+                    surgeSensitivity = policy.surgeSensitivity,
+                    surgeCooldownSeconds = policy.surgeCooldownSeconds,
                 )
             }
         }

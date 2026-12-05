@@ -710,6 +710,62 @@ private fun InstantReplaySettings(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         ReplaySettingRow(
+            label = "弹幕激增自动保存",
+            description = "缓冲期间，聊天与醒目留言突发刷屏时自动抓取并保存当前回放（自动排除礼物横幅与开播预热期）",
+        ) {
+            DesktopSwitch(
+                checked = config.replayAutoSaveOnDanmakuSurge,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig { it.copy(replayAutoSaveOnDanmakuSurge = enabled) }
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = config.replayAutoSaveOnDanmakuSurge,
+            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "激增灵敏度",
+                    description = "${config.replaySurgeSensitivity.description}；需同时达到短窗数量与相对历史基线倍率",
+                ) {
+                    DesktopSegmentedControl(
+                        options = ReplaySurgeSensitivity.entries,
+                        selected = config.replaySurgeSensitivity,
+                        labelFor = { it.displayName },
+                        onSelect = { sensitivity ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgeSensitivity = sensitivity) }
+                        },
+                        slotWidth = 72.dp,
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "防连存冷却时间",
+                    description = "同一直播间冷却期内或仍有回放导出未完成时不再连存；缓冲不足 15 秒时也会跳过",
+                ) {
+                    DesktopDropdown(
+                        options = MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES,
+                        selected = config.replaySurgeCooldownSeconds,
+                        labelFor = { formatReplaySurgeCooldownLabel(it) },
+                        onSelect = { seconds ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgeCooldownSeconds = seconds) }
+                        },
+                        modifier = Modifier.width(144.dp),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        ReplaySettingRow(
             label = "Windows 全局快捷键",
             description = "开启后，西瓜录制不在前台时也能按快捷键保存回放",
         ) {

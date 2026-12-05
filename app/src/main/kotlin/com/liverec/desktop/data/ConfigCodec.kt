@@ -71,6 +71,9 @@ internal object ConfigCodec {
         put("recordDanmaku", config.recordDanmaku)
         put("replayDurationSeconds", config.replayDurationSeconds)
         put("replayMaxBufferBytes", config.replayMaxBufferBytes)
+        put("replayAutoSaveOnDanmakuSurge", config.replayAutoSaveOnDanmakuSurge)
+        put("replaySurgeSensitivity", config.replaySurgeSensitivity.id)
+        put("replaySurgeCooldownSeconds", config.replaySurgeCooldownSeconds)
 
         // 桌面专属字段
         put("replayHotkeyEnabled", config.replayHotkeyEnabled)
@@ -175,6 +178,12 @@ internal object ConfigCodec {
         recordDanmaku = json.optBoolean("recordDanmaku", true),
         replayDurationSeconds = json.optInt("replayDurationSeconds", MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS),
         replayMaxBufferBytes = json.optLong("replayMaxBufferBytes", MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES),
+        replayAutoSaveOnDanmakuSurge = json.optBoolean("replayAutoSaveOnDanmakuSurge", true),
+        replaySurgeSensitivity = ReplaySurgeSensitivity.fromId(json.optString("replaySurgeSensitivity")),
+        replaySurgeCooldownSeconds = json.optInt(
+            "replaySurgeCooldownSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS,
+        ),
 
         // 桌面专属字段
         replayHotkeyEnabled = json.optBoolean("replayHotkeyEnabled", true),

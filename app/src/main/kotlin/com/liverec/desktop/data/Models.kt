@@ -17,6 +17,23 @@ const val INHERIT_SWITCH = -1
 const val SWITCH_OFF = 0
 const val SWITCH_ON = 1
 
+enum class ReplaySurgeSensitivity(
+    val id: String,
+    val displayName: String,
+    val description: String,
+) {
+    HIGH("high", "高灵敏", "更快捕捉小型弹幕刷屏，适合冷清或慢节奏直播间"),
+    BALANCED("balanced", "标准", "兼顾冷清与热闹房间，避免零星发言误触发"),
+    LOW("low", "高门槛", "仅在明显刷屏爆梗时自动保存，适合高人气热闹直播间");
+
+    companion object {
+        val DEFAULT = BALANCED
+
+        fun fromId(id: String?): ReplaySurgeSensitivity =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 enum class LiveTriggerMode(val id: String, val displayName: String) {
     FULL_RECORD("full_record", "自动完整录制"),
     INSTANT_REPLAY("instant_replay", "即时回放缓冲"),
@@ -424,6 +441,9 @@ data class MonitorConfig(
     val replayMaxBufferBytes: Long = DEFAULT_REPLAY_MAX_BUFFER_BYTES,
     val replayHotkeyEnabled: Boolean = true,
     val replayHotkey: String = DEFAULT_REPLAY_HOTKEY,
+    val replayAutoSaveOnDanmakuSurge: Boolean = true,
+    val replaySurgeSensitivity: ReplaySurgeSensitivity = ReplaySurgeSensitivity.DEFAULT,
+    val replaySurgeCooldownSeconds: Int = DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS,
 ) {
     fun sanitized(): MonitorConfig = copy(
         aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
@@ -436,6 +456,7 @@ data class MonitorConfig(
         replayDurationSeconds = sanitizeReplayDurationSeconds(replayDurationSeconds),
         replayMaxBufferBytes = replayMaxBufferBytes.coerceAtLeast(0L),
         replayHotkey = replayHotkey.trim().ifBlank { DEFAULT_REPLAY_HOTKEY },
+        replaySurgeCooldownSeconds = sanitizeReplaySurgeCooldownSeconds(replaySurgeCooldownSeconds),
         subtitleEngineMode = if (subtitleEngineMode == "cloud") "cloud" else "local",
         subtitleAsrApiUrl = subtitleAsrApiUrl.trim(),
         subtitleAsrApiKey = subtitleAsrApiKey.trim(),
@@ -487,6 +508,12 @@ data class MonitorConfig(
 
         const val DEFAULT_REPLAY_HOTKEY = "Alt+F10"
 
+        const val MIN_REPLAY_SURGE_COOLDOWN_SECONDS = 30
+        const val MAX_REPLAY_SURGE_COOLDOWN_SECONDS = 600
+        const val DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS = 60
+
+        val REPLAY_SURGE_COOLDOWN_CHOICES = listOf(30, 60, 120, 180, 300, 600)
+
         fun defaultRecordingRoot(): String {
             val userHome = System.getProperty("user.home") ?: "C:"
             return File(userHome, "LiveRecRecordings").absolutePath
@@ -509,6 +536,21 @@ fun effectiveReplayDurationSeconds(perRoom: Int, global: Int): Int =
 fun formatReplayDurationLabel(seconds: Int, inheritLabel: String = "跟随全局默认"): String {
     if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
     val clean = sanitizeReplayDurationSeconds(seconds)
+    return when {
+        clean < 60 -> "$clean 秒"
+        clean % 60 == 0 -> "${clean / 60} 分钟"
+        else -> "${clean / 60} 分 ${clean % 60} 秒"
+    }
+}
+
+fun sanitizeReplaySurgeCooldownSeconds(seconds: Int): Int =
+    seconds.coerceIn(
+        MonitorConfig.MIN_REPLAY_SURGE_COOLDOWN_SECONDS,
+        MonitorConfig.MAX_REPLAY_SURGE_COOLDOWN_SECONDS,
+    )
+
+fun formatReplaySurgeCooldownLabel(seconds: Int): String {
+    val clean = sanitizeReplaySurgeCooldownSeconds(seconds)
     return when {
         clean < 60 -> "$clean 秒"
         clean % 60 == 0 -> "${clean / 60} 分钟"

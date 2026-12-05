@@ -8,9 +8,11 @@ import com.liverec.desktop.danmaku.effectivePriceCoin
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
+import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.effectiveSwitch
+import com.liverec.desktop.data.sanitizeReplaySurgeCooldownSeconds
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.PlatformId
@@ -96,6 +98,8 @@ sealed interface ReplaySaveEvent {
         val durationMillis: Long,
         val sizeBytes: Long,
         val viaHotkey: Boolean,
+        val autoTriggered: Boolean = false,
+        val triggerReason: String? = null,
     ) : ReplaySaveEvent
 
     data class Failed(
@@ -103,6 +107,7 @@ sealed interface ReplaySaveEvent {
         val label: String?,
         val reason: String,
         val viaHotkey: Boolean,
+        val autoTriggered: Boolean = false,
     ) : ReplaySaveEvent
 }
 
@@ -117,6 +122,7 @@ object ReplayController {
         val bufferDir: File,
         val buffer: ReplayChunkBuffer,
         val danmakuBuffer: ReplayDanmakuBuffer?,
+        val surgeDetector: ReplayDanmakuSurgeDetector?,
         val recorder: FlvRecorder,
         val directoryKey: String,
     ) {
@@ -168,6 +174,15 @@ object ReplayController {
 
     @Volatile
     private var filterDuplicateDanmakuProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replayAutoSaveOnDanmakuSurgeProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replaySurgeSensitivityProvider: () -> ReplaySurgeSensitivity = { ReplaySurgeSensitivity.DEFAULT }
+
+    @Volatile
+    private var replaySurgeCooldownSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS }
 
     @Volatile
     private var ffmpegPathProvider: () -> String = {
@@ -223,6 +238,9 @@ object ReplayController {
         ffmpegPath: () -> String = {
             com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
         },
+        replayAutoSaveOnDanmakuSurge: () -> Boolean = { true },
+        replaySurgeSensitivity: () -> ReplaySurgeSensitivity = { ReplaySurgeSensitivity.DEFAULT },
+        replaySurgeCooldownSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS },
     ) {
         replayDurationSecondsProvider = replayDurationSeconds
         replayMaxBufferBytesProvider = replayMaxBufferBytes
@@ -232,14 +250,21 @@ object ReplayController {
         recordDanmakuSuperChatProvider = recordDanmakuSuperChat
         filterDuplicateDanmakuProvider = filterDuplicateDanmaku
         ffmpegPathProvider = ffmpegPath
+        replayAutoSaveOnDanmakuSurgeProvider = replayAutoSaveOnDanmakuSurge
+        replaySurgeSensitivityProvider = replaySurgeSensitivity
+        replaySurgeCooldownSecondsProvider = replaySurgeCooldownSeconds
     }
 
-    /** 全局设置修改后立即调整现有缓冲区，不必重启正在进行的回放。 */
+    /** 全局设置修改后立即调整现有缓冲区与激增检测策略，不必重启正在进行的回放。 */
     fun applyConfigUpdate(
         globalDurationSeconds: Int,
         maxBufferBytes: Long,
         perRoomDurationByKey: Map<String, Int> = emptyMap(),
+        autoSaveOnDanmakuSurge: Boolean = replayAutoSaveOnDanmakuSurgeProvider(),
+        surgeSensitivity: ReplaySurgeSensitivity = replaySurgeSensitivityProvider(),
+        surgeCooldownSeconds: Int = replaySurgeCooldownSecondsProvider(),
     ) {
+        val cleanCooldown = sanitizeReplaySurgeCooldownSeconds(surgeCooldownSeconds)
         val durations = mutableMapOf<String, Int>()
         synchronized(lock) {
             val updated = _sessions.value.map { session ->
@@ -258,10 +283,18 @@ object ReplayController {
                 )
                 handle.buffer.updateLimits(seconds * 1_000L, maxBufferBytes.coerceAtLeast(0L))
                 handle.danmakuBuffer?.updateWindow(seconds * 1_000L)
+                handle.surgeDetector?.updateConfig(
+                    enabled = autoSaveOnDanmakuSurge,
+                    sensitivity = surgeSensitivity,
+                    cooldownSeconds = cleanCooldown,
+                )
             }
         }
         replayDurationSecondsProvider = { globalDurationSeconds }
         replayMaxBufferBytesProvider = { maxBufferBytes.coerceAtLeast(0L) }
+        replayAutoSaveOnDanmakuSurgeProvider = { autoSaveOnDanmakuSurge }
+        replaySurgeSensitivityProvider = { surgeSensitivity }
+        replaySurgeCooldownSecondsProvider = { cleanCooldown }
     }
 
     fun start(
@@ -366,7 +399,12 @@ object ReplayController {
         job?.join()
     }
 
-    fun saveReplay(key: String, viaHotkey: Boolean = false): Boolean {
+    fun saveReplay(
+        key: String,
+        viaHotkey: Boolean = false,
+        autoTriggered: Boolean = false,
+        triggerReason: String? = null,
+    ): Boolean {
         val captured: Triple<Handle, ReplaySnapshot, ReplaySession>
         val frozenDanmaku: List<DanmakuItem>
         synchronized(lock) {
@@ -375,7 +413,15 @@ object ReplayController {
             if (handle == null || sessionSnapshot == null || handle.stopped ||
                 sessionSnapshot.phase != ReplayPhase.BUFFERING
             ) {
-                emitFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey)
+                if (autoTriggered) {
+                    AppLog.i(TAG, "$key 弹幕激增自动保存跳过：缓冲区未就绪")
+                } else {
+                    emitFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey, autoTriggered)
+                }
+                return false
+            }
+            if (autoTriggered && sessionSnapshot.savingCount > 0) {
+                AppLog.i(TAG, "$key 弹幕激增自动保存跳过：已有 ${sessionSnapshot.savingCount} 个回放正在保存")
                 return false
             }
             handle.inFlightExports.incrementAndGet()
@@ -384,13 +430,23 @@ object ReplayController {
             } catch (error: Exception) {
                 handle.inFlightExports.decrementAndGet()
                 AppLog.w(TAG, "建立回放快照失败：${error.message}", error)
-                emitFailure(key, sessionSnapshot.label, error.message ?: "建立回放快照失败", viaHotkey)
+                if (!autoTriggered) {
+                    emitFailure(key, sessionSnapshot.label, error.message ?: "建立回放快照失败", viaHotkey, autoTriggered)
+                }
                 return false
             }
             if (snapshot == null) {
                 handle.inFlightExports.decrementAndGet()
-                emitFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey)
+                if (autoTriggered) {
+                    AppLog.i(TAG, "$key 弹幕激增自动保存跳过：当前回放缓冲暂无可保存画面")
+                } else {
+                    emitFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey, autoTriggered)
+                }
                 return false
+            }
+            if (!autoTriggered) {
+                // 手动保存同步记录冷却基点，避免紧接着抵达的迟到弹幕再次自动连存同一片段。
+                handle.surgeDetector?.markSaved(handle.recorder.stats.value.outputDurationMillis)
             }
             frozenDanmaku = try {
                 handle.danmakuBuffer?.snapshotSlice(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs).orEmpty()
@@ -439,6 +495,12 @@ object ReplayController {
                 val outcome = exportResult.getOrNull()
                 synchronized(lock) {
                     if (outcome != null) {
+                        if (autoTriggered) {
+                            AppLog.i(
+                                TAG,
+                                "$key 弹幕激增自动保存完成：${outcome.file.name}（${outcome.durationMillis / 1000}s，${triggerReason ?: "弹幕激增"}）",
+                            )
+                        }
                         mutate(key) {
                             it.copy(
                                 savingCount = (it.savingCount - 1).coerceAtLeast(0),
@@ -462,12 +524,17 @@ object ReplayController {
                                 durationMillis = outcome.durationMillis,
                                 sizeBytes = outcome.sizeBytes,
                                 viaHotkey = viaHotkey,
+                                autoTriggered = autoTriggered,
+                                triggerReason = triggerReason,
                             ),
                         )
                     } else {
                         val reason = exportResult.exceptionOrNull()?.message ?: "即时回放导出失败"
+                        if (autoTriggered) {
+                            AppLog.w(TAG, "$key 弹幕激增自动保存失败：$reason")
+                        }
                         mutate(key) { it.copy(savingCount = (it.savingCount - 1).coerceAtLeast(0), message = reason) }
-                        emitFailure(key, label, reason, viaHotkey)
+                        emitFailure(key, label, reason, viaHotkey, autoTriggered)
                     }
                 }
             } finally {
@@ -611,6 +678,15 @@ object ReplayController {
                 ReplayDanmakuBuffer(targetSeconds * 1_000L, sessionPlatform = platform)
             } else null
             danmakuBuffer = replayDanmaku
+            val surgeDetector = if (enableDanmaku) {
+                ReplayDanmakuSurgeDetector(
+                    sessionPlatform = platform,
+                    enabled = runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+                    sensitivity = runCatching(replaySurgeSensitivityProvider).getOrDefault(ReplaySurgeSensitivity.DEFAULT),
+                    cooldownSeconds = runCatching(replaySurgeCooldownSecondsProvider)
+                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
+                )
+            } else null
 
             val recorder = FlvRecorder(
                 sessionDir = dir,
@@ -621,15 +697,21 @@ object ReplayController {
                 ffmpegBinProvider = { ffmpegPathProvider() },
                 tagSink = chunkBuffer,
             )
-            val replayHandle = Handle(key, dir, chunkBuffer, replayDanmaku, recorder, directoryKey)
+            val replayHandle = Handle(key, dir, chunkBuffer, replayDanmaku, surgeDetector, recorder, directoryKey)
             handle = replayHandle
             synchronized(lock) {
-                // 配置可能在 PREPARING 阶段变更；发布句柄前再用最新窗口/容量对齐一次。
+                // 配置可能在 PREPARING 阶段变更；发布句柄前再用最新窗口/容量/激增检测策略对齐一次。
                 val latestWindowSeconds = session(key)?.targetWindowSeconds ?: targetSeconds
                 val latestMaxBytes = runCatching { replayMaxBufferBytesProvider().coerceAtLeast(0L) }
                     .getOrDefault(maxBufferBytes)
                 chunkBuffer.updateLimits(latestWindowSeconds * 1_000L, latestMaxBytes)
                 replayDanmaku?.updateWindow(latestWindowSeconds * 1_000L)
+                surgeDetector?.updateConfig(
+                    enabled = runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+                    sensitivity = runCatching(replaySurgeSensitivityProvider).getOrDefault(ReplaySurgeSensitivity.DEFAULT),
+                    cooldownSeconds = runCatching(replaySurgeCooldownSecondsProvider)
+                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
+                )
                 handles[key] = replayHandle
             }
 
@@ -663,10 +745,13 @@ object ReplayController {
             if (replayDanmaku != null) {
                 danmakuJob = scope.launch {
                     collectReplayDanmaku(
+                        sessionKey = key,
                         recorder = recorder,
                         roomId = roomId,
                         platform = platform,
                         target = replayDanmaku,
+                        surgeDetector = surgeDetector,
+                        buffer = chunkBuffer,
                         overrides = overrides,
                     )
                 }
@@ -714,10 +799,13 @@ object ReplayController {
     }
 
     private suspend fun collectReplayDanmaku(
+        sessionKey: String,
         recorder: FlvRecorder,
         roomId: String,
         platform: PlatformId,
         target: ReplayDanmakuBuffer,
+        surgeDetector: ReplayDanmakuSurgeDetector?,
+        buffer: ReplayChunkBuffer,
         overrides: RoomOverrides,
     ) {
         recorder.stats.first { it.firstTagAtMillis > 0L }
@@ -726,6 +814,7 @@ object ReplayController {
             AppLog.i(TAG, "${platform.displayName} 的弹幕还没实现，本场回放只缓存媒体")
             return
         }
+        surgeDetector?.markCollectorStarted(position())
         val allowGift = effectiveSwitch(overrides.recordDanmakuGift, runCatching(recordDanmakuGiftProvider).getOrDefault(false))
         val allowSuperChat = effectiveSwitch(
             overrides.recordDanmakuSuperChat,
@@ -743,6 +832,29 @@ object ReplayController {
                 }
                 if (item.kind == DanmakuKind.SUPER_CHAT && !allowSuperChat) return@run
                 target.append(item)
+
+                if (surgeDetector != null) {
+                    val sessionState = session(sessionKey)
+                    val bufferStats = buffer.snapshotStats()
+                    val isBuffering = sessionState?.phase == ReplayPhase.BUFFERING && bufferStats.hasContent
+                    val targetWindowMillis = (sessionState?.targetWindowSeconds ?: MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS) * 1_000L
+                    val decision = surgeDetector.onDanmaku(
+                        item = item,
+                        bufferedMillis = bufferStats.bufferedMillis,
+                        isBuffering = isBuffering,
+                        savingCount = sessionState?.savingCount ?: 0,
+                        targetWindowMillis = targetWindowMillis,
+                    )
+                    if (decision is ReplayDanmakuSurgeDetector.Decision.Triggered) {
+                        AppLog.i(TAG, "$sessionKey 检测到弹幕激增（${decision.summary}），自动触发保存即时回放")
+                        saveReplay(
+                            key = sessionKey,
+                            viaHotkey = false,
+                            autoTriggered = true,
+                            triggerReason = decision.summary,
+                        )
+                    }
+                }
             }
         } catch (error: CancellationException) {
             throw error
@@ -776,8 +888,14 @@ object ReplayController {
         if (remove) _sessions.update { current -> current.filterNot { it.key == key } }
     }
 
-    private fun emitFailure(key: String?, label: String?, reason: String, viaHotkey: Boolean) {
-        _saveEvents.tryEmit(ReplaySaveEvent.Failed(key, label, reason, viaHotkey))
+    private fun emitFailure(
+        key: String?,
+        label: String?,
+        reason: String,
+        viaHotkey: Boolean,
+        autoTriggered: Boolean = false,
+    ) {
+        _saveEvents.tryEmit(ReplaySaveEvent.Failed(key, label, reason, viaHotkey, autoTriggered))
     }
 
     private fun mutate(key: String, transform: (ReplaySession) -> ReplaySession) {

@@ -6,11 +6,14 @@ import com.liverec.desktop.data.ConfigTransfer
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
+import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.formatReplayDurationLabel
+import com.liverec.desktop.data.formatReplaySurgeCooldownLabel
 import com.liverec.desktop.data.sanitizePerRoomReplayDurationSeconds
 import com.liverec.desktop.data.sanitizeReplayDurationSeconds
+import com.liverec.desktop.data.sanitizeReplaySurgeCooldownSeconds
 import com.liverec.desktop.platform.PlatformId
 import org.json.JSONArray
 import org.json.JSONObject
@@ -396,5 +399,90 @@ class ConfigCodecReplayTest {
             importedConfig(JSONObject().put("replayDurationSeconds", Int.MAX_VALUE).put("replayMaxBufferBytes", -1L)),
         )
         assertEquals(local.copy(replayDurationSeconds = 1200, replayMaxBufferBytes = 0L), high)
+    }
+
+    @Test
+    fun `danmaku surge replay fields default to enabled and roundtrip through ConfigCodec`() {
+        val defaults = MonitorConfig()
+        assertTrue(defaults.replayAutoSaveOnDanmakuSurge)
+        assertEquals(ReplaySurgeSensitivity.BALANCED, defaults.replaySurgeSensitivity)
+        assertEquals(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS, defaults.replaySurgeCooldownSeconds)
+        assertEquals(60, defaults.replaySurgeCooldownSeconds)
+
+        val custom = MonitorConfig(
+            replayAutoSaveOnDanmakuSurge = false,
+            replaySurgeSensitivity = ReplaySurgeSensitivity.LOW,
+            replaySurgeCooldownSeconds = 180,
+        )
+        val encoded = JSONObject(ConfigCodec.encodeConfig(custom).toString())
+        assertFalse(encoded.getBoolean("replayAutoSaveOnDanmakuSurge"))
+        assertEquals("low", encoded.getString("replaySurgeSensitivity"))
+        assertEquals(180, encoded.getInt("replaySurgeCooldownSeconds"))
+        assertEquals(custom, ConfigCodec.decodeConfig(encoded))
+
+        val legacy = ConfigCodec.decodeConfig(JSONObject())
+        assertTrue(legacy.replayAutoSaveOnDanmakuSurge)
+        assertEquals(ReplaySurgeSensitivity.BALANCED, legacy.replaySurgeSensitivity)
+        assertEquals(60, legacy.replaySurgeCooldownSeconds)
+    }
+
+    @Test
+    fun `danmaku surge sensitivity and cooldown sanitization handle boundary and legacy inputs`() {
+        ReplaySurgeSensitivity.entries.forEach { entry ->
+            assertEquals(entry, ReplaySurgeSensitivity.fromId(entry.id))
+            assertEquals(entry, ReplaySurgeSensitivity.fromId(" ${entry.id.uppercase()} "))
+        }
+        assertEquals(ReplaySurgeSensitivity.BALANCED, ReplaySurgeSensitivity.fromId(null))
+        assertEquals(ReplaySurgeSensitivity.BALANCED, ReplaySurgeSensitivity.fromId("unknown"))
+
+        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(Int.MIN_VALUE))
+        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(0))
+        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(29))
+        assertEquals(120, sanitizeReplaySurgeCooldownSeconds(120))
+        assertEquals(600, sanitizeReplaySurgeCooldownSeconds(601))
+        assertEquals(600, sanitizeReplaySurgeCooldownSeconds(Int.MAX_VALUE))
+
+        assertEquals(listOf(30, 60, 120, 180, 300, 600), MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES)
+        assertEquals("30 秒", formatReplaySurgeCooldownLabel(30))
+        assertEquals("1 分钟", formatReplaySurgeCooldownLabel(60))
+        assertEquals("2 分钟", formatReplaySurgeCooldownLabel(120))
+        assertEquals("10 分钟", formatReplaySurgeCooldownLabel(600))
+
+        val sanitized = ConfigCodec.decodeConfig(
+            JSONObject()
+                .put("replayAutoSaveOnDanmakuSurge", false)
+                .put("replaySurgeSensitivity", "future_level")
+                .put("replaySurgeCooldownSeconds", Int.MAX_VALUE),
+        )
+        assertFalse(sanitized.replayAutoSaveOnDanmakuSurge)
+        assertEquals(ReplaySurgeSensitivity.BALANCED, sanitized.replaySurgeSensitivity)
+        assertEquals(600, sanitized.replaySurgeCooldownSeconds)
+    }
+
+    @Test
+    fun `ConfigTransfer preserves danmaku surge preferences and merges them incrementally`() {
+        val source = MonitorConfig(
+            replayAutoSaveOnDanmakuSurge = false,
+            replaySurgeSensitivity = ReplaySurgeSensitivity.HIGH,
+            replaySurgeCooldownSeconds = 300,
+        )
+        val exported = ConfigTransfer.export(source, emptyList(), 1L)
+        val parsed = ConfigTransfer.parse(exported)!!
+        val applied = ConfigTransfer.applyImportedConfig(MonitorConfig(), parsed)
+        assertFalse(applied.replayAutoSaveOnDanmakuSurge)
+        assertEquals(ReplaySurgeSensitivity.HIGH, applied.replaySurgeSensitivity)
+        assertEquals(300, applied.replaySurgeCooldownSeconds)
+
+        // 旧配置不带激增字段时，不得覆盖本地已选设置
+        val localCustom = MonitorConfig(
+            replayAutoSaveOnDanmakuSurge = false,
+            replaySurgeSensitivity = ReplaySurgeSensitivity.LOW,
+            replaySurgeCooldownSeconds = 180,
+        )
+        val partialApplied = ConfigTransfer.applyImportedConfig(
+            localCustom,
+            importedConfig(JSONObject().put("replayDurationSeconds", 120)),
+        )
+        assertEquals(localCustom.copy(replayDurationSeconds = 120), partialApplied)
     }
 }
