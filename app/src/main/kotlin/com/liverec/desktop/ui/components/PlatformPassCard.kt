@@ -1,8 +1,10 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
@@ -11,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,8 +31,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +54,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -67,6 +73,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -98,6 +106,7 @@ import com.liverec.desktop.ui.screens.monitorActionLabel
 import com.liverec.desktop.ui.screens.monitorActions
 import com.liverec.desktop.ui.screens.monitorTelemetry
 import com.liverec.desktop.ui.screens.presentedStatus
+import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
@@ -266,10 +275,10 @@ internal fun PlatformPassCard(
                 .let { mod ->
                     if (!isDark) {
                         mod.shadow(
-                            elevation = (1.8f + glowAlpha * 3.2f).dp,
+                            elevation = (3.0f + glowAlpha * 3.0f).dp,
                             shape = PassCardShape,
-                            ambientColor = avatarColor.copy(alpha = 0.08f + glowAlpha * 0.08f),
-                            spotColor = platformAccent.copy(alpha = 0.10f + glowAlpha * 0.12f),
+                            ambientColor = Color(0xFF141826).copy(alpha = 0.075f + glowAlpha * 0.045f),
+                            spotColor = Color(0xFF141826).copy(alpha = 0.11f + glowAlpha * 0.06f),
                         )
                     } else mod
                 }
@@ -277,11 +286,23 @@ internal fun PlatformPassCard(
                 // 底卡必须保持 100% 不透明，避免浅色模式下 Modifier.shadow 内部投影渗透成一块内嵌方框
                 .background(AppleColors.CardBackground)
                 .border(
-                    width = if (selected || row.activeRecording) 1.1.dp else 0.8.dp,
-                    color = when {
-                        selected -> platformAccent.copy(alpha = if (isDark) 0.62f else 0.52f)
-                        row.activeRecording -> StatusColors.Recording.copy(alpha = if (isDark) 0.45f else 0.36f)
-                        else -> AppleColors.HairlineBorder
+                    width = if (isDark) {
+                        if (selected || row.activeRecording) 1.1.dp else 0.8.dp
+                    } else {
+                        if (selected || row.activeRecording) 1.25.dp else 1.0.dp
+                    },
+                    color = if (isDark) {
+                        when {
+                            selected -> platformAccent.copy(alpha = 0.62f)
+                            row.activeRecording -> StatusColors.Recording.copy(alpha = 0.45f)
+                            else -> AppleColors.HairlineBorder
+                        }
+                    } else {
+                        when {
+                            selected -> platformAccent.copy(alpha = 0.68f)
+                            row.activeRecording -> StatusColors.Recording.copy(alpha = 0.54f)
+                            else -> lerp(Color(0xFFD5DBE6), platformAccent, glowAlpha * 0.28f)
+                        }
                     },
                     shape = PassCardShape,
                 ),
@@ -290,7 +311,12 @@ internal fun PlatformPassCard(
             val avatarWidth = (maxWidth * 0.46f)
                 .coerceIn(112.dp, 220.dp)
                 .coerceAtMost((maxWidth - 196.dp).coerceAtLeast(72.dp))
-            val avatarBleedWidth = (avatarWidth + 58.dp).coerceAtMost(maxWidth * 0.72f)
+            val avatarBleedWidth = if (isDark) {
+                (avatarWidth + 58.dp).coerceAtMost(maxWidth * 0.72f)
+            } else {
+                // 浅色下严格在正文起点（avatarWidth + 8.dp）前收束溶出，避免头像灰影渗入文字底区
+                (avatarWidth + 8.dp).coerceAtMost(maxWidth * 0.56f)
+            }
 
             // 1. 裁切艺术背景层：双色渐变交融 + 光标跟随光晕 + 左半边完整头像 + 指针追光 + 右下平台品牌锁 + 追光边框
             // 点击挂载在背景层而非最外层，避免 clickable(mergeDescendants=true) 吞掉子节点的 monitor-pulse testTag
@@ -304,41 +330,76 @@ internal fun PlatformPassCard(
                         onClick = onDetails,
                     ),
             ) {
-                // 1A. 双色渐变与径向色桥，衔接头像主色和平台色
+                // 1A. 背景氛围层：深色保留双色渐变与径向色桥；浅色保持正文区纯净通透白，仅在最右边缘留极克制品牌轻染
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val selBoost = if (selected) 0.05f else 0f
-                    val endColor = platformSecondary ?: platformAccent
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0.00f to avatarColor.copy(alpha = (if (isDark) 0.30f else 0.17f) + selBoost),
-                            0.36f to avatarColor.copy(alpha = (if (isDark) 0.26f else 0.15f) + selBoost * 0.8f),
-                            0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = (if (isDark) 0.20f else 0.115f) + selBoost * 0.5f),
-                            0.78f to endColor.copy(alpha = (if (isDark) 0.18f else 0.095f) + selBoost * 0.6f),
-                            1.00f to platformAccent.copy(alpha = (if (isDark) 0.22f else 0.12f) + selBoost),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height * 0.32f),
-                        ),
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
-                            0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
-                            1.00f to Color.Transparent,
-                            center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
-                            radius = size.width * 0.46f,
-                        ),
-                    )
-                    if (glowAlpha > 0.01f) {
+                    if (isDark) {
+                        val selBoost = if (selected) 0.05f else 0f
+                        val endColor = platformSecondary ?: platformAccent
                         drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    endColor.copy(alpha = (if (isDark) 0.22f else 0.16f) * glowAlpha),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(cursorX, cursorY),
-                                radius = 240.dp.toPx(),
+                            brush = Brush.linearGradient(
+                                0.00f to avatarColor.copy(alpha = 0.30f + selBoost),
+                                0.36f to avatarColor.copy(alpha = 0.26f + selBoost * 0.8f),
+                                0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = 0.20f + selBoost * 0.5f),
+                                0.78f to endColor.copy(alpha = 0.18f + selBoost * 0.6f),
+                                1.00f to platformAccent.copy(alpha = 0.22f + selBoost),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height * 0.32f),
                             ),
                         )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.00f to avatarColor.copy(alpha = 0.18f),
+                                0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = 0.08f),
+                                1.00f to Color.Transparent,
+                                center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
+                                radius = size.width * 0.46f,
+                            ),
+                        )
+                        if (glowAlpha > 0.01f) {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        endColor.copy(alpha = 0.22f * glowAlpha),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(cursorX, cursorY),
+                                    radius = 240.dp.toPx(),
+                                ),
+                            )
+                        }
+                    } else {
+                        val selBoost = if (selected) 0.024f else 0f
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.72f to Color.Transparent,
+                                0.90f to platformAccent.copy(alpha = 0.022f + selBoost * 0.4f),
+                                1.00f to platformAccent.copy(alpha = 0.048f + selBoost * 0.7f),
+                                startX = 0f,
+                                endX = size.width,
+                            ),
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                0.00f to platformAccent.copy(alpha = 0.055f + selBoost * 0.6f),
+                                0.55f to platformAccent.copy(alpha = 0.018f + selBoost * 0.25f),
+                                1.00f to Color.Transparent,
+                                center = Offset(size.width, size.height * 0.92f),
+                                radius = size.width * 0.30f,
+                            ),
+                        )
+                        if (glowAlpha > 0.01f) {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        platformAccent.copy(alpha = 0.065f * glowAlpha),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(cursorX, cursorY),
+                                    radius = 210.dp.toPx(),
+                                ),
+                            )
+                        }
                     }
                 }
 
@@ -352,14 +413,15 @@ internal fun PlatformPassCard(
                     splitMode = true,
                     focalWidth = avatarWidth,
                     platformAccent = platformSecondary ?: platformAccent,
+                    cleanLightSurface = true,
                     modifier = Modifier.align(Alignment.CenterStart).width(avatarBleedWidth).fillMaxHeight(),
                 )
 
                 // 1C. 实时鼠标聚光扫光层（跟随 cursorX / cursorY）
                 if (glowAlpha > 0.01f) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val sheenColor = if (isDark) Color.White.copy(alpha = 0.13f * glowAlpha) else Color.White.copy(alpha = 0.42f * glowAlpha)
-                        val haloColor = platformAccent.copy(alpha = (if (isDark) 0.16f else 0.10f) * glowAlpha)
+                        val sheenColor = if (isDark) Color.White.copy(alpha = 0.13f * glowAlpha) else Color.White.copy(alpha = 0.36f * glowAlpha)
+                        val haloColor = platformAccent.copy(alpha = (if (isDark) 0.16f else 0.055f) * glowAlpha)
                         drawRect(
                             brush = Brush.radialGradient(
                                 0.0f to sheenColor,
@@ -374,7 +436,32 @@ internal fun PlatformPassCard(
 
                 // 1D. 右下角动作区上方平台品牌水印锁（去掉分割线后自然浮在按钮上方）
                 if (!isRecording && replaySession == null) {
-                    val lockupAlpha = 0.80f + glowAlpha * 0.20f
+                    val lockupAlpha = if (isDark) {
+                        0.80f + glowAlpha * 0.20f
+                    } else {
+                        0.86f + glowAlpha * 0.14f
+                    }
+                    val lightBadgeInk = PlatformBrand.badgeColorsOf(streamer.platform, isDark = false).second
+                    val motifPrimary = if (isDark) {
+                        platformAccent
+                    } else {
+                        lerp(platformAccent, lightBadgeInk, 0.28f)
+                    }
+                    val motifSecondary = if (isDark) {
+                        platformSecondary
+                    } else {
+                        platformSecondary?.let { lerp(it, Color(0xFF007878), 0.35f) }
+                    }
+                    val wordColor = if (isDark) {
+                        platformAccent.copy(alpha = 0.17f)
+                    } else {
+                        val baseWord = if (streamer.platform == PlatformId.DOUYIN) {
+                            lerp(Color(0xFF181C29), platformAccent, 0.32f)
+                        } else {
+                            lerp(platformAccent, lightBadgeInk, 0.32f)
+                        }
+                        baseWord.copy(alpha = 0.16f)
+                    }
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -391,10 +478,10 @@ internal fun PlatformPassCard(
                     ) {
                         PlatformBrandMotif(
                             platform = streamer.platform,
-                            color = platformAccent,
-                            secondaryColor = platformSecondary,
+                            color = motifPrimary,
+                            secondaryColor = motifSecondary,
                             size = 26.dp,
-                            alpha = if (isDark) 0.22f else 0.14f,
+                            alpha = 0.22f,
                         )
                         Text(
                             text = platformWord,
@@ -402,39 +489,55 @@ internal fun PlatformPassCard(
                             fontWeight = FontWeight.ExtraBold,
                             fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                             fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                            color = platformAccent.copy(alpha = if (isDark) 0.17f else 0.11f),
+                            color = wordColor,
                             maxLines = 1,
                         )
                     }
                 }
 
-                // 1E. 顶部受光高光内描边 + 光标追光流光边框
+                // 1E. 顶部受光高光内描边（仅深色保留，浅色去除防冲淡上边框）+ 光标追光流光边框
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cornerPx = 18.dp.toPx()
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.72f),
-                            0.38f to Color.Transparent,
-                        ),
-                        cornerRadius = CornerRadius(cornerPx, cornerPx),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                    if (glowAlpha > 0.01f) {
-                        val focusStop = Color.White.copy(alpha = (if (isDark) 0.85f else 0.92f) * glowAlpha)
-                        val leftStop = avatarColor.copy(alpha = 0.95f * glowAlpha)
-                        val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.92f * glowAlpha)
+                    if (isDark) {
                         drawRoundRect(
-                            brush = Brush.radialGradient(
-                                0.0f to focusStop,
-                                0.28f to leftStop,
-                                0.60f to rightStop,
-                                1.0f to Color.Transparent,
-                                center = Offset(cursorX, cursorY),
-                                radius = 195.dp.toPx(),
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.White.copy(alpha = 0.14f),
+                                0.38f to Color.Transparent,
                             ),
                             cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = 1.6.dp.toPx()),
+                            style = Stroke(width = 1.dp.toPx()),
                         )
+                    }
+                    if (glowAlpha > 0.01f) {
+                        if (isDark) {
+                            val focusStop = Color.White.copy(alpha = 0.85f * glowAlpha)
+                            val leftStop = avatarColor.copy(alpha = 0.95f * glowAlpha)
+                            val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.92f * glowAlpha)
+                            drawRoundRect(
+                                brush = Brush.radialGradient(
+                                    0.0f to focusStop,
+                                    0.28f to leftStop,
+                                    0.60f to rightStop,
+                                    1.0f to Color.Transparent,
+                                    center = Offset(cursorX, cursorY),
+                                    radius = 195.dp.toPx(),
+                                ),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                style = Stroke(width = 1.6.dp.toPx()),
+                            )
+                        } else {
+                            drawRoundRect(
+                                brush = Brush.radialGradient(
+                                    0.0f to platformAccent.copy(alpha = 0.58f * glowAlpha),
+                                    0.48f to platformAccent.copy(alpha = 0.24f * glowAlpha),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(cursorX, cursorY),
+                                    radius = 185.dp.toPx(),
+                                ),
+                                cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                style = Stroke(width = 1.4.dp.toPx()),
+                            )
+                        }
                     }
                 }
             }
@@ -459,7 +562,7 @@ internal fun PlatformPassCard(
                         text = streamer.roomId,
                         style = TabularNumberStyle,
                         fontSize = 11.sp,
-                        color = AppleColors.LabelTertiary,
+                        color = if (isDark) AppleColors.LabelTertiary else Color(0xFF565C6E),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(end = roomIdEndPadding),
@@ -500,7 +603,7 @@ internal fun PlatformPassCard(
                         entry?.title?.takeIf { it.isNotBlank() && it != label }?.let { title ->
                             Text(
                                 text = title,
-                                color = AppleColors.LabelSecondary,
+                                color = if (isDark) AppleColors.LabelSecondary else Color(0xFF4F5566),
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                                 maxLines = 1,
@@ -526,8 +629,10 @@ internal fun PlatformPassCard(
                                     isPulsing = allowMotion,
                                     modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
                                 )
-                            } else {
+                            } else if (isDark) {
                                 DesktopStatusBadge(status.copy(detail = null))
+                            } else {
+                                LightPassStatusBadge(status.copy(detail = null))
                             }
 
                             val metricItems = listOfNotNull(telemetry.duration, telemetry.bitrate, telemetry.size)
@@ -543,7 +648,7 @@ internal fun PlatformPassCard(
                                                 fontSize = 11.sp,
                                                 lineHeight = 14.sp,
                                                 style = TabularNumberStyle,
-                                                color = AppleColors.LabelTertiary,
+                                                color = if (isDark) AppleColors.LabelTertiary else Color(0xFF6B7182),
                                             )
                                         }
                                         MonitorMetric(value)
@@ -563,7 +668,7 @@ internal fun PlatformPassCard(
                                     text = diagnosis,
                                     fontSize = 11.sp,
                                     style = TabularNumberStyle,
-                                    color = AppleColors.LabelSecondary,
+                                    color = if (isDark) AppleColors.LabelSecondary else Color(0xFF4F5566),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.fillMaxWidth(),
@@ -575,7 +680,7 @@ internal fun PlatformPassCard(
 
                 // 底部动作条：保留通卡的留白，回放中替换为缓冲操作。
                 if (replaySession != null) {
-                    ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay)
+                    ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay, platformAccent)
                 } else {
                     val (actionLabel, action) = when {
                         row.activeRecording -> "停止录制" to MonitorRoomAction.Stop
@@ -590,17 +695,33 @@ internal fun PlatformPassCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                     ) {
-                        MonitorButton(
-                            label = "在浏览器中打开",
-                            onClick = { onAction(MonitorRoomAction.Open) },
-                            ghost = true,
-                        )
-                        MonitorButton(
-                            label = actionLabel,
-                            onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
-                            danger = action == MonitorRoomAction.Stop,
-                            tonal = true,
-                        )
+                        if (isDark) {
+                            MonitorButton(
+                                label = "在浏览器中打开",
+                                onClick = { onAction(MonitorRoomAction.Open) },
+                                ghost = true,
+                            )
+                            MonitorButton(
+                                label = actionLabel,
+                                onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
+                                danger = action == MonitorRoomAction.Stop,
+                                tonal = true,
+                            )
+                        } else {
+                            LightPassCardButton(
+                                label = "在浏览器中打开",
+                                onClick = { onAction(MonitorRoomAction.Open) },
+                                accentTint = platformAccent,
+                                ghost = true,
+                            )
+                            LightPassCardButton(
+                                label = actionLabel,
+                                onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
+                                accentTint = platformAccent,
+                                danger = action == MonitorRoomAction.Stop,
+                                tonal = true,
+                            )
+                        }
                     }
                 }
             }
@@ -729,6 +850,198 @@ private fun ReplayPassTelemetry(replaySession: ReplaySession, modifier: Modifier
     }
 }
 
+private data class LightStatusBadgePalette(
+    val background: Color,
+    val border: Color,
+    val iconBg: Color,
+    val iconTint: Color,
+    val labelColor: Color,
+)
+
+@Composable
+private fun LightPassStatusBadge(
+    status: DesktopStatusModel,
+    modifier: Modifier = Modifier,
+) {
+    val palette = when (status.tone) {
+        DesktopStatusTone.Neutral -> LightStatusBadgePalette(
+            background = Color(0xFFF2F4F8),
+            border = Color(0xFFD5DBE6),
+            iconBg = Color(0xFFE3E7F0),
+            iconTint = Color(0xFF5D6475),
+            labelColor = Color(0xFF2B303E),
+        )
+        DesktopStatusTone.Info -> LightStatusBadgePalette(
+            background = Color(0xFFEEF5FF),
+            border = Color(0xFFC2DAFA),
+            iconBg = Color(0xFFDCEBFF),
+            iconTint = Color(0xFF0A6CE0),
+            labelColor = Color(0xFF143B6E),
+        )
+        DesktopStatusTone.Good -> LightStatusBadgePalette(
+            background = Color(0xFFECF9F0),
+            border = Color(0xFFB8E6C6),
+            iconBg = Color(0xFFD6F3DF),
+            iconTint = Color(0xFF178038),
+            labelColor = Color(0xFF144D26),
+        )
+        DesktopStatusTone.Warning -> LightStatusBadgePalette(
+            background = Color(0xFFFFF6E8),
+            border = Color(0xFFF2D19E),
+            iconBg = Color(0xFFFDEACC),
+            iconTint = Color(0xFFB56200),
+            labelColor = Color(0xFF6E3B00),
+        )
+        DesktopStatusTone.Critical -> LightStatusBadgePalette(
+            background = Color(0xFFFFF0EF),
+            border = Color(0xFFF5BFBA),
+            iconBg = Color(0xFFFDE0DD),
+            iconTint = Color(0xFFC92A22),
+            labelColor = Color(0xFF7D1D18),
+        )
+    }
+    val numberStyle = LocalTextStyle.current.merge(TabularNumberStyle)
+    val badgeShape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = modifier
+            .clip(badgeShape)
+            .background(palette.background)
+            .border(0.9.dp, palette.border, badgeShape)
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(palette.iconBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = status.icon,
+                contentDescription = null,
+                tint = palette.iconTint,
+                modifier = Modifier.size(11.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                text = status.label,
+                color = palette.labelColor,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                style = numberStyle,
+            )
+            status.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                Text(
+                    text = detail,
+                    color = Color(0xFF4F5566),
+                    fontSize = 11.sp,
+                    style = numberStyle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LightPassCardButton(
+    label: String,
+    onClick: () -> Unit,
+    accentTint: Color,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    ghost: Boolean = false,
+    tonal: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+
+    val shape = AppDimens.RadiusControl
+    val focusColor = if (danger) AppleColors.SystemRed.copy(alpha = 0.50f) else AppleColors.Accent.copy(alpha = 0.55f)
+    val ghostHoverBg = animateHoverWash(
+        hovered = ghost && hovered,
+        tint = Color(0xFF1A2238),
+        tintAlpha = 0.055f,
+    )
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            ghost -> Color.Transparent
+            tonal && danger -> if (hovered) Color(0xFFFFE2DF) else Color(0xFFFFF0EF)
+            tonal -> if (hovered) lerp(Color(0xFFE7EBF3), accentTint, 0.08f) else Color(0xFFF1F3F8)
+            danger -> if (hovered) Color(0xFFFFF0EF) else AppleColors.CardBackground
+            else -> if (hovered) Color(0xFFF3F5FA) else AppleColors.CardBackground
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "light_pass_btn_bg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            focused -> focusColor
+            ghost -> Color.Transparent
+            tonal && danger -> if (hovered) AppleColors.SystemRed.copy(alpha = 0.54f) else Color(0xFFF3B8B3)
+            tonal -> if (hovered) lerp(Color(0xFFBAC3D4), accentTint, 0.32f) else Color(0xFFD2D8E4)
+            danger -> if (hovered) AppleColors.SystemRed.copy(alpha = 0.58f) else AppleColors.SystemRed.copy(alpha = 0.36f)
+            else -> if (hovered) Color(0xFFBAC3D4) else Color(0xFFD2D8E4)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "light_pass_btn_border",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            danger && ghost && hovered -> AppleColors.DangerText
+            danger && ghost -> Color(0xFF4A5060)
+            tonal && danger && hovered -> Color(0xFFB42318)
+            danger -> AppleColors.DangerText
+            ghost && hovered -> Color(0xFF141824)
+            ghost -> Color(0xFF4A5060)
+            else -> Color(0xFF141824)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "light_pass_btn_fg",
+    )
+
+    val borderWidth = if (focused) 1.2.dp else 0.9.dp
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .desktopPressScale(interaction, targetScale = 0.97f)
+            .clip(shape)
+            .background(if (ghost) ghostHoverBg else bg)
+            .then(
+                if (!ghost || focused) {
+                    Modifier.border(borderWidth, borderColor, shape)
+                } else {
+                    Modifier
+                },
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = label,
+            style = TabularNumberStyle,
+            color = contentColor,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            fontWeight = if (tonal) FontWeight.Medium else FontWeight.Normal,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun ReplayPassActions(
     replaySession: ReplaySession,
@@ -736,7 +1049,9 @@ private fun ReplayPassActions(
     hotkeyLabel: String?,
     onSaveReplay: (() -> Unit)?,
     onStopReplay: (() -> Unit)?,
+    platformAccent: Color,
 ) {
+    val isDark = AppleColors.isDark
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -744,7 +1059,11 @@ private fun ReplayPassActions(
     ) {
         if (onStopReplay != null && replaySession.phase != ReplayPhase.STOPPING) {
             AppTooltip(replayStopTooltip(replaySession, liveMode)) {
-                MonitorButton("停止缓冲", onStopReplay)
+                if (isDark) {
+                    MonitorButton("停止缓冲", onStopReplay)
+                } else {
+                    LightPassCardButton("停止缓冲", onStopReplay, accentTint = platformAccent)
+                }
             }
         }
         ReplaySaveButton(replaySession, hotkeyLabel, onSaveReplay)
@@ -762,21 +1081,12 @@ internal fun PassAvatarBleed(
     splitMode: Boolean = false,
     focalWidth: Dp? = null,
     platformAccent: Color? = null,
+    cleanLightSurface: Boolean = false,
 ) {
     if (splitMode) {
         BoxWithConstraints(modifier = modifier.clipToBounds(), contentAlignment = Alignment.CenterStart) {
-            val sharpWidth = ((focalWidth ?: (maxWidth * 0.78f)) + 24.dp).coerceAtMost(maxWidth)
-            val blendAccent = platformAccent ?: visual.dominantColor
             val bmp = visual.bitmap
             val baseColor = visual.dominantColor
-            val darkToneFactor = if (isDark) (0.78f + glowAlpha * 0.09f) else (1.0f + glowAlpha * 0.02f)
-            val colorMatrix = remember(darkToneFactor) {
-                ColorMatrix().apply { setToScale(darkToneFactor, darkToneFactor, darkToneFactor, 1f) }
-            }
-            val blurredDarkTone = if (isDark) (0.62f + glowAlpha * 0.08f) else (1.0f + glowAlpha * 0.02f)
-            val blurredColorMatrix = remember(blurredDarkTone) {
-                ColorMatrix().apply { setToScale(blurredDarkTone, blurredDarkTone, blurredDarkTone, 1f) }
-            }
             val parallaxMod = Modifier.fillMaxSize().clipToBounds().graphicsLayer {
                 val scaleFactor = 1.04f + glowAlpha * 0.04f
                 scaleX = scaleFactor
@@ -785,191 +1095,351 @@ internal fun PassAvatarBleed(
                 translationY = -normY * 2.5f.dp.toPx()
             }
 
-            // B1. 宽幅虚化层把头像主色延伸至平台色区域
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.58f),
-                                0.10f to Color.Black.copy(alpha = 0.88f),
-                                0.42f to Color.Black.copy(alpha = 0.84f),
-                                0.58f to Color.Black.copy(alpha = 0.54f),
-                                0.72f to Color.Black.copy(alpha = 0.28f),
-                                0.85f to Color.Black.copy(alpha = 0.10f),
-                                0.94f to Color.Black.copy(alpha = 0.02f),
-                                1.00f to Color.Transparent,
-                                startX = 0f,
-                                endX = size.width,
-                            ),
-                            topLeft = Offset(-8f, -8f),
-                            size = Size(size.width + 16f, size.height + 16f),
-                            blendMode = BlendMode.DstIn,
-                        )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.60f),
-                                0.12f to Color.Black.copy(alpha = 0.94f),
-                                0.22f to Color.Black,
-                                0.78f to Color.Black,
-                                0.88f to Color.Black.copy(alpha = 0.94f),
-                                1.00f to Color.Black.copy(alpha = 0.60f),
-                                startY = 0f,
-                                endY = size.height,
-                            ),
-                            topLeft = Offset(-8f, -8f),
-                            size = Size(size.width + 16f, size.height + 16f),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    },
-            ) {
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.Center,
-                        colorFilter = ColorFilter.colorMatrix(blurredColorMatrix),
-                        modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded),
-                    )
-                } else {
-                    Box(
-                        modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded).background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    baseColor.copy(alpha = if (isDark) 0.88f else 0.92f),
-                                    baseColor.copy(alpha = if (isDark) 0.52f else 0.66f),
-                                ),
-                                center = Offset.Unspecified,
-                            ),
-                        ),
-                    )
+            if (!isDark && cleanLightSurface) {
+                // 浅色纯净白卡模式（仅 PlatformPassCard 启用）：左/上/下全饱和贴紧卡片圆角，仅在右缘平滑溶入纯净白卡底，严格在正文起点前完全渐隐
+                val fadeWidth = ((focalWidth ?: maxWidth) + 8.dp).coerceAtMost(maxWidth)
+                val lightToneFactor = 1.0f + glowAlpha * 0.02f
+                val colorMatrix = remember(lightToneFactor) {
+                    ColorMatrix().apply { setToScale(lightToneFactor, lightToneFactor, lightToneFactor, 1f) }
                 }
 
-                val tint = if (isDark) {
-                    Brush.horizontalGradient(
-                        0.00f to Color.Transparent,
-                        0.48f to Color.Transparent,
-                        0.78f to lerp(baseColor, blendAccent, 0.40f).copy(alpha = 0.20f),
-                        1.00f to AppleColors.CardBackground.copy(alpha = 0.52f),
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        0.00f to Color.Transparent,
-                        0.48f to Color.Transparent,
-                        0.76f to lerp(baseColor, blendAccent, 0.45f).copy(alpha = 0.13f),
-                        1.00f to blendAccent.copy(alpha = 0.05f),
-                    )
-                }
-                Box(Modifier.fillMaxSize().background(tint))
-            }
-
-            // B2. 清晰核心左侧柔化，右侧逐渐溶入虚化层
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .width(sharpWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.34f),
-                                0.06f to Color.Black.copy(alpha = 0.68f),
-                                0.13f to Color.Black.copy(alpha = 0.93f),
-                                0.19f to Color.Black,
-                                0.42f to Color.Black,
-                                0.54f to Color.Black.copy(alpha = 0.85f),
-                                0.66f to Color.Black.copy(alpha = 0.58f),
-                                0.77f to Color.Black.copy(alpha = 0.30f),
-                                0.87f to Color.Black.copy(alpha = 0.11f),
-                                0.95f to Color.Black.copy(alpha = 0.025f),
-                                1.00f to Color.Transparent,
-                                startX = 0f,
-                                endX = size.width,
-                            ),
-                            topLeft = Offset(-8f, -8f),
-                            size = Size(size.width + 16f, size.height + 16f),
-                            blendMode = BlendMode.DstIn,
-                        )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0.00f to Color.Black.copy(alpha = 0.56f),
-                                0.09f to Color.Black.copy(alpha = 0.88f),
-                                0.17f to Color.Black,
-                                0.83f to Color.Black,
-                                0.91f to Color.Black.copy(alpha = 0.88f),
-                                1.00f to Color.Black.copy(alpha = 0.56f),
-                                startY = 0f,
-                                endY = size.height,
-                            ),
-                            topLeft = Offset(-8f, -8f),
-                            size = Size(size.width + 16f, size.height + 16f),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    },
-            ) {
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.Center,
-                        colorFilter = ColorFilter.colorMatrix(colorMatrix),
-                        modifier = parallaxMod,
-                    )
-                } else {
-                    Box(
-                        modifier = parallaxMod.background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
-                                    baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
+                // B1. 右侧柔焦过渡层，末端纯白收尾不混色雾
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(fadeWidth)
+                        .fillMaxHeight()
+                        .clipToBounds()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Black,
+                                    0.64f to Color.Black,
+                                    0.74f to Color.Black.copy(alpha = 0.68f),
+                                    0.83f to Color.Black.copy(alpha = 0.32f),
+                                    0.91f to Color.Black.copy(alpha = 0.09f),
+                                    0.97f to Color.Black.copy(alpha = 0.015f),
+                                    1.00f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = size.width,
                                 ),
-                                center = Offset.Unspecified,
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            colorFilter = ColorFilter.colorMatrix(colorMatrix),
+                            modifier = parallaxMod.blur(12.dp, BlurredEdgeTreatment.Unbounded),
+                        )
+                    } else {
+                        Box(
+                            modifier = parallaxMod.blur(12.dp, BlurredEdgeTreatment.Unbounded).background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        baseColor.copy(alpha = 0.94f),
+                                        baseColor.copy(alpha = 0.72f),
+                                    ),
+                                    center = Offset.Unspecified,
+                                ),
                             ),
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val center = Offset(size.width * 0.42f, size.height * 0.50f)
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.16f),
-                                radius = size.minDimension * 0.32f,
-                                center = center,
-                                style = Stroke(width = 1.4.dp.toPx()),
-                            )
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.24f),
-                                radius = size.minDimension * 0.22f,
-                                center = center,
-                                style = Stroke(width = 1.2.dp.toPx()),
-                            )
-                        }
-                        Text(
-                            text = visual.glyph,
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 32.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(end = 26.dp),
                         )
                     }
-                }
-                if (isDark) {
                     Box(
                         Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(
-                                0.0f to Color(0x26101118),
-                                0.24f to Color.Transparent,
-                                0.76f to Color.Transparent,
-                                1.0f to Color(0x26101118),
+                            Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.58f to Color.Transparent,
+                                0.82f to AppleColors.CardBackground.copy(alpha = 0.45f),
+                                1.00f to AppleColors.CardBackground.copy(alpha = 0.92f),
                             ),
                         ),
                     )
+                }
+
+                // B2. 清晰主体层：左/上/下全不透明防泛白雾边，右侧丝滑溶入纯净白底
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(fadeWidth)
+                        .fillMaxHeight()
+                        .clipToBounds()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Black,
+                                    0.60f to Color.Black,
+                                    0.70f to Color.Black.copy(alpha = 0.82f),
+                                    0.79f to Color.Black.copy(alpha = 0.50f),
+                                    0.87f to Color.Black.copy(alpha = 0.18f),
+                                    0.94f to Color.Black.copy(alpha = 0.03f),
+                                    0.98f to Color.Transparent,
+                                    1.00f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = size.width,
+                                ),
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            colorFilter = ColorFilter.colorMatrix(colorMatrix),
+                            modifier = parallaxMod,
+                        )
+                    } else {
+                        Box(
+                            modifier = parallaxMod.background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        baseColor.copy(alpha = 0.96f),
+                                        baseColor.copy(alpha = 0.78f),
+                                    ),
+                                    center = Offset.Unspecified,
+                                ),
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val center = Offset(size.width * 0.42f, size.height * 0.50f)
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.18f),
+                                    radius = size.minDimension * 0.32f,
+                                    center = center,
+                                    style = Stroke(width = 1.4.dp.toPx()),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.28f),
+                                    radius = size.minDimension * 0.22f,
+                                    center = center,
+                                    style = Stroke(width = 1.2.dp.toPx()),
+                                )
+                            }
+                            Text(
+                                text = visual.glyph,
+                                color = Color.White.copy(alpha = 0.94f),
+                                fontSize = 32.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = fadeWidth * 0.16f),
+                            )
+                        }
+                    }
+                }
+            } else {
+                // 深色模式与默认浅色彩色/毛玻璃卡面：宽幅虚化层把头像主色自然延伸至平台色区域
+                val sharpWidth = ((focalWidth ?: (maxWidth * 0.78f)) + 24.dp).coerceAtMost(maxWidth)
+                val blendAccent = platformAccent ?: visual.dominantColor
+                val darkToneFactor = if (isDark) (0.78f + glowAlpha * 0.09f) else (1.0f + glowAlpha * 0.02f)
+                val colorMatrix = remember(darkToneFactor) {
+                    ColorMatrix().apply { setToScale(darkToneFactor, darkToneFactor, darkToneFactor, 1f) }
+                }
+                val blurredDarkTone = if (isDark) (0.62f + glowAlpha * 0.08f) else (1.0f + glowAlpha * 0.02f)
+                val blurredColorMatrix = remember(blurredDarkTone) {
+                    ColorMatrix().apply { setToScale(blurredDarkTone, blurredDarkTone, blurredDarkTone, 1f) }
+                }
+
+                // B1. 宽幅虚化层把头像主色延伸至平台色区域
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.58f),
+                                    0.10f to Color.Black.copy(alpha = 0.88f),
+                                    0.42f to Color.Black.copy(alpha = 0.84f),
+                                    0.58f to Color.Black.copy(alpha = 0.54f),
+                                    0.72f to Color.Black.copy(alpha = 0.28f),
+                                    0.85f to Color.Black.copy(alpha = 0.10f),
+                                    0.94f to Color.Black.copy(alpha = 0.02f),
+                                    1.00f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = size.width,
+                                ),
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.60f),
+                                    0.12f to Color.Black.copy(alpha = 0.94f),
+                                    0.22f to Color.Black,
+                                    0.78f to Color.Black,
+                                    0.88f to Color.Black.copy(alpha = 0.94f),
+                                    1.00f to Color.Black.copy(alpha = 0.60f),
+                                    startY = 0f,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            colorFilter = ColorFilter.colorMatrix(blurredColorMatrix),
+                            modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded),
+                        )
+                    } else {
+                        Box(
+                            modifier = parallaxMod.blur(16.dp, BlurredEdgeTreatment.Unbounded).background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        baseColor.copy(alpha = if (isDark) 0.88f else 0.92f),
+                                        baseColor.copy(alpha = if (isDark) 0.52f else 0.66f),
+                                    ),
+                                    center = Offset.Unspecified,
+                                ),
+                            ),
+                        )
+                    }
+
+                    val tint = if (isDark) {
+                        Brush.horizontalGradient(
+                            0.00f to Color.Transparent,
+                            0.48f to Color.Transparent,
+                            0.78f to lerp(baseColor, blendAccent, 0.40f).copy(alpha = 0.20f),
+                            1.00f to AppleColors.CardBackground.copy(alpha = 0.52f),
+                        )
+                    } else {
+                        Brush.horizontalGradient(
+                            0.00f to Color.Transparent,
+                            0.48f to Color.Transparent,
+                            0.76f to lerp(baseColor, blendAccent, 0.45f).copy(alpha = 0.13f),
+                            1.00f to blendAccent.copy(alpha = 0.05f),
+                        )
+                    }
+                    Box(Modifier.fillMaxSize().background(tint))
+                }
+
+                // B2. 清晰核心左侧柔化，右侧逐渐溶入虚化层
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(sharpWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.34f),
+                                    0.06f to Color.Black.copy(alpha = 0.68f),
+                                    0.13f to Color.Black.copy(alpha = 0.93f),
+                                    0.19f to Color.Black,
+                                    0.42f to Color.Black,
+                                    0.54f to Color.Black.copy(alpha = 0.85f),
+                                    0.66f to Color.Black.copy(alpha = 0.58f),
+                                    0.77f to Color.Black.copy(alpha = 0.30f),
+                                    0.87f to Color.Black.copy(alpha = 0.11f),
+                                    0.95f to Color.Black.copy(alpha = 0.025f),
+                                    1.00f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = size.width,
+                                ),
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.00f to Color.Black.copy(alpha = 0.56f),
+                                    0.09f to Color.Black.copy(alpha = 0.88f),
+                                    0.17f to Color.Black,
+                                    0.83f to Color.Black,
+                                    0.91f to Color.Black.copy(alpha = 0.88f),
+                                    1.00f to Color.Black.copy(alpha = 0.56f),
+                                    startY = 0f,
+                                    endY = size.height,
+                                ),
+                                topLeft = Offset(-8f, -8f),
+                                size = Size(size.width + 16f, size.height + 16f),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        },
+                ) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            colorFilter = ColorFilter.colorMatrix(colorMatrix),
+                            modifier = parallaxMod,
+                        )
+                    } else {
+                        Box(
+                            modifier = parallaxMod.background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
+                                        baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
+                                    ),
+                                    center = Offset.Unspecified,
+                                ),
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val center = Offset(size.width * 0.42f, size.height * 0.50f)
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    radius = size.minDimension * 0.32f,
+                                    center = center,
+                                    style = Stroke(width = 1.4.dp.toPx()),
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = 0.24f),
+                                    radius = size.minDimension * 0.22f,
+                                    center = center,
+                                    style = Stroke(width = 1.2.dp.toPx()),
+                                )
+                            }
+                            Text(
+                                text = visual.glyph,
+                                color = Color.White.copy(alpha = 0.92f),
+                                fontSize = 32.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(end = 26.dp),
+                            )
+                        }
+                    }
+                    if (isDark) {
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    0.0f to Color(0x26101118),
+                                    0.24f to Color.Transparent,
+                                    0.76f to Color.Transparent,
+                                    1.0f to Color(0x26101118),
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
         }

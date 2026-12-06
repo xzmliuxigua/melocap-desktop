@@ -425,10 +425,18 @@ fun main(args: Array<String>) {
                 when (event) {
                     is ReplaySaveEvent.Saved -> {
                         if (isOpen && !windowState.isMinimized && !event.viaHotkey) return@collect
-                        awtTray.notify(
-                            "即时回放已保存",
-                            "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}",
-                        )
+                        if (event.autoTriggered) {
+                            val reason = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                            awtTray.notify(
+                                "弹幕激增 · 已自动保存回放",
+                                "${event.label} · ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$reason",
+                            )
+                        } else {
+                            awtTray.notify(
+                                "即时回放已保存",
+                                "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}",
+                            )
+                        }
                     }
                     is ReplaySaveEvent.Failed -> {
                         if (!event.viaHotkey) return@collect

@@ -52,6 +52,15 @@ object MonitorHost {
         val autoSaveOnSurge: Boolean,
         val surgeSensitivity: ReplaySurgeSensitivity,
         val surgeCooldownSeconds: Int,
+        val surgeCustomEnabled: Boolean,
+        val surgeWindowSeconds: Int,
+        val surgeMinBurstCount: Int,
+        val surgeMinMultiplier: Double,
+        val surgeBaselineFloor: Double,
+        val surgePreSeconds: Int,
+        val surgePostSeconds: Int,
+        val surgeSmartExtend: Boolean,
+        val surgeMaxPostSeconds: Int,
     )
 
     private const val TAG = "MonitorHost"
@@ -146,6 +155,15 @@ object MonitorHost {
             replayAutoSaveOnDanmakuSurge = { storeInstance.config.value.replayAutoSaveOnDanmakuSurge },
             replaySurgeSensitivity = { storeInstance.config.value.replaySurgeSensitivity },
             replaySurgeCooldownSeconds = { storeInstance.config.value.replaySurgeCooldownSeconds },
+            replaySurgeCustomEnabled = { storeInstance.config.value.replaySurgeCustomEnabled },
+            replaySurgeWindowSeconds = { storeInstance.config.value.replaySurgeWindowSeconds },
+            replaySurgeMinBurstCount = { storeInstance.config.value.replaySurgeMinBurstCount },
+            replaySurgeMinMultiplier = { storeInstance.config.value.replaySurgeMinMultiplier },
+            replaySurgeBaselineFloor = { storeInstance.config.value.replaySurgeBaselineFloor },
+            replaySurgePreSeconds = { storeInstance.config.value.replaySurgePreSeconds },
+            replaySurgePostSeconds = { storeInstance.config.value.replaySurgePostSeconds },
+            replaySurgeSmartExtend = { storeInstance.config.value.replaySurgeSmartExtend },
+            replaySurgeMaxPostSeconds = { storeInstance.config.value.replaySurgeMaxPostSeconds },
         )
 
         replayStartupCleanupJob = scope.launch(Dispatchers.IO) {
@@ -164,6 +182,15 @@ object MonitorHost {
                     autoSaveOnSurge = cfg.replayAutoSaveOnDanmakuSurge,
                     surgeSensitivity = cfg.replaySurgeSensitivity,
                     surgeCooldownSeconds = cfg.replaySurgeCooldownSeconds,
+                    surgeCustomEnabled = cfg.replaySurgeCustomEnabled,
+                    surgeWindowSeconds = cfg.replaySurgeWindowSeconds,
+                    surgeMinBurstCount = cfg.replaySurgeMinBurstCount,
+                    surgeMinMultiplier = cfg.replaySurgeMinMultiplier,
+                    surgeBaselineFloor = cfg.replaySurgeBaselineFloor,
+                    surgePreSeconds = cfg.replaySurgePreSeconds,
+                    surgePostSeconds = cfg.replaySurgePostSeconds,
+                    surgeSmartExtend = cfg.replaySurgeSmartExtend,
+                    surgeMaxPostSeconds = cfg.replaySurgeMaxPostSeconds,
                 )
             }.distinctUntilChanged().collect { policy ->
                 ReplayController.applyConfigUpdate(
@@ -173,6 +200,15 @@ object MonitorHost {
                     autoSaveOnDanmakuSurge = policy.autoSaveOnSurge,
                     surgeSensitivity = policy.surgeSensitivity,
                     surgeCooldownSeconds = policy.surgeCooldownSeconds,
+                    surgeCustomEnabled = policy.surgeCustomEnabled,
+                    surgeWindowSeconds = policy.surgeWindowSeconds,
+                    surgeMinBurstCount = policy.surgeMinBurstCount,
+                    surgeMinMultiplier = policy.surgeMinMultiplier,
+                    surgeBaselineFloor = policy.surgeBaselineFloor,
+                    surgePreSeconds = policy.surgePreSeconds,
+                    surgePostSeconds = policy.surgePostSeconds,
+                    surgeSmartExtend = policy.surgeSmartExtend,
+                    surgeMaxPostSeconds = policy.surgeMaxPostSeconds,
                 )
             }
         }

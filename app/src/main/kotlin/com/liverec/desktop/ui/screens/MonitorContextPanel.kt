@@ -87,6 +87,7 @@ import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.ReplayBufferProgress
 import com.liverec.desktop.ui.components.ReplaySaveButton
 import com.liverec.desktop.ui.components.ReplayStatusBadge
+import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
@@ -96,6 +97,7 @@ import com.liverec.desktop.ui.components.replayStopTooltip
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
+import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 internal val monitorAttentionStatuses = setOf(
@@ -643,6 +645,7 @@ internal fun MonitorRoomDetail(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonitorReplayControls(
     replaySession: ReplaySession,
@@ -654,7 +657,31 @@ private fun MonitorReplayControls(
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PanelSectionLabel("即时回放")
-        ReplayStatusBadge(replaySession, allowReplayPulse)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ReplayStatusBadge(replaySession, allowReplayPulse)
+            if (replaySession.surgeCapturing) {
+                val badgeText = if (replaySession.surgeCaptureExtended) {
+                    "智能延展中 +${replaySession.surgeCaptureElapsedSeconds}s"
+                } else {
+                    "高能续录中 +${replaySession.surgeCaptureElapsedSeconds}s"
+                }
+                val badgeColor = if (replaySession.surgeCaptureExtended) {
+                    StatusColors.Recording
+                } else {
+                    StatusColors.Queued
+                }
+                StatusBadgePill(
+                    text = badgeText,
+                    color = badgeColor,
+                    isPulsing = allowReplayPulse,
+                    modifier = Modifier.testTag("replay-surge-capturing-badge"),
+                )
+            }
+        }
         MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
         ReplayBufferProgress(replaySession)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

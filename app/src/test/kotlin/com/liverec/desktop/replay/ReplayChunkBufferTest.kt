@@ -25,10 +25,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 
 class ReplayChunkBufferTest {
     @get:Rule
@@ -396,6 +398,280 @@ class ReplayChunkBufferTest {
         assertEquals(0, recorder.stats.value.segmentsOpened)
         assertFalse(recorder.stats.value.running)
         assertFalse(session.exists())
+    }
+
+    @Test
+    fun `pinned capture protects pre-roll and post-roll chunks from window and byte eviction without duplicates`() {
+        val dir = temp.newFolder()
+        val buffer = ReplayChunkBuffer(dir, windowMillis = 3_000L, targetChunkMillis = 1_000L)
+        buffer.feed(avcConfig(1), 0L)
+        for (ts in 0L..5_000L step 1_000L) buffer.feed(key(), ts)
+
+        val capture = checkNotNull(buffer.beginPinnedCapture(preRollMillis = 2_000L))
+        assertEquals(3_000L, capture.startOutTs)
+        assertFalse(capture.isSealed)
+
+        // 同时收紧字节上限与推进远超窗口+余量的续录时长，触发主环淘汰。
+        buffer.updateLimits(windowMillis = 2_000L, maxBufferBytes = 1L)
+        for (ts in 6_000L..13_000L step 1_000L) buffer.feed(key(), ts)
+
+        val normal = checkNotNull(buffer.captureSnapshot())
+        val pinned = checkNotNull(buffer.finishPinnedCapture(capture))
+        assertNull("同一句柄不可重复 finish", buffer.finishPinnedCapture(capture))
+        try {
+            assertTrue("主环普通快照应已被淘汰缩短", normal.sliceStartOutTs > 3_000L)
+            assertEquals(3_000L, pinned.sliceStartOutTs)
+            assertEquals(13_000L, pinned.sliceEndOutTs)
+            assertEquals(10_000L, pinned.durationMillis)
+            assertEquals(10, pinned.pinnedFiles.size)
+            assertEquals("磁盘块不得重复纳入", pinned.pinnedFiles.size, pinned.pinnedFiles.distinct().size)
+            assertEquals(1, pinned.memoryTailChunks.size)
+            assertEquals(13_000L, pinned.memoryTailChunks.single().startOutTs)
+            assertTrue(pinned.pinnedFiles.all { it.isFile && readTags(it).size >= 2 })
+        } finally {
+            normal.release()
+            pinned.release()
+            buffer.close(13_000L)
+        }
+        assertTrue("释放 Pin 并关闭后磁盘临时文件应彻底回收", dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `pinned capture seals automatically on codec switch and excludes incompatible or post-switch chunks`() {
+        val dir = temp.newFolder()
+        val buffer = ReplayChunkBuffer(dir, windowMillis = 20_000L, targetChunkMillis = 1_000L)
+        buffer.feed(avcConfig(1), 0L)
+        for (ts in listOf(0L, 1_000L, 2_000L)) buffer.feed(key(), ts)
+
+        val capture = checkNotNull(buffer.beginPinnedCapture(preRollMillis = 5_000L))
+        assertFalse(capture.isSealed)
+
+        // 切换编码头并在下一关键帧开新块：新块不同签名立即触发 seal，但旧块 2s 仍完整保留。
+        buffer.feed(avcConfig(2), 2_500L)
+        buffer.feed(key(), 3_000L)
+        assertTrue(capture.isSealed)
+
+        // 即使后续又切回 avcConfig(1)，也不得跨过异构块拼接。
+        buffer.feed(avcConfig(1), 3_500L)
+        buffer.feed(key(), 4_000L)
+        buffer.feed(key(), 5_000L)
+
+        val snapshot = checkNotNull(buffer.finishPinnedCapture(capture))
+        try {
+            assertEquals(0L, snapshot.sliceStartOutTs)
+            assertEquals(2_000L, snapshot.sliceEndOutTs)
+            assertEquals(3, snapshot.pinnedFiles.size)
+            assertTrue(snapshot.memoryTailChunks.isEmpty())
+            for (file in snapshot.pinnedFiles) {
+                assertArrayEquals(avcConfig(1).data, readTags(file).first().data)
+            }
+        } finally {
+            snapshot.release()
+            buffer.close(5_000L)
+        }
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `pinned capture seals on stream reset and close while cancelPinnedCapture is idempotent and cleans up`() {
+        val dir = temp.newFolder()
+        val buffer = ReplayChunkBuffer(dir, windowMillis = 20_000L, targetChunkMillis = 1_000L)
+        buffer.feed(avcConfig(1), 0L)
+        for (ts in 0L..4_000L step 1_000L) buffer.feed(key(), ts)
+
+        val capKeep = checkNotNull(buffer.beginPinnedCapture(preRollMillis = 3_000L))
+        val capCancel = checkNotNull(buffer.beginPinnedCapture(preRollMillis = 3_000L))
+        assertFalse(capKeep.isSealed)
+
+        buffer.onStreamReset("测试重连")
+        assertTrue(capKeep.isSealed)
+        assertTrue(capCancel.isSealed)
+
+        // 重连后的新分片不得混入已封口采集。
+        buffer.feed(key(), 5_000L)
+        buffer.updateLimits(windowMillis = 20_000L, maxBufferBytes = 1L)
+
+        buffer.cancelPinnedCapture(capCancel)
+        buffer.cancelPinnedCapture(capCancel)
+        assertNull(buffer.finishPinnedCapture(capCancel))
+
+        // 关闭缓冲区不应提前删掉未完成 capKeep 锁住的磁盘文件。
+        buffer.close(5_000L)
+        assertTrue(dir.listFiles().orEmpty().isNotEmpty())
+
+        val rescued = checkNotNull(buffer.finishPinnedCapture(capKeep))
+        try {
+            assertEquals(1_000L, rescued.sliceStartOutTs)
+            assertEquals(4_000L, rescued.sliceEndOutTs)
+            assertTrue(rescued.pinnedFiles.all { it.isFile })
+        } finally {
+            rescued.release()
+        }
+        assertTrue("释放全部 Pin 后残留磁盘块必须删除", dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `pinned capture started during active disk flush includes flushing chunk exactly once`() {
+        val ioStarted = CountDownLatch(1)
+        val resumeIo = CountDownLatch(1)
+        val dir = object : File(temp.newFolder().path) {
+            override fun toPath(): Path {
+                ioStarted.countDown()
+                check(resumeIo.await(10, SECONDS)) { "测试未放行刷盘" }
+                return super.toPath()
+            }
+        }
+        val buffer = ReplayChunkBuffer(dir, 10_000L, targetChunkMillis = 1_000L)
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            buffer.feed(key(), 0L)
+            buffer.feed(inter(), 800L)
+            val writer = threads.submit<Long> { buffer.feed(key(), 1_000L) }
+            assertTrue(ioStarted.await(5, SECONDS))
+
+            val capture = threads.submit<ReplayChunkBuffer.PinnedCapture> {
+                checkNotNull(buffer.beginPinnedCapture(preRollMillis = 5_000L))
+            }.get(5, SECONDS)
+            assertEquals(0L, capture.startOutTs)
+
+            resumeIo.countDown()
+            writer.get(5, SECONDS)
+            buffer.feed(key(), 2_000L)
+
+            val snap = checkNotNull(buffer.finishPinnedCapture(capture))
+            try {
+                assertEquals(0L, snap.sliceStartOutTs)
+                assertEquals(2_000L, snap.sliceEndOutTs)
+                assertEquals(2, snap.pinnedFiles.size)
+                assertEquals(2, snap.pinnedFiles.distinct().size)
+                assertEquals(1, snap.memoryTailChunks.size)
+                assertEquals(2_000L, snap.memoryTailChunks.single().startOutTs)
+            } finally {
+                snap.release()
+            }
+        } finally {
+            resumeIo.countDown()
+            buffer.close(2_000L)
+            threads.shutdown()
+            assertTrue(threads.awaitTermination(5, SECONDS))
+        }
+    }
+
+    @Test
+    fun `pinned capture seals on streamEpoch change even when codec signature stays identical`() {
+        // 场景一：onStreamReset 在 beginPinnedCapture 之前置位 pendingEpochReset，后续重连编码头未变但 epoch 递增。
+        val dir1 = temp.newFolder()
+        val buffer1 = ReplayChunkBuffer(dir1, windowMillis = 20_000L, targetChunkMillis = 1_000L)
+        buffer1.feed(avcConfig(1), 0L)
+        buffer1.feed(key(), 0L)
+        buffer1.feed(key(), 1_000L)
+        buffer1.feed(key(), 2_000L)
+        buffer1.onStreamReset("重连前复位")
+
+        val cap1 = checkNotNull(buffer1.beginPinnedCapture(preRollMillis = 5_000L))
+        assertFalse(cap1.isSealed)
+
+        // 重连后下发相同编码头与关键帧，新块进入新 epoch -> 必须立刻封口并排除新 epoch 分片。
+        buffer1.feed(avcConfig(1), 2_500L)
+        buffer1.feed(key(), 3_000L)
+        assertTrue("相同编码头跨 streamEpoch 必须触发封口", cap1.isSealed)
+        buffer1.feed(key(), 4_000L)
+        buffer1.feed(key(), 5_000L)
+
+        val snap1 = checkNotNull(buffer1.finishPinnedCapture(cap1))
+        try {
+            assertEquals(0L, snap1.sliceStartOutTs)
+            assertEquals(2_000L, snap1.sliceEndOutTs)
+            assertEquals(3, snap1.pinnedFiles.size)
+            assertTrue(snap1.memoryTailChunks.isEmpty())
+        } finally {
+            snap1.release()
+            buffer1.close(5_000L)
+        }
+        assertTrue(dir1.listFiles().orEmpty().isEmpty())
+
+        // 场景二：解码头先切为 2 再在关键帧前切回 1，签名未变但 streamEpoch 递增，同样须在边界封口；
+        // 且新开启的 PinnedCapture 不得向前跨越 epoch 边界回捞旧段。
+        val dir2 = temp.newFolder()
+        val buffer2 = ReplayChunkBuffer(dir2, windowMillis = 20_000L, targetChunkMillis = 1_000L)
+        buffer2.feed(avcConfig(1), 0L)
+        buffer2.feed(key(), 0L)
+        buffer2.feed(key(), 1_000L)
+        val cap2 = checkNotNull(buffer2.beginPinnedCapture(preRollMillis = 5_000L))
+
+        buffer2.feed(avcConfig(2), 1_200L)
+        buffer2.feed(avcConfig(1), 1_400L)
+        buffer2.feed(key(), 2_000L)
+        assertTrue(cap2.isSealed)
+        buffer2.feed(key(), 3_000L)
+
+        val capAfterEpoch = checkNotNull(buffer2.beginPinnedCapture(preRollMillis = 10_000L))
+        assertEquals("新 epoch 开启的 Pin 不得回捞旧 epoch 分片", 2_000L, capAfterEpoch.startOutTs)
+
+        val snap2 = checkNotNull(buffer2.finishPinnedCapture(cap2))
+        val snapAfter = checkNotNull(buffer2.finishPinnedCapture(capAfterEpoch))
+        try {
+            assertEquals(0L, snap2.sliceStartOutTs)
+            assertEquals(1_000L, snap2.sliceEndOutTs)
+            assertEquals(2, snap2.pinnedFiles.size)
+            assertTrue(snap2.memoryTailChunks.isEmpty())
+
+            assertEquals(2_000L, snapAfter.sliceStartOutTs)
+            assertEquals(3_000L, snapAfter.sliceEndOutTs)
+            assertEquals(1, snapAfter.pinnedFiles.size)
+            assertEquals(1, snapAfter.memoryTailChunks.size)
+        } finally {
+            snap2.release()
+            snapAfter.release()
+            buffer2.close(3_000L)
+        }
+        assertTrue(dir2.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `disk flush IOException seals pinned capture before missing chunk without bridging a gap`() {
+        val realDir = temp.newFolder()
+        val blockingFile = temp.newFile("flush-io-blocker")
+        val flushAttempt = AtomicInteger(0)
+        val failingDir = object : File(realDir.path) {
+            override fun toPath(): Path =
+                if (flushAttempt.incrementAndGet() == 2) blockingFile.toPath() else realDir.toPath()
+        }
+        val buffer = ReplayChunkBuffer(failingDir, windowMillis = 20_000L, targetChunkMillis = 1_000L)
+        buffer.feed(avcConfig(1), 0L)
+        buffer.feed(key(), 0L)
+        buffer.feed(inter(), 500L)
+        buffer.feed(key(), 1_000L) // 第 1 次刷盘成功：chunk 0 (0..1s) 落盘，chunk 1 (1s) 活跃。
+
+        val capture = checkNotNull(buffer.beginPinnedCapture(preRollMillis = 10_000L))
+        assertEquals(0L, capture.startOutTs)
+        assertFalse(capture.isSealed)
+
+        buffer.feed(inter(), 1_500L)
+        var threwIo = false
+        try {
+            buffer.feed(key(), 2_000L) // 第 2 次刷盘（chunk 1）触发 IOException 丢块。
+        } catch (_: IOException) {
+            threwIo = true
+        }
+        assertTrue("第 2 次刷盘应抛出 IOException", threwIo)
+        assertTrue("缺块后 PinnedCapture 必须立刻封口", capture.isSealed)
+
+        // 后续刷盘恢复正常（chunk 2/3 成功落盘），也不得越过缺失的 chunk 1 继续拼接。
+        buffer.feed(key(), 3_000L)
+        buffer.feed(key(), 4_000L)
+
+        val snap = checkNotNull(buffer.finishPinnedCapture(capture))
+        try {
+            assertEquals(0L, snap.sliceStartOutTs)
+            assertEquals(1_000L, snap.sliceEndOutTs)
+            assertEquals("只能保留缺块之前的 chunk 0，绝不跨洞拼入 chunk 2/3", 1, snap.pinnedFiles.size)
+            assertTrue(snap.memoryTailChunks.isEmpty())
+        } finally {
+            snap.release()
+            buffer.close(4_000L)
+        }
+        assertTrue(realDir.listFiles().orEmpty().isEmpty())
     }
 
     private fun ReplayChunkBuffer.feed(tag: FlvTag, ts: Long) = onTag(tag, ts, 10_000L + ts)

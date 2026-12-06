@@ -769,4 +769,122 @@ class PlatformPassCardTest {
             }
         }
     }
+
+    @Test
+    fun `light mode pass card keeps right reading surface clean white and left avatar edges crisp without washout`() {
+        val solidIndigo = createSolidAvatarBitmap(r = 42, g = 58, b = 118)
+        val douyin = Streamer(
+            id = "light-clean-dy",
+            platform = PlatformId.DOUYIN,
+            roomInput = "12345",
+            roomId = "12345",
+            displayName = "阿星",
+            autoRecord = false,
+        )
+        val row = MonitorRowModel(
+            streamer = douyin,
+            roomStatus = RoomStatus(douyin.id, MonitorPhase.WAITING, note = "未开播"),
+            uiStatus = MonitorUiStatus.Offline,
+            activeRecording = false,
+            searchableText = douyin.displayName,
+        )
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(472, 206), 1f) {
+                LiveRecDesktopTheme(isDark = false) {
+                    Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(16.dp)) {
+                        PlatformPassCard(
+                            row = row,
+                            label = douyin.displayName,
+                            entry = null,
+                            session = null,
+                            allowMotion = false,
+                            selected = false,
+                            restoreFocus = false,
+                            onFocusRestored = {},
+                            onDetails = {},
+                            onAction = {},
+                            allowDiskAvatarLookup = false,
+                            previewBitmap = solidIndigo,
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val card = scene.semanticsNodes().single {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-row:${douyin.id}"
+                }
+                val cardLeft = card.positionInRoot.x.toInt()
+                val cardTop = card.positionInRoot.y.toInt()
+                assertEquals(440, card.size.width)
+                assertEquals(174, card.size.height)
+
+                val img = scene.snapshot()
+                fun rgbAt(dx: Int, dy: Int): Triple<Int, Int, Int> {
+                    val argb = img.getRGB(cardLeft + dx, cardTop + dy)
+                    return Triple((argb ushr 16) and 0xFF, (argb ushr 8) and 0xFF, argb and 0xFF)
+                }
+
+                // 1. Right-half reading surface must stay pure luminous white without pink/gray-cyan fog or avatar bleed
+                for ((dx, dy) in listOf(230 to 42, 275 to 42, 305 to 42, 230 to 120, 270 to 120)) {
+                    val (r, g, b) = rgbAt(dx, dy)
+                    val chroma = maxOf(r, g, b) - minOf(r, g, b)
+                    assertTrue(
+                        "Light card reading area ($dx,$dy) must stay clean white (rgb=$r,$g,$b)",
+                        r >= 248 && g >= 248 && b >= 248 && chroma <= 6,
+                    )
+                }
+
+                // 2. Left, top, and bottom avatar edges inside the border must remain crisp and saturated (no milky washout)
+                for ((edge, pt) in listOf("left" to (4 to 87), "top" to (60 to 4), "bottom" to (60 to 169))) {
+                    val (r, g, b) = rgbAt(pt.first, pt.second)
+                    assertTrue(
+                        "Light card avatar $edge edge at ${pt.first},${pt.second} must stay crisp without white fog (rgb=$r,$g,$b)",
+                        r <= 65 && g <= 80 && b in 98..140,
+                    )
+                }
+
+                // 3. Top outer border must remain crisply defined (never washed out by a bright inner white highlight)
+                val borderTop0 = rgbAt(260, 0)
+                val borderTop1 = rgbAt(260, 1)
+                val crispestRed = minOf(borderTop0.first, borderTop1.first)
+                assertTrue(
+                    "Light card top border must stay visibly structured (row0=$borderTop0, row1=$borderTop1)",
+                    crispestRed <= 232,
+                )
+
+                // 4. Room ID, offline status pill label, and ghost button ink must meet WCAG AA contrast on light surface
+                fun contrastOnWhite(color: Color): Double {
+                    fun linear(c: Float): Double = if (c <= 0.04045f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+                    val lum = 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+                    return (1.0 + 0.05) / (lum + 0.05)
+                }
+                val roomColor = scene.layout("12345").layoutInput.style.color
+                val offlineColor = scene.layout("未开播").layoutInput.style.color
+                val openColor = scene.layout("在浏览器中打开").layoutInput.style.color
+                assertTrue("Light roomId contrast must reach 4.5:1 (actual=${contrastOnWhite(roomColor)})", contrastOnWhite(roomColor) >= 4.5)
+                assertTrue("Light offline pill contrast must reach 4.5:1 (actual=${contrastOnWhite(offlineColor)})", contrastOnWhite(offlineColor) >= 4.5)
+                assertTrue("Light ghost action contrast must reach 4.5:1 (actual=${contrastOnWhite(openColor)})", contrastOnWhite(openColor) >= 4.5)
+
+                scene.capture("pass-card-light-cleanliness.png")
+            }
+        }
+    }
+
+    private fun createSolidAvatarBitmap(r: Int, g: Int, b: Int): ImageBitmap {
+        val w = 64
+        val h = 64
+        val bytes = ByteArray(w * h * 4)
+        for (i in 0 until w * h) {
+            val idx = i * 4
+            bytes[idx] = b.toByte()
+            bytes[idx + 1] = g.toByte()
+            bytes[idx + 2] = r.toByte()
+            bytes[idx + 3] = 255.toByte()
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
+    }
 }

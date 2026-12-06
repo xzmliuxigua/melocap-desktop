@@ -1,10 +1,14 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -27,8 +31,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,13 +38,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -50,11 +55,21 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -77,6 +92,7 @@ import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.SuperChatMetrics
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.player.WebSuperChatStack
 import com.liverec.desktop.ui.theme.AppDimens
@@ -737,6 +753,7 @@ private fun PreviewPanelShell(
                         totalMs = totalMs,
                         onSeek = onSeek,
                         onSeekFinished = onSeekFinished,
+                        enabled = hasContent && totalMs > 0L,
                     )
                 }
 
@@ -888,33 +905,177 @@ private fun PreviewDanmakuSettingsButton(
 }
 
 @Composable
-private fun PreviewProgressBar(
+internal fun PreviewProgressBar(
     playheadMsProvider: () -> Long,
     totalMs: Long,
     onSeek: (Long) -> Unit,
     onSeekFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    val progressFraction = (playheadMsProvider().toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val latestTotalMs by rememberUpdatedState(totalMs)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    val active = enabled && (hovered || dragging)
+    val trackHeightDp by animateDpAsState(
+        targetValue = if (active) 5.dp else 3.5.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "preview_seek_track",
+    )
+    val thumbRadiusDp by animateDpAsState(
+        targetValue = if (active) 6.dp else 4.5.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "preview_seek_thumb",
+    )
+
+    val progressFraction = if (totalMs > 0L) {
+        (playheadMsProvider().toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val activeTrackColor = if (enabled) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.45f)
+    val inactiveTrackColor = EditorColors.Raised
+    val thumbHaloColor = EditorColors.Accent.copy(alpha = 0.24f)
+
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .height(18.dp),
+            .height(24.dp)
+            .hoverable(interactionSource, enabled = enabled)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(progressFraction, 0f..1f)
+                if (!enabled) {
+                    disabled()
+                } else {
+                    setProgress { targetFrac ->
+                        val dur = latestTotalMs
+                        if (!latestEnabled || dur <= 0L) {
+                            false
+                        } else {
+                            val clamped = targetFrac.coerceIn(0f, 1f)
+                            latestOnSeek((clamped * dur).toLong().coerceIn(0L, dur))
+                            latestOnSeekFinished()
+                            true
+                        }
+                    }
+                }
+            }
+            .then(
+                if (enabled) {
+                    Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!latestEnabled) return@awaitEachGesture
+                            val isPrimaryDown = down.type != PointerType.Mouse ||
+                                (!currentEvent.buttons.isSecondaryPressed &&
+                                    (currentEvent.buttons.isPrimaryPressed || !currentEvent.buttons.areAnyPressed))
+                            if (!isPrimaryDown) return@awaitEachGesture
+                            val trackPrimaryButton =
+                                down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed
+
+                            val dur = latestTotalMs
+                            val width = size.width
+                            if (dur <= 0L || width <= 0) return@awaitEachGesture
+
+                            fun millisForX(x: Float): Long {
+                                val w = size.width.toFloat()
+                                val total = latestTotalMs
+                                if (!x.isFinite() || w <= 0f || total <= 0L) return 0L
+                                return ((x.coerceIn(0f, w) / w) * total).toLong().coerceIn(0L, total)
+                            }
+
+                            val pointerId = down.id
+                            down.consume()
+                            dragging = true
+                            var lastSentMs = millisForX(down.position.x)
+                            try {
+                                latestOnSeek(lastSentMs)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (!latestEnabled) break
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (change.isConsumed) break
+                                    if (trackPrimaryButton && event.buttons.isSecondaryPressed) break
+                                    if (!change.pressed) {
+                                        if (latestTotalMs > 0L && size.width > 0) {
+                                            val endMs = millisForX(change.position.x)
+                                            if (endMs != lastSentMs) {
+                                                lastSentMs = endMs
+                                                latestOnSeek(endMs)
+                                            }
+                                        }
+                                        change.consume()
+                                        break
+                                    }
+                                    if (trackPrimaryButton && !event.buttons.isPrimaryPressed) break
+                                    if (change.position != change.previousPosition) {
+                                        if (latestTotalMs > 0L && size.width > 0) {
+                                            val nextMs = millisForX(change.position.x)
+                                            if (nextMs != lastSentMs) {
+                                                lastSentMs = nextMs
+                                                latestOnSeek(nextMs)
+                                            }
+                                        }
+                                        change.consume()
+                                    }
+                                }
+                            } finally {
+                                dragging = false
+                                latestOnSeekFinished()
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .testTag("preview_progress_bar"),
         contentAlignment = Alignment.Center,
     ) {
-        Slider(
-            value = progressFraction,
-            onValueChange = { frac ->
-                onSeek((frac * totalMs).toLong().coerceIn(0L, totalMs))
-            },
-            onValueChangeFinished = onSeekFinished,
-            colors = SliderDefaults.colors(
-                thumbColor = EditorColors.Accent,
-                activeTrackColor = EditorColors.Accent,
-                inactiveTrackColor = EditorColors.Raised,
-            ),
-            modifier = Modifier.fillMaxWidth().height(14.dp),
-        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.width <= 0f || size.height <= 0f) return@Canvas
+            val trackH = trackHeightDp.toPx()
+            val cy = size.height / 2f
+            val corner = CornerRadius(trackH / 2f, trackH / 2f)
+
+            drawRoundRect(
+                color = inactiveTrackColor,
+                topLeft = Offset(0f, cy - trackH / 2f),
+                size = Size(size.width, trackH),
+                cornerRadius = corner,
+            )
+
+            val activeW = size.width * progressFraction
+            if (activeW > 0f) {
+                drawRoundRect(
+                    color = activeTrackColor,
+                    topLeft = Offset(0f, cy - trackH / 2f),
+                    size = Size(activeW, trackH),
+                    cornerRadius = corner,
+                )
+            }
+
+            val thumbR = thumbRadiusDp.toPx()
+            val thumbX = activeW.coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR))
+            if (active) {
+                drawCircle(
+                    color = thumbHaloColor,
+                    radius = thumbR + 3.5.dp.toPx(),
+                    center = Offset(thumbX, cy),
+                )
+            }
+            drawCircle(
+                color = activeTrackColor,
+                radius = thumbR,
+                center = Offset(thumbX, cy),
+            )
+        }
     }
 }
 

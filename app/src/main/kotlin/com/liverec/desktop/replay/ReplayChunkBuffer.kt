@@ -15,6 +15,7 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -71,6 +72,20 @@ class ReplayChunkBuffer(
     maxBufferBytes: Long = 2L * 1024 * 1024 * 1024,
     private val targetChunkMillis: Long = DEFAULT_TARGET_CHUNK_MILLIS,
 ) : FlvTagSink {
+    /** 两阶段回放采集句柄；锁定激增前分片并自动追踪续录期新落盘分片，防止被窗口/容量淘汰顶掉。 */
+    class PinnedCapture internal constructor(
+        val startOutTs: Long,
+        val codecSignature: String,
+    ) {
+        @Volatile
+        private var sealedFlag = false
+        val isSealed: Boolean get() = sealedFlag
+
+        internal fun markSealed() {
+            sealedFlag = true
+        }
+    }
+
     private data class ChunkHeader(
         val scriptTag: FlvTag?,
         val videoConfig: FlvTag?,
@@ -82,9 +97,10 @@ class ReplayChunkBuffer(
         val hasVideo: Boolean,
     )
 
-    private sealed class Chunk(val header: ChunkHeader, var endOutTs: Long, var bytes: Long)
+    private sealed class Chunk(val seq: Long, val header: ChunkHeader, var endOutTs: Long, var bytes: Long)
 
-    private class MemoryChunk(header: ChunkHeader, headerBytes: Long) : Chunk(header, header.startOutTs, headerBytes) {
+    private class MemoryChunk(seq: Long, header: ChunkHeader, headerBytes: Long) :
+        Chunk(seq, header, header.startOutTs, headerBytes) {
         val tags = ArrayList<Pair<FlvTag, Long>>()
         var truncated = false
 
@@ -101,18 +117,37 @@ class ReplayChunkBuffer(
         )
     }
 
-    private class DiskChunk(val file: File, source: MemoryChunk) : Chunk(source.header, source.endOutTs, source.bytes) {
+    private class DiskChunk(val file: File, source: MemoryChunk) :
+        Chunk(source.seq, source.header, source.endOutTs, source.bytes) {
         var refCount = 0
         var evicted = false
+    }
+
+    private class CaptureState(
+        val handle: PinnedCapture,
+        val minIncludedSeq: Long,
+        val streamEpoch: Long,
+    ) {
+        var sealedBeforeSeq: Long = Long.MAX_VALUE
+        val pinnedDiskChunks = ArrayList<DiskChunk>()
+        val pinnedSeqs = HashSet<Long>()
+        val frozenTailsOnClose = ArrayList<MemoryTailChunk>()
+
+        fun sealAt(seqLimit: Long) {
+            if (seqLimit < sealedBeforeSeq) sealedBeforeSeq = seqLimit
+            handle.markSealed()
+        }
     }
 
     private val lock = ReentrantLock()
     private val flushDone = lock.newCondition()
     private val completedChunks = ArrayDeque<DiskChunk>()
     private val deferredDelete = mutableSetOf<DiskChunk>()
+    private val activeCaptures = IdentityHashMap<PinnedCapture, CaptureState>()
     private var completedBytes = 0L
     private var flushingChunk: MemoryChunk? = null
     private var activeChunk: MemoryChunk? = null
+    private var nextChunkId = 0L
     private var nextChunkSequence = 0L
 
     @Volatile // 默认实参在进入 captureSnapshot 的锁前求值。
@@ -173,8 +208,114 @@ class ReplayChunkBuffer(
 
     override fun onStreamReset(reason: String) {
         lock.withLock {
-            if (!closed) pendingEpochReset = true
+            if (!closed) {
+                pendingEpochReset = true
+                for (state in activeCaptures.values) {
+                    state.sealAt(nextChunkId)
+                }
+            }
         }
+    }
+
+    fun beginPinnedCapture(preRollMillis: Long): PinnedCapture? = lock.withLock {
+        if (closed) return@withLock null
+        val chunks = buildList<Chunk> {
+            addAll(completedChunks)
+            flushingChunk?.let { add(it) }
+            activeChunk?.let { add(it) }
+        }
+        val newest = chunks.lastOrNull() ?: return@withLock null
+        val sliceEnd = newest.endOutTs
+        val targetStart = sliceEnd - preRollMillis.coerceAtLeast(0L)
+        val windowStart = chunks.indexOfLast { it.header.startOutTs <= targetStart }.coerceAtLeast(0)
+        val signature = newest.header.codecSignature
+        val epoch = newest.header.streamEpoch
+        var first = chunks.lastIndex
+        while (first > windowStart &&
+            chunks[first - 1].header.codecSignature == signature &&
+            chunks[first - 1].header.streamEpoch == epoch
+        ) first--
+
+        val selected = chunks.subList(first, chunks.size)
+        val firstChunk = selected.first()
+        val handle = PinnedCapture(
+            startOutTs = firstChunk.header.startOutTs,
+            codecSignature = signature,
+        )
+        val state = CaptureState(
+            handle = handle,
+            minIncludedSeq = firstChunk.seq,
+            streamEpoch = epoch,
+        )
+        for (chunk in selected) {
+            if (chunk is DiskChunk && state.pinnedSeqs.add(chunk.seq)) {
+                chunk.refCount++
+                state.pinnedDiskChunks.add(chunk)
+            }
+        }
+        activeCaptures[handle] = state
+        handle
+    }
+
+    fun finishPinnedCapture(capture: PinnedCapture): ReplaySnapshot? = lock.withLock {
+        val state = activeCaptures.remove(capture) ?: return@withLock null
+        val tails = if (closed) {
+            state.frozenTailsOnClose.toList()
+        } else {
+            val collected = ArrayList<MemoryTailChunk>()
+            collectEligibleMemoryTailsLocked(state, collected)
+            collected
+        }
+        val pinned = state.pinnedDiskChunks.toList()
+        state.pinnedDiskChunks.clear()
+        state.pinnedSeqs.clear()
+        state.frozenTailsOnClose.clear()
+        if (pinned.isEmpty() && tails.isEmpty()) {
+            return@withLock null
+        }
+
+        val sliceStartOutTs: Long
+        val sliceStartWallMillis: Long
+        val hasVideo: Boolean
+        if (pinned.isNotEmpty()) {
+            val firstHeader = pinned.first().header
+            sliceStartOutTs = firstHeader.startOutTs
+            sliceStartWallMillis = firstHeader.startWallMillis
+            hasVideo = firstHeader.hasVideo
+        } else {
+            val firstTail = tails.first()
+            sliceStartOutTs = firstTail.startOutTs
+            sliceStartWallMillis = firstTail.startWallMillis
+            hasVideo = firstTail.hasVideo
+        }
+        val sliceEndOutTs = if (tails.isNotEmpty()) tails.last().endOutTs else pinned.last().endOutTs
+        val files = pinned.map { it.file }
+        val durations = pinned.map { (it.endOutTs - it.header.startOutTs).coerceAtLeast(0L) }
+        val released = AtomicBoolean()
+        ReplaySnapshot(
+            pinnedFiles = files,
+            memoryTailChunks = tails,
+            sliceStartOutTs = sliceStartOutTs,
+            sliceEndOutTs = sliceEndOutTs,
+            sliceStartWallMillis = sliceStartWallMillis,
+            hasVideo = hasVideo,
+            audioOnly = !hasVideo,
+            release = { if (released.compareAndSet(false, true)) releasePins(pinned) },
+            pinnedChunkDurationsMillis = durations,
+        )
+    }
+
+    fun cancelPinnedCapture(capture: PinnedCapture) {
+        val toDelete = mutableListOf<File>()
+        lock.withLock {
+            val state = activeCaptures.remove(capture) ?: return
+            state.sealAt(nextChunkId)
+            releasePinsLocked(state.pinnedDiskChunks, toDelete)
+            state.pinnedDiskChunks.clear()
+            state.pinnedSeqs.clear()
+            state.frozenTailsOnClose.clear()
+        }
+        toDelete.forEach(::deleteChunkFile)
     }
 
     fun captureSnapshot(requestedWindowMillis: Long = windowMillis): ReplaySnapshot? = lock.withLock {
@@ -218,6 +359,10 @@ class ReplayChunkBuffer(
         lock.withLock {
             if (closed) return
             closed = true
+            for (state in activeCaptures.values) {
+                collectEligibleMemoryTailsLocked(state, state.frozenTailsOnClose)
+                state.sealAt(nextChunkId)
+            }
             activeChunk = null
             flushingChunk = null // 若仍在刷盘，由刷盘者删除正式文件或未完成的 .tmp。
             scriptTag = null
@@ -278,10 +423,20 @@ class ReplayChunkBuffer(
                 streamEpoch++
                 pendingEpochReset = false
             }
-            activeChunk = MemoryChunk(
+            val newChunk = MemoryChunk(
+                nextChunkId++,
                 ChunkHeader(scriptTag, videoConfig, audioConfig, codecSignature(tag.isVideo), outTs, now, streamEpoch, tag.isVideo),
                 headerBytes,
             )
+            activeChunk = newChunk
+            for (state in activeCaptures.values) {
+                if (newChunk.seq < state.sealedBeforeSeq &&
+                    (newChunk.header.codecSignature != state.handle.codecSignature ||
+                        newChunk.header.streamEpoch != state.streamEpoch)
+                ) {
+                    state.sealAt(newChunk.seq)
+                }
+            }
         }
         val chunk = checkNotNull(activeChunk)
         if (pendingEpochReset || chunk.truncated) return 0L
@@ -320,8 +475,28 @@ class ReplayChunkBuffer(
                     if (closed) {
                         toDelete.add(file)
                     } else {
-                        completedChunks.addLast(DiskChunk(file, chunk))
+                        val diskChunk = DiskChunk(file, chunk)
+                        completedChunks.addLast(diskChunk)
                         completedBytes += chunk.bytes
+                        for (state in activeCaptures.values) {
+                            if (diskChunk.seq < state.minIncludedSeq || diskChunk.seq >= state.sealedBeforeSeq) continue
+                            if (diskChunk.header.codecSignature != state.handle.codecSignature ||
+                                diskChunk.header.streamEpoch != state.streamEpoch
+                            ) {
+                                state.sealAt(diskChunk.seq)
+                                continue
+                            }
+                            if (state.pinnedSeqs.add(diskChunk.seq)) {
+                                diskChunk.refCount++
+                                state.pinnedDiskChunks.add(diskChunk)
+                            }
+                        }
+                    }
+                } else if (!closed) {
+                    for (state in activeCaptures.values) {
+                        if (chunk.seq >= state.minIncludedSeq && chunk.seq < state.sealedBeforeSeq) {
+                            state.sealAt(chunk.seq)
+                        }
                     }
                 }
                 flushingChunk = null
@@ -372,18 +547,38 @@ class ReplayChunkBuffer(
         if (chunk.refCount == 0) toDelete.add(chunk.file) else deferredDelete.add(chunk)
     }
 
+    private fun collectEligibleMemoryTailsLocked(state: CaptureState, out: MutableList<MemoryTailChunk>) {
+        val candidates = listOfNotNull(flushingChunk, activeChunk)
+        for (chunk in candidates) {
+            if (chunk.seq >= state.sealedBeforeSeq) break
+            if (chunk.seq < state.minIncludedSeq) continue
+            if (chunk.seq in state.pinnedSeqs) continue
+            if (chunk.header.codecSignature != state.handle.codecSignature ||
+                chunk.header.streamEpoch != state.streamEpoch
+            ) {
+                state.sealAt(chunk.seq)
+                break
+            }
+            out.add(chunk.freeze())
+        }
+    }
+
     private fun releasePins(pinned: List<DiskChunk>) {
         val toDelete = mutableListOf<File>()
         lock.withLock {
-            for (chunk in pinned) {
-                chunk.refCount--
-                if (chunk.refCount == 0 && chunk.evicted) {
-                    deferredDelete.remove(chunk)
-                    toDelete.add(chunk.file)
-                }
-            }
+            releasePinsLocked(pinned, toDelete)
         }
         toDelete.forEach(::deleteChunkFile)
+    }
+
+    private fun releasePinsLocked(pinned: List<DiskChunk>, toDelete: MutableList<File>) {
+        for (chunk in pinned) {
+            chunk.refCount--
+            if (chunk.refCount == 0 && chunk.evicted) {
+                deferredDelete.remove(chunk)
+                toDelete.add(chunk.file)
+            }
+        }
     }
 
     private fun deleteChunkFile(file: File) {

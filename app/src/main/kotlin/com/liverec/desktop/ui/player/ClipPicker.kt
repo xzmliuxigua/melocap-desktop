@@ -16,6 +16,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -48,16 +50,53 @@ internal const val FINE_STEP_MILLIS = 1_000L
 internal const val TIMELINE_PENDING_TOLERANCE_MS = 2_000L
 internal const val TIMELINE_PENDING_TIMEOUT_MS = 1_500L
 
-class ClipPicker(
-    val ranges: List<ClipRange>,
-    val pendingStart: Long?,
-    val message: String?,
+@Stable
+class ClipPicker internal constructor(
+    private val stateProvider: () -> ClipPickState,
     val onMark: (Long) -> Unit,
     val onUndo: () -> Unit,
     val onRemoveAt: (Int) -> Unit = {},
     val onDone: () -> Unit,
     val onInjectRange: (ClipRange) -> Unit = {},
-)
+) {
+    private constructor(
+        snapshot: ClipPickState,
+        onMark: (Long) -> Unit,
+        onUndo: () -> Unit,
+        onRemoveAt: (Int) -> Unit,
+        onDone: () -> Unit,
+        onInjectRange: (ClipRange) -> Unit,
+    ) : this(
+        stateProvider = { snapshot },
+        onMark = onMark,
+        onUndo = onUndo,
+        onRemoveAt = onRemoveAt,
+        onDone = onDone,
+        onInjectRange = onInjectRange,
+    )
+
+    constructor(
+        ranges: List<ClipRange>,
+        pendingStart: Long?,
+        message: String?,
+        onMark: (Long) -> Unit,
+        onUndo: () -> Unit,
+        onRemoveAt: (Int) -> Unit = {},
+        onDone: () -> Unit,
+        onInjectRange: (ClipRange) -> Unit = {},
+    ) : this(
+        snapshot = ClipPickState(ranges = ranges, pendingStart = pendingStart, message = message),
+        onMark = onMark,
+        onUndo = onUndo,
+        onRemoveAt = onRemoveAt,
+        onDone = onDone,
+        onInjectRange = onInjectRange,
+    )
+
+    val ranges: List<ClipRange> get() = stateProvider().ranges
+    val pendingStart: Long? get() = stateProvider().pendingStart
+    val message: String? get() = stateProvider().message
+}
 
 data class ClipPickState(
     val ranges: List<ClipRange> = emptyList(),
@@ -172,17 +211,18 @@ fun rememberClipPicker(
     onDone: (List<ClipRange>) -> Unit,
     initial: ClipPickState = ClipPickState(),
 ): ClipPicker {
-    var state by remember(key) { mutableStateOf(initial) }
-    return ClipPicker(
-        ranges = state.ranges,
-        pendingStart = state.pendingStart,
-        message = state.message,
-        onMark = { state = state.markedAt(it) },
-        onUndo = { state = state.undone() },
-        onRemoveAt = { state = state.removeAt(it) },
-        onDone = { state = state.finish(onDone) },
-        onInjectRange = { state = state.withInjectedRange(it) },
-    )
+    val stateHolder = remember(key) { mutableStateOf(initial) }
+    val latestOnDone by rememberUpdatedState(onDone)
+    return remember(key, stateHolder) {
+        ClipPicker(
+            stateProvider = { stateHolder.value },
+            onMark = { stateHolder.value = stateHolder.value.markedAt(it) },
+            onUndo = { stateHolder.value = stateHolder.value.undone() },
+            onRemoveAt = { stateHolder.value = stateHolder.value.removeAt(it) },
+            onDone = { stateHolder.value = stateHolder.value.finish { latestOnDone(it) } },
+            onInjectRange = { stateHolder.value = stateHolder.value.withInjectedRange(it) },
+        )
+    }
 }
 
 internal fun fineStepTarget(
@@ -226,6 +266,7 @@ fun TimelineBar(
     var pendingOriginPlayhead by remember { mutableStateOf<Long?>(null) }
     var pendingNonce by remember { mutableStateOf(0L) }
 
+    val latestTotalMillis by rememberUpdatedState(totalMillis)
     val latestPlayhead by rememberUpdatedState(playheadMillis)
     val latestOnScrub by rememberUpdatedState(onScrub)
     val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
@@ -254,18 +295,19 @@ fun TimelineBar(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
-            .pointerInput(totalMillis) {
+            .pointerHoverIcon(PointerIcon.Hand)
+            .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         pending = null
                         pendingOriginPlayhead = null
-                        val t = timeAtX(offset.x, totalMillis, size.width.toFloat())
+                        val t = timeAtX(offset.x, latestTotalMillis, size.width.toFloat())
                         dragging = t
                         latestOnScrub(t)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val t = timeAtX(change.position.x, totalMillis, size.width.toFloat())
+                        val t = timeAtX(change.position.x, latestTotalMillis, size.width.toFloat())
                         dragging = t
                         latestOnScrub(t)
                     },
@@ -283,9 +325,9 @@ fun TimelineBar(
                     },
                 )
             }
-            .pointerInput(totalMillis) {
+            .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val t = timeAtX(offset.x, totalMillis, size.width.toFloat())
+                    val t = timeAtX(offset.x, latestTotalMillis, size.width.toFloat())
                     pendingOriginPlayhead = latestPlayhead
                     pending = t
                     pendingNonce++
@@ -422,9 +464,9 @@ fun ClipMarkBar(
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.9f),
             )
-            if (picker.message != null) {
+            picker.message?.let { errorMessage ->
                 Text(
-                    text = picker.message,
+                    text = errorMessage,
                     fontSize = 12.sp,
                     color = AppleColors.SystemRed,
                     fontWeight = FontWeight.Medium,

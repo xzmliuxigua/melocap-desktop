@@ -711,7 +711,7 @@ private fun InstantReplaySettings(
 
         ReplaySettingRow(
             label = "弹幕激增自动保存",
-            description = "缓冲期间，聊天与醒目留言突发刷屏时自动抓取并保存当前回放（自动排除礼物横幅与开播预热期）",
+            description = "缓冲期间，聊天与醒目留言突发刷屏时自动抓拍激增前后的高能片段（自动排除礼物横幅与开播预热期）",
         ) {
             DesktopSwitch(
                 checked = config.replayAutoSaveOnDanmakuSurge,
@@ -726,29 +726,305 @@ private fun InstantReplaySettings(
             enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
             exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
         ) {
+            var showSurgeFineTune by remember { mutableStateOf(config.replaySurgeCustomEnabled) }
+            LaunchedEffect(config.replaySurgeCustomEnabled) {
+                if (config.replaySurgeCustomEnabled) showSurgeFineTune = true
+            }
+            val effectiveParams = remember(
+                config.replaySurgeCustomEnabled,
+                config.replaySurgeSensitivity,
+                config.replaySurgeWindowSeconds,
+                config.replaySurgeMinBurstCount,
+                config.replaySurgeMinMultiplier,
+                config.replaySurgeBaselineFloor,
+            ) {
+                config.effectiveReplaySurgeParams()
+            }
+            val updateCustomParams: ((ReplaySurgeParams) -> ReplaySurgeParams) -> Unit = lambda@{ transform ->
+                val base = config.effectiveReplaySurgeParams()
+                val next = transform(base).sanitized()
+                if (next == base) return@lambda
+                MonitorHost.store.updateConfig { current ->
+                    val currentBase = current.effectiveReplaySurgeParams()
+                    val currentNext = transform(currentBase).sanitized()
+                    if (currentNext == currentBase) {
+                        current
+                    } else {
+                        current.copy(
+                            replaySurgeCustomEnabled = true,
+                            replaySurgeWindowSeconds = currentNext.windowSeconds,
+                            replaySurgeMinBurstCount = currentNext.minBurstCount,
+                            replaySurgeMinMultiplier = currentNext.minMultiplier,
+                            replaySurgeBaselineFloor = currentNext.baselineFloorRatePerSec,
+                        )
+                    }
+                }
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
+                val sensitivityDesc = if (config.replaySurgeCustomEnabled) {
+                    "已启用精细微调（${effectiveParams.windowSeconds} 秒 ≥ ${effectiveParams.minBurstCount} 条 · " +
+                        "${String.format(Locale.ROOT, "%.1f", effectiveParams.minMultiplier)} 倍 · 保底 " +
+                        "${String.format(Locale.ROOT, "%.2f", effectiveParams.baselineFloorRatePerSec)} 条/秒）"
+                } else {
+                    "${config.replaySurgeSensitivity.description}；需同时达到短窗条数与相对平时倍率"
+                }
                 ReplaySettingRow(
                     label = "激增灵敏度",
-                    description = "${config.replaySurgeSensitivity.description}；需同时达到短窗数量与相对历史基线倍率",
+                    description = sensitivityDesc,
                 ) {
-                    DesktopSegmentedControl(
-                        options = ReplaySurgeSensitivity.entries,
-                        selected = config.replaySurgeSensitivity,
-                        labelFor = { it.displayName },
-                        onSelect = { sensitivity ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgeSensitivity = sensitivity) }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DesktopSegmentedControl(
+                            options = ReplaySurgeSensitivity.entries,
+                            selected = config.replaySurgeSensitivity,
+                            labelFor = { it.displayName },
+                            onSelect = { sensitivity ->
+                                val preset = sensitivity.defaultParams
+                                MonitorHost.store.updateConfig {
+                                    it.copy(
+                                        replaySurgeSensitivity = sensitivity,
+                                        replaySurgeCustomEnabled = false,
+                                        replaySurgeWindowSeconds = preset.windowSeconds,
+                                        replaySurgeMinBurstCount = preset.minBurstCount,
+                                        replaySurgeMinMultiplier = preset.minMultiplier,
+                                        replaySurgeBaselineFloor = preset.baselineFloorRatePerSec,
+                                    )
+                                }
+                            },
+                            slotWidth = 66.dp,
+                        )
+                        DesktopFilterPill(
+                            selected = showSurgeFineTune || config.replaySurgeCustomEnabled,
+                            onClick = { showSurgeFineTune = !showSurgeFineTune },
+                            label = if (config.replaySurgeCustomEnabled) "已自定义" else "精细微调",
+                            leadingIcon = Icons.Default.Tune,
+                            modifier = Modifier.testTag("settings-replay-surge-finetune-toggle"),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showSurgeFineTune,
+                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                ) {
+                    val panelShape = RoundedCornerShape(12.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(panelShape)
+                            .background(AppleColors.SurfaceElevated.copy(alpha = 0.45f))
+                            .border(0.7.dp, AppleColors.HairlineBorder, panelShape)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "精细灵敏度微调",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleColors.LabelPrimary,
+                                )
+                                Text(
+                                    text = if (config.replaySurgeCustomEnabled) {
+                                        "当前自定义参数已生效，覆盖「${config.replaySurgeSensitivity.displayName}」预设"
+                                    } else {
+                                        "当前与「${config.replaySurgeSensitivity.displayName}」预设一致，拖动任意滑块即自动生效"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AppleColors.LabelSecondary,
+                                )
+                            }
+                            DesktopSecondaryButton(
+                                enabled = config.replaySurgeCustomEnabled,
+                                onClick = {
+                                    val preset = config.replaySurgeSensitivity.defaultParams
+                                    MonitorHost.store.updateConfig {
+                                        it.copy(
+                                            replaySurgeCustomEnabled = false,
+                                            replaySurgeWindowSeconds = preset.windowSeconds,
+                                            replaySurgeMinBurstCount = preset.minBurstCount,
+                                            replaySurgeMinMultiplier = preset.minMultiplier,
+                                            replaySurgeBaselineFloor = preset.baselineFloorRatePerSec,
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings-replay-surge-reset-preset"),
+                            ) {
+                                Text("恢复当前预设")
+                            }
+                        }
+
+                        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
+
+                        ReplaySurgeFineTuneSlider(
+                            label = "统计时间窗",
+                            readout = "${effectiveParams.windowSeconds} 秒",
+                            helper = "统计几秒内突然刷屏",
+                            value = effectiveParams.windowSeconds.toFloat(),
+                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_WINDOW_SECONDS.toFloat()..
+                                MonitorConfig.MAX_REPLAY_SURGE_WINDOW_SECONDS.toFloat(),
+                            onValueChange = { raw ->
+                                updateCustomParams { it.copy(windowSeconds = raw.roundToInt()) }
+                            },
+                            sliderTag = "settings-replay-surge-window-slider",
+                        )
+
+                        ReplaySurgeFineTuneSlider(
+                            label = "最少弹幕条数",
+                            readout = "${effectiveParams.minBurstCount} 条",
+                            helper = "短窗内至少达到多少条才算激增",
+                            value = effectiveParams.minBurstCount.toFloat(),
+                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_BURST_COUNT.toFloat()..
+                                MonitorConfig.MAX_REPLAY_SURGE_MIN_BURST_COUNT.toFloat(),
+                            onValueChange = { raw ->
+                                updateCustomParams { it.copy(minBurstCount = raw.roundToInt()) }
+                            },
+                            sliderTag = "settings-replay-surge-burst-slider",
+                        )
+
+                        ReplaySurgeFineTuneSlider(
+                            label = "相对平时倍率",
+                            readout = "${String.format(Locale.ROOT, "%.1f", effectiveParams.minMultiplier)} 倍",
+                            helper = "比近 1 分钟平时弹幕快几倍才触发",
+                            value = effectiveParams.minMultiplier.toFloat(),
+                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_MULTIPLIER.toFloat()..
+                                MonitorConfig.MAX_REPLAY_SURGE_MIN_MULTIPLIER.toFloat(),
+                            onValueChange = { raw ->
+                                val stepped = (raw * 10f).roundToInt() / 10.0
+                                updateCustomParams { it.copy(minMultiplier = stepped) }
+                            },
+                            sliderTag = "settings-replay-surge-multiplier-slider",
+                        )
+
+                        ReplaySurgeFineTuneSlider(
+                            label = "低活跃保底基线",
+                            readout = "${String.format(Locale.ROOT, "%.2f", effectiveParams.baselineFloorRatePerSec)} 条/秒",
+                            helper = "冷清直播间的保底平时语速，越高越不容易误触发",
+                            value = effectiveParams.baselineFloorRatePerSec.toFloat(),
+                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_BASELINE_FLOOR.toFloat()..
+                                MonitorConfig.MAX_REPLAY_SURGE_BASELINE_FLOOR.toFloat(),
+                            onValueChange = { raw ->
+                                val stepped = (raw * 20f).roundToInt() / 20.0
+                                updateCustomParams { it.copy(baselineFloorRatePerSec = stepped) }
+                            },
+                            sliderTag = "settings-replay-surge-floor-slider",
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "激增前保留时长",
+                    description = "触发激增前往前多留多少秒铺垫画面（不超过当前回溯缓冲上限）",
+                ) {
+                    DesktopDropdown(
+                        options = MonitorConfig.REPLAY_SURGE_PRE_CHOICES,
+                        selected = config.replaySurgePreSeconds,
+                        labelFor = { formatReplaySurgePreLabel(it) },
+                        onSelect = { seconds ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgePreSeconds = seconds) }
                         },
-                        slotWidth = 72.dp,
+                        modifier = Modifier.width(144.dp),
                     )
                 }
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
+                    label = "激增后继续录制",
+                    description = "发现弹幕刷屏后，继续往后录多久，把完整反应和高潮接住",
+                ) {
+                    DesktopDropdown(
+                        options = MonitorConfig.REPLAY_SURGE_POST_CHOICES,
+                        selected = config.replaySurgePostSeconds,
+                        labelFor = { formatReplaySurgePostLabel(it) },
+                        onSelect = { seconds ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(
+                                    replaySurgePostSeconds = seconds,
+                                    replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(
+                                        it.replaySurgeMaxPostSeconds,
+                                        seconds,
+                                    ),
+                                )
+                            }
+                        },
+                        modifier = Modifier.width(144.dp),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = config.replaySurgePostSeconds > 0,
+                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                        ReplaySettingRow(
+                            label = "火爆持续智能延展",
+                            description = "弹幕一直在刷屏时自动顺延录完，等弹幕安静回落再收尾",
+                        ) {
+                            DesktopSwitch(
+                                checked = config.replaySurgeSmartExtend,
+                                onCheckedChange = { enabled ->
+                                    MonitorHost.store.updateConfig { it.copy(replaySurgeSmartExtend = enabled) }
+                                },
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = config.replaySurgeSmartExtend,
+                            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                                val maxPostChoices = remember(config.replaySurgePostSeconds, config.replaySurgeMaxPostSeconds) {
+                                    MonitorConfig.REPLAY_SURGE_MAX_POST_CHOICES
+                                        .filter { it >= config.replaySurgePostSeconds }
+                                        .ifEmpty { listOf(config.replaySurgeMaxPostSeconds) }
+                                }
+                                ReplaySettingRow(
+                                    label = "激增后最长续录",
+                                    description = "弹幕持续刷屏时最多往后录多久，避免超长高潮一直不封口",
+                                ) {
+                                    DesktopDropdown(
+                                        options = maxPostChoices,
+                                        selected = config.replaySurgeMaxPostSeconds,
+                                        labelFor = { formatReplaySurgeMaxPostLabel(it) },
+                                        onSelect = { seconds ->
+                                            MonitorHost.store.updateConfig { it.copy(replaySurgeMaxPostSeconds = seconds) }
+                                        },
+                                        modifier = Modifier.width(144.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
                     label = "防连存冷却时间",
-                    description = "同一直播间冷却期内或仍有回放导出未完成时不再连存；缓冲不足 15 秒时也会跳过",
+                    description = "每段自动回放录完封口后，冷却时间内不再重复触发，避免同一波高能连存多份重叠录像",
                 ) {
                     DesktopDropdown(
                         options = MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES,
@@ -807,9 +1083,56 @@ private fun ReplaySettingRow(
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                color = AppleColors.LabelSecondary,
+            )
         }
         ProvideTextStyle(LocalTextStyle.current.merge(TabularNumberStyle), content = control)
+    }
+}
+
+@Composable
+private fun ReplaySurgeFineTuneSlider(
+    label: String,
+    readout: String,
+    helper: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    sliderTag: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = AppleColors.LabelPrimary,
+            )
+            Text(
+                text = readout,
+                style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                fontWeight = FontWeight.SemiBold,
+                color = AppleColors.Accent,
+            )
+        }
+        SettingsDanmakuSlider(
+            value = value,
+            valueRange = valueRange,
+            onValueChange = onValueChange,
+            modifier = Modifier.testTag(sliderTag),
+        )
+        Text(
+            text = helper,
+            style = MaterialTheme.typography.bodySmall,
+            color = AppleColors.LabelSecondary,
+        )
     }
 }
 

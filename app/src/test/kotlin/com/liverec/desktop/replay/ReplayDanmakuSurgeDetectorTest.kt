@@ -4,6 +4,7 @@ import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.GiftMeta
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.ReplaySurgeParams
 import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.replay.ReplayDanmakuSurgeDetector.Decision
@@ -408,5 +409,286 @@ class ReplayDanmakuSurgeDetectorTest {
         val autoText = formatReplaySavedToastMessage(autoEvent)
         assertTrue(autoText.startsWith("弹幕激增！已自动保存「测试主播」"))
         assertTrue(autoText.contains("5 秒内 18 条弹幕，基线 6.0 倍"))
+    }
+
+    @Test
+    fun `custom surge parameters override preset thresholds and hot update window length`() {
+        val d = detector(sensitivity = ReplaySurgeSensitivity.LOW, cooldownSeconds = 30, warmupMillis = 20_000L)
+        // 默认高门槛（5s / 14 条）：8 秒内分散 5 条绝不触发。
+        val before = feedWindow(d, startMillis = 30_000L, count = 5, stepMillis = 1_800L, bufferedMillis = 40_000L)
+        assertFalse(before.any { it is Decision.Triggered })
+
+        // 热更新为自定义精细参数：10 秒短窗、5 条、1.5 倍、0.20 保底基线。
+        d.updateConfig(
+            enabled = true,
+            sensitivity = ReplaySurgeSensitivity.LOW,
+            cooldownSeconds = 30,
+            customEnabled = true,
+            windowSeconds = 10,
+            minBurstCount = 5,
+            minMultiplier = 1.5,
+            baselineFloorRatePerSec = 0.20,
+        )
+        val customBurst = feedWindow(d, startMillis = 50_000L, count = 5, stepMillis = 1_800L, bufferedMillis = 60_000L)
+        val triggered = customBurst.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(10, triggered.windowSeconds)
+        assertEquals(5, triggered.minBurstCount)
+        assertEquals(0.20, triggered.baselineFloorRatePerSec, 1e-6)
+        assertTrue(triggered.requiredRatePerSec >= 0.5)
+
+        // 关闭自定义恢复高门槛预设后，同样 6 条短窗不再触发。
+        d.updateConfig(
+            enabled = true,
+            sensitivity = ReplaySurgeSensitivity.LOW,
+            cooldownSeconds = 30,
+            customEnabled = false,
+            windowSeconds = 5,
+            minBurstCount = 14,
+            minMultiplier = 3.2,
+            baselineFloorRatePerSec = 0.40,
+        )
+        val reverted = feedWindow(d, startMillis = 95_000L, count = 6, stepMillis = 200L, bufferedMillis = 100_000L)
+        assertFalse(reverted.any { it is Decision.Triggered })
+    }
+
+    @Test
+    fun `evaluatePostRollHeat resists rolling baseline inflation using frozen baseline and detects cooldown`() {
+        val d = detector(sensitivity = ReplaySurgeSensitivity.BALANCED, cooldownSeconds = 60)
+        // 建立稳定 4 条/秒 的热闹直播间基线（前 65 秒）。
+        for (sec in 0 until 65) {
+            feedWindow(d, startMillis = sec * 1_000L, count = 4, stepMillis = 200L, bufferedMillis = (sec + 1) * 1_000L)
+        }
+        // 第 70 秒爆发至 12 条/秒（5 秒 60 条），触发激增。
+        val surge = feedWindow(d, startMillis = 70_000L, count = 60, stepMillis = 80L, bufferedMillis = 75_000L)
+        val triggered = surge.filterIsInstance<Decision.Triggered>().single()
+        assertTrue("稳态基线应接近 4/s，实际 ${triggered.baselineRatePerSec}", triggered.baselineRatePerSec in 3.0..5.0)
+        assertTrue("触发门槛速率应接近 10/s，实际 ${triggered.requiredRatePerSec}", triggered.requiredRatePerSec >= 8.0)
+
+        // 续录期间连续 25 秒保持 8 条/秒的高能刷屏（高于 4 * 1.5 = 6/s），
+        // 即使长时间高能也必须依靠触发冻结基线持续判定为 isHot == true。
+        for (sec in 75 until 100) {
+            feedWindow(d, startMillis = sec * 1_000L, count = 8, stepMillis = 100L, bufferedMillis = 120_000L, savingCount = 1)
+        }
+        val stillHot = d.evaluatePostRollHeat(
+            nowMediaMillis = 99_900L,
+            frozenBaselineRatePerSec = triggered.baselineRatePerSec,
+            triggerRequiredRatePerSec = triggered.requiredRatePerSec,
+        )
+        assertTrue("持续 8 条/秒应维持火爆延展：$stillHot", stillHot.isHot)
+        assertTrue(stillHot.latestItemMediaMillis >= 99_000L)
+
+        // 弹幕回落回平时 4 条/秒，维持 6 秒后必须判定回落（isHot == false）。
+        for (sec in 100 until 106) {
+            feedWindow(d, startMillis = sec * 1_000L, count = 4, stepMillis = 200L, bufferedMillis = 120_000L, savingCount = 1)
+        }
+        val cooledDown = d.evaluatePostRollHeat(
+            nowMediaMillis = 105_900L,
+            frozenBaselineRatePerSec = triggered.baselineRatePerSec,
+            triggerRequiredRatePerSec = triggered.requiredRatePerSec,
+        )
+        assertFalse("回落到平时速率应判定不再火爆：$cooledDown", cooledDown.isHot)
+    }
+
+    @Test
+    fun `constructor supports direct custom params`() {
+        val d = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            sensitivity = ReplaySurgeSensitivity.LOW,
+            warmupMillis = 10_000L,
+            minBufferedMillis = 5_000L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(
+                windowSeconds = 4,
+                minBurstCount = 4,
+                minMultiplier = 1.4,
+                baselineFloorRatePerSec = 0.20,
+            ),
+        )
+        val res = feedWindow(d, startMillis = 20_000L, count = 4, stepMillis = 500L, bufferedMillis = 25_000L)
+        val triggered = res.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(4, triggered.windowSeconds)
+        assertEquals(4, triggered.minBurstCount)
+    }
+
+    @Test
+    fun `long 15s short window keeps non-zero baseline right after warmup without false trigger`() {
+        val params = ReplaySurgeParams(
+            windowSeconds = 15,
+            minBurstCount = 10,
+            minMultiplier = 2.0,
+            baselineFloorRatePerSec = 0.30,
+        )
+        val d = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            sensitivity = ReplaySurgeSensitivity.BALANCED,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = params,
+        )
+
+        // 稳定 4 条/秒直播间：20s 预热刚结束时，历史跨度仅 5s (< 15s 短窗)，基线仍须通过 5s 子桶保持 ~4/s 不归零。
+        for (sec in 0..30) {
+            val decisions = feedWindow(
+                detector = d,
+                startMillis = sec * 1_000L,
+                count = 4,
+                stepMillis = 200L,
+                bufferedMillis = (sec + 1) * 1_000L,
+            )
+            if (sec < 20) {
+                assertTrue(decisions.all { it is Decision.Ignored && it.reason == IgnoreReason.WARMUP })
+            } else {
+                assertFalse("15s 长短窗稳态第 ${sec}s 不得误触发：$decisions", decisions.any { it is Decision.Triggered })
+                if (sec == 20) {
+                    val ignored = decisions.filterIsInstance<Decision.Ignored>()
+                    assertTrue(ignored.all { it.reason == IgnoreReason.BELOW_BASELINE_RATIO })
+                    assertTrue(
+                        "预热刚结束基线不应归零：${ignored.map { it.baselineRatePerSec }}",
+                        ignored.all { it.baselineRatePerSec in 3.0..5.0 },
+                    )
+                }
+            }
+        }
+
+        // 采集器延迟启动（50s）时，15s 短窗生效采集预热自动提升为 15s + 5s = 20s，70s 结束时同样保住非零基线。
+        d.markCollectorStarted(50_000L)
+        for (sec in 50..75) {
+            val decisions = feedWindow(
+                detector = d,
+                startMillis = sec * 1_000L,
+                count = 4,
+                stepMillis = 200L,
+                bufferedMillis = (sec + 1) * 1_000L,
+            )
+            if (sec < 70) {
+                assertTrue("15s 短窗采集预热须满 20s（第 ${sec}s）：$decisions", decisions.all {
+                    it is Decision.Ignored && it.reason == IgnoreReason.WARMUP
+                })
+            } else {
+                assertFalse("采集预热刚结束稳态第 ${sec}s 不得误触发：$decisions", decisions.any { it is Decision.Triggered })
+                if (sec == 70) {
+                    val ignored = decisions.filterIsInstance<Decision.Ignored>()
+                    assertTrue(ignored.all { it.reason == IgnoreReason.BELOW_BASELINE_RATIO })
+                    assertTrue(ignored.all { it.baselineRatePerSec in 3.0..5.0 })
+                }
+            }
+        }
+
+        // 显式传 0 预热且 0 < span < 5s 时，按区间均值估算基线（同样不得归零）。
+        val zeroWarmup = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            warmupMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            minBufferedMillis = 0L,
+            customEnabled = true,
+            customParams = params,
+        )
+        for (sec in 0 until 17) {
+            feedWindow(zeroWarmup, startMillis = sec * 1_000L, count = 4, stepMillis = 200L, savingCount = 1)
+        }
+        val shortSpanCheck = zeroWarmup.onDanmaku(chat(17_000L), bufferedMillis = 17_000L, savingCount = 0)
+        assertTrue(shortSpanCheck is Decision.Ignored)
+        val shortIgnored = shortSpanCheck as Decision.Ignored
+        assertEquals(IgnoreReason.BELOW_BASELINE_RATIO, shortIgnored.reason)
+        assertEquals(4.0, shortIgnored.baselineRatePerSec, 1e-6)
+    }
+
+    @Test
+    fun `evaluatePostRollHeat clamps 15s window to 5s so residual peak does not falsely extend`() {
+        val d = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            sensitivity = ReplaySurgeSensitivity.BALANCED,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(
+                windowSeconds = 15,
+                minBurstCount = 18,
+                minMultiplier = 2.0,
+                baselineFloorRatePerSec = 0.30,
+            ),
+        )
+
+        val surge = feedWindow(d, startMillis = 30_000L, count = 20, stepMillis = 100L, bufferedMillis = 35_000L)
+        val triggered = surge.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(15, triggered.windowSeconds)
+        assertEquals(18, triggered.minBurstCount)
+
+        // 峰值在 31.9s 结束后，到 40s 时旧峰仍在 15s 窗口内，但已退出 5s 续录热度窗；仅 2 条零星弹幕不得借旧峰误延展。
+        d.onDanmaku(chat(39_000L), bufferedMillis = 45_000L, savingCount = 1)
+        d.onDanmaku(chat(40_000L), bufferedMillis = 45_000L, savingCount = 1)
+        val stalePeakHeat = d.evaluatePostRollHeat(
+            nowMediaMillis = 40_000L,
+            frozenBaselineRatePerSec = triggered.baselineRatePerSec,
+            triggerRequiredRatePerSec = triggered.requiredRatePerSec,
+            windowMillisOverride = triggered.windowSeconds * 1_000L,
+            minBurstCountOverride = triggered.minBurstCount,
+            baselineFloorOverride = triggered.baselineFloorRatePerSec,
+        )
+        assertEquals(2, stalePeakHeat.recentCount)
+        assertEquals(3, stalePeakHeat.continueMinCount)
+        assertFalse("15s 长短窗续录期零星弹幕不得借旧峰判定火爆：$stalePeakHeat", stalePeakHeat.isHot)
+
+        // 若近 5 秒内真的出现新一轮刷屏（5 条），仍可正常维持火爆延展。
+        feedWindow(d, startMillis = 41_000L, count = 5, stepMillis = 500L, bufferedMillis = 50_000L, savingCount = 1)
+        val genuineHeat = d.evaluatePostRollHeat(
+            nowMediaMillis = 44_500L,
+            frozenBaselineRatePerSec = triggered.baselineRatePerSec,
+            triggerRequiredRatePerSec = triggered.requiredRatePerSec,
+            windowMillisOverride = triggered.windowSeconds * 1_000L,
+            minBurstCountOverride = triggered.minBurstCount,
+            baselineFloorOverride = triggered.baselineFloorRatePerSec,
+        )
+        assertTrue("近 5 秒持续高热应判定火爆：$genuineHeat", genuineHeat.isHot)
+    }
+
+    @Test
+    fun `evaluatePostRollHeat caps threshold below trigger required rate for low custom multiplier 1_2x`() {
+        val d = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            sensitivity = ReplaySurgeSensitivity.BALANCED,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(
+                windowSeconds = 5,
+                minBurstCount = 8,
+                minMultiplier = 1.2,
+                baselineFloorRatePerSec = 0.30,
+            ),
+        )
+
+        // 建立稳定 4 条/秒基线（前 70 秒）。
+        for (sec in 0 until 70) {
+            feedWindow(d, startMillis = sec * 1_000L, count = 4, stepMillis = 200L, bufferedMillis = (sec + 1) * 1_000L, savingCount = 1)
+        }
+        // 在 70s 附近小幅爆发达到 1.2x（4.8 条/秒）即触发。
+        val surge = feedWindow(d, startMillis = 70_000L, count = 12, stepMillis = 100L, bufferedMillis = 75_000L, savingCount = 0)
+        val triggered = surge.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(4.0, triggered.baselineRatePerSec, 1e-6)
+        assertEquals(4.8, triggered.requiredRatePerSec, 1e-6)
+
+        // 续录期维持 4.6 条/秒（23 条/5s），虽然低于 4.0 * 1.5 = 6.0，但高于 4.8 * 0.9 = 4.32，不得发生门槛倒挂。
+        feedWindow(d, startMillis = 75_000L, count = 23, stepMillis = 200L, bufferedMillis = 80_000L, savingCount = 1)
+        val lowMultHeat = d.evaluatePostRollHeat(
+            nowMediaMillis = 79_900L,
+            frozenBaselineRatePerSec = triggered.baselineRatePerSec,
+            triggerRequiredRatePerSec = triggered.requiredRatePerSec,
+        )
+        assertEquals(4.32, lowMultHeat.continueRateThreshold, 1e-6)
+        assertTrue("续录门槛必须严格低于触发门槛", lowMultHeat.continueRateThreshold < triggered.requiredRatePerSec)
+        assertTrue("1.2x 自定义倍率下 4.6 条/秒应维持火爆：$lowMultHeat", lowMultHeat.isHot)
+
+        // 确认标准预设 2.5x 不受 0.9 上限影响（4.0 * 1.5 = 6.0 < 10.0 * 0.9 = 9.0）。
+        val presetHeat = d.evaluatePostRollHeat(
+            nowMediaMillis = 79_900L,
+            frozenBaselineRatePerSec = 4.0,
+            triggerRequiredRatePerSec = 10.0,
+        )
+        assertEquals(6.0, presetHeat.continueRateThreshold, 1e-6)
     }
 }

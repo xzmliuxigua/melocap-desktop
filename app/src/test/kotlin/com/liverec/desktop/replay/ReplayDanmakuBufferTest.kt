@@ -175,6 +175,89 @@ class ReplayDanmakuBufferTest {
         assertFalse(output.exists())
     }
 
+    @Test
+    fun `pinned danmaku capture retains pre-roll items and spanning super chat across eviction and captures post-roll`() {
+        val buffer = ReplayDanmakuBuffer(windowMillis = 5_000L)
+        buffer.append(item(1_000L, "too old"))
+        buffer.append(item(2_000L, "spanning sc", DanmakuKind.SUPER_CHAT, hold = 6_000L))
+        buffer.append(item(4_000L, "pre chat"))
+        buffer.append(item(6_000L, "trigger chat"))
+
+        val capture = buffer.beginPinnedCapture(preStartOutTs = 3_500L)
+
+        // 持续推进远超滑窗长度，主缓冲中的激增前弹幕会被淘汰，但 Pin 捕获必须完整保住。
+        buffer.append(item(10_000L, "post 1"))
+        buffer.append(item(15_000L, "post 2"))
+        buffer.append(item(20_000L, "post 3"))
+        buffer.append(item(25_000L, "after slice end"))
+
+        val plainSlice = buffer.snapshotSlice(3_500L, 22_000L)
+        assertTrue("主缓冲应已淘汰 4s 处的旧弹幕", plainSlice.none { it.text == "pre chat" })
+
+        val pinned = buffer.finishPinnedCapture(capture, sliceStartOutTs = 3_500L, sliceEndOutTs = 22_000L)
+        assertEquals(
+            listOf("spanning sc", "pre chat", "trigger chat", "post 1", "post 2", "post 3"),
+            pinned.map { it.text },
+        )
+        val sc = pinned.first()
+        assertEquals(0L, sc.atMillis)
+        assertEquals(4_500L, sc.holdMillis)
+        assertEquals(500L, pinned[1].atMillis)
+        assertEquals(2_500L, pinned[2].atMillis)
+        assertEquals(6_500L, pinned[3].atMillis)
+        assertEquals(11_500L, pinned[4].atMillis)
+        assertEquals(16_500L, pinned[5].atMillis)
+
+        // 同一句柄二次 finish 应安全返回空列表。
+        assertTrue(buffer.finishPinnedCapture(capture, 3_500L, 22_000L).isEmpty())
+    }
+
+    @Test
+    fun `pinned danmaku capture clips super chat crossing end edge and supports idempotent cancel`() {
+        val buffer = ReplayDanmakuBuffer(windowMillis = 10_000L)
+        val keep = buffer.beginPinnedCapture(preStartOutTs = 1_000L)
+        val cancelled = buffer.beginPinnedCapture(preStartOutTs = 1_000L)
+
+        buffer.append(item(1_500L, "chat"))
+        buffer.append(item(3_000L, "tail sc", DanmakuKind.SUPER_CHAT, hold = 5_000L))
+
+        buffer.cancelPinnedCapture(cancelled)
+        buffer.cancelPinnedCapture(cancelled)
+        assertTrue(buffer.finishPinnedCapture(cancelled, 1_000L, 4_000L).isEmpty())
+
+        val result = buffer.finishPinnedCapture(keep, sliceStartOutTs = 1_000L, sliceEndOutTs = 4_000L)
+        assertEquals(2, result.size)
+        assertEquals(500L, result[0].atMillis)
+        assertEquals(2_000L, result[1].atMillis)
+        assertEquals(1_000L, result[1].holdMillis)
+    }
+
+    @Test
+    fun `pinned danmaku capture evicts oldest pre-roll items at capacity to preserve climax and post-roll`() {
+        val buffer = ReplayDanmakuBuffer(windowMillis = 300_000L)
+        buffer.append(item(1_000L, "oldest-pre-roll"))
+        val preFiller = item(2_000L, "pre-filler")
+        repeat(49_999) { buffer.append(preFiller) }
+
+        val capture = buffer.beginPinnedCapture(preStartOutTs = 0L)
+
+        // 触发高潮与续录段共写入 80_000 条（总计 130_000 > 120_000 上限），应淘汰最旧 10_000 条前置弹幕，
+        // 完整保留最新高潮与后置弹幕。
+        buffer.append(item(10_000L, "climax-start"))
+        val postFiller = item(15_000L, "post-filler")
+        repeat(79_998) { buffer.append(postFiller) }
+        buffer.append(item(20_000L, "latest-post-roll"))
+
+        val result = buffer.finishPinnedCapture(capture, sliceStartOutTs = 0L, sliceEndOutTs = 25_000L)
+        assertEquals(120_000, result.size)
+        assertFalse("超上限时应淘汰最旧的前置弹幕", result.any { it.text == "oldest-pre-roll" })
+        assertEquals(40_000, result.count { it.text == "pre-filler" })
+        assertTrue("高潮起点弹幕必须保留", result.any { it.text == "climax-start" })
+        assertEquals(79_998, result.count { it.text == "post-filler" })
+        assertEquals("latest-post-roll", result.last().text)
+        assertEquals(20_000L, result.last().atMillis)
+    }
+
     private fun item(ts: Long, text: String, kind: DanmakuKind = DanmakuKind.CHAT, hold: Long = 0) =
         DanmakuItem(atMillis = ts, text = text, user = "tester", uid = 1, kind = kind, holdMillis = hold)
 }

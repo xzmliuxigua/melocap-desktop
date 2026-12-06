@@ -1162,6 +1162,7 @@ private fun TimeRuler(
             .fillMaxWidth()
             .height(24.dp)
             .clipToBounds()
+            .pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(Unit) {
                 detectTapGestures { position ->
                     val contentX = TimelineMetrics.clampPlayheadContentX(

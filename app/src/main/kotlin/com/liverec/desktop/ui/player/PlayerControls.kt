@@ -10,8 +10,8 @@ import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,9 +78,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -163,6 +170,69 @@ internal fun resolveSeekBarHover(
     )
 }
 
+private fun findNearestGiftMarker(
+    markers: List<GiftHighlightMarker>,
+    x: Float,
+    widthPx: Float,
+    durationMillis: Long,
+    tolerancePx: Float,
+): GiftHighlightMarker? {
+    if (!x.isFinite() || widthPx <= 0f || durationMillis <= 0L || markers.isEmpty()) return null
+    return markers.minByOrNull {
+        abs(it.atMillis.toFloat() / durationMillis * widthPx - x)
+    }?.takeIf {
+        abs(it.atMillis.toFloat() / durationMillis * widthPx - x) <= tolerancePx
+    }
+}
+
+private fun seekMillisAtX(
+    x: Float,
+    widthPx: Float,
+    durationMillis: Long,
+): Long {
+    if (!x.isFinite() || widthPx <= 0f || durationMillis <= 0L) return 0L
+    val clampedX = x.coerceIn(0f, widthPx)
+    return ((clampedX / widthPx) * durationMillis).toLong().coerceIn(0L, durationMillis)
+}
+
+private sealed interface SeekBarGestureOutcome {
+    data object Cancelled : SeekBarGestureOutcome
+    data class TapUp(val position: Offset) : SeekBarGestureOutcome
+    data class DragStarted(val position: Offset) : SeekBarGestureOutcome
+    data object LeftGiftTarget : SeekBarGestureOutcome
+}
+
+private suspend fun AwaitPointerEventScope.awaitSeekBarGestureOutcome(
+    pointerId: PointerId,
+    downPosition: Offset,
+    touchSlop: Float,
+    stopOnRadialSlop: Boolean,
+    trackPrimaryButton: Boolean,
+): SeekBarGestureOutcome {
+    while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == pointerId }
+            ?: return SeekBarGestureOutcome.Cancelled
+        if (trackPrimaryButton && event.buttons.isSecondaryPressed) {
+            return SeekBarGestureOutcome.Cancelled
+        }
+        val primaryReleased = !change.pressed || (trackPrimaryButton && !event.buttons.isPrimaryPressed)
+        if (primaryReleased) {
+            if (change.isConsumed) return SeekBarGestureOutcome.Cancelled
+            change.consume()
+            return SeekBarGestureOutcome.TapUp(change.position)
+        }
+        if (change.isConsumed) return SeekBarGestureOutcome.Cancelled
+        if (abs(change.position.x - downPosition.x) >= touchSlop) {
+            change.consume()
+            return SeekBarGestureOutcome.DragStarted(change.position)
+        }
+        if (stopOnRadialSlop && (change.position - downPosition).getDistance() >= touchSlop) {
+            return SeekBarGestureOutcome.LeftGiftTarget
+        }
+    }
+}
+
 /**
  * 播放器时间轴。
  *
@@ -187,8 +257,6 @@ fun PlayerSeekBar(
     var dragging by remember { mutableStateOf(false) }
     var dragPreview by remember { mutableStateOf(0L) }
     var hoverX by remember { mutableStateOf<Float?>(null) }
-    var hoverMarker by remember { mutableStateOf<GiftHighlightMarker?>(null) }
-    var giftHoverX by remember { mutableFloatStateOf(0f) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
     val hoverInteraction = remember { MutableInteractionSource() }
     val hovered by hoverInteraction.collectIsHoveredAsState()
@@ -204,7 +272,15 @@ fun PlayerSeekBar(
         label = "seekbar_thumb",
     )
 
-    val hitRadiusPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val density = LocalDensity.current
+    val hitRadiusPx = with(density) { 10.dp.toPx() }
+    val markerTolerancePx = with(density) { 10.dp.toPx() }
+    val markerRadiusPx = with(density) { 5.dp.toPx() }
+    val textMeasurer = rememberTextMeasurer()
+    val visibleMarkers = remember(giftMarkers, durationMillis) {
+        if (durationMillis <= 0L) emptyList()
+        else giftMarkers.filter { it.atMillis in 0L..durationMillis }
+    }
     val hoverInfo = remember(hoverX, barWidthPx, durationMillis, bookmarks, hitRadiusPx) {
         resolveSeekBarHover(
             hoverX = hoverX,
@@ -214,6 +290,17 @@ fun PlayerSeekBar(
             hitRadiusPx = hitRadiusPx,
         )
     }
+    val hoverMarker = remember(hoverX, barWidthPx, durationMillis, visibleMarkers, markerTolerancePx) {
+        hoverX?.let { x ->
+            findNearestGiftMarker(
+                markers = visibleMarkers,
+                x = x,
+                widthPx = barWidthPx,
+                durationMillis = durationMillis,
+                tolerancePx = markerTolerancePx,
+            )
+        }
+    }
     val dragPreviewX = if (dragging && durationMillis > 0L && barWidthPx > 0f) {
         barWidthPx * (dragPreview.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
     } else null
@@ -221,13 +308,16 @@ fun PlayerSeekBar(
         if (!dragging || dragPreviewX == null) null
         else resolveSeekBarHover(dragPreviewX, barWidthPx, durationMillis, bookmarks, hitRadiusPx)
     }
-    val density = LocalDensity.current
-    val markerTolerancePx = with(density) { 10.dp.toPx() }
-    val markerRadiusPx = with(density) { 5.dp.toPx() }
-    val textMeasurer = rememberTextMeasurer()
-    val visibleMarkers = remember(giftMarkers, durationMillis) {
-        giftMarkers.filter { it.atMillis in 0L..durationMillis.coerceAtLeast(0L) }
-    }
+
+    val latestDurationMillis by rememberUpdatedState(durationMillis)
+    val latestBookmarks by rememberUpdatedState(bookmarks)
+    val latestVisibleMarkers by rememberUpdatedState(visibleMarkers)
+    val latestHitRadiusPx by rememberUpdatedState(hitRadiusPx)
+    val latestMarkerTolerancePx by rememberUpdatedState(markerTolerancePx)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
+    val latestOnGiftMarkerClip by rememberUpdatedState(onGiftMarkerClip)
+
     val shown = if (dragging) dragPreview else positionMillis
     val ratio = if (durationMillis > 0) (shown.toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
 
@@ -238,84 +328,177 @@ fun PlayerSeekBar(
             .onSizeChanged { barWidthPx = it.width.toFloat() }
             .hoverable(hoverInteraction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .pointerInput(durationMillis, visibleMarkers, markerTolerancePx) {
+            .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pointer = event.changes.firstOrNull()?.position
-                        if (event.type == PointerEventType.Exit || pointer == null || size.width <= 0 || durationMillis <= 0L) {
-                            hoverX = null
-                            hoverMarker = null
-                        } else {
-                            hoverX = pointer.x
-                            giftHoverX = pointer.x
-                            hoverMarker = visibleMarkers.minByOrNull {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - pointer.x)
-                            }?.takeIf {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - pointer.x) <= markerTolerancePx
-                            }
-                        }
+                        val inBounds = pointer != null &&
+                            size.width > 0 && size.height > 0 &&
+                            pointer.x in 0f..size.width.toFloat() &&
+                            pointer.y in 0f..size.height.toFloat()
+                        hoverX = if (event.type == PointerEventType.Exit || pointer == null || !inBounds) null else pointer.x
                     }
                 }
             }
-            .pointerInput(durationMillis, bookmarks, visibleMarkers, hitRadiusPx, markerTolerancePx, onGiftMarkerClick, onGiftMarkerClip) {
-                detectTapGestures(
-                    onLongPress = { offset ->
-                        if (durationMillis > 0L && size.width > 0) {
-                            val marker = visibleMarkers.minByOrNull {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x)
-                            }?.takeIf {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x) <= markerTolerancePx
-                            }
-                            if (marker != null) onGiftMarkerClip?.invoke(marker)
-                        }
-                    },
-                    onTap = { offset ->
-                        if (durationMillis > 0L && size.width > 0) {
-                            val giftMarker = visibleMarkers.minByOrNull {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x)
-                            }?.takeIf {
-                                abs(it.atMillis.toFloat() / durationMillis * size.width - offset.x) <= markerTolerancePx
-                            }
-                            if (giftMarker != null && onGiftMarkerClick != null) {
-                                onGiftMarkerClick.invoke(giftMarker)
-                            } else {
-                                val hit = resolveSeekBarHover(
-                                    hoverX = offset.x,
-                                    barWidthPx = size.width.toFloat(),
-                                    durationMillis = durationMillis,
-                                    bookmarks = bookmarks,
-                                    hitRadiusPx = hitRadiusPx,
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val isPrimaryDown = down.type != PointerType.Mouse ||
+                        (!currentEvent.buttons.isSecondaryPressed &&
+                            (currentEvent.buttons.isPrimaryPressed || !currentEvent.buttons.areAnyPressed))
+                    if (!isPrimaryDown) return@awaitEachGesture
+                    val trackPrimaryButton = down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed
+
+                    val initialDuration = latestDurationMillis
+                    val initialWidth = size.width
+                    if (initialDuration <= 0L || initialWidth <= 0) return@awaitEachGesture
+
+                    val pointerId = down.id
+                    val downPosition = down.position
+                    val touchSlop = viewConfiguration.touchSlop
+                    val downGiftMarker = findNearestGiftMarker(
+                        markers = latestVisibleMarkers,
+                        x = downPosition.x,
+                        widthPx = initialWidth.toFloat(),
+                        durationMillis = initialDuration,
+                        tolerancePx = latestMarkerTolerancePx,
+                    )
+
+                    var dragCompleted = false
+                    var finalDragTarget = 0L
+
+                    try {
+                        val outcome: SeekBarGestureOutcome = if (downGiftMarker != null && latestOnGiftMarkerClip != null) {
+                            val timed = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                awaitSeekBarGestureOutcome(
+                                    pointerId = pointerId,
+                                    downPosition = downPosition,
+                                    touchSlop = touchSlop,
+                                    stopOnRadialSlop = true,
+                                    trackPrimaryButton = trackPrimaryButton,
                                 )
-                                val target = hit?.bookmark?.positionMs
-                                    ?: (offset.x / size.width * durationMillis).toLong().coerceIn(0L, durationMillis)
-                                onSeek(target)
                             }
-                        }
-                    },
-                )
-            }
-                .pointerInput(durationMillis) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            if (durationMillis > 0 && size.width > 0) {
-                                dragging = true
-                                dragPreview = (offset.x / size.width * durationMillis)
-                                    .toLong().coerceIn(0L, durationMillis)
+                            when (timed) {
+                                null -> {
+                                    if (latestDurationMillis > 0L &&
+                                        latestVisibleMarkers.any { it.id == downGiftMarker.id }
+                                    ) {
+                                        latestOnGiftMarkerClip?.invoke(downGiftMarker)
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            if (trackPrimaryButton && event.buttons.isSecondaryPressed) break
+                                            val primaryStillPressed = if (trackPrimaryButton) {
+                                                event.buttons.isPrimaryPressed && event.changes.any { it.pressed }
+                                            } else {
+                                                event.changes.any { it.pressed }
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                            if (!primaryStillPressed) break
+                                        }
+                                    }
+                                    SeekBarGestureOutcome.Cancelled
+                                }
+                                SeekBarGestureOutcome.LeftGiftTarget -> {
+                                    awaitSeekBarGestureOutcome(
+                                        pointerId = pointerId,
+                                        downPosition = downPosition,
+                                        touchSlop = touchSlop,
+                                        stopOnRadialSlop = false,
+                                        trackPrimaryButton = trackPrimaryButton,
+                                    )
+                                }
+                                else -> timed
                             }
-                        },
-                        onDragEnd = {
-                            dragging = false
-                            onSeek(dragPreview)
-                        },
-                        onDragCancel = { dragging = false },
-                    ) { change, _ ->
-                        if (durationMillis > 0 && size.width > 0) {
-                            dragPreview = (change.position.x / size.width * durationMillis)
-                                .toLong().coerceIn(0L, durationMillis)
+                        } else {
+                            awaitSeekBarGestureOutcome(
+                                pointerId = pointerId,
+                                downPosition = downPosition,
+                                touchSlop = touchSlop,
+                                stopOnRadialSlop = false,
+                                trackPrimaryButton = trackPrimaryButton,
+                            )
                         }
+
+                        when (outcome) {
+                            is SeekBarGestureOutcome.TapUp -> {
+                                val dur = latestDurationMillis
+                                val width = size.width
+                                val tapMarginPx = 16.dp.toPx()
+                                val inVerticalBounds = outcome.position.y in (-tapMarginPx)..(size.height + tapMarginPx)
+                                if (inVerticalBounds && dur > 0L && width > 0) {
+                                    val giftMarker = findNearestGiftMarker(
+                                        markers = latestVisibleMarkers,
+                                        x = outcome.position.x,
+                                        widthPx = width.toFloat(),
+                                        durationMillis = dur,
+                                        tolerancePx = latestMarkerTolerancePx,
+                                    )
+                                    val onGiftClick = latestOnGiftMarkerClick
+                                    if (giftMarker != null && onGiftClick != null) {
+                                        onGiftClick(giftMarker)
+                                    } else {
+                                        val hit = resolveSeekBarHover(
+                                            hoverX = outcome.position.x,
+                                            barWidthPx = width.toFloat(),
+                                            durationMillis = dur,
+                                            bookmarks = latestBookmarks,
+                                            hitRadiusPx = latestHitRadiusPx,
+                                        )
+                                        val target = hit?.bookmark?.positionMs
+                                            ?: seekMillisAtX(outcome.position.x, width.toFloat(), dur)
+                                        latestOnSeek(target)
+                                    }
+                                }
+                            }
+                            is SeekBarGestureOutcome.DragStarted -> {
+                                val startDur = latestDurationMillis
+                                val startWidth = size.width
+                                if (startDur > 0L && startWidth > 0) {
+                                    dragging = true
+                                    finalDragTarget = seekMillisAtX(outcome.position.x, startWidth.toFloat(), startDur)
+                                    dragPreview = finalDragTarget
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                        if (change.isConsumed) break
+                                        if (trackPrimaryButton && event.buttons.isSecondaryPressed) break
+                                        val dur = latestDurationMillis
+                                        val width = size.width
+                                        val primaryReleased = !change.pressed ||
+                                            (trackPrimaryButton && !event.buttons.isPrimaryPressed)
+                                        if (primaryReleased) {
+                                            if (dur > 0L && width > 0) {
+                                                finalDragTarget = seekMillisAtX(change.position.x, width.toFloat(), dur)
+                                                dragPreview = finalDragTarget
+                                            }
+                                            change.consume()
+                                            dragCompleted = true
+                                            break
+                                        }
+                                        if (change.position != change.previousPosition) {
+                                            if (dur > 0L && width > 0) {
+                                                finalDragTarget = seekMillisAtX(change.position.x, width.toFloat(), dur)
+                                                dragPreview = finalDragTarget
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            }
+                            SeekBarGestureOutcome.Cancelled,
+                            SeekBarGestureOutcome.LeftGiftTarget,
+                            -> Unit
+                        }
+                    } finally {
+                        dragging = false
+                    }
+
+                    if (dragCompleted && latestDurationMillis > 0L) {
+                        latestOnSeek(finalDragTarget)
                     }
                 }
+            }
     ) {
         val accentColor = EditorColors.Accent
         val liveMarkerColor = StatusColors.Queued
@@ -392,34 +575,36 @@ fun PlayerSeekBar(
                 }
             }
 
-            visibleMarkers.forEach { marker ->
-                val x = size.width * (marker.atMillis.toFloat() / durationMillis).coerceIn(0f, 1f)
-                val markerColor = GiftBannerLogic.tierColorsFor(
-                    marker.totalYuan,
-                    if (marker.hasMember) 3 else 0,
-                ).accentBg
-                val r = markerRadiusPx
-                val markerCenterY = cy + 8.dp.toPx()
-                drawLine(
-                    color = markerColor,
-                    start = Offset(x, cy + trackHeight / 2f),
-                    end = Offset(x, markerCenterY - r),
-                    strokeWidth = 1.5.dp.toPx(),
-                )
-                val diamond = Path().apply {
-                    moveTo(x, markerCenterY - r)
-                    lineTo(x + r, markerCenterY)
-                    lineTo(x, markerCenterY + r)
-                    lineTo(x - r, markerCenterY)
-                    close()
-                }
-                drawPath(diamond, markerColor)
-                if (hoverMarker?.id == marker.id) {
-                    drawPath(
-                        diamond,
-                        Color.White.copy(alpha = 0.9f),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+            if (durationMillis > 0L) {
+                visibleMarkers.forEach { marker ->
+                    val x = size.width * (marker.atMillis.toFloat() / durationMillis).coerceIn(0f, 1f)
+                    val markerColor = GiftBannerLogic.tierColorsFor(
+                        marker.totalYuan,
+                        if (marker.hasMember) 3 else 0,
+                    ).accentBg
+                    val r = markerRadiusPx
+                    val markerCenterY = cy + 8.dp.toPx()
+                    drawLine(
+                        color = markerColor,
+                        start = Offset(x, cy + trackHeight / 2f),
+                        end = Offset(x, markerCenterY - r),
+                        strokeWidth = 1.5.dp.toPx(),
                     )
+                    val diamond = Path().apply {
+                        moveTo(x, markerCenterY - r)
+                        lineTo(x + r, markerCenterY)
+                        lineTo(x, markerCenterY + r)
+                        lineTo(x - r, markerCenterY)
+                        close()
+                    }
+                    drawPath(diamond, markerColor)
+                    if (hoverMarker?.id == marker.id) {
+                        drawPath(
+                            diamond,
+                            Color.White.copy(alpha = 0.9f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                        )
+                    }
                 }
             }
 
@@ -440,7 +625,7 @@ fun PlayerSeekBar(
                 )
                 val boxWidth = layout.size.width + padding * 2
                 val boxHeight = layout.size.height + padding
-                val left = (giftHoverX - boxWidth / 2).coerceIn(0f, (size.width - boxWidth).coerceAtLeast(0f))
+                val left = ((hoverX ?: 0f) - boxWidth / 2).coerceIn(0f, (size.width - boxWidth).coerceAtLeast(0f))
                 drawRoundRect(
                     color = Color(0xE622252D),
                     topLeft = Offset(left, 0f),

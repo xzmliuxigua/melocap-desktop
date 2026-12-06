@@ -40,42 +40,42 @@ object PlatformBrand {
         PlatformId.BILIBILI -> if (isDark) {
             Color(0x26FF8FB0) to Color(0xFFFFB3C8)
         } else {
-            Color(0x1FFB7299) to Color(0xFFA93F5D)
+            Color(0x1EFB7299) to Color(0xFFB8355E)
         }
         PlatformId.DOUYIN -> if (isDark) {
             Color(0x269AA0B5) to Color(0xFFD8DCE8)
         } else {
-            Color(0x14161823) to Color(0xFF161823)
+            Color(0x1A181C29) to Color(0xFF181C29)
         }
         PlatformId.HUYA -> if (isDark) {
             Color(0x26FFA333) to Color(0xFFFFC98A)
         } else {
-            Color(0x1FFF8A00) to Color(0xFF985300)
+            Color(0x1FFF8A00) to Color(0xFF964F00)
         }
         PlatformId.DOUYU -> if (isDark) {
             Color(0x26FF8552) to Color(0xFFFFB08A)
         } else {
-            Color(0x1FFF5D23) to Color(0xFFB73101)
+            Color(0x1EFF5D23) to Color(0xFFB53204)
         }
         PlatformId.KUAISHOU -> if (isDark) {
             Color(0x26FF7A3D) to Color(0xFFFFB08A)
         } else {
-            Color(0x1CFF4906) to Color(0xFFB43100)
+            Color(0x1EFF4906) to Color(0xFFB23102)
         }
         PlatformId.XIAOHONGSHU -> if (isDark) {
             Color(0x28FF5C72) to Color(0xFFFFABB6)
         } else {
-            Color(0x1CFF2442) to Color(0xFFB0162B)
+            Color(0x1CFF2442) to Color(0xFFB4162D)
         }
         PlatformId.CHANNELS -> if (isDark) {
             Color(0x2632D74B) to Color(0xFF86EFAC)
         } else {
-            Color(0x1A07C160) to Color(0xFF066E36)
+            Color(0x1B07C160) to Color(0xFF076B36)
         }
         PlatformId.MISSEVAN -> if (isDark) {
             Color(0x26FF7861) to Color(0xFFFFB5A6)
         } else {
-            Color(0x1FF45B41) to Color(0xFF9C240E)
+            Color(0x1EF45B41) to Color(0xFF9E250F)
         }
     }
 

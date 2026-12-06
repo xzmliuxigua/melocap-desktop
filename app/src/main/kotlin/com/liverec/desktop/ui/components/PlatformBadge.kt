@@ -28,7 +28,11 @@ fun PlatformBadge(
         modifier = modifier
             .clip(shape)
             .background(bgColor)
-            .border(0.6.dp, fgColor.copy(alpha = if (isDark) 0.24f else 0.16f), shape)
+            .border(
+                width = if (isDark) 0.6.dp else 0.75.dp,
+                color = fgColor.copy(alpha = if (isDark) 0.24f else 0.26f),
+                shape = shape,
+            )
             .padding(horizontal = 6.dp, vertical = 2.dp),
     ) {
         Text(

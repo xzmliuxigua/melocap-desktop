@@ -74,6 +74,15 @@ internal object ConfigCodec {
         put("replayAutoSaveOnDanmakuSurge", config.replayAutoSaveOnDanmakuSurge)
         put("replaySurgeSensitivity", config.replaySurgeSensitivity.id)
         put("replaySurgeCooldownSeconds", config.replaySurgeCooldownSeconds)
+        put("replaySurgeCustomEnabled", config.replaySurgeCustomEnabled)
+        put("replaySurgeWindowSeconds", config.replaySurgeWindowSeconds)
+        put("replaySurgeMinBurstCount", config.replaySurgeMinBurstCount)
+        put("replaySurgeMinMultiplier", sanitizeReplaySurgeMinMultiplier(config.replaySurgeMinMultiplier))
+        put("replaySurgeBaselineFloor", sanitizeReplaySurgeBaselineFloor(config.replaySurgeBaselineFloor))
+        put("replaySurgePreSeconds", config.replaySurgePreSeconds)
+        put("replaySurgePostSeconds", config.replaySurgePostSeconds)
+        put("replaySurgeSmartExtend", config.replaySurgeSmartExtend)
+        put("replaySurgeMaxPostSeconds", config.replaySurgeMaxPostSeconds)
 
         // 桌面专属字段
         put("replayHotkeyEnabled", config.replayHotkeyEnabled)
@@ -183,6 +192,36 @@ internal object ConfigCodec {
         replaySurgeCooldownSeconds = json.optInt(
             "replaySurgeCooldownSeconds",
             MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS,
+        ),
+        replaySurgeCustomEnabled = json.optBoolean("replaySurgeCustomEnabled", false),
+        replaySurgeWindowSeconds = json.optInt(
+            "replaySurgeWindowSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_WINDOW_SECONDS,
+        ),
+        replaySurgeMinBurstCount = json.optInt(
+            "replaySurgeMinBurstCount",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT,
+        ),
+        replaySurgeMinMultiplier = json.optDouble(
+            "replaySurgeMinMultiplier",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER,
+        ),
+        replaySurgeBaselineFloor = json.optDouble(
+            "replaySurgeBaselineFloor",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR,
+        ),
+        replaySurgePreSeconds = json.optInt(
+            "replaySurgePreSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
+        ),
+        replaySurgePostSeconds = json.optInt(
+            "replaySurgePostSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
+        ),
+        replaySurgeSmartExtend = json.optBoolean("replaySurgeSmartExtend", true),
+        replaySurgeMaxPostSeconds = json.optInt(
+            "replaySurgeMaxPostSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS,
         ),
 
         // 桌面专属字段
