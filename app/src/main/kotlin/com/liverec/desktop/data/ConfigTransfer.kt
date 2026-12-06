@@ -88,6 +88,7 @@ internal object ConfigTransfer {
         val raw = imported.rawConfig ?: return local
         val decoded = imported.config ?: return local
         val cRaw = raw.optJSONObject("cleanup")
+        val rcRaw = raw.optJSONObject("replayCleanup")
         val hasSuperChatKey = raw.has("recordDanmakuSuperChat") || raw.has("recordSuperChat") || raw.has("recordSc")
         val importedFilter = raw.optJSONObject("danmakuFilter")
         val resolvedCollapseDuplicates = when {
@@ -115,6 +116,12 @@ internal object ConfigTransfer {
             replaySurgePostSeconds = if (raw.has("replaySurgePostSeconds")) decoded.replaySurgePostSeconds else local.replaySurgePostSeconds,
             replaySurgeSmartExtend = if (raw.has("replaySurgeSmartExtend")) decoded.replaySurgeSmartExtend else local.replaySurgeSmartExtend,
             replaySurgeMaxPostSeconds = if (raw.has("replaySurgeMaxPostSeconds")) decoded.replaySurgeMaxPostSeconds else local.replaySurgeMaxPostSeconds,
+            replaySurgeSmartScoring = if (raw.has("replaySurgeSmartScoring")) decoded.replaySurgeSmartScoring else local.replaySurgeSmartScoring,
+            replaySurgeBitrateLagCompensation = if (raw.has("replaySurgeBitrateLagCompensation")) decoded.replaySurgeBitrateLagCompensation else local.replaySurgeBitrateLagCompensation,
+            replaySurgeQuietTailSeconds = if (raw.has("replaySurgeQuietTailSeconds")) decoded.replaySurgeQuietTailSeconds else local.replaySurgeQuietTailSeconds,
+            replaySurgeAutoBookmarks = if (raw.has("replaySurgeAutoBookmarks")) decoded.replaySurgeAutoBookmarks else local.replaySurgeAutoBookmarks,
+            replayManualIncrementalSave = if (raw.has("replayManualIncrementalSave")) decoded.replayManualIncrementalSave else local.replayManualIncrementalSave,
+            replayHotkeyAction = if (raw.has("replayHotkeyAction")) decoded.replayHotkeyAction else local.replayHotkeyAction,
             recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
             autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
             // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关
@@ -163,6 +170,15 @@ internal object ConfigTransfer {
                     maxAgeDays = if (cRaw.has("maxAgeDays")) decoded.cleanup.maxAgeDays else local.cleanup.maxAgeDays,
                 )
             } else local.cleanup,
+            replayCleanup = if (rcRaw != null) {
+                local.replayCleanup.copy(
+                    // 安全护栏：与普通 cleanup.enabled 一致，绝不从外部配置文件静默翻开本地回放自动清理开关
+                    enabled = local.replayCleanup.enabled,
+                    maxTotalBytes = if (rcRaw.has("maxTotalBytes")) decoded.replayCleanup.maxTotalBytes else local.replayCleanup.maxTotalBytes,
+                    maxAgeDays = if (rcRaw.has("maxAgeDays")) decoded.replayCleanup.maxAgeDays else local.replayCleanup.maxAgeDays,
+                    preferKeepHighValue = if (rcRaw.has("preferKeepHighValue")) decoded.replayCleanup.preferKeepHighValue else local.replayCleanup.preferKeepHighValue,
+                )
+            } else local.replayCleanup,
         ).sanitized()
     }
 

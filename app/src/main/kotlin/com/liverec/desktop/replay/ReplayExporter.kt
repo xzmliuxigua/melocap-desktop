@@ -5,6 +5,8 @@ import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
+import com.liverec.desktop.data.MarkerSource
+import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.RecordingStorage
@@ -33,6 +35,12 @@ data class ReplayExportMetadata(
     val qualityLabel: String? = null,
     val automatic: Boolean = false,
     val filterDuplicateDanmaku: Boolean = true,
+    val replayTrigger: String? = null,
+    val replayPeakRatio: Double? = null,
+    val replayPeakBurstCount: Int? = null,
+    val replayHighlightScore: Double? = null,
+    val autoPeakBookmarks: Boolean = false,
+    val fallbackPeakOffsetMillis: Long? = null,
 )
 
 /** 只读取已冻结的快照；整个调用结束后，无论成败都交还磁盘块引用。 */
@@ -133,6 +141,29 @@ object ReplayExporter {
                     }.getOrNull().also { xmlSource = it }
                 }
 
+                val autoMarkers = if (metadata.autoPeakBookmarks) {
+                    runCatching {
+                        val nowMillis = System.currentTimeMillis()
+                        ReplayPeakBookmarkExtractor.extract(
+                            danmakuItems = danmakuItems,
+                            durationMillis = snapshot.durationMillis,
+                            fallbackTriggerOffsetMillis = metadata.fallbackPeakOffsetMillis,
+                            sessionPlatform = metadata.platform,
+                        ).map { peak ->
+                            SessionMarker(
+                                positionMillis = peak.positionMillis,
+                                label = peak.label,
+                                createdAtMillis = nowMillis,
+                                source = MarkerSource.AUTO_PEAK,
+                            )
+                        }
+                    }.onFailure { error ->
+                        AppLog.w(TAG, "提取回放高能峰值书签失败，仍保存媒体：${error.message}", error)
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
                 val meta = SessionMeta(
                     platform = metadata.platform,
                     roomId = metadata.roomId,
@@ -149,6 +180,10 @@ object ReplayExporter {
                     cleanEnd = true,
                     videoDurationMillis = snapshot.durationMillis,
                     instantReplay = true,
+                    replayTrigger = metadata.replayTrigger,
+                    replayPeakRatio = metadata.replayPeakRatio?.takeIf { it.isFinite() },
+                    replayPeakBurstCount = metadata.replayPeakBurstCount,
+                    replayHighlightScore = metadata.replayHighlightScore?.takeIf { it.isFinite() },
                 )
                 val sessionDir = RecordingStorage.importReplaySession(
                     mp4Source = outTmp,
@@ -158,6 +193,7 @@ object ReplayExporter {
                     danmakuXmlSource = xmlSource,
                     rootDir = recordingsRoot,
                     zone = zone,
+                    initialMarkers = autoMarkers,
                 ) ?: throw IOException("即时回放已转封装，但归档到录播媒体库失败")
                 val archivedFile = RecordingStorage.mp4In(sessionDir)
                 ReplayExportOutcome(

@@ -32,12 +32,14 @@ import kotlin.math.abs
 
 enum class MarkerSource(val key: String, val displayLabel: String) {
     LIVE("live", "直播打点"),
-    PLAYBACK("playback", "播放书签");
+    PLAYBACK("playback", "播放书签"),
+    AUTO_PEAK("auto_peak", "高能峰值");
 
     companion object {
         fun fromKey(raw: String?): MarkerSource = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "live" -> LIVE
             "playback" -> PLAYBACK
+            "auto_peak" -> AUTO_PEAK
             else -> LIVE
         }
     }
@@ -55,7 +57,10 @@ data class SessionMarker(
     val label: String,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val source: MarkerSource = MarkerSource.LIVE,
-)
+) {
+    /** 仅用户主动创建或编辑升级的书签享受回放清理硬保护；自动峰值书签不阻断淘汰。 */
+    val isManualUserMarker: Boolean get() = source != MarkerSource.AUTO_PEAK
+}
 
 data class AddMarkerOutcome(
     val marker: SessionMarker,
@@ -90,6 +95,41 @@ object SessionMarkerStore {
         readInternal(sessionDir)
     }
 
+    fun hasManualUserMarkersFailClosed(sessionDir: File): Boolean = try {
+        val key = keyOf(sessionDir)
+        val path = fileIn(sessionDir).toPath()
+        // notExists 只在确认缺失时为 true，权限错误不能当成没有书签。
+        if (!hasPendingWrite(key) && Files.notExists(path, LinkOption.NOFOLLOW_LINKS) && !hasPendingWrite(key)) {
+            false
+        } else {
+            synchronized(lockFor(sessionDir)) {
+                val pending = hasPendingWrite(key)
+                val markers = readForMutation(sessionDir, allowMissing = false)
+                markers.any { it.isManualUserMarker } || pending || hasPendingWrite(key)
+            }
+        }
+    } catch (e: Exception) {
+        AppLog.w(TAG, "无法确认 ${sessionDir.name}/$FILE_NAME 的书签保护状态：${e.message}", e)
+        true
+    }
+
+    private fun hasPendingWrite(key: String): Boolean = synchronized(queueLock) { pendingJobs[key] != null }
+
+    internal fun <T> withSessionMarkerLock(sessionDir: File, block: () -> T): T =
+        synchronized(lockFor(sessionDir), block)
+
+    internal fun writeForImport(sessionDir: File, markers: List<SessionMarker>): Boolean = try {
+        AtomicFiles.writeTextAtomic(fileIn(sessionDir), encode(markers), sync = true)
+        true
+    } catch (e: Exception) {
+        AppLog.w(TAG, "归档回放时写入 ${sessionDir.name}/$FILE_NAME 失败：${e.message}", e)
+        false
+    }
+
+    internal fun notifyChanged() {
+        _revision.update { it + 1L }
+    }
+
     fun write(sessionDir: File, markers: List<SessionMarker>): List<SessionMarker> =
         synchronized(lockFor(sessionDir)) {
             readForMutation(sessionDir)
@@ -107,7 +147,10 @@ object SessionMarkerStore {
         val current = readForMutation(sessionDir)
         val safePos = positionMillis.coerceAtLeast(0L)
         if (minIntervalMs > 0L) {
-            val duplicate = current.firstOrNull { abs(it.positionMillis - safePos) < minIntervalMs }
+            val duplicate = current.firstOrNull {
+                (source == MarkerSource.AUTO_PEAK || it.isManualUserMarker) &&
+                    abs(it.positionMillis - safePos) < minIntervalMs
+            }
             if (duplicate != null) {
                 return AddMarkerOutcome(marker = duplicate, markers = current, added = false)
             }
@@ -146,7 +189,14 @@ object SessionMarkerStore {
             if (trimmed.isEmpty()) return MarkerMutationResult(null, current)
             val index = current.indexOfFirst { it.id == id }
             if (index < 0) return MarkerMutationResult(null, current)
-            val updatedItem = current[index].copy(label = trimmed)
+            val existing = current[index]
+            if (trimmed == existing.label) return MarkerMutationResult(target = existing, markers = current)
+            val nextSource = if (existing.source == MarkerSource.AUTO_PEAK) {
+                MarkerSource.PLAYBACK
+            } else {
+                existing.source
+            }
+            val updatedItem = existing.copy(label = trimmed, source = nextSource)
             val updatedList = current.toMutableList().apply { this[index] = updatedItem }
             val saved = writeInternal(sessionDir, updatedList)
             MarkerMutationResult(target = updatedItem, markers = saved)
@@ -220,10 +270,11 @@ object SessionMarkerStore {
     }
 
     internal fun nextDefaultLabel(existing: List<SessionMarker>): String {
-        val maxIndex = existing.mapNotNull { marker ->
+        val manual = existing.filter { it.isManualUserMarker }
+        val maxIndex = manual.mapNotNull { marker ->
             DEFAULT_LABEL_REGEX.matchEntire(marker.label.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
         }.maxOrNull() ?: 0
-        val next = maxOf(maxIndex + 1, existing.size + 1)
+        val next = maxOf(maxIndex + 1, manual.size + 1)
         return "标记 #$next"
     }
 
@@ -294,12 +345,13 @@ object SessionMarkerStore {
         }
     }
 
-    private fun readForMutation(sessionDir: File): List<SessionMarker> = markerIo(sessionDir) {
+    private fun readForMutation(sessionDir: File, allowMissing: Boolean = true): List<SessionMarker> = markerIo(sessionDir) {
         requireSessionDirectory(sessionDir)
         val path = fileIn(sessionDir).toPath()
         val attrs = try {
             Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        } catch (_: NoSuchFileException) {
+        } catch (e: NoSuchFileException) {
+            if (!allowMissing) throw e
             return@markerIo emptyList()
         }
         if (!attrs.isRegularFile) throw IOException("标签路径不是普通文件：$path")
@@ -371,7 +423,7 @@ object SessionMarkerStore {
             AtomicFiles.writeTextAtomic(target, encode(normalized), strict = true)
             true
         }
-        if (changed) _revision.update { it + 1L }
+        if (changed) notifyChanged()
         normalized
     }
 

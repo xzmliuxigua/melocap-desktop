@@ -10,6 +10,7 @@ import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.data.LiveTriggerMode
+import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.ConversionController
@@ -20,6 +21,7 @@ import com.liverec.desktop.replay.ReplayController
 import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.replay.ReplayStorage
+import com.liverec.desktop.replay.selectHotkeyTarget
 import com.liverec.desktop.ui.AwtTray
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.MainWindow
@@ -290,10 +292,15 @@ fun main(args: Array<String>) {
         val isMonitoring by MonitorHost.running.collectAsState()
         val sessions by RecordingController.sessions.collectAsState()
         val replaySessions by ReplayController.sessions.collectAsState()
+        val pinnedReplayTargetKey by ReplayController.pinnedTargetKey.collectAsState()
+        val selectedReplayTargetKey by ReplayController.selectedTargetKey.collectAsState()
         val hotkeyStatus by hotkeyManager.status.collectAsState()
         val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
         // 只按可保存会话的键和名称更新菜单，缓冲时长和码率刷新不触发重绘。
         val replayTargets = replaySessions.filter { it.phase == ReplayPhase.BUFFERING }.map { it.key to it.label }
+        val isForwardCapture = config.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE
+        val targetCapturing = isForwardCapture &&
+            selectHotkeyTarget(replaySessions, pinnedReplayTargetKey, selectedReplayTargetKey)?.manualCapturing == true
 
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
@@ -370,7 +377,15 @@ fun main(args: Array<String>) {
             }
         }
 
-        LaunchedEffect(recordingCount, replayTargets, hotkeyStatus, isMonitoring, config.themeMode) {
+        LaunchedEffect(
+            recordingCount,
+            replayTargets,
+            hotkeyStatus,
+            isMonitoring,
+            config.themeMode,
+            config.replayHotkeyAction,
+            targetCapturing,
+        ) {
             if (isExiting || shutdownExecuted.get()) return@LaunchedEffect
             val replayCount = replayTargets.size
             val trayStatusText = when {
@@ -399,7 +414,12 @@ fun main(args: Array<String>) {
                     })
                     if (replayCount > 0) {
                         add(TrayMenuEntry.Separator)
-                        val saveLabel = hotkeyLabel?.let { "保存即时回放 ($it)" } ?: "保存即时回放"
+                        val actionTitle = when {
+                            targetCapturing -> "前瞻抓拍中..."
+                            isForwardCapture -> "前瞻抓拍即时回放"
+                            else -> "保存即时回放"
+                        }
+                        val saveLabel = hotkeyLabel?.let { "$actionTitle ($it)" } ?: actionTitle
                         add(TrayMenuEntry.Action(saveLabel) {
                             ReplayController.saveActiveTargetReplay(viaHotkey = false)
                         })
@@ -425,16 +445,24 @@ fun main(args: Array<String>) {
                 when (event) {
                     is ReplaySaveEvent.Saved -> {
                         if (isOpen && !windowState.isMinimized && !event.viaHotkey) return@collect
+                        val rawReason = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }
+                        val reason = rawReason?.let { " · $it" }.orEmpty()
                         if (event.autoTriggered) {
-                            val reason = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                             awtTray.notify(
                                 "弹幕激增 · 已自动保存回放",
                                 "${event.label} · ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$reason",
                             )
+                        } else if (rawReason != null && rawReason.startsWith("前瞻抓拍")) {
+                            val detail = rawReason.removePrefix("前瞻抓拍").trimStart(' ', '·')
+                                .takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                            awtTray.notify(
+                                "前瞻抓拍已完成",
+                                "${event.label} · ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$detail",
+                            )
                         } else {
                             awtTray.notify(
                                 "即时回放已保存",
-                                "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}",
+                                "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$reason",
                             )
                         }
                     }

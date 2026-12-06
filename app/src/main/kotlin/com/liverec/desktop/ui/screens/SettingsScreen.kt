@@ -92,7 +92,6 @@ import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
-import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.BilibiliQrDialog
@@ -319,7 +318,12 @@ fun SettingsScreen(
                                 when (tab) {
                                     SettingsTab.RECORDING -> {
                                         RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
-                                        InstantReplaySettings(config = config, hotkeyStatusFlow = hotkeyStatusFlow)
+                                        InstantReplaySettings(
+                                            config = config,
+                                            hotkeyStatusFlow = hotkeyStatusFlow,
+                                            onSnackbar = { failureMessage = null; snackbarMessage = it },
+                                            onError = ::showFailure,
+                                        )
                                     }
                                     SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
                                     SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
@@ -670,7 +674,15 @@ private fun RecordingSettingsTab(
 private fun InstantReplaySettings(
     config: MonitorConfig,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>?,
+    onSnackbar: (String) -> Unit = {},
+    onError: (String) -> Unit = {},
 ) {
+    val coroutineScope = rememberCoroutineScope()
+    var isCleaningReplayNow by remember { mutableStateOf(false) }
+    var replayCleanupFeedback by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(config.replayCleanup) {
+        replayCleanupFeedback = null
+    }
     val hotkeyStatus = hotkeyStatusFlow?.collectAsState()?.value
         ?: if (config.replayHotkeyEnabled) null else HotkeyStatus.Disabled
 
@@ -929,6 +941,36 @@ private fun InstantReplaySettings(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
+                    label = "智能防误触打分",
+                    description = "按独立观众去重、自动跳过抽奖口令刷屏，并给高能情绪词与付费醒目留言/礼物加权",
+                ) {
+                    DesktopSwitch(
+                        checked = config.replaySurgeSmartScoring,
+                        onCheckedChange = { enabled ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgeSmartScoring = enabled) }
+                        },
+                        modifier = Modifier.testTag("settings-replay-surge-smart-scoring"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "画面波动滞后补偿",
+                    description = "检测视频码率突增并自动往前多留几秒起手画面，补偿观众打字反应延迟",
+                ) {
+                    DesktopSwitch(
+                        checked = config.replaySurgeBitrateLagCompensation,
+                        onCheckedChange = { enabled ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgeBitrateLagCompensation = enabled) }
+                        },
+                        modifier = Modifier.testTag("settings-replay-surge-bitrate-lag"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
                     label = "激增前保留时长",
                     description = "触发激增前往前多留多少秒铺垫画面（不超过当前回溯缓冲上限）",
                 ) {
@@ -1015,9 +1057,41 @@ private fun InstantReplaySettings(
                                         modifier = Modifier.width(144.dp),
                                     )
                                 }
+
+                                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                                ReplaySettingRow(
+                                    label = "回落静默等待",
+                                    description = "弹幕安静回落持续多久才收尾，调大可防止连续两波高潮被拆成两段",
+                                ) {
+                                    DesktopDropdown(
+                                        options = MonitorConfig.REPLAY_SURGE_QUIET_TAIL_CHOICES,
+                                        selected = config.replaySurgeQuietTailSeconds,
+                                        labelFor = { formatReplaySurgeQuietTailLabel(it) },
+                                        onSelect = { seconds ->
+                                            MonitorHost.store.updateConfig { it.copy(replaySurgeQuietTailSeconds = seconds) }
+                                        },
+                                        modifier = Modifier.width(144.dp).testTag("settings-replay-surge-quiet-tail"),
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "自动写入高能峰值书签",
+                    description = "导出回放时自动标出最炸裂的 1–3 个弹幕高峰，播放时一键跳到重点",
+                ) {
+                    DesktopSwitch(
+                        checked = config.replaySurgeAutoBookmarks,
+                        onCheckedChange = { enabled ->
+                            MonitorHost.store.updateConfig { it.copy(replaySurgeAutoBookmarks = enabled) }
+                        },
+                        modifier = Modifier.testTag("settings-replay-surge-auto-bookmarks"),
+                    )
                 }
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -1042,6 +1116,21 @@ private fun InstantReplaySettings(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         ReplaySettingRow(
+            label = "手动连存增量接续",
+            description = "短时间连续手动保存时，自动从上次结尾前 5 秒接续，不再重复存旧画面",
+        ) {
+            DesktopSwitch(
+                checked = config.replayManualIncrementalSave,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig { it.copy(replayManualIncrementalSave = enabled) }
+                },
+                modifier = Modifier.testTag("settings-replay-manual-incremental"),
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        ReplaySettingRow(
             label = "Windows 全局快捷键",
             description = "开启后，西瓜录制不在前台时也能按快捷键保存回放",
         ) {
@@ -1053,11 +1142,195 @@ private fun InstantReplaySettings(
             )
         }
 
+        AnimatedVisibility(
+            visible = config.replayHotkeyEnabled,
+            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "热键触发方式",
+                    description = "${config.replayHotkeyAction.description}（已内置 2.5 秒防手抖）",
+                ) {
+                    DesktopSegmentedControl(
+                        options = ReplayHotkeyAction.entries,
+                        selected = config.replayHotkeyAction,
+                        labelFor = { it.displayName },
+                        onSelect = { action ->
+                            MonitorHost.store.updateConfig { it.copy(replayHotkeyAction = action) }
+                        },
+                        slotWidth = 132.dp,
+                        modifier = Modifier.testTag("settings-replay-hotkey-action"),
+                    )
+                }
+            }
+        }
+
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ReplayHotkeyRecorder(config.replayHotkey)
             ReplayHotkeyStatusBadge(hotkeyStatus)
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.DeleteSweep,
+                contentDescription = null,
+                tint = AppleColors.Accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "即时回放独立空间管理",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleColors.LabelPrimary,
+            )
+        }
+
+        ReplaySettingRow(
+            label = "独立配额与自动清理",
+            description = "给即时回放单独定空间上限，每次回放存完自动轻量自查，不挤占完整录播空间",
+        ) {
+            DesktopSwitch(
+                checked = config.replayCleanup.enabled,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig { it.copy(replayCleanup = it.replayCleanup.copy(enabled = enabled)) }
+                },
+                modifier = Modifier.testTag("settings-replay-cleanup-enabled"),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = config.replayCleanup.enabled,
+            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "回放容量上限",
+                    description = "超出后按策略自动腾空间；设为「不限制」则仅按保留天数清理",
+                ) {
+                    DesktopDropdown(
+                        options = ReplayCleanupPolicy.MAX_BYTES_CHOICES,
+                        selected = config.replayCleanup.maxTotalBytes,
+                        labelFor = { formatReplayCleanupMaxBytesLabel(it) },
+                        onSelect = { bytes ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(maxTotalBytes = bytes))
+                            }
+                        },
+                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-bytes"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "回放保留天数",
+                    description = "早于设定天数的旧回放会自动清理；设为「不限制」则仅按容量上限清理",
+                ) {
+                    DesktopDropdown(
+                        options = ReplayCleanupPolicy.MAX_AGE_DAYS_CHOICES,
+                        selected = config.replayCleanup.maxAgeDays,
+                        labelFor = { formatReplayCleanupMaxAgeLabel(it) },
+                        onSelect = { days ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(maxAgeDays = days))
+                            }
+                        },
+                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-age"),
+                    )
+                }
+
+                if (config.replayCleanup.enabled && !config.replayCleanup.effective) {
+                    Text(
+                        "容量上限与保留天数均为『不限制』，独立回放清理暂未生效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "优先保留高能精品",
+                    description = "空间紧张时先删低热度自动回放，永久保护带手动书签和已进剪辑草稿的片段",
+                ) {
+                    DesktopSwitch(
+                        checked = config.replayCleanup.preferKeepHighValue,
+                        onCheckedChange = { prefer ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(preferKeepHighValue = prefer))
+                            }
+                        },
+                        modifier = Modifier.testTag("settings-replay-cleanup-prefer-high-value"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "立即清理回放",
+                    description = replayCleanupFeedback
+                        ?: "按上方独立配额立即检查并清理旧回放，自动跳过手动书签、剪辑草稿引用和永久保留片段",
+                ) {
+                    DesktopSecondaryButton(
+                        enabled = !isCleaningReplayNow && config.replayCleanup.effective,
+                        onClick = {
+                            isCleaningReplayNow = true
+                            coroutineScope.launch {
+                                try {
+                                    val report = MonitorHost.runReplayCleanupNow()
+                                    if (report.failures.isNotEmpty()) {
+                                        val msg = "回放清理完成 ${report.deletedCount} 条，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。"
+                                        replayCleanupFeedback = msg
+                                        onError(msg)
+                                    } else if (report.deletedCount > 0) {
+                                        val msg = "已清理 ${report.deletedCount} 条回放，释放 ${Format.formatBytes(report.deletedBytes)}"
+                                        replayCleanupFeedback = msg
+                                        onSnackbar(msg)
+                                    } else {
+                                        val msg = if (report.plan.protectedBytes > 0L && !report.plan.reachedTarget) {
+                                            "无可清理回放（其余 ${Format.formatBytes(report.plan.protectedBytes)} 受书签、草稿或永久保留保护）"
+                                        } else {
+                                            "当前没有超出上限的旧回放"
+                                        }
+                                        replayCleanupFeedback = msg
+                                        onSnackbar(msg)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    val msg = "回放清理失败：${error.message ?: "请查看系统运行日志"}"
+                                    replayCleanupFeedback = msg
+                                    onError(msg)
+                                } finally {
+                                    isCleaningReplayNow = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("settings-replay-cleanup-run-now"),
+                    ) {
+                        if (isCleaningReplayNow) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("清理中…")
+                        } else {
+                            Text("立即清理回放")
+                        }
+                    }
+                }
+            }
         }
 
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -2179,7 +2452,11 @@ private fun StorageSettingsTab(
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("立即执行清理", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "仅清理已结束且未受「永久保留」与切片保护的过期录播",
+                            if (config.replayCleanup.effective) {
+                                "仅清理完整录播（即时回放由独立配额管理），自动跳过永久保留与受保护场次"
+                            } else {
+                                "仅清理已结束且未受「永久保留」与切片保护的过期录播"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = AppleColors.LabelSecondary,
                         )
@@ -2190,7 +2467,7 @@ private fun StorageSettingsTab(
                             isCleaningNow = true
                             coroutineScope.launch {
                                 try {
-                                    val report = RecordingCleaner.run(policy = config.cleanup)
+                                    val report = MonitorHost.runRecordingCleanupNow()
                                     if (report.failures.isNotEmpty()) {
                                         onError("清理完成 ${report.deletedCount} 场，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。")
                                     } else if (report.deletedCount > 0) {

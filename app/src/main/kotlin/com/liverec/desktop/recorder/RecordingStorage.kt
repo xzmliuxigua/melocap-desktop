@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import com.liverec.desktop.data.SessionMarker
+import com.liverec.desktop.data.SessionMarkerStore
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.platform.PlatformId
@@ -145,6 +147,7 @@ object RecordingStorage {
         danmakuXmlSource: File? = null,
         rootDir: File = root(),
         zone: TimeZone = TimeZone.getDefault(),
+        initialMarkers: List<SessionMarker> = emptyList(),
     ): File? {
         if (!mp4Source.isFile || mp4Source.length() <= 0L) return null
 
@@ -167,6 +170,7 @@ object RecordingStorage {
             .format(Date(stamp))
         val sameFileStore = Files.getFileStore(mp4Source.toPath()) == Files.getFileStore(room.toPath())
         var stageDir: File? = null
+        var markersWritten = false
 
         try {
             for (attempt in 1..10_000) {
@@ -193,6 +197,9 @@ object RecordingStorage {
                             copyReplaySidecar(danmakuJsonlSource, File(stage, DANMAKU_JSONL_NAME))
                             copyReplaySidecar(danmakuAssSource, File(stage, DANMAKU_ASS_NAME))
                             copyReplaySidecar(danmakuXmlSource, File(stage, DANMAKU_XML_NAME))
+                            if (initialMarkers.isNotEmpty()) {
+                                markersWritten = SessionMarkerStore.writeForImport(stage, initialMarkers)
+                            }
                             Files.move(mp4Source.toPath(), stagedMp4.toPath())
                         }
 
@@ -220,6 +227,9 @@ object RecordingStorage {
                                     copyReplaySidecar(danmakuJsonlSource, File(candidateDir, DANMAKU_JSONL_NAME))
                                     copyReplaySidecar(danmakuAssSource, File(candidateDir, DANMAKU_ASS_NAME))
                                     copyReplaySidecar(danmakuXmlSource, File(candidateDir, DANMAKU_XML_NAME))
+                                    if (initialMarkers.isNotEmpty()) {
+                                        markersWritten = SessionMarkerStore.writeForImport(candidateDir, initialMarkers)
+                                    }
                                     val tmpMp4 = File(candidateDir, "$MP4_NAME.tmp")
                                     mp4Source.copyTo(tmpMp4, overwrite = false)
                                     if (!AtomicFiles.promoteTemp(
@@ -248,6 +258,7 @@ object RecordingStorage {
                         AppLog.w(TAG, "即时回放已归档，但无法删除工作目录源视频：${mp4Source.absolutePath}")
                     }
                     notifyChanged()
+                    if (markersWritten) SessionMarkerStore.notifyChanged()
                     return candidateDir
                 }
             }
@@ -527,6 +538,7 @@ object RecordingStorage {
             val remaining = parentDir.listFiles().orEmpty()
             val allowedShellFiles = setOf(
                 SessionMetaStore.FILE_NAME,
+                SessionMarkerStore.FILE_NAME,
                 DANMAKU_JSONL_NAME,
                 DANMAKU_ASS_NAME,
                 DANMAKU_XML_NAME,

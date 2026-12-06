@@ -91,6 +91,7 @@ import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.canSaveFromUi
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.replayBufferedDurationLabel
 import com.liverec.desktop.ui.components.replayStopTooltip
@@ -681,6 +682,20 @@ private fun MonitorReplayControls(
                     modifier = Modifier.testTag("replay-surge-capturing-badge"),
                 )
             }
+            if (replaySession.manualCapturing) {
+                val targetSeconds = replaySession.manualCaptureTargetSeconds
+                val badgeText = if (targetSeconds > 0) {
+                    "前瞻续录中 +${replaySession.manualCaptureElapsedSeconds}s / ${targetSeconds}s"
+                } else {
+                    "前瞻续录中 +${replaySession.manualCaptureElapsedSeconds}s"
+                }
+                StatusBadgePill(
+                    text = badgeText,
+                    color = StatusColors.Live,
+                    isPulsing = allowReplayPulse,
+                    modifier = Modifier.testTag("replay-manual-capturing-badge"),
+                )
+            }
         }
         MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
         ReplayBufferProgress(replaySession)
@@ -697,13 +712,36 @@ private fun MonitorReplayControls(
         PanelText("已缓冲弹幕 ${replaySession.danmakuBufferedCount} 条")
         replaySession.message?.takeIf { it.isNotBlank() }?.let { PanelText(it) }
 
-        ReplaySaveButton(
-            replaySession = replaySession,
-            hotkeyLabel = hotkeyLabel,
-            label = "保存最近 ${formatReplayDurationLabel(replaySession.targetWindowSeconds)}回放",
-            onClick = { onAction(MonitorRoomAction.SaveReplay) },
+        Column(
             modifier = Modifier.fillMaxWidth(),
-        )
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ReplaySaveButton(
+                replaySession = replaySession,
+                hotkeyLabel = hotkeyLabel,
+                label = monitorActionLabel(MonitorRoomAction.SaveReplay, replaySession, isReplayPinned),
+                onClick = { onAction(MonitorRoomAction.SaveReplay) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            AppTooltip("保留前面铺垫并继续往后录完整反应") {
+                DesktopSecondaryButton(
+                    onClick = { onAction(MonitorRoomAction.ForwardCaptureReplay) },
+                    enabled = canForwardCaptureReplay(replaySession),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("monitor-replay-forward-capture"),
+                ) {
+                    Text(
+                        text = "抓拍前瞻",
+                        style = TabularNumberStyle,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
         hotkeyLabel?.let { PanelText("全局热键：$it") }
         if (replaySession.phase != ReplayPhase.STOPPING) {
             AppTooltip(replayStopTooltip(replaySession, liveMode)) {

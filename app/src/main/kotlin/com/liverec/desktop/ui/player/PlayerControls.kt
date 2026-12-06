@@ -501,8 +501,9 @@ fun PlayerSeekBar(
             }
     ) {
         val accentColor = EditorColors.Accent
-        val liveMarkerColor = StatusColors.Queued
+        val liveMarkerColor = StatusColors.Live
         val playbackMarkerColor = EditorColors.SnapGuide
+        val autoPeakMarkerColor = StatusColors.Queued
         val hoveredBookmarkId = (if (dragging) dragHoverInfo else hoverInfo)?.bookmark?.id
         Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
             val trackHeight = animatedTrackDp.toPx()
@@ -539,12 +540,16 @@ fun PlayerSeekBar(
                 )
             }
 
-            // 直播打点与播放书签刻度（竖签 + 顶部高亮标记头）
+            // 直播打点、播放书签与自动高能峰值刻度（竖签 + 顶部高亮标记头）
             if (durationMillis > 0) {
                 bookmarks.forEach { bm ->
                     val x = size.width * (bm.positionMs.toFloat() / durationMillis).coerceIn(0f, 1f)
                     val isHoveredMarker = bm.id == hoveredBookmarkId
-                    val markerColor = if (bm.source == MarkerSource.LIVE) liveMarkerColor else playbackMarkerColor
+                    val markerColor = when (bm.source) {
+                        MarkerSource.LIVE -> liveMarkerColor
+                        MarkerSource.PLAYBACK -> playbackMarkerColor
+                        MarkerSource.AUTO_PEAK -> autoPeakMarkerColor
+                    }
                     val stemTop = cy - trackHeight / 2f - 5.dp.toPx()
                     val stemBottom = cy + trackHeight / 2f + 2.dp.toPx()
                     drawLine(
@@ -685,7 +690,16 @@ private fun SeekBarHoverPopup(hover: SeekBarHoverState) {
         }
     }
     val bm = hover.bookmark
-    val markerColor = if (bm?.source == MarkerSource.LIVE) StatusColors.Queued else EditorColors.SnapGuide
+    val markerColor = when (bm?.source) {
+        MarkerSource.LIVE -> StatusColors.Live
+        MarkerSource.PLAYBACK -> EditorColors.SnapGuide
+        MarkerSource.AUTO_PEAK -> StatusColors.Queued
+        null -> EditorColors.TextPrimary
+    }
+    val autoPeakBadge = when (bm?.source) {
+        MarkerSource.LIVE, MarkerSource.PLAYBACK, null -> null
+        MarkerSource.AUTO_PEAK -> "高能峰值"
+    }
     Popup(
         popupPositionProvider = provider,
         properties = PopupProperties(focusable = false),
@@ -723,15 +737,30 @@ private fun SeekBarHoverPopup(hover: SeekBarHoverState) {
                     color = if (bm != null) markerColor else EditorColors.TextPrimary,
                 )
                 if (bm != null) {
-                    Text(
-                        text = bm.label,
-                        fontFamily = DesktopFontFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = EditorColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (autoPeakBadge != null) {
+                        Text(
+                            text = autoPeakBadge,
+                            fontFamily = DesktopFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = markerColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(markerColor.copy(alpha = 0.16f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                    if (bm.label != autoPeakBadge) {
+                        Text(
+                            text = bm.label,
+                            fontFamily = DesktopFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = EditorColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -925,8 +954,16 @@ private fun PlayerBookmarkRow(
         if (editing) runCatching { focusRequester.requestFocus() }
     }
 
-    val isLive = bookmark.source == MarkerSource.LIVE
-    val tagColor = if (isLive) StatusColors.Queued else EditorColors.SnapGuide
+    val tagColor = when (bookmark.source) {
+        MarkerSource.LIVE -> StatusColors.Live
+        MarkerSource.PLAYBACK -> EditorColors.SnapGuide
+        MarkerSource.AUTO_PEAK -> StatusColors.Queued
+    }
+    val sourceLabel = when (bookmark.source) {
+        MarkerSource.LIVE -> "直播"
+        MarkerSource.PLAYBACK -> "书签"
+        MarkerSource.AUTO_PEAK -> "高能峰值"
+    }
     val shape = RoundedCornerShape(8.dp)
 
     Row(
@@ -953,7 +990,7 @@ private fun PlayerBookmarkRow(
             color = tagColor,
         )
         Text(
-            text = if (isLive) "直播" else "书签",
+            text = sourceLabel,
             fontFamily = DesktopFontFamily,
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Medium,

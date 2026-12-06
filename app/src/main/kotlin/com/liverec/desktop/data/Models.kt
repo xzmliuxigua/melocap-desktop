@@ -97,6 +97,30 @@ enum class ReplaySurgeSensitivity(
     }
 }
 
+enum class ReplayHotkeyAction(
+    val id: String,
+    val displayName: String,
+    val description: String,
+) {
+    INSTANT_BACKTRACK(
+        "backtrack",
+        "即时回溯",
+        "按下热键立即保存刚过去的回溯片段（支持增量接续防重叠）",
+    ),
+    FORWARD_CAPTURE(
+        "forward",
+        "前瞻抓拍（前+后）",
+        "按下热键保留激增前铺垫并继续往后录完整反应",
+    );
+
+    companion object {
+        val DEFAULT = INSTANT_BACKTRACK
+
+        fun fromId(id: String?): ReplayHotkeyAction =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 enum class LiveTriggerMode(val id: String, val displayName: String) {
     FULL_RECORD("full_record", "自动完整录制"),
     INSTANT_REPLAY("instant_replay", "即时回放缓冲"),
@@ -433,6 +457,31 @@ data class CleanupPolicy(
     }
 }
 
+data class ReplayCleanupPolicy(
+    val enabled: Boolean = false,
+    val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
+    val maxAgeDays: Int = DEFAULT_MAX_AGE_DAYS,
+    val preferKeepHighValue: Boolean = true,
+) {
+    val effective: Boolean get() = enabled && (maxTotalBytes > 0L || maxAgeDays > 0)
+
+    fun sanitized(): ReplayCleanupPolicy = copy(
+        maxTotalBytes = maxTotalBytes.coerceAtLeast(0L),
+        maxAgeDays = maxAgeDays.coerceAtLeast(0),
+    )
+
+    companion object {
+        const val GB = CleanupPolicy.GB
+        const val DEFAULT_MAX_TOTAL_BYTES = 15L * GB
+        const val DEFAULT_MAX_AGE_DAYS = 14
+
+        val MAX_BYTES_CHOICES = listOf(5L * GB, 10L * GB, 15L * GB, 30L * GB, 50L * GB, 0L)
+        val MAX_AGE_DAYS_CHOICES = listOf(0, 3, 7, 14, 30, 90)
+
+        val DEFAULT = ReplayCleanupPolicy()
+    }
+}
+
 data class MonitorConfig(
     val monitoringEnabled: Boolean = true,
     val pollIntervalSeconds: Int = DEFAULT_POLL_SECONDS,
@@ -516,6 +565,13 @@ data class MonitorConfig(
     val replaySurgePostSeconds: Int = DEFAULT_REPLAY_SURGE_POST_SECONDS,
     val replaySurgeSmartExtend: Boolean = true,
     val replaySurgeMaxPostSeconds: Int = DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS,
+    val replaySurgeSmartScoring: Boolean = true,
+    val replaySurgeBitrateLagCompensation: Boolean = true,
+    val replaySurgeQuietTailSeconds: Int = DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+    val replaySurgeAutoBookmarks: Boolean = true,
+    val replayManualIncrementalSave: Boolean = true,
+    val replayHotkeyAction: ReplayHotkeyAction = ReplayHotkeyAction.DEFAULT,
+    val replayCleanup: ReplayCleanupPolicy = ReplayCleanupPolicy(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
         if (replaySurgeCustomEnabled) {
@@ -550,6 +606,8 @@ data class MonitorConfig(
             replaySurgePreSeconds = sanitizeReplaySurgePreSeconds(replaySurgePreSeconds),
             replaySurgePostSeconds = cleanPostSeconds,
             replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(replaySurgeMaxPostSeconds, cleanPostSeconds),
+            replaySurgeQuietTailSeconds = sanitizeReplaySurgeQuietTailSeconds(replaySurgeQuietTailSeconds),
+            replayCleanup = replayCleanup.sanitized(),
             subtitleEngineMode = if (subtitleEngineMode == "cloud") "cloud" else "local",
             subtitleAsrApiUrl = subtitleAsrApiUrl.trim(),
             subtitleAsrApiKey = subtitleAsrApiKey.trim(),
@@ -639,6 +697,11 @@ data class MonitorConfig(
         const val MAX_REPLAY_SURGE_MAX_POST_SECONDS = 300
         const val DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS = 60
         val REPLAY_SURGE_MAX_POST_CHOICES = listOf(30, 45, 60, 90, 120, 180)
+
+        const val MIN_REPLAY_SURGE_QUIET_TAIL_SECONDS = 4
+        const val MAX_REPLAY_SURGE_QUIET_TAIL_SECONDS = 30
+        const val DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS = 12
+        val REPLAY_SURGE_QUIET_TAIL_CHOICES = listOf(6, 8, 12, 15, 20)
 
         fun defaultRecordingRoot(): String {
             val userHome = System.getProperty("user.home") ?: "C:"
@@ -762,6 +825,31 @@ fun formatReplaySurgePostLabel(seconds: Int): String {
 fun formatReplaySurgeMaxPostLabel(seconds: Int): String {
     val clean = sanitizeReplaySurgeMaxPostSeconds(seconds)
     return formatReplaySurgeSpanSeconds(clean)
+}
+
+fun sanitizeReplaySurgeQuietTailSeconds(seconds: Int): Int =
+    seconds.coerceIn(
+        MonitorConfig.MIN_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+        MonitorConfig.MAX_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+    )
+
+fun formatReplaySurgeQuietTailLabel(seconds: Int): String {
+    val clean = sanitizeReplaySurgeQuietTailSeconds(seconds)
+    return "$clean 秒"
+}
+
+fun formatReplayCleanupMaxBytesLabel(bytes: Long): String {
+    val clean = bytes.coerceAtLeast(0L)
+    return when {
+        clean == 0L -> "不限制"
+        clean % ReplayCleanupPolicy.GB == 0L -> "${clean / ReplayCleanupPolicy.GB} GB"
+        else -> String.format(java.util.Locale.ROOT, "%.1f GB", clean.toDouble() / ReplayCleanupPolicy.GB)
+    }
+}
+
+fun formatReplayCleanupMaxAgeLabel(days: Int): String {
+    val clean = days.coerceAtLeast(0)
+    return if (clean == 0) "不限制" else "$clean 天"
 }
 
 internal fun sanitizeSegmentMinutes(minutes: Int): Int =

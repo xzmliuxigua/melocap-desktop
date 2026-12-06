@@ -223,4 +223,213 @@ class ConfigCodecReplayTest {
         assertEquals(local.replaySurgePreSeconds, partial.replaySurgePreSeconds)
         assertEquals(local.replaySurgeSmartExtend, partial.replaySurgeSmartExtend)
     }
+
+    @Test
+    fun `smart replay upgrade defaults ReplayHotkeyAction and ReplayCleanupPolicy match specification`() {
+        ReplayHotkeyAction.entries.forEach { action ->
+            assertEquals(action, ReplayHotkeyAction.fromId(action.id))
+            assertEquals(action, ReplayHotkeyAction.fromId(" ${action.id.uppercase()} "))
+        }
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, ReplayHotkeyAction.DEFAULT)
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, ReplayHotkeyAction.fromId(null))
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, ReplayHotkeyAction.fromId("unknown"))
+
+        val defaultCleanup = ReplayCleanupPolicy()
+        assertFalse(defaultCleanup.enabled)
+        assertFalse(defaultCleanup.effective)
+        assertEquals(15L * CleanupPolicy.GB, defaultCleanup.maxTotalBytes)
+        assertEquals(14, defaultCleanup.maxAgeDays)
+        assertTrue(defaultCleanup.preferKeepHighValue)
+        assertEquals(
+            listOf(5L * CleanupPolicy.GB, 10L * CleanupPolicy.GB, 15L * CleanupPolicy.GB, 30L * CleanupPolicy.GB, 50L * CleanupPolicy.GB, 0L),
+            ReplayCleanupPolicy.MAX_BYTES_CHOICES,
+        )
+        assertEquals(listOf(0, 3, 7, 14, 30, 90), ReplayCleanupPolicy.MAX_AGE_DAYS_CHOICES)
+
+        assertTrue(defaultCleanup.copy(enabled = true, maxTotalBytes = 5L * CleanupPolicy.GB, maxAgeDays = 0).effective)
+        assertTrue(defaultCleanup.copy(enabled = true, maxTotalBytes = 0L, maxAgeDays = 7).effective)
+        assertFalse(defaultCleanup.copy(enabled = true, maxTotalBytes = 0L, maxAgeDays = 0).effective)
+
+        val defaults = MonitorConfig()
+        assertTrue(defaults.replaySurgeSmartScoring)
+        assertTrue(defaults.replaySurgeBitrateLagCompensation)
+        assertEquals(12, defaults.replaySurgeQuietTailSeconds)
+        assertTrue(defaults.replaySurgeAutoBookmarks)
+        assertTrue(defaults.replayManualIncrementalSave)
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, defaults.replayHotkeyAction)
+        assertEquals(ReplayCleanupPolicy(), defaults.replayCleanup)
+        assertEquals(defaults, defaults.sanitized())
+    }
+
+    @Test
+    fun `ConfigCodec roundtrips smart replay fields and keeps legacy JSON defaults`() {
+        val custom = MonitorConfig(
+            replaySurgeSmartScoring = false,
+            replaySurgeBitrateLagCompensation = false,
+            replaySurgeQuietTailSeconds = 20,
+            replaySurgeAutoBookmarks = false,
+            replayManualIncrementalSave = false,
+            replayHotkeyAction = ReplayHotkeyAction.FORWARD_CAPTURE,
+            replayCleanup = ReplayCleanupPolicy(
+                enabled = true,
+                maxTotalBytes = 30L * CleanupPolicy.GB,
+                maxAgeDays = 30,
+                preferKeepHighValue = false,
+            ),
+        )
+        val encoded = JSONObject(ConfigCodec.encodeConfig(custom).toString())
+        assertFalse(encoded.getBoolean("replaySurgeSmartScoring"))
+        assertFalse(encoded.getBoolean("replaySurgeBitrateLagCompensation"))
+        assertEquals(20, encoded.getInt("replaySurgeQuietTailSeconds"))
+        assertFalse(encoded.getBoolean("replaySurgeAutoBookmarks"))
+        assertFalse(encoded.getBoolean("replayManualIncrementalSave"))
+        assertEquals("forward", encoded.getString("replayHotkeyAction"))
+
+        val cleanupJson = encoded.getJSONObject("replayCleanup")
+        assertTrue(cleanupJson.getBoolean("enabled"))
+        assertEquals(30L * CleanupPolicy.GB, cleanupJson.getLong("maxTotalBytes"))
+        assertEquals(30, cleanupJson.getInt("maxAgeDays"))
+        assertFalse(cleanupJson.getBoolean("preferKeepHighValue"))
+        assertEquals(custom, ConfigCodec.decodeConfig(encoded))
+
+        val legacy = ConfigCodec.decodeConfig(JSONObject())
+        assertTrue(legacy.replaySurgeSmartScoring)
+        assertTrue(legacy.replaySurgeBitrateLagCompensation)
+        assertEquals(12, legacy.replaySurgeQuietTailSeconds)
+        assertTrue(legacy.replaySurgeAutoBookmarks)
+        assertTrue(legacy.replayManualIncrementalSave)
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, legacy.replayHotkeyAction)
+        assertEquals(ReplayCleanupPolicy(), legacy.replayCleanup)
+    }
+
+    @Test
+    fun `quiet tail and replay cleanup sanitization and Chinese labels match specification`() {
+        assertEquals(4, sanitizeReplaySurgeQuietTailSeconds(Int.MIN_VALUE))
+        assertEquals(4, sanitizeReplaySurgeQuietTailSeconds(0))
+        assertEquals(12, sanitizeReplaySurgeQuietTailSeconds(12))
+        assertEquals(30, sanitizeReplaySurgeQuietTailSeconds(999))
+
+        assertEquals(listOf(6, 8, 12, 15, 20), MonitorConfig.REPLAY_SURGE_QUIET_TAIL_CHOICES)
+        assertEquals(
+            listOf("6 秒", "8 秒", "12 秒", "15 秒", "20 秒"),
+            MonitorConfig.REPLAY_SURGE_QUIET_TAIL_CHOICES.map(::formatReplaySurgeQuietTailLabel),
+        )
+        assertEquals(
+            listOf("5 GB", "10 GB", "15 GB", "30 GB", "50 GB", "不限制"),
+            ReplayCleanupPolicy.MAX_BYTES_CHOICES.map(::formatReplayCleanupMaxBytesLabel),
+        )
+        assertEquals(
+            listOf("不限制", "3 天", "7 天", "14 天", "30 天", "90 天"),
+            ReplayCleanupPolicy.MAX_AGE_DAYS_CHOICES.map(::formatReplayCleanupMaxAgeLabel),
+        )
+
+        val broken = MonitorConfig(
+            replaySurgeQuietTailSeconds = 100,
+            replayCleanup = ReplayCleanupPolicy(
+                enabled = true,
+                maxTotalBytes = -1024L,
+                maxAgeDays = -7,
+                preferKeepHighValue = false,
+            ),
+        ).sanitized()
+        assertEquals(30, broken.replaySurgeQuietTailSeconds)
+        assertEquals(0L, broken.replayCleanup.maxTotalBytes)
+        assertEquals(0, broken.replayCleanup.maxAgeDays)
+        assertFalse(broken.replayCleanup.effective)
+        assertFalse(broken.replayCleanup.preferKeepHighValue)
+
+        val decodedInvalid = ConfigCodec.decodeConfig(
+            JSONObject()
+                .put("replaySurgeQuietTailSeconds", -5)
+                .put("replayHotkeyAction", "future_action")
+                .put(
+                    "replayCleanup",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("maxTotalBytes", -500L)
+                        .put("maxAgeDays", -10),
+                ),
+        )
+        assertEquals(4, decodedInvalid.replaySurgeQuietTailSeconds)
+        assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, decodedInvalid.replayHotkeyAction)
+        assertEquals(0L, decodedInvalid.replayCleanup.maxTotalBytes)
+        assertEquals(0, decodedInvalid.replayCleanup.maxAgeDays)
+    }
+
+    @Test
+    fun `ConfigTransfer exports smart replay settings strips local hotkey and never silently enables replayCleanup`() {
+        val source = MonitorConfig(
+            replayHotkeyEnabled = false,
+            replayHotkey = "Ctrl+F9",
+            replaySurgeSmartScoring = false,
+            replaySurgeBitrateLagCompensation = false,
+            replaySurgeQuietTailSeconds = 8,
+            replaySurgeAutoBookmarks = false,
+            replayManualIncrementalSave = false,
+            replayHotkeyAction = ReplayHotkeyAction.FORWARD_CAPTURE,
+            replayCleanup = ReplayCleanupPolicy(
+                enabled = true,
+                maxTotalBytes = 10L * CleanupPolicy.GB,
+                maxAgeDays = 7,
+                preferKeepHighValue = false,
+            ),
+        )
+        val exported = ConfigTransfer.export(source, emptyList(), 1_700_000_000_000L)
+        val rawCfg = JSONObject(exported).getJSONObject("config")
+        assertFalse("本机热键字符串仍须剥离", rawCfg.has("replayHotkey"))
+        assertFalse("本机热键开关仍须剥离", rawCfg.has("replayHotkeyEnabled"))
+        assertEquals("forward", rawCfg.getString("replayHotkeyAction"))
+        assertTrue(rawCfg.has("replayCleanup"))
+
+        val parsed = ConfigTransfer.parse(exported)!!
+        val localDisabled = MonitorConfig(
+            replayHotkey = "Alt+F10",
+            replayCleanup = ReplayCleanupPolicy(
+                enabled = false,
+                maxTotalBytes = 15L * CleanupPolicy.GB,
+                maxAgeDays = 14,
+                preferKeepHighValue = true,
+            ),
+        )
+        val appliedToDisabled = ConfigTransfer.applyImportedConfig(localDisabled, parsed)
+        assertFalse(appliedToDisabled.replaySurgeSmartScoring)
+        assertFalse(appliedToDisabled.replaySurgeBitrateLagCompensation)
+        assertEquals(8, appliedToDisabled.replaySurgeQuietTailSeconds)
+        assertFalse(appliedToDisabled.replaySurgeAutoBookmarks)
+        assertFalse(appliedToDisabled.replayManualIncrementalSave)
+        assertEquals(ReplayHotkeyAction.FORWARD_CAPTURE, appliedToDisabled.replayHotkeyAction)
+        assertEquals("Alt+F10", appliedToDisabled.replayHotkey)
+        // 安全护栏：导入外部配置绝不能把本地关闭的 replayCleanup.enabled 静默翻成 true
+        assertFalse(appliedToDisabled.replayCleanup.enabled)
+        assertEquals(10L * CleanupPolicy.GB, appliedToDisabled.replayCleanup.maxTotalBytes)
+        assertEquals(7, appliedToDisabled.replayCleanup.maxAgeDays)
+        assertFalse(appliedToDisabled.replayCleanup.preferKeepHighValue)
+
+        // 本地已开启时保留本地 enabled 状态，仅更新导入 JSON 中明确给出的子字段
+        val localEnabled = localDisabled.copy(
+            replayCleanup = ReplayCleanupPolicy(
+                enabled = true,
+                maxTotalBytes = 50L * CleanupPolicy.GB,
+                maxAgeDays = 30,
+                preferKeepHighValue = true,
+            ),
+        )
+        val partialCleanup = ConfigTransfer.applyImportedConfig(
+            localEnabled,
+            importedConfig(
+                JSONObject().put(
+                    "replayCleanup",
+                    JSONObject()
+                        .put("enabled", false)
+                        .put("maxAgeDays", 3),
+                ),
+            ),
+        )
+        assertTrue(partialCleanup.replayCleanup.enabled)
+        assertEquals(50L * CleanupPolicy.GB, partialCleanup.replayCleanup.maxTotalBytes)
+        assertEquals(3, partialCleanup.replayCleanup.maxAgeDays)
+        assertTrue(partialCleanup.replayCleanup.preferKeepHighValue)
+        assertEquals(localEnabled.replayHotkeyAction, partialCleanup.replayHotkeyAction)
+        assertEquals(localEnabled.replaySurgeQuietTailSeconds, partialCleanup.replaySurgeQuietTailSeconds)
+    }
 }

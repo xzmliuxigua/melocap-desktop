@@ -2666,16 +2666,19 @@ private fun SessionMarkerDetailRow(
                 .background(AppleColors.AccentSoft)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         )
+        val (sourceLabel, sourceColor, sourceBg) = when (marker.source) {
+            MarkerSource.LIVE -> Triple("直播", AppleColors.SuccessText, StatusColors.LiveBg)
+            MarkerSource.PLAYBACK -> Triple("书签", StatusColors.Info, StatusColors.InfoBg)
+            MarkerSource.AUTO_PEAK -> Triple("高能峰值", StatusColors.Queued, StatusColors.QueuedBg)
+        }
         Text(
-            text = if (marker.source == MarkerSource.LIVE) "直播" else "书签",
+            text = sourceLabel,
             fontSize = 10.sp,
             fontWeight = FontWeight.Medium,
-            color = if (marker.source == MarkerSource.LIVE) AppleColors.WarningText else AppleColors.LabelTertiary,
+            color = sourceColor,
             modifier = Modifier
                 .clip(RoundedCornerShape(4.dp))
-                .background(
-                    if (marker.source == MarkerSource.LIVE) StatusColors.QueuedBg else AppleColors.SurfaceElevated,
-                )
+                .background(sourceBg)
                 .padding(horizontal = 5.dp, vertical = 1.5.dp),
         )
         if (editing) {

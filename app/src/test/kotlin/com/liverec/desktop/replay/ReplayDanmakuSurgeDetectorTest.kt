@@ -691,4 +691,505 @@ class ReplayDanmakuSurgeDetectorTest {
         )
         assertEquals(6.0, presetHeat.continueRateThreshold, 1e-6)
     }
+
+    private fun smartDetector(
+        platform: PlatformId? = PlatformId.BILIBILI,
+        sensitivity: ReplaySurgeSensitivity = ReplaySurgeSensitivity.BALANCED,
+        cooldownSeconds: Int = 60,
+        warmupMillis: Long = 20_000L,
+        minBufferedMillis: Long = 15_000L,
+        customEnabled: Boolean = false,
+        customParams: ReplaySurgeParams = sensitivity.defaultParams,
+    ) = ReplayDanmakuSurgeDetector(
+        sessionPlatform = platform,
+        enabled = true,
+        sensitivity = sensitivity,
+        cooldownSeconds = cooldownSeconds,
+        warmupMillis = warmupMillis,
+        minBufferedMillis = minBufferedMillis,
+        customEnabled = customEnabled,
+        customParams = customParams,
+        smartScoringEnabled = true,
+    )
+
+    private fun paidGoldGift(
+        atMillis: Long,
+        totalCoin: Int,
+        uid: Long = 88L,
+        guardLevel: Int = 0,
+        kind: DanmakuKind = DanmakuKind.GIFT,
+    ) = DanmakuItem(
+        atMillis = atMillis,
+        text = if (guardLevel > 0) "开通舰长" else "金瓜子礼物",
+        user = "vip-$uid",
+        uid = uid,
+        kind = kind,
+        price = totalCoin / 1_000,
+        gift = GiftMeta(
+            sourcePlatform = "bilibili",
+            giftId = 100,
+            giftName = if (guardLevel > 0) "舰长" else "金瓜子礼物",
+            count = 1,
+            coinType = "gold",
+            totalCoin = totalCoin,
+            guardLevel = guardLevel,
+        ),
+    )
+
+    private fun freeSilverGift(atMillis: Long, uid: Long = 77L) = DanmakuItem(
+        atMillis = atMillis,
+        text = "小心心 ×1",
+        user = "fan-$uid",
+        uid = uid,
+        kind = DanmakuKind.GIFT,
+        price = 0,
+        gift = GiftMeta(
+            sourcePlatform = "bilibili",
+            giftId = 2,
+            giftName = "小心心",
+            count = 1,
+            coinType = "silver",
+            totalCoin = 0,
+        ),
+    )
+
+    @Test
+    fun `smart scoring blocks single viewer spam via unique viewer gate and 2-vote cap`() {
+        val d = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        // 单人连发 12 条不同文案，触及条数门槛后必须被 INSUFFICIENT_UNIQUE_VIEWERS 拦截。
+        val singleSpam = (0 until 12).map { i ->
+            d.onDanmaku(
+                item = chat(30_000L + i * 100L, text = "单人刷屏第${i}句", uid = 1L),
+                bufferedMillis = 40_000L,
+            )
+        }
+        assertFalse("单人复读机绝不能触发自动回放", singleSpam.any { it is Decision.Triggered })
+        assertEquals(
+            IgnoreReason.INSUFFICIENT_UNIQUE_VIEWERS,
+            (singleSpam.last() as Decision.Ignored).reason,
+        )
+
+        // 4 名普通观众各发 1 条（4 分）+ 1 名刷屏者发 10 条（截顶最多 2 票 = 2 分）-> 共 5 名独立观众但总分仅 6.0 < 8.0。
+        val d2 = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val mixed = buildList {
+            for (u in 1..4) {
+                add(d2.onDanmaku(chat(30_000L + u * 50L, text = "正常聊$u", uid = u.toLong()), bufferedMillis = 40_000L))
+            }
+            for (k in 0 until 10) {
+                add(d2.onDanmaku(chat(30_500L + k * 50L, text = "刷屏句$k", uid = 999L), bufferedMillis = 40_000L))
+            }
+        }
+        assertFalse("单人 2 票截顶应防止 1 名刷屏者抬高总分误触", mixed.any { it is Decision.Triggered })
+        assertEquals(
+            IgnoreReason.BELOW_ABSOLUTE_THRESHOLD,
+            (mixed.last() as Decision.Ignored).reason,
+        )
+    }
+
+    @Test
+    fun `smart scoring never merges Douyin masked sentinel uid 111111L across anonymous or nicknamed viewers`() {
+        // 场景 A：抖音全匿名（uid=111111L 且昵称带 *）-> 识别为匿名观众，不误合并，正常触发。
+        val anonDouyin = smartDetector(platform = PlatformId.DOUYIN, sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val anonDecisions = (0 until 8).map { i ->
+            anonDouyin.onDanmaku(
+                item = DanmakuItem(
+                    atMillis = 30_000L + i * 150L,
+                    text = "这波操作第${i}句",
+                    user = "抖***友",
+                    uid = ReplayDanmakuSurgeDetector.DOUYIN_MASKED_UID,
+                    kind = DanmakuKind.CHAT,
+                ),
+                bufferedMillis = 40_000L,
+            )
+        }
+        assertEquals("抖音匿名哨兵不得误合并为单人", 1, anonDecisions.count { it is Decision.Triggered })
+
+        // 场景 B：抖音 uid=111111L 但带真实未打码昵称 -> 降级为弱昵称去重，不同观众正常触发。
+        val namedDouyin = smartDetector(platform = PlatformId.DOUYIN, sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val namedDecisions = (0 until 8).map { i ->
+            namedDouyin.onDanmaku(
+                item = DanmakuItem(
+                    atMillis = 30_000L + i * 150L,
+                    text = "普通发言$i",
+                    user = "抖音观众$i",
+                    uid = ReplayDanmakuSurgeDetector.DOUYIN_MASKED_UID,
+                    kind = DanmakuKind.CHAT,
+                ),
+                bufferedMillis = 40_000L,
+            )
+        }
+        val triggered = namedDecisions.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(8, triggered.uniqueViewerCount)
+
+        // 场景 C：抖音 uid=111111L 且同一个真实昵称连刷 10 条 -> 弱昵称身份成功拦截单人刷屏。
+        val spamDouyin = smartDetector(platform = PlatformId.DOUYIN, sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val spamDecisions = (0 until 10).map { i ->
+            spamDouyin.onDanmaku(
+                item = DanmakuItem(
+                    atMillis = 30_000L + i * 150L,
+                    text = "刷屏消息$i",
+                    user = "复读机本人",
+                    uid = ReplayDanmakuSurgeDetector.DOUYIN_MASKED_UID,
+                    kind = DanmakuKind.CHAT,
+                ),
+                bufferedMillis = 40_000L,
+            )
+        }
+        assertFalse(spamDecisions.any { it is Decision.Triggered })
+        assertEquals(IgnoreReason.INSUFFICIENT_UNIQUE_VIEWERS, (spamDecisions.last() as Decision.Ignored).reason)
+    }
+
+    @Test
+    fun `smart scoring safely falls back when Bilibili room is anonymous with uid 0 and masked names`() {
+        val d = smartDetector(platform = PlatformId.BILIBILI, sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val maskedNames = listOf("a***b", "***", "*", "用户*1", "", "x")
+        val decisions = (0 until 8).map { i ->
+            d.onDanmaku(
+                item = DanmakuItem(
+                    atMillis = 30_000L + i * 150L,
+                    text = "高能发言$i",
+                    user = maskedNames[i % maskedNames.size],
+                    uid = 0L,
+                    kind = DanmakuKind.CHAT,
+                ),
+                bufferedMillis = 40_000L,
+            )
+        }
+        val triggered = decisions.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(0, triggered.uniqueViewerCount)
+        assertEquals(8, triggered.burstCount)
+    }
+
+    @Test
+    fun `smart scoring skips 80 percent lottery chant while allowing high-energy emotion bursts`() {
+        // 80% 抽奖口令（10 名不同观众中 8 人发同一非情绪口令，含大小写与空白差异）-> SPAM_CHANT 拦截。
+        val lottery = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val chantTexts = listOf(
+            "参与抽奖", "  参与抽奖 ", "参与抽奖", "参与抽奖",
+            "参与抽奖", "参与抽奖", "参与抽奖", "参与抽奖",
+            "路过看看", "来了来了",
+        )
+        val lotteryDecisions = chantTexts.mapIndexed { i, text ->
+            lottery.onDanmaku(chat(30_000L + i * 120L, text = text, uid = (i + 1).toLong()), bufferedMillis = 40_000L)
+        }
+        assertFalse("抽奖口令刷屏不得触发自动回放", lotteryDecisions.any { it is Decision.Triggered })
+        assertEquals(IgnoreReason.SPAM_CHANT, (lotteryDecisions.last() as Decision.Ignored).reason)
+
+        // 80%+ 同文高能情绪词（666 / ？？？ / 哈哈哈 / 草）均属于豁免高能反应，必须正常触发。
+        for (emotionText in listOf("666", "？？？", "哈哈哈", "草")) {
+            val d = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+            val decisions = (0 until 8).map { i ->
+                d.onDanmaku(chat(30_000L + i * 120L, text = emotionText, uid = (i + 1).toLong()), bufferedMillis = 40_000L)
+            }
+            assertEquals("高能情绪刷屏「$emotionText」应正常触发", 1, decisions.count { it is Decision.Triggered })
+        }
+    }
+
+    @Test
+    fun `smart scoring boosts high-energy emotion chat without false boosting ordinary words`() {
+        // 6 名不同观众发普通文本（含易误伤词「草莓」「rainbow」）-> 6.0 < 8.0 不触发。
+        val neutral = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val neutralWords = listOf("草莓好吃", "rainbow", "今天天气不错", "慢慢打", "看看装备", "喝口水")
+        val neutralRes = neutralWords.mapIndexed { i, word ->
+            neutral.onDanmaku(chat(30_000L + i * 150L, text = word, uid = (i + 1).toLong()), bufferedMillis = 40_000L)
+        }
+        assertTrue(neutralRes.all { it is Decision.Ignored && it.reason == IgnoreReason.BELOW_ABSOLUTE_THRESHOLD })
+
+        // 6 名不同观众发高能情绪词 -> 6 * 1.35 = 8.1 >= 8.0，成功触发并产出丰富指标。
+        val emotion = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val emotionWords = listOf("卧槽", "太nb了", "??", "草草草", "笑死", "绝了!!")
+        val emotionRes = emotionWords.mapIndexed { i, word ->
+            emotion.onDanmaku(chat(30_000L + i * 150L, text = word, uid = (i + 1).toLong()), bufferedMillis = 40_000L)
+        }
+        val triggered = emotionRes.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(6, triggered.burstCount)
+        assertEquals(6, triggered.uniqueViewerCount)
+        assertEquals(8.1, triggered.weightedBurstScore, 1e-6)
+        assertTrue("highlightScore 应不小于 ratio", triggered.highlightScore >= triggered.ratio)
+    }
+
+    @Test
+    fun `smart scoring weights paid gold gifts guards and super chats while rejecting free silver and micro combos`() {
+        val d = smartDetector(platform = PlatformId.BILIBILI, sensitivity = ReplaySurgeSensitivity.BALANCED)
+
+        // 免费银瓜子、0.1 元小额金瓜子、4.9 元未达标礼物、无元数据的普通 MEMBER 全部拒收。
+        assertEquals(
+            IgnoreReason.NON_SURGE_KIND,
+            (d.onDanmaku(freeSilverGift(25_000L, uid = 1L), bufferedMillis = 30_000L) as Decision.Ignored).reason,
+        )
+        assertEquals(
+            IgnoreReason.NON_SURGE_KIND,
+            (d.onDanmaku(paidGoldGift(25_100L, totalCoin = 100, uid = 2L), bufferedMillis = 30_000L) as Decision.Ignored).reason,
+        )
+        assertEquals(
+            IgnoreReason.NON_SURGE_KIND,
+            (d.onDanmaku(paidGoldGift(25_200L, totalCoin = 4_900, uid = 3L), bufferedMillis = 30_000L) as Decision.Ignored).reason,
+        )
+        assertEquals(
+            IgnoreReason.NON_SURGE_KIND,
+            (
+                d.onDanmaku(
+                    DanmakuItem(25_300L, "开通舰长", "vip", 4L, DanmakuKind.MEMBER, gift = null),
+                    bufferedMillis = 30_000L,
+                ) as Decision.Ignored
+                ).reason,
+        )
+
+        // 校验付费分档权重：5元(1.5) + 10元(2.0) + 50元(2.8) + 舰长(2.8) = 9.1 >= 8.0，4 位独立观众触发！
+        assertTrue(d.onDanmaku(paidGoldGift(30_000L, totalCoin = 5_000, uid = 11L), bufferedMillis = 35_000L) is Decision.Ignored)
+        assertTrue(d.onDanmaku(paidGoldGift(30_200L, totalCoin = 10_000, uid = 12L), bufferedMillis = 35_000L) is Decision.Ignored)
+        assertTrue(d.onDanmaku(paidGoldGift(30_400L, totalCoin = 50_000, uid = 13L), bufferedMillis = 35_000L) is Decision.Ignored)
+        val guardRes = d.onDanmaku(
+            paidGoldGift(30_600L, totalCoin = 198_000, uid = 14L, guardLevel = 3, kind = DanmakuKind.MEMBER),
+            bufferedMillis = 35_000L,
+        )
+        val triggered = guardRes as Decision.Triggered
+        assertEquals(4, triggered.burstCount)
+        assertEquals(4, triggered.uniqueViewerCount)
+        assertEquals(9.1, triggered.weightedBurstScore, 1e-6)
+        assertTrue("高价值付费事件应提升 highlightScore", triggered.highlightScore > triggered.ratio)
+
+        // 大额 SC 权重 >= 4.0 时独立观众门槛放宽为至少 2 人：2 人各发 1 条 100 元 SC(3.0) + 1 条普通聊天(1.0) = 8.0 触发！
+        val scDetector = smartDetector(sensitivity = ReplaySurgeSensitivity.BALANCED)
+        assertTrue(scDetector.onDanmaku(superChat(30_000L, price = 100).copy(uid = 201L, user = "whale1"), 35_000L) is Decision.Ignored)
+        assertTrue(scDetector.onDanmaku(chat(30_100L, text = "大气", uid = 201L), 35_000L) is Decision.Ignored)
+        assertTrue(scDetector.onDanmaku(superChat(30_200L, price = 100).copy(uid = 202L, user = "whale2"), 35_000L) is Decision.Ignored)
+        val scTriggered = scDetector.onDanmaku(chat(30_300L, text = "老板大气", uid = 202L), 35_000L) as Decision.Triggered
+        assertEquals(2, scTriggered.uniqueViewerCount)
+        assertEquals(8.0, scTriggered.weightedBurstScore, 1e-6)
+
+        // 若仅 1 人连刷大额 SC，仍不满足至少 2 人门槛。
+        val soloWhale = smartDetector(sensitivity = ReplaySurgeSensitivity.HIGH)
+        soloWhale.onDanmaku(superChat(30_000L, price = 100).copy(uid = 301L, user = "solo"), 35_000L)
+        val secondSc = soloWhale.onDanmaku(superChat(30_200L, price = 100).copy(uid = 301L, user = "solo"), 35_000L)
+        assertEquals(IgnoreReason.INSUFFICIENT_UNIQUE_VIEWERS, (secondSc as Decision.Ignored).reason)
+    }
+
+    @Test
+    fun `smart scoring steady emotion room stays calibrated at low 1_2x multiplier without false triggers`() {
+        val d = smartDetector(
+            sensitivity = ReplaySurgeSensitivity.BALANCED,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(
+                windowSeconds = 5,
+                minBurstCount = 8,
+                minMultiplier = 1.2,
+                baselineFloorRatePerSec = 0.30,
+            ),
+        )
+        // 连续 65 秒每秒 4 名不同观众发 "666"：历史基线与短窗同为加权口径（4 * 1.35 = 5.4/s），稳态倍率约 1.0x 绝不误触。
+        var nextUid = 1L
+        for (sec in 0 until 65) {
+            for (k in 0 until 4) {
+                val res = d.onDanmaku(
+                    item = chat(sec * 1_000L + k * 200L, text = "666", uid = nextUid++),
+                    bufferedMillis = (sec + 1) * 1_000L,
+                )
+                if (sec >= 20) {
+                    assertFalse("稳态 666 房间第 ${sec}s 不应在 1.2x 倍率下误触：$res", res is Decision.Triggered)
+                }
+            }
+        }
+
+        // 真正爆发（5 秒内涌入 35 名不同观众发 "卧槽" -> ~9.45/s >= 5.4 * 1.2 = 6.48/s）立刻触发。
+        val realSurge = (0 until 35).map { i ->
+            d.onDanmaku(
+                item = chat(66_000L + i * 100L, text = "卧槽", uid = nextUid++),
+                bufferedMillis = 70_000L,
+            )
+        }
+        val triggered = realSurge.filterIsInstance<Decision.Triggered>().single()
+        assertEquals(5.4, triggered.baselineRatePerSec, 1e-6)
+        assertTrue(triggered.ratio >= 1.2)
+    }
+
+    @Test
+    fun `updateConfig 9-arg overload toggles smartScoringEnabled and legacy overloads preserve it`() {
+        val d = detector(platform = PlatformId.BILIBILI, sensitivity = ReplaySurgeSensitivity.BALANCED)
+        val gold10 = paidGoldGift(30_000L, totalCoin = 10_000, uid = 50L)
+        assertFalse("默认关闭智能评分时付费礼物横幅不准入", d.isSurgeEligible(gold10))
+
+        d.updateConfig(
+            enabled = true,
+            sensitivity = ReplaySurgeSensitivity.BALANCED,
+            cooldownSeconds = 60,
+            customEnabled = false,
+            windowSeconds = 5,
+            minBurstCount = 8,
+            minMultiplier = 2.5,
+            baselineFloorRatePerSec = 0.30,
+            smartScoringEnabled = true,
+        )
+        assertTrue("开启智能评分后高价值付费金瓜子应准入", d.isSurgeEligible(gold10))
+
+        // 调用 3 参旧重载不应意外把 smartScoringEnabled 重置回 false。
+        d.updateConfig(enabled = true, sensitivity = ReplaySurgeSensitivity.HIGH, cooldownSeconds = 30)
+        assertTrue("3 参 updateConfig 应保留 smartScoringEnabled 状态", d.isSurgeEligible(gold10))
+    }
+
+    private fun setBalancedSmartScoring(detector: ReplayDanmakuSurgeDetector, enabled: Boolean) {
+        val sensitivity = ReplaySurgeSensitivity.BALANCED
+        val params = sensitivity.defaultParams
+        detector.updateConfig(
+            enabled = true,
+            sensitivity = sensitivity,
+            cooldownSeconds = 60,
+            customEnabled = false,
+            windowSeconds = params.windowSeconds,
+            minBurstCount = params.minBurstCount,
+            minMultiplier = params.minMultiplier,
+            baselineFloorRatePerSec = params.baselineFloorRatePerSec,
+            smartScoringEnabled = enabled,
+        )
+    }
+
+    @Test
+    fun `smart post-roll rejects one viewer even if their top two paid votes meet the volume threshold`() {
+        val d = smartDetector()
+        repeat(8) { i ->
+            d.onDanmaku(superChat(30_000L + i * 100L, price = 100), bufferedMillis = 40_000L, savingCount = 1)
+        }
+
+        val heat = d.evaluatePostRollHeat(31_000L, frozenBaselineRatePerSec = 0.0, triggerRequiredRatePerSec = 1.6)
+        assertFalse(heat.isHot)
+        assertEquals(0, heat.recentCount)
+        assertEquals(0.0, heat.recentRatePerSec, 1e-6)
+    }
+
+    @Test
+    fun `smart post-roll rejects a normalized lottery chant at exactly 80 percent`() {
+        val d = smartDetector()
+        val texts = List(8) { if (it % 2 == 0) "JOIN" else " join " } + listOf("路过", "来了")
+        texts.forEachIndexed { i, text ->
+            d.onDanmaku(chat(30_000L + i * 100L, text, uid = (i + 1).toLong()), 40_000L, savingCount = 1)
+        }
+
+        val heat = d.evaluatePostRollHeat(31_000L, frozenBaselineRatePerSec = 0.0, triggerRequiredRatePerSec = 1.6)
+        assertFalse(heat.isHot)
+        assertEquals(0, heat.recentCount)
+        assertEquals(0.0, heat.recentRatePerSec, 1e-6)
+    }
+
+    @Test
+    fun `post-roll can keep the trigger scoring mode through live config toggles`() {
+        val d = smartDetector()
+        val trigger = feedWindow(d, startMillis = 30_000L, count = 6).filterIsInstance<Decision.Triggered>().single()
+        assertTrue(trigger.smartScoringEnabled)
+
+        setBalancedSmartScoring(d, enabled = false)
+        repeat(10) { i ->
+            d.onDanmaku(chat(40_000L + i * 100L, "1", uid = (i + 1).toLong()), 45_000L, savingCount = 1)
+        }
+        fun heat(useSmartScoring: Boolean? = null) = d.evaluatePostRollHeat(
+            nowMediaMillis = 41_000L,
+            frozenBaselineRatePerSec = trigger.baselineRatePerSec,
+            triggerRequiredRatePerSec = trigger.requiredRatePerSec,
+            useSmartScoring = useSmartScoring,
+        )
+
+        val currentLegacyHeat = heat()
+        assertTrue(currentLegacyHeat.isHot)
+        assertEquals(2.0, currentLegacyHeat.recentRatePerSec, 1e-6)
+        val frozenSmartHeat = heat(useSmartScoring = trigger.smartScoringEnabled)
+        assertFalse(frozenSmartHeat.isHot)
+        assertEquals(0.0, frozenSmartHeat.recentRatePerSec, 1e-6)
+
+        setBalancedSmartScoring(d, enabled = true)
+        assertEquals(frozenSmartHeat, heat())
+        assertEquals(currentLegacyHeat, heat(useSmartScoring = false))
+    }
+
+    @Test
+    fun `smart post-roll requires capped volume rather than allowing raw count to keep it hot`() {
+        val d = smartDetector()
+        repeat(6) { i ->
+            d.onDanmaku(chat(30_000L + i * 100L, "不同的话$i"), 40_000L, savingCount = 1)
+        }
+        d.onDanmaku(chat(30_900L, "另一位观众", uid = 2L), 40_000L, savingCount = 1)
+
+        // 两人实际只贡献 3 票，0.6 分/秒超过速率门槛，但未达到最少 4 分。
+        val belowVolume = d.evaluatePostRollHeat(31_000L, frozenBaselineRatePerSec = 0.0, triggerRequiredRatePerSec = 1.0)
+        assertFalse(belowVolume.isHot)
+        assertEquals(0.6, belowVolume.recentRatePerSec, 1e-6)
+
+        d.onDanmaku(chat(31_100L, "再发一句", uid = 2L), 40_000L, savingCount = 1)
+        val hot = d.evaluatePostRollHeat(31_200L, frozenBaselineRatePerSec = 0.0, triggerRequiredRatePerSec = 1.0)
+        assertTrue(hot.isHot)
+        assertEquals(0.8, hot.recentRatePerSec, 1e-6)
+    }
+
+    @Test
+    fun `legacy short window ignores smart-only paid history after hot disable`() {
+        val d = smartDetector()
+        repeat(4) { i ->
+            d.onDanmaku(paidGoldGift(30_000L, 10_000, uid = 101L + i), 40_000L, savingCount = 1)
+            d.onDanmaku(
+                paidGoldGift(30_000L, 198_000, uid = 201L + i, guardLevel = 3, kind = DanmakuKind.MEMBER),
+                40_000L,
+                savingCount = 1,
+            )
+        }
+        setBalancedSmartScoring(d, enabled = false)
+
+        val first = d.onDanmaku(chat(31_000L), 40_000L)
+        assertTrue("历史礼物和舰长不能触发传统检测：$first", first is Decision.Ignored)
+        assertEquals(IgnoreReason.BELOW_ABSOLUTE_THRESHOLD, (first as Decision.Ignored).reason)
+        assertEquals(1, first.burstCount)
+
+        val remaining = (2L..8L).map { uid -> d.onDanmaku(chat(31_000L, uid = uid), 40_000L) }
+        val triggered = remaining.filterIsInstance<Decision.Triggered>().single()
+        assertFalse(triggered.smartScoringEnabled)
+        assertEquals(8, triggered.burstCount)
+        assertEquals(8, triggered.uniqueViewerCount)
+    }
+
+    @Test
+    fun `legacy post-roll ignores smart-only gifts and restores their scores when smart mode returns`() {
+        val d = smartDetector()
+        d.onDanmaku(superChat(30_000L, price = 100), 40_000L, savingCount = 1)
+        d.onDanmaku(paidGoldGift(31_000L, 10_000), 40_000L, savingCount = 1)
+        d.onDanmaku(paidGoldGift(32_000L, 198_000, uid = 89L, guardLevel = 3, kind = DanmakuKind.MEMBER), 40_000L, savingCount = 1)
+        val smart = d.evaluatePostRollHeat(33_000L, 0.0, 1.6)
+        assertTrue(smart.isHot)
+
+        setBalancedSmartScoring(d, enabled = false)
+        val legacy = d.evaluatePostRollHeat(33_000L, 0.0, 1.6)
+        assertEquals(1, legacy.recentCount)
+        assertEquals(0.2, legacy.recentRatePerSec, 1e-6)
+        assertEquals(30_000L, legacy.latestItemMediaMillis)
+        assertFalse(legacy.isHot)
+
+        setBalancedSmartScoring(d, enabled = true)
+        assertEquals(smart, d.evaluatePostRollHeat(33_000L, 0.0, 1.6))
+    }
+
+    @Test
+    fun `legacy baseline ignores smart-only paid history in both partial spans and full buckets`() {
+        for (burstAt in listOf(8_000L, 30_000L)) {
+            val d = smartDetector(warmupMillis = 0L)
+            for (oldTime in 0L until (burstAt - 5_000L) step 500L) {
+                d.onDanmaku(paidGoldGift(oldTime, 10_000), 40_000L, savingCount = 1)
+            }
+            setBalancedSmartScoring(d, enabled = false)
+
+            val decisions = feedWindow(d, startMillis = burstAt, count = 8, stepMillis = 0L)
+            val last = decisions.last()
+            assertTrue("历史礼物不能抬高 ${burstAt}ms 处的传统基线：$last", last is Decision.Triggered)
+            assertEquals(0.0, (last as Decision.Triggered).baselineRatePerSec, 1e-6)
+        }
+    }
+
+    @Test
+    fun `smart LOW accepts a 14-chat burst from four known viewers and seven anonymous viewers`() {
+        val d = smartDetector(sensitivity = ReplaySurgeSensitivity.LOW)
+        val known = List(7) { i -> chat(30_000L + i * 100L, "实名发言$i", uid = (i % 4 + 1).toLong()) }
+        val anonymous = List(7) { i -> chat(30_700L + i * 100L, "匿名发言$i", uid = 0L).copy(user = "***") }
+        val decisions = (known + anonymous).map { d.onDanmaku(it, bufferedMillis = 40_000L) }
+
+        val last = decisions.last()
+        assertTrue("半匿名场景不应要求 6 名可识别观众：$last", last is Decision.Triggered)
+        val triggered = last as Decision.Triggered
+        assertEquals(4, triggered.uniqueViewerCount)
+        assertEquals(14.0, triggered.weightedBurstScore, 1e-6)
+    }
 }

@@ -552,7 +552,8 @@ class PlaybackController private constructor(
         }
         persistMarkers(dir, "新增") {
             // 按实际播放器时间防抖；磁盘里已删段的标签不占用播放器上的打点位置。
-            if (playbackBookmarks(SessionMarkerStore.read(dir)).any { kotlin.math.abs(it.positionMs - pos) < 1_000L }) {
+            val manualBookmarks = SessionMarkerStore.read(dir).filter { it.isManualUserMarker }
+            if (playbackBookmarks(manualBookmarks).any { kotlin.math.abs(it.positionMs - pos) < 1_000L }) {
                 _state.update { it.copy(hud = "1 秒内已打过点") }
                 return@persistMarkers
             }

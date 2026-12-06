@@ -83,6 +83,22 @@ internal object ConfigCodec {
         put("replaySurgePostSeconds", config.replaySurgePostSeconds)
         put("replaySurgeSmartExtend", config.replaySurgeSmartExtend)
         put("replaySurgeMaxPostSeconds", config.replaySurgeMaxPostSeconds)
+        put("replaySurgeSmartScoring", config.replaySurgeSmartScoring)
+        put("replaySurgeBitrateLagCompensation", config.replaySurgeBitrateLagCompensation)
+        put("replaySurgeQuietTailSeconds", sanitizeReplaySurgeQuietTailSeconds(config.replaySurgeQuietTailSeconds))
+        put("replaySurgeAutoBookmarks", config.replaySurgeAutoBookmarks)
+        put("replayManualIncrementalSave", config.replayManualIncrementalSave)
+        put("replayHotkeyAction", config.replayHotkeyAction.id)
+        val cleanReplayCleanup = config.replayCleanup.sanitized()
+        put(
+            "replayCleanup",
+            JSONObject().apply {
+                put("enabled", cleanReplayCleanup.enabled)
+                put("maxTotalBytes", cleanReplayCleanup.maxTotalBytes)
+                put("maxAgeDays", cleanReplayCleanup.maxAgeDays)
+                put("preferKeepHighValue", cleanReplayCleanup.preferKeepHighValue)
+            },
+        )
 
         // 桌面专属字段
         put("replayHotkeyEnabled", config.replayHotkeyEnabled)
@@ -223,6 +239,23 @@ internal object ConfigCodec {
             "replaySurgeMaxPostSeconds",
             MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS,
         ),
+        replaySurgeSmartScoring = json.optBoolean("replaySurgeSmartScoring", true),
+        replaySurgeBitrateLagCompensation = json.optBoolean("replaySurgeBitrateLagCompensation", true),
+        replaySurgeQuietTailSeconds = json.optInt(
+            "replaySurgeQuietTailSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+        ),
+        replaySurgeAutoBookmarks = json.optBoolean("replaySurgeAutoBookmarks", true),
+        replayManualIncrementalSave = json.optBoolean("replayManualIncrementalSave", true),
+        replayHotkeyAction = ReplayHotkeyAction.fromId(json.optString("replayHotkeyAction")),
+        replayCleanup = json.optJSONObject("replayCleanup")?.let { rc ->
+            ReplayCleanupPolicy(
+                enabled = rc.optBoolean("enabled", false),
+                maxTotalBytes = rc.optLong("maxTotalBytes", ReplayCleanupPolicy.DEFAULT_MAX_TOTAL_BYTES),
+                maxAgeDays = rc.optInt("maxAgeDays", ReplayCleanupPolicy.DEFAULT_MAX_AGE_DAYS),
+                preferKeepHighValue = rc.optBoolean("preferKeepHighValue", true),
+            )
+        } ?: ReplayCleanupPolicy.DEFAULT,
 
         // 桌面专属字段
         replayHotkeyEnabled = json.optBoolean("replayHotkeyEnabled", true),

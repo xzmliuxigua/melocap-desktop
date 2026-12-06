@@ -568,9 +568,11 @@ fun MainWindow(
 
 internal fun formatReplaySavedToastMessage(event: ReplaySaveEvent.Saved): String {
     val durationText = Format.formatDuration(event.durationMillis)
+    val reasonSuffix = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
     return if (event.autoTriggered) {
-        val reasonSuffix = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
         "弹幕激增！已自动保存「${event.label}」${durationText} 高能回放$reasonSuffix"
+    } else if (reasonSuffix.isNotEmpty()) {
+        "已保存「${event.label}」${durationText}回放$reasonSuffix"
     } else {
         "已保存「${event.label}」最近 ${durationText}回放"
     }

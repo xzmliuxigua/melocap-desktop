@@ -30,6 +30,10 @@ data class SessionMeta(
     /** 各分段在整场视频时间轴上的位置。老会话为空。 */
     val segments: List<com.liverec.desktop.recorder.SegmentSpan> = emptyList(),
     val instantReplay: Boolean = false,
+    val replayTrigger: String? = null,
+    val replayPeakRatio: Double? = null,
+    val replayPeakBurstCount: Int? = null,
+    val replayHighlightScore: Double? = null,
 ) {
     val durationMillis: Long
         get() = videoDurationMillis.takeIf { it > 0L }
@@ -46,6 +50,13 @@ data class SessionMeta(
             if (firstTagAtMillis <= 0L || endedAtMillis <= firstTagAtMillis) return 0L
             return (endedAtMillis - firstTagAtMillis - videoDurationMillis).coerceAtLeast(0L)
         }
+
+    companion object {
+        const val REPLAY_TRIGGER_SURGE = "surge"
+        const val REPLAY_TRIGGER_MANUAL = "manual"
+        const val REPLAY_TRIGGER_HOTKEY = "hotkey"
+        const val REPLAY_TRIGGER_MANUAL_FORWARD = "manual_forward"
+    }
 }
 
 object SessionMetaStore {
@@ -78,6 +89,10 @@ object SessionMetaStore {
                 cleanEnd = json.optBoolean("cleanEnd", false),
                 videoDurationMillis = json.optLong("videoDurationMillis", 0L),
                 instantReplay = json.optBoolean("instantReplay", false),
+                replayTrigger = optNullableNonBlankString(json, "replayTrigger"),
+                replayPeakRatio = optNullableFiniteDouble(json, "replayPeakRatio"),
+                replayPeakBurstCount = optNullableInt(json, "replayPeakBurstCount"),
+                replayHighlightScore = optNullableFiniteDouble(json, "replayHighlightScore"),
                 segments = com.liverec.desktop.recorder.decodeSegmentSpans(
                     json.optJSONArray("segments"),
                 ),
@@ -118,8 +133,31 @@ object SessionMetaStore {
         put("cleanEnd", meta.cleanEnd)
         if (meta.videoDurationMillis > 0L) put("videoDurationMillis", meta.videoDurationMillis)
         if (meta.instantReplay) put("instantReplay", true)
+        meta.replayTrigger?.trim()?.takeIf { it.isNotEmpty() }?.let { put("replayTrigger", it) }
+        meta.replayPeakRatio?.takeIf { it.isFinite() }?.let { put("replayPeakRatio", it) }
+        meta.replayPeakBurstCount?.let { put("replayPeakBurstCount", it) }
+        meta.replayHighlightScore?.takeIf { it.isFinite() }?.let { put("replayHighlightScore", it) }
         if (meta.segments.isNotEmpty()) {
             put("segments", com.liverec.desktop.recorder.encodeSegmentSpans(meta.segments))
+        }
+    }
+
+    private fun optNullableNonBlankString(json: JSONObject, key: String): String? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optString(key).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun optNullableFiniteDouble(json: JSONObject, key: String): Double? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optDouble(key, Double.NaN).takeIf { it.isFinite() }
+    }
+
+    private fun optNullableInt(json: JSONObject, key: String): Int? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return when (val raw = json.opt(key)) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
         }
     }
 

@@ -122,6 +122,7 @@ import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipProjectStore.WriteResult
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
@@ -179,6 +180,7 @@ import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.translate.sliceCues
@@ -248,6 +250,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.JFileChooser
@@ -258,6 +261,12 @@ import kotlin.math.roundToLong
 
 /** 用于在页面离开或切出组合树时兜底落盘，避免阻塞 UI 线程或因作用域取消丢改动。 */
 private val editorSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private fun editingSessionPaths(rootDir: File, project: ClipProject?): Set<Path> =
+    project?.segments.orEmpty().mapNotNullTo(LinkedHashSet()) { segment ->
+        if (segment.source.kind != ClipSourceKind.SESSION) return@mapNotNullTo null
+        runCatching { RecordingStorage.resolveRelative(rootDir, segment.source.ref)?.toPath() }.getOrNull()
+    }
 
 /** 剪辑工作台撤销/重做统一快照：同步保留时间线片段、项目字幕 (`editor_subtitles.jsonl`) 与剪口播文档（含已删条目视图）。 */
 internal data class EditorUndoSnapshot(
@@ -617,15 +626,16 @@ fun ClipEditorScreen(
     val ffmpegPath = remember(config.ffmpegPath) {
         FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
     }
-    val store = remember { EditingStorage.projects() }
-    val projectDir = remember(projectId) { EditingStorage.projectDir(projectId) }
+    val editorRoot = remember(projectId) { RecordingStorage.root() }
+    val store = remember(editorRoot) { EditingStorage.projects(editorRoot) }
+    val projectDir = remember(projectId, editorRoot) { EditingStorage.projectDir(projectId, editorRoot) }
     val subtitlePersister = remember(projectDir) {
         editorSubtitlePersisters.computeIfAbsent(projectDir.absolutePath) {
             EditorSubtitlePersistenceCoordinator(projectDir)
         }
     }
-    val resolver = remember(projectDir, ffmpegPath) {
-        ClipMaterialResolver(RecordingStorage.root(), projectDir) { ffmpegPath }
+    val resolver = remember(editorRoot, projectDir, ffmpegPath) {
+        ClipMaterialResolver(editorRoot, projectDir) { ffmpegPath }
     }
     val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
     val previewPlayer = remember(projectId, ffmpegPath) { PreviewPlayer(ffmpegPath) }
@@ -792,10 +802,10 @@ fun ClipEditorScreen(
         selectedIndex = 0
     }
 
-    LaunchedEffect(mediaVersion, projectDir) {
+    LaunchedEffect(mediaVersion, editorRoot, projectDir) {
         materialsLoading = true
         materials = withContext(Dispatchers.IO) {
-            loadRecordingMaterials(RecordingStorage.root()) + loadProjectMedia(projectDir)
+            loadRecordingMaterials(editorRoot) + loadProjectMedia(projectDir)
         }
         materialsLoading = false
     }
@@ -822,7 +832,6 @@ fun ClipEditorScreen(
     }
 
     val latestProject by rememberUpdatedState(project)
-    val latestDirty by rememberUpdatedState(dirty)
 
     fun saveNow(showToast: Boolean) {
         val snapshot = latestProject ?: return
@@ -847,15 +856,23 @@ fun ClipEditorScreen(
     }
 
     fun flushIfDirty() {
-        if (!latestDirty) return
-        val snapshot = latestProject ?: return
+        if (!dirty) return
+        val snapshot = project ?: return
         val version = store.reserveWrite(projectId) ?: return
         dirty = false
         val targetId = projectId
+        val pendingFlushToken = Any()
+        val pendingPaths = editingSessionPaths(editorRoot, snapshot)
+        RecordingCleaner.registerEditingDraftPathsProvider(pendingFlushToken) { pendingPaths }
         editorSaveScope.launch {
-            val result = store.writeReserved(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
-            if (result == com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED) {
-                saveFailed = true
+            var result: WriteResult? = null
+            try {
+                result = store.writeReserved(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
+                if (result == WriteResult.FAILED) saveFailed = true
+            } finally {
+                if (result == WriteResult.WRITTEN || result == WriteResult.SKIPPED_STALE) {
+                    RecordingCleaner.unregisterEditingDraftPathsProvider(pendingFlushToken)
+                }
             }
         }
     }
@@ -879,11 +896,15 @@ fun ClipEditorScreen(
         }
     }
 
-    DisposableEffect(projectId) {
+    DisposableEffect(projectId, editorRoot) {
+        val token = Any()
+        RecordingCleaner.registerEditingDraftPathsProvider(token) { editingSessionPaths(editorRoot, project) }
         onDispose {
             activeImportJob?.cancel()
             activeSubtitleJob?.cancel()
+            // 先注册待落盘快照，再移除编辑器本身的草稿保护。
             flushIfDirty()
+            RecordingCleaner.unregisterEditingDraftPathsProvider(token)
         }
     }
 

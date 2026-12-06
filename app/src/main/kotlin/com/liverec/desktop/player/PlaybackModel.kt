@@ -375,10 +375,11 @@ data class PlaybackBookmark(
 private val BOOKMARK_DEFAULT_REGEX = Regex("""^标记\s*#?(\d+)$""")
 
 fun nextBookmarkLabel(list: List<PlaybackBookmark>): String {
-    val maxIdx = list.mapNotNull { bm ->
+    val manual = list.filter { it.source != MarkerSource.AUTO_PEAK }
+    val maxIdx = manual.mapNotNull { bm ->
         BOOKMARK_DEFAULT_REGEX.matchEntire(bm.label.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
     }.maxOrNull() ?: 0
-    return "标记 #${maxOf(maxIdx + 1, list.size + 1)}"
+    return "标记 #${maxOf(maxIdx + 1, manual.size + 1)}"
 }
 
 /** 加书签：1 秒内重复打点直接忽略，避免手抖连点。 */
@@ -390,7 +391,11 @@ fun addBookmark(
     source: MarkerSource = MarkerSource.PLAYBACK,
 ): List<PlaybackBookmark> {
     val effectivePos = positionMs.coerceAtLeast(0L)
-    if (list.any { abs(it.positionMs - effectivePos) < minIntervalMs }) return list
+    if (list.any {
+            (source == MarkerSource.AUTO_PEAK || it.source != MarkerSource.AUTO_PEAK) &&
+                abs(it.positionMs - effectivePos) < minIntervalMs
+        }
+    ) return list
     val effectiveLabel = label?.trim()?.takeIf { it.isNotEmpty() } ?: formatPlayerClock(effectivePos)
     return (list + PlaybackBookmark(positionMs = effectivePos, label = effectiveLabel, source = source))
         .sortedWith(compareBy<PlaybackBookmark> { it.positionMs }.thenBy { it.createdAt })
@@ -403,7 +408,8 @@ fun renameBookmark(list: List<PlaybackBookmark>, id: String, newLabel: String): 
     val updated = list.map { bm ->
         if (bm.id == id && bm.label != trimmed) {
             changed = true
-            bm.copy(label = trimmed)
+            val source = if (bm.source == MarkerSource.AUTO_PEAK) MarkerSource.PLAYBACK else bm.source
+            bm.copy(label = trimmed, source = source)
         } else bm
     }
     return if (changed) updated else list

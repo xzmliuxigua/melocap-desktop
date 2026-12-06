@@ -147,6 +147,7 @@ internal fun PlatformPassCard(
     onStartReplay: (() -> Unit)? = null,
     onStopReplay: (() -> Unit)? = null,
     isReplayPinned: Boolean = false,
+    onForwardCaptureReplay: (() -> Unit)? = null,
 ) {
     val streamer = row.streamer
     val isDark = AppleColors.isDark
@@ -167,6 +168,7 @@ internal fun PlatformPassCard(
     }
     val replayHotkey = hotkeyLabel?.takeIf { isHotkeyTarget && it.isNotBlank() }
     val saveReplay = onSaveReplay ?: { onAction(MonitorRoomAction.SaveReplay) }
+    val forwardCaptureReplay = onForwardCaptureReplay ?: { onAction(MonitorRoomAction.ForwardCaptureReplay) }
     val startReplay = onStartReplay ?: { onAction(MonitorRoomAction.StartReplay) }
     val stopReplay = onStopReplay ?: { onAction(MonitorRoomAction.StopReplay) }
 
@@ -229,6 +231,7 @@ internal fun PlatformPassCard(
                 ContextMenuItem(monitorActionLabel(action, replaySession, isReplayPinned)) {
                     when (action) {
                         MonitorRoomAction.SaveReplay -> saveReplay()
+                        MonitorRoomAction.ForwardCaptureReplay -> forwardCaptureReplay()
                         MonitorRoomAction.StartReplay -> startReplay()
                         MonitorRoomAction.StopReplay -> stopReplay()
                         else -> onAction(action)
@@ -806,21 +809,36 @@ internal fun ReplaySaveButton(
 @Composable
 private fun ReplayPassStatus(replaySession: ReplaySession, hotkeyLabel: String?, allowMotion: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ReplayStatusBadge(replaySession, allowMotion)
-        if (hotkeyLabel != null) {
-            AppTooltip("全局热键：$hotkeyLabel", modifier = Modifier.weight(1f, fill = false)) {
-                Text(
-                    text = hotkeyLabel,
-                    style = TabularNumberStyle,
-                    color = AppleColors.LabelSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(AppleColors.SurfaceElevated)
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                )
+        if (replaySession.manualCapturing) {
+            val targetSeconds = replaySession.manualCaptureTargetSeconds
+            val captureLabel = if (targetSeconds > 0) {
+                "前瞻续录 +${replaySession.manualCaptureElapsedSeconds}/${targetSeconds}s"
+            } else {
+                "前瞻续录 +${replaySession.manualCaptureElapsedSeconds}s"
+            }
+            StatusBadgePill(
+                text = captureLabel,
+                color = StatusColors.Live,
+                isPulsing = allowMotion,
+                modifier = Modifier.testTag("replay-manual-capturing-badge"),
+            )
+        } else {
+            ReplayStatusBadge(replaySession, allowMotion)
+            if (hotkeyLabel != null) {
+                AppTooltip("全局热键：$hotkeyLabel", modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = hotkeyLabel,
+                        style = TabularNumberStyle,
+                        color = AppleColors.LabelSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(AppleColors.SurfaceElevated)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
     }

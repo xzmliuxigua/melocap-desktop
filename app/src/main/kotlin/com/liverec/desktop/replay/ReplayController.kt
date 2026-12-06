@@ -8,8 +8,10 @@ import com.liverec.desktop.danmaku.effectivePriceCoin
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
+import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.data.ReplaySurgeParams
 import com.liverec.desktop.data.ReplaySurgeSensitivity
+import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.effectiveSwitch
@@ -20,6 +22,7 @@ import com.liverec.desktop.data.sanitizeReplaySurgeMinBurstCount
 import com.liverec.desktop.data.sanitizeReplaySurgeMinMultiplier
 import com.liverec.desktop.data.sanitizeReplaySurgePostSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgePreSeconds
+import com.liverec.desktop.data.sanitizeReplaySurgeQuietTailSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeWindowSeconds
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.LiveState
@@ -69,6 +72,12 @@ internal const val STREAM_STALL_THRESHOLD_MILLIS = 4_000L
 internal const val SURGE_POST_ROLL_POLL_MILLIS = 500L
 internal const val SURGE_QUIET_TAIL_MILLIS = 8_000L
 internal const val SURGE_WALL_FALLBACK_EXTRA_MILLIS = 15_000L
+internal const val HOTKEY_DEBOUNCE_MILLIS = 2_500L
+internal const val MANUAL_INCREMENTAL_OVERLAP_MILLIS = 5_000L
+internal const val MANUAL_INCREMENTAL_MIN_WINDOW_MILLIS = 10_000L
+internal const val MANUAL_FORWARD_DEFAULT_POST_MILLIS = 20_000L
+internal const val MANUAL_FORWARD_MIN_POST_MILLIS = 10_000L
+internal const val MANUAL_FORWARD_WALL_FALLBACK_EXTRA_MILLIS = SURGE_WALL_FALLBACK_EXTRA_MILLIS
 
 internal enum class SurgeSealReason {
     CAPTURE_SEALED,
@@ -80,11 +89,20 @@ internal enum class SurgeSealReason {
     SESSION_ENDED,
 }
 
+internal enum class ManualForwardSealReason {
+    CAPTURE_SEALED,
+    STREAM_STALLED,
+    TARGET_POST_REACHED,
+    WALL_CLOCK_TIMEOUT,
+    SESSION_ENDED,
+}
+
 internal data class SurgePostRollPolicy(
     val preSeconds: Int = MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
     val postSeconds: Int = MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
     val smartExtend: Boolean = true,
     val maxPostSeconds: Int = MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS,
+    val quietTailMillis: Long = SURGE_QUIET_TAIL_MILLIS,
 ) {
     val cleanPostSeconds: Int get() = sanitizeReplaySurgePostSeconds(postSeconds)
     val postMillis: Long get() = cleanPostSeconds * 1_000L
@@ -96,6 +114,81 @@ internal data class SurgePostRollPolicy(
         return if (cleanPre == MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW) safeTarget
         else minOf(cleanPre * 1_000L, safeTarget)
     }
+}
+
+internal fun resolveEffectiveSurgePreRollMillis(
+    policy: SurgePostRollPolicy,
+    targetWindowMillis: Long,
+    triggerMediaMillis: Long,
+    bitrateMonitor: ReplayBitrateMonitor?,
+    bitrateLagCompensationEnabled: Boolean,
+): Pair<Long, Long> {
+    val safeTarget = targetWindowMillis.coerceAtLeast(0L)
+    val basePreRollMillis = policy.resolvePreRollMillis(safeTarget)
+    val extraPre = if (bitrateLagCompensationEnabled && bitrateMonitor != null) {
+        bitrateMonitor.suggestLagCompensationMillis(triggerMediaMillis).coerceAtLeast(0L)
+    } else {
+        0L
+    }
+    val effectivePreRollMillis = (basePreRollMillis + extraPre).coerceAtMost(safeTarget)
+    val appliedExtra = (effectivePreRollMillis - basePreRollMillis).coerceAtLeast(0L)
+    return effectivePreRollMillis to appliedExtra
+}
+
+internal fun resolveManualForwardPostMillis(rawPostSeconds: Int): Long {
+    val cleanPost = sanitizeReplaySurgePostSeconds(rawPostSeconds)
+    return if (cleanPost == 0) {
+        MANUAL_FORWARD_DEFAULT_POST_MILLIS
+    } else {
+        maxOf(MANUAL_FORWARD_MIN_POST_MILLIS, cleanPost * 1_000L)
+    }
+}
+
+internal data class ManualSaveWindowPlan(
+    val windowMillis: Long,
+    val incremental: Boolean,
+)
+
+internal fun resolveManualSaveWindowPlan(
+    targetWindowMillis: Long,
+    lastManualSaveEndOutTs: Long?,
+    newestEndOutTs: Long,
+    incrementalEnabled: Boolean,
+): ManualSaveWindowPlan {
+    val safeTarget = targetWindowMillis.coerceAtLeast(0L)
+    if (!incrementalEnabled || lastManualSaveEndOutTs == null) {
+        return ManualSaveWindowPlan(windowMillis = safeTarget, incremental = false)
+    }
+    val delta = newestEndOutTs - lastManualSaveEndOutTs
+    if (delta in 0L until safeTarget) {
+        val overlapStart = (lastManualSaveEndOutTs - MANUAL_INCREMENTAL_OVERLAP_MILLIS).coerceAtLeast(0L)
+        val rawWindow = newestEndOutTs - overlapStart
+        val minWindow = minOf(MANUAL_INCREMENTAL_MIN_WINDOW_MILLIS, safeTarget)
+        val effectiveWindow = rawWindow.coerceIn(minWindow, safeTarget)
+        return ManualSaveWindowPlan(windowMillis = effectiveWindow, incremental = true)
+    }
+    return ManualSaveWindowPlan(windowMillis = safeTarget, incremental = false)
+}
+
+internal fun shouldRecordReplayDanmakuItem(
+    item: DanmakuItem,
+    allowGift: Boolean,
+    minGiftPriceRmb: Int,
+    allowSuperChat: Boolean,
+): Boolean = when (item.kind) {
+    DanmakuKind.GIFT -> {
+        if (!allowGift) false
+        else if (minGiftPriceRmb > 0 &&
+            item.price != DanmakuItem.PRICE_UNKNOWN &&
+            item.effectivePriceCoin() < minGiftPriceRmb.toLong() * 1000L
+        ) {
+            false
+        } else {
+            true
+        }
+    }
+    DanmakuKind.SUPER_CHAT -> allowSuperChat
+    else -> true
 }
 
 internal data class SurgePostRollTickResult(
@@ -113,8 +206,10 @@ internal class SurgePostRollSession(
     val smartExtend: Boolean,
     val maxPostMillis: Long,
     val startedWallMillis: Long,
+    val quietTailMillis: Long = SURGE_QUIET_TAIL_MILLIS,
 ) {
     val triggerMediaMillis: Long = trigger.atMediaMillis
+    private val effectiveQuietTailMillis: Long = quietTailMillis.coerceAtLeast(0L)
 
     @Volatile
     var lastHotMediaMillis: Long = triggerMediaMillis
@@ -126,6 +221,18 @@ internal class SurgePostRollSession(
 
     @Volatile
     var maxObservedMediaMillis: Long = triggerMediaMillis
+        private set
+
+    @Volatile
+    var peakRatio: Double = trigger.ratio.takeIf { it.isFinite() } ?: 0.0
+        private set
+
+    @Volatile
+    var peakBurstCount: Int = trigger.burstCount.coerceAtLeast(0)
+        private set
+
+    @Volatile
+    var peakHighlightScore: Double = trigger.highlightScore.takeIf { it.isFinite() } ?: peakRatio
         private set
 
     @Volatile
@@ -154,9 +261,28 @@ internal class SurgePostRollSession(
             windowMillisOverride = trigger.windowSeconds * 1_000L,
             minBurstCountOverride = trigger.minBurstCount,
             baselineFloorOverride = trigger.baselineFloorRatePerSec,
+            useSmartScoring = trigger.smartScoringEnabled,
         )
         if (heat.isHot) {
             lastHotMediaMillis = maxOf(lastHotMediaMillis, heat.latestItemMediaMillis)
+        }
+        if (heat.recentCount > peakBurstCount) {
+            peakBurstCount = heat.recentCount
+        }
+        val effectiveBaseline = maxOf(trigger.baselineRatePerSec, trigger.baselineFloorRatePerSec)
+        if (effectiveBaseline.isFinite() && effectiveBaseline > 0.0 && heat.recentRatePerSec.isFinite()) {
+            val currentRatio = heat.recentRatePerSec / effectiveBaseline
+            if (currentRatio.isFinite() && currentRatio > peakRatio) {
+                peakRatio = currentRatio
+                val boostedHighlight = if (trigger.ratio.isFinite() && trigger.ratio > 0.0 && trigger.highlightScore.isFinite()) {
+                    trigger.highlightScore * (currentRatio / trigger.ratio)
+                } else {
+                    currentRatio
+                }
+                if (boostedHighlight.isFinite() && boostedHighlight > peakHighlightScore) {
+                    peakHighlightScore = boostedHighlight
+                }
+            }
         }
 
         val sealReason = when {
@@ -165,7 +291,7 @@ internal class SurgePostRollSession(
             !smartExtend && elapsedPost >= postMillis -> SurgeSealReason.BASE_POST_REACHED
             smartExtend && elapsedPost >= effectiveCapMillis -> SurgeSealReason.MAX_POST_REACHED
             smartExtend && elapsedPost >= postMillis &&
-                (safeMedia - lastHotMediaMillis) >= SURGE_QUIET_TAIL_MILLIS -> SurgeSealReason.QUIET_TAIL_REACHED
+                (safeMedia - lastHotMediaMillis) >= effectiveQuietTailMillis -> SurgeSealReason.QUIET_TAIL_REACHED
             wallElapsed > effectiveCapMillis + SURGE_WALL_FALLBACK_EXTRA_MILLIS -> SurgeSealReason.WALL_CLOCK_TIMEOUT
             else -> null
         }
@@ -188,7 +314,128 @@ internal data class SealedSurgeCapture(
     val triggerReason: String,
     val sealReason: SurgeSealReason,
     val extended: Boolean,
+    val peakRatio: Double = 0.0,
+    val peakBurstCount: Int = 0,
+    val highlightScore: Double = 0.0,
+    val triggerMediaMillis: Long = 0L,
 )
+
+internal data class ManualForwardTickResult(
+    val elapsedPostSeconds: Int,
+    val targetPostSeconds: Int,
+    val sealReason: ManualForwardSealReason?,
+)
+
+internal class ActiveManualCapture(
+    val videoCapture: ReplayChunkBuffer.PinnedCapture,
+    val danmakuCapture: ReplayDanmakuBuffer.PinnedDanmakuCapture?,
+    val startMediaMillis: Long,
+    val preRollMillis: Long,
+    val postMillis: Long,
+    val startedWallMillis: Long,
+    val viaHotkey: Boolean,
+) {
+    val targetPostSeconds: Int = ((postMillis + 999L) / 1_000L).toInt().coerceAtLeast(1)
+
+    @Volatile
+    var maxObservedMediaMillis: Long = startMediaMillis
+        private set
+
+    @Volatile
+    var job: Job? = null
+
+    val sealedOnce = AtomicBoolean(false)
+
+    fun evaluateTick(
+        nowMediaMillis: Long,
+        nowWallMillis: Long,
+        streamActive: Boolean,
+    ): ManualForwardTickResult {
+        val safeMedia = maxOf(nowMediaMillis, maxObservedMediaMillis)
+        val hasAdvanced = safeMedia > startMediaMillis
+        maxObservedMediaMillis = safeMedia
+
+        val elapsedPost = (safeMedia - startMediaMillis).coerceAtLeast(0L)
+        val wallElapsed = (nowWallMillis - startedWallMillis).coerceAtLeast(0L)
+
+        val sealReason = when {
+            videoCapture.isSealed -> ManualForwardSealReason.CAPTURE_SEALED
+            !streamActive && (hasAdvanced || wallElapsed >= STREAM_STALL_THRESHOLD_MILLIS) ->
+                ManualForwardSealReason.STREAM_STALLED
+            elapsedPost >= postMillis -> ManualForwardSealReason.TARGET_POST_REACHED
+            wallElapsed > postMillis + MANUAL_FORWARD_WALL_FALLBACK_EXTRA_MILLIS ->
+                ManualForwardSealReason.WALL_CLOCK_TIMEOUT
+            else -> null
+        }
+
+        return ManualForwardTickResult(
+            elapsedPostSeconds = (elapsedPost / 1_000L).toInt().coerceAtMost(targetPostSeconds),
+            targetPostSeconds = targetPostSeconds,
+            sealReason = sealReason,
+        )
+    }
+}
+
+internal data class SealedManualCapture(
+    val snapshot: ReplaySnapshot,
+    val danmaku: List<DanmakuItem>,
+    val triggerReason: String,
+    val sealReason: ManualForwardSealReason,
+)
+
+internal fun formatManualForwardReason(
+    startMediaMillis: Long,
+    sliceStartOutTs: Long,
+    sliceEndOutTs: Long,
+): String {
+    val preSec = ((startMediaMillis - sliceStartOutTs).coerceAtLeast(0L) / 1_000L).toInt()
+    val postSec = ((sliceEndOutTs - startMediaMillis).coerceAtLeast(0L) / 1_000L).toInt()
+    return "前瞻抓拍 · 前${preSec}秒+后${postSec}秒"
+}
+
+internal fun sealManualCaptureBuffers(
+    buffer: ReplayChunkBuffer,
+    danmakuBuffer: ReplayDanmakuBuffer?,
+    surgeDetector: ReplayDanmakuSurgeDetector?,
+    capture: ActiveManualCapture,
+    sealReason: ManualForwardSealReason,
+): SealedManualCapture? {
+    val snapshot = try {
+        buffer.finishPinnedCapture(capture.videoCapture)
+    } catch (error: Exception) {
+        AppLog.w("ReplayController", "手动前瞻抓拍封口失败：${error.message}", error)
+        runCatching { buffer.cancelPinnedCapture(capture.videoCapture) }
+        capture.danmakuCapture?.let { runCatching { danmakuBuffer?.cancelPinnedCapture(it) } }
+        return null
+    }
+    if (snapshot == null) {
+        capture.danmakuCapture?.let { runCatching { danmakuBuffer?.cancelPinnedCapture(it) } }
+        return null
+    }
+    val frozenDanmaku = try {
+        val dmCapture = capture.danmakuCapture
+        if (dmCapture != null && danmakuBuffer != null) {
+            danmakuBuffer.finishPinnedCapture(dmCapture, snapshot.sliceStartOutTs, snapshot.sliceEndOutTs)
+        } else {
+            danmakuBuffer?.snapshotSlice(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs).orEmpty()
+        }
+    } catch (error: Exception) {
+        AppLog.w("ReplayController", "收集手动前瞻抓拍弹幕失败，继续保存媒体：${error.message}", error)
+        emptyList()
+    }
+    surgeDetector?.markSaved(snapshot.sliceEndOutTs)
+    val reasonText = formatManualForwardReason(
+        startMediaMillis = capture.startMediaMillis,
+        sliceStartOutTs = snapshot.sliceStartOutTs,
+        sliceEndOutTs = snapshot.sliceEndOutTs,
+    )
+    return SealedManualCapture(
+        snapshot = snapshot,
+        danmaku = frozenDanmaku,
+        triggerReason = reasonText,
+        sealReason = sealReason,
+    )
+}
 
 internal fun formatSurgeTriggerReason(
     trigger: ReplayDanmakuSurgeDetector.Decision.Triggered,
@@ -253,6 +500,10 @@ internal fun sealSurgeCaptureBuffers(
         triggerReason = reasonText,
         sealReason = sealReason,
         extended = capture.extended,
+        peakRatio = capture.peakRatio,
+        peakBurstCount = capture.peakBurstCount,
+        highlightScore = capture.peakHighlightScore,
+        triggerMediaMillis = capture.triggerMediaMillis,
     )
 }
 
@@ -311,6 +562,9 @@ data class ReplaySession(
     val surgeCapturing: Boolean = false,
     val surgeCaptureElapsedSeconds: Int = 0,
     val surgeCaptureExtended: Boolean = false,
+    val manualCapturing: Boolean = false,
+    val manualCaptureElapsedSeconds: Int = 0,
+    val manualCaptureTargetSeconds: Int = 0,
 ) {
     val label: String
         get() = displayName?.takeIf { it.isNotBlank() }
@@ -361,20 +615,33 @@ object ReplayController {
         val surgeDetector: ReplayDanmakuSurgeDetector?,
         val recorder: FlvRecorder,
         val directoryKey: String,
+        val bitrateMonitor: ReplayBitrateMonitor = ReplayBitrateMonitor(),
+        val lastTagAtMillis: AtomicLong = AtomicLong(0L),
+        val latestOutTs: AtomicLong = AtomicLong(0L),
     ) {
         val inFlightExports = AtomicInteger(0)
         var stopped: Boolean = false // guarded by lock
-        var finalOutTs: Long = 0L
+        var bufferClosed: Boolean = false // guarded by lock
+        var lastManualSaveEndOutTs: Long? = null // guarded by lock
         var activeSurgeCapture: SurgePostRollSession? = null // guarded by lock
+        var activeManualCapture: ActiveManualCapture? = null // guarded by lock
         val cleanupStarted = AtomicBoolean(false)
+
+        fun resolveNewestEndOutTs(): Long =
+            maxOf(latestOutTs.get(), recorder.stats.value.outputDurationMillis)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
     private val globalInFlightExports = AtomicInteger(0)
+    private var lastHotkeyAcceptedWallMillis = Long.MIN_VALUE // guarded by lock
+    private var lastHotkeyFailureToastWallMillis = Long.MIN_VALUE // guarded by lock
     private val jobs = mutableMapOf<String, Job>()
     private val handles = mutableMapOf<String, Handle>()
     private val drainingHandles = mutableListOf<Handle>()
+
+    @Volatile
+    internal var hotkeyClockMillis: () -> Long = System::currentTimeMillis
 
     private val _sessions = MutableStateFlow<List<ReplaySession>>(emptyList())
     val sessions: StateFlow<List<ReplaySession>> = _sessions.asStateFlow()
@@ -449,6 +716,27 @@ object ReplayController {
     private var replaySurgeMaxPostSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS }
 
     @Volatile
+    private var replaySurgeSmartScoringProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replaySurgeBitrateLagCompensationProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replaySurgeQuietTailSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS }
+
+    @Volatile
+    private var replaySurgeAutoBookmarksProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replayManualIncrementalSaveProvider: () -> Boolean = { true }
+
+    @Volatile
+    private var replayHotkeyActionProvider: () -> ReplayHotkeyAction = { ReplayHotkeyAction.DEFAULT }
+
+    @Volatile
+    private var onReplayExportedCallback: ((File) -> Unit)? = null
+
+    @Volatile
     private var ffmpegPathProvider: () -> String = {
         com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
     }
@@ -514,6 +802,13 @@ object ReplayController {
         replaySurgePostSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS },
         replaySurgeSmartExtend: () -> Boolean = { true },
         replaySurgeMaxPostSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS },
+        replaySurgeSmartScoring: () -> Boolean = { true },
+        replaySurgeBitrateLagCompensation: () -> Boolean = { true },
+        replaySurgeQuietTailSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS },
+        replaySurgeAutoBookmarks: () -> Boolean = { true },
+        replayManualIncrementalSave: () -> Boolean = { true },
+        replayHotkeyAction: () -> ReplayHotkeyAction = { ReplayHotkeyAction.DEFAULT },
+        onReplayExported: ((File) -> Unit)? = null,
     ) {
         replayDurationSecondsProvider = replayDurationSeconds
         replayMaxBufferBytesProvider = replayMaxBufferBytes
@@ -535,6 +830,13 @@ object ReplayController {
         replaySurgePostSecondsProvider = replaySurgePostSeconds
         replaySurgeSmartExtendProvider = replaySurgeSmartExtend
         replaySurgeMaxPostSecondsProvider = replaySurgeMaxPostSeconds
+        replaySurgeSmartScoringProvider = replaySurgeSmartScoring
+        replaySurgeBitrateLagCompensationProvider = replaySurgeBitrateLagCompensation
+        replaySurgeQuietTailSecondsProvider = replaySurgeQuietTailSeconds
+        replaySurgeAutoBookmarksProvider = replaySurgeAutoBookmarks
+        replayManualIncrementalSaveProvider = replayManualIncrementalSave
+        replayHotkeyActionProvider = replayHotkeyAction
+        onReplayExportedCallback = onReplayExported
     }
 
     /** 全局设置修改后立即调整现有缓冲区与激增检测策略，不必重启正在进行的回放。 */
@@ -554,6 +856,12 @@ object ReplayController {
         surgePostSeconds: Int = replaySurgePostSecondsProvider(),
         surgeSmartExtend: Boolean = replaySurgeSmartExtendProvider(),
         surgeMaxPostSeconds: Int = replaySurgeMaxPostSecondsProvider(),
+        surgeSmartScoring: Boolean = replaySurgeSmartScoringProvider(),
+        surgeBitrateLagCompensation: Boolean = replaySurgeBitrateLagCompensationProvider(),
+        surgeQuietTailSeconds: Int = replaySurgeQuietTailSecondsProvider(),
+        surgeAutoBookmarks: Boolean = replaySurgeAutoBookmarksProvider(),
+        manualIncrementalSave: Boolean = replayManualIncrementalSaveProvider(),
+        hotkeyAction: ReplayHotkeyAction = replayHotkeyActionProvider(),
     ) {
         val cleanCooldown = sanitizeReplaySurgeCooldownSeconds(surgeCooldownSeconds)
         val cleanWindowSeconds = sanitizeReplaySurgeWindowSeconds(surgeWindowSeconds)
@@ -563,6 +871,7 @@ object ReplayController {
         val cleanPreSeconds = sanitizeReplaySurgePreSeconds(surgePreSeconds)
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(surgePostSeconds)
         val cleanMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(surgeMaxPostSeconds, cleanPostSeconds)
+        val cleanQuietTailSeconds = sanitizeReplaySurgeQuietTailSeconds(surgeQuietTailSeconds)
         val cancelledJobs = mutableListOf<Job>()
         synchronized(lock) {
             val cancelledKeys = hashSetOf<String>()
@@ -598,6 +907,7 @@ object ReplayController {
                     minBurstCount = cleanMinBurst,
                     minMultiplier = cleanMultiplier,
                     baselineFloorRatePerSec = cleanBaselineFloor,
+                    smartScoringEnabled = surgeSmartScoring,
                 )
             }
             _sessions.update { current ->
@@ -644,6 +954,12 @@ object ReplayController {
             replaySurgePostSecondsProvider = { cleanPostSeconds }
             replaySurgeSmartExtendProvider = { surgeSmartExtend }
             replaySurgeMaxPostSecondsProvider = { cleanMaxPostSeconds }
+            replaySurgeSmartScoringProvider = { surgeSmartScoring }
+            replaySurgeBitrateLagCompensationProvider = { surgeBitrateLagCompensation }
+            replaySurgeQuietTailSecondsProvider = { cleanQuietTailSeconds }
+            replaySurgeAutoBookmarksProvider = { surgeAutoBookmarks }
+            replayManualIncrementalSaveProvider = { manualIncrementalSave }
+            replayHotkeyActionProvider = { hotkeyAction }
         }
         cancelledJobs.forEach { it.cancel() }
     }
@@ -784,7 +1100,7 @@ object ReplayController {
                 if (autoTriggered) {
                     AppLog.i(TAG, "$key 弹幕激增自动保存跳过：缓冲区未就绪")
                 } else {
-                    emitFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey, autoTriggered)
+                    emitSaveRequestFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey)
                 }
                 return false
             }
@@ -792,13 +1108,28 @@ object ReplayController {
                 AppLog.i(TAG, "$key 弹幕激增自动保存跳过：已有 ${sessionSnapshot.savingCount} 个回放正在保存")
                 return false
             }
-            val windowMillis = requestedWindowMillis ?: (sessionSnapshot.targetWindowSeconds * 1_000L)
+            val targetWindowMillis = sessionSnapshot.targetWindowSeconds * 1_000L
+            val manualWindowPlan = if (requestedWindowMillis == null && !autoTriggered) {
+                val incrementalEnabled = runCatching(replayManualIncrementalSaveProvider).getOrDefault(true)
+                resolveManualSaveWindowPlan(
+                    targetWindowMillis = targetWindowMillis,
+                    lastManualSaveEndOutTs = handle.lastManualSaveEndOutTs,
+                    newestEndOutTs = handle.resolveNewestEndOutTs(),
+                    incrementalEnabled = incrementalEnabled,
+                )
+            } else {
+                ManualSaveWindowPlan(
+                    windowMillis = requestedWindowMillis ?: targetWindowMillis,
+                    incremental = false,
+                )
+            }
+            val windowMillis = manualWindowPlan.windowMillis
             val snapshot = try {
                 handle.buffer.captureSnapshot(windowMillis)
             } catch (error: Exception) {
                 AppLog.w(TAG, "建立回放快照失败：${error.message}", error)
                 if (!autoTriggered) {
-                    emitFailure(key, sessionSnapshot.label, error.message ?: "建立回放快照失败", viaHotkey, autoTriggered)
+                    emitSaveRequestFailure(key, sessionSnapshot.label, error.message ?: "建立回放快照失败", viaHotkey)
                 }
                 return false
             }
@@ -806,7 +1137,7 @@ object ReplayController {
                 if (autoTriggered) {
                     AppLog.i(TAG, "$key 弹幕激增自动保存跳过：当前回放缓冲暂无可保存画面")
                 } else {
-                    emitFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey, autoTriggered)
+                    emitSaveRequestFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey)
                 }
                 return false
             }
@@ -823,8 +1154,10 @@ object ReplayController {
                 } ?: triggerReason
             } else {
                 // 手动保存同步记录冷却基点，避免紧接着抵达的迟到弹幕再次自动连存同一片段。
-                handle.surgeDetector?.markSaved(handle.recorder.stats.value.outputDurationMillis)
-                resolvedReason = triggerReason
+                handle.surgeDetector?.markSaved(
+                    maxOf(snapshot.sliceEndOutTs, handle.recorder.stats.value.outputDurationMillis),
+                )
+                resolvedReason = triggerReason ?: if (manualWindowPlan.incremental) "增量接续" else null
             }
             frozenDanmaku = try {
                 handle.danmakuBuffer?.snapshotSlice(snapshot.sliceStartOutTs, snapshot.sliceEndOutTs).orEmpty()
@@ -839,6 +1172,14 @@ object ReplayController {
         }
 
         val (handle, snapshot, sessionSnapshot) = captured
+        val replayTrigger = when {
+            autoTriggered -> SessionMeta.REPLAY_TRIGGER_SURGE
+            viaHotkey -> SessionMeta.REPLAY_TRIGGER_HOTKEY
+            else -> SessionMeta.REPLAY_TRIGGER_MANUAL
+        }
+        val fallbackPeakOffsetMillis = surgeTrigger?.let {
+            (it.atMediaMillis - snapshot.sliceStartOutTs).coerceIn(0L, snapshot.durationMillis)
+        }
         launchExport(
             handle = handle,
             snapshot = snapshot,
@@ -847,6 +1188,11 @@ object ReplayController {
             viaHotkey = viaHotkey,
             autoTriggered = autoTriggered,
             triggerReason = resolvedReason,
+            replayTrigger = replayTrigger,
+            replayPeakRatio = surgeTrigger?.ratio?.takeIf { it.isFinite() },
+            replayPeakBurstCount = surgeTrigger?.burstCount,
+            replayHighlightScore = surgeTrigger?.highlightScore?.takeIf { it.isFinite() },
+            fallbackPeakOffsetMillis = fallbackPeakOffsetMillis,
         )
         return true
     }
@@ -859,6 +1205,15 @@ object ReplayController {
         viaHotkey: Boolean,
         autoTriggered: Boolean,
         triggerReason: String?,
+        replayTrigger: String = when {
+            autoTriggered -> SessionMeta.REPLAY_TRIGGER_SURGE
+            viaHotkey -> SessionMeta.REPLAY_TRIGGER_HOTKEY
+            else -> SessionMeta.REPLAY_TRIGGER_MANUAL
+        },
+        replayPeakRatio: Double? = null,
+        replayPeakBurstCount: Int? = null,
+        replayHighlightScore: Double? = null,
+        fallbackPeakOffsetMillis: Long? = null,
     ) {
         val key = handle.key
         try {
@@ -869,6 +1224,8 @@ object ReplayController {
                         ?: sessionSnapshot.displayName?.takeIf { it.isNotBlank() }
                         ?: label
                     val streamerId = sessionSnapshot.streamerId
+                    val autoPeakBookmarks = autoTriggered &&
+                        runCatching(replaySurgeAutoBookmarksProvider).getOrDefault(true)
                     val metadata = ReplayExportMetadata(
                         platform = sessionSnapshot.platform,
                         roomId = sessionSnapshot.roomId?.takeIf { it.isNotBlank() } ?: sessionSnapshot.roomInput,
@@ -878,6 +1235,12 @@ object ReplayController {
                         qualityLabel = sessionSnapshot.qualityLabel,
                         automatic = sessionSnapshot.automatic,
                         filterDuplicateDanmaku = runCatching(filterDuplicateDanmakuProvider).getOrDefault(true),
+                        replayTrigger = replayTrigger,
+                        replayPeakRatio = replayPeakRatio?.takeIf { it.isFinite() },
+                        replayPeakBurstCount = replayPeakBurstCount,
+                        replayHighlightScore = replayHighlightScore?.takeIf { it.isFinite() },
+                        autoPeakBookmarks = autoPeakBookmarks,
+                        fallbackPeakOffsetMillis = fallbackPeakOffsetMillis,
                     )
                     val exportResult = try {
                         ReplayExporter.exportSnapshot(
@@ -902,6 +1265,8 @@ object ReplayController {
                                     TAG,
                                     "$key 弹幕激增自动保存完成：${outcome.file.name}（${outcome.durationMillis / 1000}s，${triggerReason ?: "弹幕激增"}）",
                                 )
+                            } else {
+                                handle.lastManualSaveEndOutTs = maxOf(handle.lastManualSaveEndOutTs ?: 0L, snapshot.sliceEndOutTs)
                             }
                             mutate(key) {
                                 it.copy(
@@ -939,6 +1304,15 @@ object ReplayController {
                             emitFailure(key, label, reason, viaHotkey, autoTriggered)
                         }
                     }
+                    if (outcome != null) {
+                        val callback = onReplayExportedCallback
+                        if (callback != null) {
+                            runCatching { callback.invoke(outcome.sessionDir) }
+                                .onFailure { error ->
+                                    AppLog.w(TAG, "$key 回放导出后回调失败：${error.message}", error)
+                                }
+                        }
+                    }
                 } finally {
                     val cleanup = synchronized(lock) {
                         val count = handle.inFlightExports.decrementAndGet()
@@ -967,15 +1341,22 @@ object ReplayController {
         }
     }
 
-    private fun currentSurgePostRollPolicy(): SurgePostRollPolicy = SurgePostRollPolicy(
-        preSeconds = runCatching(replaySurgePreSecondsProvider)
-            .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS),
-        postSeconds = runCatching(replaySurgePostSecondsProvider)
-            .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS),
-        smartExtend = runCatching(replaySurgeSmartExtendProvider).getOrDefault(true),
-        maxPostSeconds = runCatching(replaySurgeMaxPostSecondsProvider)
-            .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS),
-    )
+    private fun currentSurgePostRollPolicy(): SurgePostRollPolicy {
+        val quietTailSeconds = sanitizeReplaySurgeQuietTailSeconds(
+            runCatching(replaySurgeQuietTailSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS),
+        )
+        return SurgePostRollPolicy(
+            preSeconds = runCatching(replaySurgePreSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS),
+            postSeconds = runCatching(replaySurgePostSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS),
+            smartExtend = runCatching(replaySurgeSmartExtendProvider).getOrDefault(true),
+            maxPostSeconds = runCatching(replaySurgeMaxPostSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS),
+            quietTailMillis = quietTailSeconds * 1_000L,
+        )
+    }
 
     private fun startSurgePostRollCapture(
         key: String,
@@ -1028,6 +1409,7 @@ object ReplayController {
                 smartExtend = policy.smartExtend,
                 maxPostMillis = policy.maxPostMillis,
                 startedWallMillis = System.currentTimeMillis(),
+                quietTailMillis = policy.quietTailMillis,
             )
             handle.activeSurgeCapture = capture
             mutate(key) {
@@ -1064,7 +1446,7 @@ object ReplayController {
                 delay(SURGE_POST_ROLL_POLL_MILLIS)
                 if (capture.sealedOnce.get()) break
                 val stats = handle.recorder.stats.value
-                val nowMedia = stats.outputDurationMillis
+                val nowMedia = maxOf(handle.latestOutTs.get(), stats.outputDurationMillis)
                 val nowWall = System.currentTimeMillis()
                 val streamActive = isReplayStreamActive(
                     running = stats.running,
@@ -1106,7 +1488,7 @@ object ReplayController {
         capture: SurgePostRollSession,
         sealReason: SurgeSealReason,
     ): Boolean {
-        val exportPlan: Pair<SealedSurgeCapture, ReplaySession> = synchronized(lock) {
+        val exportPlan = synchronized(lock) {
             if (!capture.sealedOnce.compareAndSet(false, true)) return false
             if (handle.activeSurgeCapture === capture) {
                 handle.activeSurgeCapture = null
@@ -1115,7 +1497,7 @@ object ReplayController {
             if (sessionSnapshot == null) {
                 runCatching { handle.buffer.cancelPinnedCapture(capture.videoCapture) }
                 capture.danmakuCapture?.let { runCatching { handle.danmakuBuffer?.cancelPinnedCapture(it) } }
-                return false
+                return@synchronized null
             }
             val sealed = sealSurgeCaptureBuffers(
                 buffer = handle.buffer,
@@ -1132,7 +1514,7 @@ object ReplayController {
                     )
                 }
                 AppLog.i(TAG, "${handle.key} 弹幕激增续录封口跳过（$sealReason）：暂无可保存画面")
-                return false
+                return@synchronized null
             }
             handle.inFlightExports.incrementAndGet()
             globalInFlightExports.incrementAndGet()
@@ -1146,6 +1528,9 @@ object ReplayController {
                 )
             }
             sealed to sessionSnapshot
+        } ?: run {
+            cleanupStoppedHandle(handle)
+            return false
         }
 
         val (sealed, sessionSnapshot) = exportPlan
@@ -1153,6 +1538,8 @@ object ReplayController {
             TAG,
             "${handle.key} 弹幕激增续录封口（${sealed.sealReason}），开始保存：${sealed.triggerReason}（总时长 ${sealed.snapshot.durationMillis / 1_000L}s）",
         )
+        val fallbackPeakOffsetMillis = (sealed.triggerMediaMillis - sealed.snapshot.sliceStartOutTs)
+            .coerceIn(0L, sealed.snapshot.durationMillis)
         launchExport(
             handle = handle,
             snapshot = sealed.snapshot,
@@ -1161,6 +1548,11 @@ object ReplayController {
             viaHotkey = false,
             autoTriggered = true,
             triggerReason = sealed.triggerReason,
+            replayTrigger = SessionMeta.REPLAY_TRIGGER_SURGE,
+            replayPeakRatio = sealed.peakRatio.takeIf { it.isFinite() && it > 0.0 },
+            replayPeakBurstCount = sealed.peakBurstCount.takeIf { it > 0 },
+            replayHighlightScore = sealed.highlightScore.takeIf { it.isFinite() && it > 0.0 },
+            fallbackPeakOffsetMillis = fallbackPeakOffsetMillis,
         )
         return true
     }
@@ -1173,13 +1565,228 @@ object ReplayController {
         monitorJob?.let { withTimeoutOrNull(1_000L) { it.join() } }
     }
 
-    fun saveActiveTargetReplay(viaHotkey: Boolean = true): Boolean {
-        val target = resolveHotkeyTarget()
-        if (target == null) {
-            emitFailure(null, null, "当前没有正在进行即时回放缓冲的主播", viaHotkey)
+    fun startManualForwardCapture(key: String, viaHotkey: Boolean = false): Boolean {
+        val startedPair: Pair<Handle, ActiveManualCapture> = synchronized(lock) {
+            val handle = handles[key]
+            val sessionSnapshot = _sessions.value.firstOrNull { it.key == key }
+            if (handle == null || sessionSnapshot == null || handle.stopped ||
+                sessionSnapshot.phase != ReplayPhase.BUFFERING
+            ) {
+                emitSaveRequestFailure(key, sessionSnapshot?.label, "该主播目前没有可保存的即时回放缓冲", viaHotkey)
+                return false
+            }
+            if (handle.activeManualCapture != null) {
+                AppLog.i(TAG, "$key 已有手动前瞻抓拍正在进行，忽略重复触发")
+                return false
+            }
+            val targetWindowMillis = sessionSnapshot.targetWindowSeconds * 1_000L
+            val preSeconds = runCatching(replaySurgePreSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS)
+            val preRollMillis = SurgePostRollPolicy(preSeconds = preSeconds)
+                .resolvePreRollMillis(targetWindowMillis)
+            val rawPostSeconds = runCatching(replaySurgePostSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS)
+            val postMillis = resolveManualForwardPostMillis(rawPostSeconds)
+            val videoCapture = try {
+                handle.buffer.beginPinnedCapture(preRollMillis)
+            } catch (error: Exception) {
+                AppLog.w(TAG, "$key 开启手动前瞻视频锁定失败：${error.message}", error)
+                null
+            } ?: run {
+                emitSaveRequestFailure(key, sessionSnapshot.label, "当前回放缓冲暂无可保存画面", viaHotkey)
+                return false
+            }
+            val dmCapture = try {
+                handle.danmakuBuffer?.beginPinnedCapture(videoCapture.startOutTs)
+            } catch (error: Exception) {
+                AppLog.w(TAG, "$key 开启手动前瞻弹幕锁定失败，继续锁定视频：${error.message}", error)
+                null
+            }
+            val startMediaMillis = maxOf(handle.resolveNewestEndOutTs(), videoCapture.startOutTs)
+            val capture = ActiveManualCapture(
+                videoCapture = videoCapture,
+                danmakuCapture = dmCapture,
+                startMediaMillis = startMediaMillis,
+                preRollMillis = preRollMillis,
+                postMillis = postMillis,
+                startedWallMillis = System.currentTimeMillis(),
+                viaHotkey = viaHotkey,
+            )
+            handle.activeManualCapture = capture
+            mutate(key) {
+                it.copy(
+                    manualCapturing = true,
+                    manualCaptureElapsedSeconds = 0,
+                    manualCaptureTargetSeconds = capture.targetPostSeconds,
+                    message = null,
+                )
+            }
+            handle to capture
+        }
+
+        val (handle, capture) = startedPair
+        AppLog.i(
+            TAG,
+            "$key 开始手动前瞻抓拍（前 ${capture.preRollMillis / 1_000L}s + 后 ${capture.targetPostSeconds}s）",
+        )
+        if (!capture.sealedOnce.get()) {
+            val monitorJob = scope.launch {
+                runManualForwardCaptureMonitor(handle, capture)
+            }
+            capture.job = monitorJob
+            if (capture.sealedOnce.get()) {
+                monitorJob.cancel()
+            }
+        }
+        return true
+    }
+
+    private suspend fun runManualForwardCaptureMonitor(
+        handle: Handle,
+        capture: ActiveManualCapture,
+    ) {
+        try {
+            while (currentCoroutineContext().isActive && !capture.sealedOnce.get()) {
+                delay(SURGE_POST_ROLL_POLL_MILLIS)
+                if (capture.sealedOnce.get()) break
+                val stats = handle.recorder.stats.value
+                val nowMedia = maxOf(handle.latestOutTs.get(), stats.outputDurationMillis)
+                val nowWall = System.currentTimeMillis()
+                val streamActive = isReplayStreamActive(
+                    running = stats.running,
+                    lastTagAtMillis = handle.lastTagAtMillis.get(),
+                    nowMillis = nowWall,
+                )
+                val tick = capture.evaluateTick(
+                    nowMediaMillis = nowMedia,
+                    nowWallMillis = nowWall,
+                    streamActive = streamActive,
+                )
+                if (tick.sealReason != null) {
+                    sealAndExportManualCapture(handle, capture, tick.sealReason)
+                    return
+                }
+                synchronized(lock) {
+                    if (handle.activeManualCapture === capture && !capture.sealedOnce.get()) {
+                        mutate(handle.key) {
+                            it.copy(
+                                manualCapturing = true,
+                                manualCaptureElapsedSeconds = tick.elapsedPostSeconds,
+                                manualCaptureTargetSeconds = tick.targetPostSeconds,
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppLog.w(TAG, "${handle.key} 手动前瞻抓拍监测异常，尝试封口保存：${error.message}", error)
+            sealAndExportManualCapture(handle, capture, ManualForwardSealReason.CAPTURE_SEALED)
+        }
+    }
+
+    private fun sealAndExportManualCapture(
+        handle: Handle,
+        capture: ActiveManualCapture,
+        sealReason: ManualForwardSealReason,
+    ): Boolean {
+        val exportPlan = synchronized(lock) {
+            if (!capture.sealedOnce.compareAndSet(false, true)) return false
+            if (handle.activeManualCapture === capture) {
+                handle.activeManualCapture = null
+            }
+            val sessionSnapshot = _sessions.value.firstOrNull { it.key == handle.key }
+            if (sessionSnapshot == null) {
+                runCatching { handle.buffer.cancelPinnedCapture(capture.videoCapture) }
+                capture.danmakuCapture?.let { runCatching { handle.danmakuBuffer?.cancelPinnedCapture(it) } }
+                return@synchronized null
+            }
+            val sealed = sealManualCaptureBuffers(
+                buffer = handle.buffer,
+                danmakuBuffer = handle.danmakuBuffer,
+                surgeDetector = handle.surgeDetector,
+                capture = capture,
+                sealReason = sealReason,
+            ) ?: run {
+                mutate(handle.key) {
+                    it.copy(
+                        manualCapturing = false,
+                        manualCaptureElapsedSeconds = 0,
+                        manualCaptureTargetSeconds = 0,
+                    )
+                }
+                AppLog.i(TAG, "${handle.key} 手动前瞻抓拍封口跳过（$sealReason）：暂无可保存画面")
+                return@synchronized null
+            }
+            handle.inFlightExports.incrementAndGet()
+            globalInFlightExports.incrementAndGet()
+            mutate(handle.key) {
+                it.copy(
+                    manualCapturing = false,
+                    manualCaptureElapsedSeconds = 0,
+                    manualCaptureTargetSeconds = 0,
+                    savingCount = it.savingCount + 1,
+                    message = null,
+                )
+            }
+            sealed to sessionSnapshot
+        } ?: run {
+            cleanupStoppedHandle(handle)
             return false
         }
-        return saveReplay(target.key, viaHotkey)
+
+        val (sealed, sessionSnapshot) = exportPlan
+        AppLog.i(
+            TAG,
+            "${handle.key} 手动前瞻抓拍封口（${sealed.sealReason}），开始保存：${sealed.triggerReason}（总时长 ${sealed.snapshot.durationMillis / 1_000L}s）",
+        )
+        launchExport(
+            handle = handle,
+            snapshot = sealed.snapshot,
+            frozenDanmaku = sealed.danmaku,
+            sessionSnapshot = sessionSnapshot,
+            viaHotkey = capture.viaHotkey,
+            autoTriggered = false,
+            triggerReason = sealed.triggerReason,
+            replayTrigger = SessionMeta.REPLAY_TRIGGER_MANUAL_FORWARD,
+        )
+        return true
+    }
+
+    private suspend fun rescueActiveManualCaptureOnSessionEnd(handle: Handle) {
+        val active = synchronized(lock) { handle.activeManualCapture } ?: return
+        val monitorJob = active.job
+        monitorJob?.cancel()
+        sealAndExportManualCapture(handle, active, ManualForwardSealReason.SESSION_ENDED)
+        monitorJob?.let { withTimeoutOrNull(1_000L) { it.join() } }
+    }
+
+    private fun withinHotkeyDebounce(now: Long, previous: Long): Boolean =
+        previous != Long.MIN_VALUE && now >= previous && now - previous < HOTKEY_DEBOUNCE_MILLIS
+
+    fun saveActiveTargetReplay(viaHotkey: Boolean = true): Boolean = synchronized(lock) {
+        val target = resolveHotkeyTarget()
+        val action = runCatching(replayHotkeyActionProvider).getOrDefault(ReplayHotkeyAction.DEFAULT)
+        if (viaHotkey && action == ReplayHotkeyAction.FORWARD_CAPTURE && target?.manualCapturing == true) {
+            AppLog.i(TAG, "${target.key} 前瞻抓拍中，已忽略重复热键")
+            return false
+        }
+        val now = if (viaHotkey) hotkeyClockMillis() else 0L
+        if (viaHotkey && withinHotkeyDebounce(now, lastHotkeyAcceptedWallMillis)) {
+            AppLog.i(TAG, "全局热键防抖：${HOTKEY_DEBOUNCE_MILLIS}ms 内重复触发已忽略")
+            return false
+        }
+        if (target == null) {
+            emitSaveRequestFailure(null, null, "当前没有正在进行即时回放缓冲的主播", viaHotkey)
+            return false
+        }
+        val accepted = when (action) {
+            ReplayHotkeyAction.FORWARD_CAPTURE -> startManualForwardCapture(target.key, viaHotkey = viaHotkey)
+            ReplayHotkeyAction.INSTANT_BACKTRACK -> saveReplay(target.key, viaHotkey = viaHotkey)
+        }
+        if (viaHotkey && accepted) lastHotkeyAcceptedWallMillis = now
+        accepted
     }
 
     fun saveAllReplays(viaHotkey: Boolean = false): Int {
@@ -1228,6 +1835,76 @@ object ReplayController {
         shuttingDown = false
     }
 
+    internal fun resetHotkeyDebounceForTest(clock: () -> Long = System::currentTimeMillis) {
+        synchronized(lock) {
+            lastHotkeyAcceptedWallMillis = Long.MIN_VALUE
+            lastHotkeyFailureToastWallMillis = Long.MIN_VALUE
+            hotkeyClockMillis = clock
+        }
+    }
+
+    internal fun installBufferingHandleForTest(
+        key: String,
+        bufferDir: File,
+        buffer: ReplayChunkBuffer,
+        danmakuBuffer: ReplayDanmakuBuffer? = null,
+        surgeDetector: ReplayDanmakuSurgeDetector? = null,
+        targetWindowSeconds: Int = MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS,
+        latestOutTs: Long = 0L,
+        activeSurgeCapture: SurgePostRollSession? = null,
+    ) {
+        val recorder = FlvRecorder(
+            sessionDir = bufferDir,
+            resolve = { error("测试占位") },
+            tagSink = buffer,
+        )
+        val handle = Handle(
+            key = key,
+            bufferDir = bufferDir,
+            buffer = buffer,
+            danmakuBuffer = danmakuBuffer,
+            surgeDetector = surgeDetector,
+            recorder = recorder,
+            directoryKey = key,
+            latestOutTs = AtomicLong(latestOutTs),
+        ).apply {
+            this.activeSurgeCapture = activeSurgeCapture
+        }
+        val session = ReplaySession(
+            key = key,
+            platform = PlatformId.BILIBILI,
+            roomInput = key.substringAfter(':'),
+            phase = ReplayPhase.BUFFERING,
+            targetWindowSeconds = targetWindowSeconds,
+            surgeCapturing = activeSurgeCapture != null,
+            surgeCaptureElapsedSeconds = if (activeSurgeCapture != null) 6 else 0,
+            surgeCaptureExtended = activeSurgeCapture?.extended == true,
+        )
+        synchronized(lock) {
+            handles[key] = handle
+            _sessions.update { current -> current.filterNot { it.key == key } + session }
+        }
+    }
+
+    internal fun setTestHandleLatestOutTs(key: String, outTs: Long) {
+        synchronized(lock) {
+            handles[key]?.latestOutTs?.set(outTs)
+        }
+    }
+
+    internal fun lastManualSaveEndOutTsForTest(key: String): Long? = synchronized(lock) {
+        handles[key]?.lastManualSaveEndOutTs
+    }
+
+    internal fun activeManualCaptureForTest(key: String): ActiveManualCapture? = synchronized(lock) {
+        handles[key]?.activeManualCapture
+    }
+
+    internal suspend fun rescueActiveManualCaptureForTest(key: String) {
+        val handle = synchronized(lock) { handles[key] } ?: return
+        rescueActiveManualCaptureOnSessionEnd(handle)
+    }
+
     internal fun installActiveSurgeCaptureForTest(
         key: String,
         bufferDir: File,
@@ -1268,11 +1945,29 @@ object ReplayController {
     }
 
     internal fun removeTestHandle(key: String) {
+        val jobsToCancel = mutableListOf<Job>()
         synchronized(lock) {
-            handles.remove(key)
+            val removed = handles.remove(key)
+            if (removed != null) {
+                removed.activeSurgeCapture?.let { cap ->
+                    if (cap.sealedOnce.compareAndSet(false, true)) {
+                        runCatching { removed.buffer.cancelPinnedCapture(cap.videoCapture) }
+                        cap.danmakuCapture?.let { runCatching { removed.danmakuBuffer?.cancelPinnedCapture(it) } }
+                    }
+                    cap.job?.let { jobsToCancel += it }
+                }
+                removed.activeManualCapture?.let { cap ->
+                    if (cap.sealedOnce.compareAndSet(false, true)) {
+                        runCatching { removed.buffer.cancelPinnedCapture(cap.videoCapture) }
+                        cap.danmakuCapture?.let { runCatching { removed.danmakuBuffer?.cancelPinnedCapture(it) } }
+                    }
+                    cap.job?.let { jobsToCancel += it }
+                }
+            }
             drainingHandles.removeAll { it.key == key }
             _sessions.update { current -> current.filterNot { it.key == key } }
         }
+        jobsToCancel.forEach { it.cancel() }
     }
 
     private suspend fun runSession(
@@ -1368,17 +2063,27 @@ object ReplayController {
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
                     customEnabled = customEnabled,
                     customParams = customParams,
+                    smartScoringEnabled = runCatching(replaySurgeSmartScoringProvider).getOrDefault(true),
                 )
             } else null
 
+            val bitrateMonitor = ReplayBitrateMonitor()
             val lastTagAtMillis = AtomicLong(0L)
+            val latestOutTs = AtomicLong(0L)
             val replayTagSink = object : FlvTagSink {
                 override fun onTag(tag: FlvTag, outTs: Long, wallClockMillis: Long): Long {
                     lastTagAtMillis.set(wallClockMillis)
+                    if (outTs >= 0L) {
+                        latestOutTs.accumulateAndGet(outTs, ::maxOf)
+                    }
+                    bitrateMonitor.onTag(tag, outTs)
                     return chunkBuffer.onTag(tag, outTs, wallClockMillis)
                 }
 
-                override fun onStreamReset(reason: String) = chunkBuffer.onStreamReset(reason)
+                override fun onStreamReset(reason: String) {
+                    bitrateMonitor.onStreamReset()
+                    chunkBuffer.onStreamReset(reason)
+                }
 
                 override fun close(finalOutTs: Long) = chunkBuffer.close(finalOutTs)
             }
@@ -1391,7 +2096,18 @@ object ReplayController {
                 ffmpegBinProvider = { ffmpegPathProvider() },
                 tagSink = replayTagSink,
             )
-            val replayHandle = Handle(key, dir, chunkBuffer, replayDanmaku, surgeDetector, recorder, directoryKey)
+            val replayHandle = Handle(
+                key = key,
+                bufferDir = dir,
+                buffer = chunkBuffer,
+                danmakuBuffer = replayDanmaku,
+                surgeDetector = surgeDetector,
+                recorder = recorder,
+                directoryKey = directoryKey,
+                bitrateMonitor = bitrateMonitor,
+                lastTagAtMillis = lastTagAtMillis,
+                latestOutTs = latestOutTs,
+            )
             handle = replayHandle
             synchronized(lock) {
                 // 配置可能在 PREPARING 阶段变更；发布句柄前再用最新窗口/容量/激增检测策略对齐一次。
@@ -1414,6 +2130,7 @@ object ReplayController {
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER),
                     baselineFloorRatePerSec = runCatching(replaySurgeBaselineFloorProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR),
+                    smartScoringEnabled = runCatching(replaySurgeSmartScoringProvider).getOrDefault(true),
                 )
                 handles[key] = replayHandle
             }
@@ -1455,6 +2172,7 @@ object ReplayController {
                         platform = platform,
                         target = replayDanmaku,
                         surgeDetector = surgeDetector,
+                        bitrateMonitor = bitrateMonitor,
                         buffer = chunkBuffer,
                         overrides = overrides,
                     )
@@ -1474,29 +2192,27 @@ object ReplayController {
             mutate(key) { it.copy(message = error.message ?: error.javaClass.simpleName) }
         } finally {
             withContext(NonCancellable) {
+                synchronized(lock) {
+                    handle?.stopped = true
+                    mutate(key) {
+                        it.copy(phase = ReplayPhase.STOPPING, message = it.message ?: "回放缓冲已结束")
+                    }
+                }
                 statsJob?.cancelAndJoin()
                 danmakuJob?.cancel()
                 danmakuJob?.let { withTimeoutOrNull(DANMAKU_JOIN_TIMEOUT_MILLIS) { it.join() } }
                 finalOutTs = maxOf(finalOutTs, handle?.recorder?.stats?.value?.outputDurationMillis ?: 0L)
-                // 下播或停止监控时，先抢救封口仍在进行中的激增续录，再关闭缓冲区。
-                handle?.let { rescueActiveSurgeCaptureOnSessionEnd(it) }
+                // 下播或停止监控时，先抢救封口仍在进行中的激增续录与手动前瞻抓拍，再关闭缓冲区。
+                handle?.let {
+                    rescueActiveSurgeCaptureOnSessionEnd(it)
+                    rescueActiveManualCaptureOnSessionEnd(it)
+                }
                 buffer?.close(finalOutTs)
-                _sessions.update { current ->
-                    current.map { session ->
-                        if (session.key == key) session.copy(phase = ReplayPhase.STOPPING, message = session.message ?: "回放缓冲已结束")
-                        else session
-                    }
-                }
-                val cleanup = synchronized(lock) {
-                    handle?.let {
-                        it.finalOutTs = finalOutTs
-                        it.stopped = true
-                        takeCleanupLocked(it)
-                    }
-                }
-                if (cleanup != null) {
-                    cleanupHandle(cleanup)
-                } else if (handle == null) {
+                val stoppedHandle = handle
+                if (stoppedHandle != null) {
+                    synchronized(lock) { stoppedHandle.bufferClosed = true }
+                    cleanupStoppedHandle(stoppedHandle)
+                } else {
                     bufferDir?.let(ReplayStorage::deleteQuietly)
                 }
                 if (handle == null && cleanEnd) AppLog.i(TAG, "即时回放缓冲结束：$key")
@@ -1512,6 +2228,7 @@ object ReplayController {
         platform: PlatformId,
         target: ReplayDanmakuBuffer,
         surgeDetector: ReplayDanmakuSurgeDetector?,
+        bitrateMonitor: ReplayBitrateMonitor,
         buffer: ReplayChunkBuffer,
         overrides: RoomOverrides,
     ) {
@@ -1548,15 +2265,15 @@ object ReplayController {
         try {
             client.run(roomId) { item: DanmakuItem ->
                 val videoStreamActive = observeStreamActivity()
-                if (item.kind == DanmakuKind.GIFT) {
-                    if (!allowGift) return@run
-                    // 零门槛包含免费银瓜子；其他平台未知价保留，已知价按金瓜子精度比较。
-                    if (minPrice > 0 && item.price != DanmakuItem.PRICE_UNKNOWN &&
-                        item.effectivePriceCoin() < minPrice.toLong() * 1000L
-                    ) return@run
+                val shouldRecordDanmaku = shouldRecordReplayDanmakuItem(
+                    item = item,
+                    allowGift = allowGift,
+                    minGiftPriceRmb = minPrice,
+                    allowSuperChat = allowSuperChat,
+                )
+                if (shouldRecordDanmaku) {
+                    target.append(item)
                 }
-                if (item.kind == DanmakuKind.SUPER_CHAT && !allowSuperChat) return@run
-                target.append(item)
 
                 if (surgeDetector != null && videoStreamActive) {
                     val sessionState = session(sessionKey)
@@ -1573,11 +2290,19 @@ object ReplayController {
                     )
                     if (decision is ReplayDanmakuSurgeDetector.Decision.Triggered) {
                         val policy = currentSurgePostRollPolicy()
-                        val preRollMillis = policy.resolvePreRollMillis(targetWindowMillis)
+                        val lagCompEnabled = runCatching(replaySurgeBitrateLagCompensationProvider).getOrDefault(true)
+                        val (preRollMillis, extraPreMillis) = resolveEffectiveSurgePreRollMillis(
+                            policy = policy,
+                            targetWindowMillis = targetWindowMillis,
+                            triggerMediaMillis = decision.atMediaMillis,
+                            bitrateMonitor = bitrateMonitor,
+                            bitrateLagCompensationEnabled = lagCompEnabled,
+                        )
+                        val lagNote = if (extraPreMillis > 0L) "（含画面滞后补偿 +${extraPreMillis / 1_000L}s）" else ""
                         if (policy.cleanPostSeconds <= 0) {
                             AppLog.i(
                                 TAG,
-                                "$sessionKey 检测到弹幕激增（${decision.summary}），立即保存激增前 ${preRollMillis / 1_000L}s 即时回放",
+                                "$sessionKey 检测到弹幕激增（${decision.summary}），立即保存激增前 ${preRollMillis / 1_000L}s$lagNote 即时回放",
                             )
                             saveReplayInternal(
                                 key = sessionKey,
@@ -1598,7 +2323,7 @@ object ReplayController {
                             if (started) {
                                 AppLog.i(
                                     TAG,
-                                    "$sessionKey 检测到弹幕激增（${decision.summary}），开始激增前后续录（前 ${preRollMillis / 1_000L}s + 后 ${policy.cleanPostSeconds}s" +
+                                    "$sessionKey 检测到弹幕激增（${decision.summary}），开始激增前后续录（前 ${preRollMillis / 1_000L}s$lagNote + 后 ${policy.cleanPostSeconds}s" +
                                         (if (policy.smartExtend) "，智能延展上限 ${policy.maxPostMillis / 1_000L}s" else "") + "）",
                                 )
                             }
@@ -1616,8 +2341,8 @@ object ReplayController {
     }
 
     private fun takeCleanupLocked(handle: Handle): Handle? {
-        if (!handle.stopped) return null
-        if (handle.inFlightExports.get() > 0) {
+        if (!handle.stopped || !handle.bufferClosed) return null
+        if (handle.inFlightExports.get() > 0 || handle.activeSurgeCapture != null || handle.activeManualCapture != null) {
             if (handles[handle.key] === handle) handles.remove(handle.key)
             if (handle !in drainingHandles) drainingHandles += handle
             return null
@@ -1626,6 +2351,12 @@ object ReplayController {
         if (handles[handle.key] === handle) handles.remove(handle.key)
         drainingHandles.remove(handle)
         return handle
+    }
+
+    private fun cleanupStoppedHandle(handle: Handle) {
+        val cleanup = synchronized(lock) { takeCleanupLocked(handle) } ?: return
+        cleanupHandle(cleanup)
+        removeSessionIfFinished(handle.key)
     }
 
     private fun cleanupHandle(handle: Handle) {
@@ -1638,6 +2369,17 @@ object ReplayController {
             handles[key] == null && jobs[key] == null
         }
         if (remove) _sessions.update { current -> current.filterNot { it.key == key } }
+    }
+
+    private fun emitSaveRequestFailure(key: String?, label: String?, reason: String, viaHotkey: Boolean) {
+        if (viaHotkey) {
+            synchronized(lock) {
+                val now = hotkeyClockMillis()
+                if (withinHotkeyDebounce(now, lastHotkeyFailureToastWallMillis)) return
+                lastHotkeyFailureToastWallMillis = now
+            }
+        }
+        emitFailure(key, label, reason, viaHotkey)
     }
 
     private fun emitFailure(

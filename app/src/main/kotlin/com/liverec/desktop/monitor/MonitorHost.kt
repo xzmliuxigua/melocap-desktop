@@ -8,6 +8,7 @@ import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LiveState
@@ -38,6 +39,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.file.Path
 
 /**
  * 桌面端监控宿主：把 [MonitorEngine] 的调度和 [RecordingController] 接在一起，
@@ -61,6 +64,12 @@ object MonitorHost {
         val surgePostSeconds: Int,
         val surgeSmartExtend: Boolean,
         val surgeMaxPostSeconds: Int,
+        val surgeSmartScoring: Boolean,
+        val surgeBitrateLagCompensation: Boolean,
+        val surgeQuietTailSeconds: Int,
+        val surgeAutoBookmarks: Boolean,
+        val manualIncrementalSave: Boolean,
+        val hotkeyAction: ReplayHotkeyAction,
     )
 
     private const val TAG = "MonitorHost"
@@ -69,6 +78,8 @@ object MonitorHost {
     private val initLock = Any()
     private val lifecycleLock = Any()
     private val cleanupMutex = Mutex()
+    private val replayCleanupQueueLock = Any()
+    private val pendingReplayExcludePaths = mutableMapOf<Path, Any>()
     private val directoryStore = RoomDirectoryStore()
 
     @Volatile
@@ -124,6 +135,12 @@ object MonitorHost {
             if (_store != null) return
             MonitorStore().also { _store = it }
         }
+        val activeRecordingPaths = RecordingController::activeSessionPaths
+        RecordingCleaner.registerActivePathsProvider {
+            activeRecordingPaths() + synchronized(replayCleanupQueueLock) {
+                pendingReplayExcludePaths.keys.map { it.toString() }
+            }
+        }
         scope.launch(Dispatchers.IO) {
             AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
         }
@@ -164,6 +181,13 @@ object MonitorHost {
             replaySurgePostSeconds = { storeInstance.config.value.replaySurgePostSeconds },
             replaySurgeSmartExtend = { storeInstance.config.value.replaySurgeSmartExtend },
             replaySurgeMaxPostSeconds = { storeInstance.config.value.replaySurgeMaxPostSeconds },
+            replaySurgeSmartScoring = { storeInstance.config.value.replaySurgeSmartScoring },
+            replaySurgeBitrateLagCompensation = { storeInstance.config.value.replaySurgeBitrateLagCompensation },
+            replaySurgeQuietTailSeconds = { storeInstance.config.value.replaySurgeQuietTailSeconds },
+            replaySurgeAutoBookmarks = { storeInstance.config.value.replaySurgeAutoBookmarks },
+            replayManualIncrementalSave = { storeInstance.config.value.replayManualIncrementalSave },
+            replayHotkeyAction = { storeInstance.config.value.replayHotkeyAction },
+            onReplayExported = { dir -> scheduleReplayCleanupAfterExport(dir) },
         )
 
         replayStartupCleanupJob = scope.launch(Dispatchers.IO) {
@@ -191,6 +215,12 @@ object MonitorHost {
                     surgePostSeconds = cfg.replaySurgePostSeconds,
                     surgeSmartExtend = cfg.replaySurgeSmartExtend,
                     surgeMaxPostSeconds = cfg.replaySurgeMaxPostSeconds,
+                    surgeSmartScoring = cfg.replaySurgeSmartScoring,
+                    surgeBitrateLagCompensation = cfg.replaySurgeBitrateLagCompensation,
+                    surgeQuietTailSeconds = cfg.replaySurgeQuietTailSeconds,
+                    surgeAutoBookmarks = cfg.replaySurgeAutoBookmarks,
+                    manualIncrementalSave = cfg.replayManualIncrementalSave,
+                    hotkeyAction = cfg.replayHotkeyAction,
                 )
             }.distinctUntilChanged().collect { policy ->
                 ReplayController.applyConfigUpdate(
@@ -209,6 +239,12 @@ object MonitorHost {
                     surgePostSeconds = policy.surgePostSeconds,
                     surgeSmartExtend = policy.surgeSmartExtend,
                     surgeMaxPostSeconds = policy.surgeMaxPostSeconds,
+                    surgeSmartScoring = policy.surgeSmartScoring,
+                    surgeBitrateLagCompensation = policy.surgeBitrateLagCompensation,
+                    surgeQuietTailSeconds = policy.surgeQuietTailSeconds,
+                    surgeAutoBookmarks = policy.surgeAutoBookmarks,
+                    manualIncrementalSave = policy.manualIncrementalSave,
+                    hotkeyAction = policy.hotkeyAction,
                 )
             }
         }
@@ -487,6 +523,64 @@ object MonitorHost {
         scope.launch { flush() }
     }
 
+    suspend fun runRecordingCleanupNow(): RecordingCleaner.Report = withContext(Dispatchers.IO) {
+        cleanupMutex.withLock {
+            val cfg = config.value
+            RecordingCleaner.run(
+                policy = cfg.cleanup,
+                excludeInstantReplays = cfg.replayCleanup.effective,
+            )
+        }
+    }
+
+    suspend fun runReplayCleanupNow(): RecordingCleaner.Report = withContext(Dispatchers.IO) {
+        cleanupMutex.withLock {
+            val cfg = config.value
+            RecordingCleaner.runReplayCleanup(policy = cfg.replayCleanup)
+        }
+    }
+
+    private fun scheduleReplayCleanupAfterExport(exportedDir: File) {
+        val cfg = currentConfigOrNull() ?: return
+        if (!cfg.replayCleanup.effective) return
+        val excludedPath = runCatching { exportedDir.canonicalFile.toPath() }
+            .getOrElse { exportedDir.toPath().toAbsolutePath().normalize() }
+        synchronized(replayCleanupQueueLock) {
+            pendingReplayExcludePaths[excludedPath] = Any()
+        }
+        scope.launch(Dispatchers.IO) {
+            cleanupMutex.withLock {
+                val protectedPaths = mutableSetOf<Path>()
+                while (true) {
+                    val batch = synchronized(replayCleanupQueueLock) { pendingReplayExcludePaths.toMap() }
+                    if (batch.isEmpty()) return@withLock
+                    protectedPaths += batch.keys
+                    val policy = currentConfigOrNull()?.replayCleanup
+                    if (policy?.effective == true) {
+                        runCatching {
+                            RecordingCleaner.runReplayCleanup(policy = policy, excludePaths = protectedPaths.toSet())
+                        }.onSuccess { report ->
+                            if (report.deletedCount > 0 || !report.ok) {
+                                AppLog.i(
+                                    TAG,
+                                    "回放导出后自动清理完成：删除 ${report.deletedCount} 条，" +
+                                        "释放 ${RecordingStorage.formatSize(report.deletedBytes)}" +
+                                        if (report.failures.isNotEmpty()) "，失败 ${report.failures.size} 项" else "",
+                                )
+                            }
+                        }.onFailure { error ->
+                            AppLog.w(TAG, "回放导出后自动清理失败：${error.message}", error)
+                        }
+                    }
+                    synchronized(replayCleanupQueueLock) {
+                        // 同一路径可能在本轮清理时再次入队，按本轮取出的登记移除。
+                        batch.forEach { (path, entry) -> pendingReplayExcludePaths.remove(path, entry) }
+                    }
+                }
+            }
+        }
+    }
+
     private object Driver : RecordingDriver {
         override val activeCount: Int get() = RecordingController.activeCount
         override val activeReplayCount: Int get() = ReplayController.activeCount
@@ -520,11 +614,16 @@ object MonitorHost {
                 overrides = RoomOverrides.of(streamer),
             )
 
-            // 单场录完异步触发自动清理
-            scope.launch {
+            // 单场录完异步触发自动清理；开启回放独立清理池时，普通清理跳过即时回放。
+            scope.launch(Dispatchers.IO) {
                 cleanupMutex.withLock {
-                    runCatching { RecordingCleaner.run(policy = store.config.value.cleanup) }
-                        .onFailure { AppLog.w(TAG, "自动清理失败：${it.message}") }
+                    val cfg = store.config.value
+                    runCatching {
+                        RecordingCleaner.run(
+                            policy = cfg.cleanup,
+                            excludeInstantReplays = cfg.replayCleanup.effective,
+                        )
+                    }.onFailure { AppLog.w(TAG, "自动清理失败：${it.message}", it) }
                 }
             }
         }
