@@ -68,10 +68,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.ReplayBufferStorageMode
+import com.liverec.desktop.data.SWITCH_OFF
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.formatReplayDurationLabel
+import com.liverec.desktop.data.formatReplaySurgeParamsSummary
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
@@ -520,6 +523,17 @@ internal fun MonitorRoomDetail(
                 "${liveMode.displayName} · 最近 ${formatReplayDurationLabel(seconds)}"
             } else liveMode.displayName
             PanelText("开播策略：$strategy")
+            if (liveMode == LiveTriggerMode.INSTANT_REPLAY) {
+                val autoEnabled = streamer.effectiveReplayAutoSaveOnSurge(config.replayAutoSaveOnDanmakuSurge)
+                val surgeSummary = if (!autoEnabled) {
+                    if (streamer.replayAutoSaveOnSurge == SWITCH_OFF) "本房间已关闭自动抓拍" else "自动抓拍已关闭（跟随全局）"
+                } else {
+                    val effectiveParams = streamer.effectiveReplaySurgeParams(config.effectiveReplaySurgeParams())
+                    val prefix = if (streamer.replaySurgeCustomEnabled) "本房独立" else "跟随全局"
+                    "$prefix（${formatReplaySurgeParamsSummary(effectiveParams)}）"
+                }
+                PanelText("触发灵敏度：$surgeSummary")
+            }
             val tileShape = RoundedCornerShape(10.dp)
             compactDisplayBadgesOf(streamer, includeLiveMode = false).chunked(2).forEach { badgeRow ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -648,7 +662,7 @@ internal fun MonitorRoomDetail(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MonitorReplayControls(
+internal fun MonitorReplayControls(
     replaySession: ReplaySession,
     liveMode: LiveTriggerMode,
     hotkeyLabel: String?,
@@ -701,13 +715,22 @@ private fun MonitorReplayControls(
         ReplayBufferProgress(replaySession)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                PanelText("缓存占用")
+                PanelText(if (replaySession.storageMode == ReplayBufferStorageMode.RAM) "内存占用" else "缓存占用")
                 MonitorMetric(Format.formatBytes(replaySession.bufferBytes))
             }
             Column(Modifier.weight(1f)) {
                 PanelText("实时码率")
                 MonitorMetric(Format.formatBitrate(replaySession.kbps * 1_000L))
             }
+        }
+        if (replaySession.ramSpilledToDisk) {
+            Text(
+                text = "内存接近本机安全上限，部分画面已自动回落磁盘保护",
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                color = AppleColors.WarningText,
+                modifier = Modifier.fillMaxWidth().testTag("monitor-replay-ram-spilled-notice"),
+            )
         }
         PanelText("已缓冲弹幕 ${replaySession.danmakuBufferedCount} 条")
         replaySession.message?.takeIf { it.isNotBlank() }?.let { PanelText(it) }

@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -38,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,14 +50,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -69,6 +85,7 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
@@ -100,8 +117,68 @@ private val AREA_RATIO_OPTIONS = listOf(
 private val FONT_SCALE_PRESETS = listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%")
 private val OPACITY_PRESETS = listOf(0.40f to "40%", 0.65f to "65%", 0.85f to "85%", 1.0f to "100%")
 private val SPEED_PRESETS = listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.25f to "1.25x", 1.5f to "1.5x")
-private val DUPLICATE_WINDOW_PRESETS = listOf(1_000L to "1s", 3_000L to "3s", 5_000L to "5s", 10_000L to "10s")
+private val DUPLICATE_WINDOW_PRESETS = DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.map { it to "${it / 1000L}s" }
 private val DENSITY_LIMIT_PRESETS = listOf(0 to "不限", 5 to "5/s", 10 to "10/s", 20 to "20/s", 30 to "30/s")
+
+private fun normalizeDanmakuNumericText(raw: String): String = buildString(raw.length) {
+    for (ch in raw) {
+        append(
+            when (ch) {
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                '．', '。' -> '.'
+                '－' -> '-'
+                else -> ch
+            },
+        )
+    }
+}
+
+/** 解析重复弹幕合并窗口秒数（支持小数如 `2.5` 与全角数字标点），非法返回 null，合法自动钳位至 `500..15000ms`。 */
+internal fun parseDanmakuDuplicateWindowMillis(raw: String): Long? {
+    val normalized = normalizeDanmakuNumericText(raw).trim()
+        .removeSuffix("秒")
+        .removeSuffix("s")
+        .removeSuffix("S")
+        .trim()
+    val secs = normalized.toDoubleOrNull() ?: return null
+    if (!secs.isFinite() || secs < 0.0) return null
+    return (secs * 1000.0).roundToLong().coerceIn(
+        DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS,
+        DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS,
+    )
+}
+
+internal fun formatDanmakuDuplicateWindowSec(millis: Long): String {
+    val clamped = millis.coerceIn(
+        DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS,
+        DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS,
+    )
+    return if (clamped % 100L == 0L) {
+        String.format(Locale.US, "%.1fs", clamped / 1000.0)
+    } else {
+        String.format(Locale.US, "%.2f", clamped / 1000.0).trimEnd('0').trimEnd('.') + "s"
+    }
+}
+
+private fun sanitizeDanmakuDecimalSeconds(raw: String): String {
+    val normalized = normalizeDanmakuNumericText(raw)
+    val sb = StringBuilder(normalized.length)
+    var hasDot = false
+    for (ch in normalized) {
+        when {
+            ch in '0'..'9' -> sb.append(ch)
+            ch == '.' && !hasDot -> {
+                if (sb.isEmpty()) sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    return sb.toString()
+}
+
+private fun sanitizeDanmakuAsciiDigits(raw: String, maxLength: Int): String =
+    normalizeDanmakuNumericText(raw).filter { it in '0'..'9' }.take(maxLength)
 
 /** 统计当前启用的弹幕过滤项数量，供 Tab 徽标展示。 */
 internal fun activeDanmakuFilterCount(filter: DanmakuFilterConfig): Int {
@@ -650,12 +727,14 @@ private fun DanmakuFilterSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("重复合并窗口", color = EditorColors.TextSecondary, fontSize = 11.sp)
-                Text(
-                    text = String.format(Locale.US, "%.1fs", windowSec),
-                    color = EditorColors.Accent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TabularNumberStyle,
+                EditableDuplicateWindowReadout(
+                    millis = filter.duplicateWindowMillis,
+                    onCommitMillis = { nextMs ->
+                        if (nextMs != filter.duplicateWindowMillis) {
+                            onFilterChange(filter.copy(duplicateWindowMillis = nextMs))
+                        }
+                    },
+                    onTextEditingChange = onTextEditingChange,
                 )
             }
             Slider(
@@ -669,7 +748,10 @@ private fun DanmakuFilterSection(
                 colors = sliderColors,
                 modifier = Modifier.fillMaxWidth().height(18.dp),
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
                 DUPLICATE_WINDOW_PRESETS.forEach { (ms, label) ->
                     PopoverOptionChip(
                         label = label,
@@ -707,7 +789,7 @@ private fun DanmakuFilterSection(
                 label = "最少",
                 value = minLenText,
                 onValueChange = { raw ->
-                    val digits = raw.filter { it.isDigit() }.take(3)
+                    val digits = sanitizeDanmakuAsciiDigits(raw, 3)
                     minLenText = digits
                     val num = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                     onFilterChange(filter.copy(minTextLength = num))
@@ -720,7 +802,7 @@ private fun DanmakuFilterSection(
                 label = "最多",
                 value = maxLenText,
                 onValueChange = { raw ->
-                    val digits = raw.filter { it.isDigit() }.take(3)
+                    val digits = sanitizeDanmakuAsciiDigits(raw, 3)
                     maxLenText = digits
                     val num = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                     onFilterChange(filter.copy(maxTextLength = num))
@@ -902,6 +984,170 @@ private fun PopoverRuleTextField(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun EditableDuplicateWindowReadout(
+    millis: Long,
+    onCommitMillis: (Long) -> Unit,
+    onTextEditingChange: (Boolean) -> Unit,
+) {
+    val displayText = formatDanmakuDuplicateWindowSec(millis)
+    val initialEditText = displayText.removeSuffix("s")
+    var editing by remember { mutableStateOf(false) }
+    var fieldValue by remember(initialEditText) {
+        mutableStateOf(TextFieldValue(initialEditText, TextRange(0, initialEditText.length)))
+    }
+    var wasFocused by remember { mutableStateOf(false) }
+    var cancelled by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            wasFocused = false
+            cancelled = false
+            fieldValue = TextFieldValue(initialEditText, TextRange(0, initialEditText.length))
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    fun commit() {
+        if (!editing) return
+        val raw = fieldValue.text
+        editing = false
+        if (wasFocused) {
+            wasFocused = false
+            currentOnTextEditingChange(false)
+        }
+        if (!cancelled) {
+            parseDanmakuDuplicateWindowMillis(raw)?.let(onCommitMillis)
+        }
+    }
+
+    fun cancel() {
+        cancelled = true
+        editing = false
+        if (wasFocused) {
+            wasFocused = false
+            currentOnTextEditingChange(false)
+        }
+    }
+
+    if (editing) {
+        DisposableEffect(Unit) {
+            onDispose {
+                if (wasFocused) {
+                    wasFocused = false
+                    currentOnTextEditingChange(false)
+                }
+            }
+        }
+        val shape = RoundedCornerShape(6.dp)
+        Row(
+            modifier = Modifier
+                .height(22.dp)
+                .clip(shape)
+                .background(EditorColors.InputBackground)
+                .border(1.dp, EditorColors.Accent, shape)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            BasicTextField(
+                value = fieldValue,
+                onValueChange = { next ->
+                    val cleaned = sanitizeDanmakuDecimalSeconds(next.text).take(5)
+                    val start = next.selection.start.coerceIn(0, cleaned.length)
+                    val end = next.selection.end.coerceIn(0, cleaned.length)
+                    fieldValue = next.copy(text = cleaned, selection = TextRange(start, end))
+                },
+                singleLine = true,
+                textStyle = TabularNumberStyle.copy(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = EditorColors.TextPrimary,
+                    textAlign = TextAlign.End,
+                ),
+                cursorBrush = SolidColor(EditorColors.Accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { commit() }),
+                modifier = Modifier
+                    .width(40.dp)
+                    .focusRequester(focusRequester)
+                    .testTag("danmaku-dup-window-input")
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            wasFocused = true
+                            currentOnTextEditingChange(true)
+                        } else if (wasFocused) {
+                            wasFocused = false
+                            currentOnTextEditingChange(false)
+                            if (editing) {
+                                commit()
+                            }
+                        }
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.Enter, Key.NumPadEnter -> {
+                                commit()
+                                true
+                            }
+                            Key.Escape -> {
+                                cancel()
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+            Text(
+                text = "s",
+                color = EditorColors.TextSecondary,
+                fontSize = 10.5.sp,
+                style = TabularNumberStyle,
+            )
+        }
+    } else {
+        val interaction = remember { MutableInteractionSource() }
+        val hovered by interaction.collectIsHoveredAsState()
+        val shape = RoundedCornerShape(6.dp)
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(if (hovered) EditorColors.AccentSoft else EditorColors.Raised.copy(alpha = 0.7f))
+                .border(
+                    width = 0.7.dp,
+                    color = if (hovered) EditorColors.Accent.copy(alpha = 0.6f) else EditorColors.Divider,
+                    shape = shape,
+                )
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = { editing = true },
+                )
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .testTag("danmaku-dup-window-readout"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = displayText,
+                color = EditorColors.Accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+            )
+        }
     }
 }
 

@@ -1,9 +1,13 @@
 package com.liverec.desktop.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -15,6 +19,9 @@ import java.util.TimeZone
  * 这不是假设—— 实际日志里有 6 处这样的“倒退”。
  */
 class AppLogStampTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val zone = TimeZone.getTimeZone("Asia/Shanghai")
 
@@ -47,5 +54,39 @@ class AppLogStampTest {
         val b = AppLog.formatStamp(millis(2026, 10, 29, 10, 0, 0, 999), zone)
         assertNotEquals(a, b)
         assertTrue(b > a)
+    }
+
+    @Test
+    fun `异步落盘支持批量写入、readFile 刷盘与非阻塞清空`() {
+        val logFile = File(tempFolder.newFolder("applog_async"), "test.log")
+        AppLog.clear()
+        AppLog.attachFile(logFile)
+        try {
+            AppLog.i("AsyncTest", "first-line")
+            assertTrue("首行应立即出现在内存快照", AppLog.lines.value.any { it.contains("first-line") })
+            repeat(40) { idx ->
+                AppLog.i("AsyncTest", "burst-$idx")
+            }
+            AppLog.w("AsyncTest", "warn-line")
+
+            assertTrue(AppLog.flush(2_000L))
+            val onDisk = AppLog.readFile()
+            assertTrue(onDisk.contains("first-line"))
+            assertTrue(onDisk.contains("burst-39"))
+            assertTrue(onDisk.contains("warn-line"))
+            assertTrue(AppLog.lines.value.any { it.contains("burst-39") })
+
+            AppLog.clear()
+            assertTrue(AppLog.lines.value.isEmpty())
+            assertEquals("", AppLog.readFile())
+
+            AppLog.i("AsyncTest", "after-clear")
+            assertTrue(AppLog.lines.value.any { it.contains("after-clear") })
+            assertTrue(AppLog.readFile().contains("after-clear"))
+        } finally {
+            AppLog.attachFile(null)
+            AppLog.clear()
+        }
+        assertFalse(logFile.exists() && !logFile.delete())
     }
 }

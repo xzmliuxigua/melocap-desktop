@@ -82,6 +82,55 @@ class DanmakuStoreTest {
     }
 
     @Test
+    fun testDanmakuStoreReadFlushesActiveOpenWriterAndReleasesHandle() {
+        val sessionDir = tempFolder.newFolder("active_read_session")
+        val store = DanmakuStore.open(sessionDir)
+        try {
+            repeat(25) { idx ->
+                store.append(DanmakuItem(atMillis = idx * 100L, text = "实时弹幕-$idx", user = "U$idx", uid = idx.toLong()))
+            }
+            // 读取仍在录制中的会话时应自动 flush 活跃写入器，确保全部可见
+            val liveRead = DanmakuStore.read(sessionDir)
+            assertEquals(25, liveRead.size)
+            assertEquals("实时弹幕-24", liveRead.last().text)
+            assertTrue(DanmakuStore.hasDanmaku(sessionDir))
+        } finally {
+            assertNotNull(store.finish())
+        }
+        // 关闭后 Windows 文件句柄已完全释放，文件可被直接删除
+        assertTrue(DanmakuStore.fileOf(sessionDir).delete())
+    }
+
+    @Test
+    fun testDanmakuStoreImmediatelyFlushesHighValueEventsAndPeriodicallyFlushesQuietRoom() {
+        val sessionDir = tempFolder.newFolder("danmaku_high_value_flush")
+        val file = DanmakuStore.fileOf(sessionDir)
+        val store = DanmakuStore.open(sessionDir)
+        try {
+            // 首条普通弹幕触发领先 flush
+            store.append(DanmakuItem(atMillis = 100L, text = "首条普通弹幕", user = "U0", uid = 1L))
+            // 紧接着的 SC / 礼物 / 上舰必须立即刷盘，不等 1s 周期
+            store.append(DanmakuItem(atMillis = 200L, text = "重要SC", user = "U1", uid = 2L, kind = DanmakuKind.SUPER_CHAT, price = 50))
+            store.append(DanmakuItem(atMillis = 300L, text = "重要礼物", user = "U2", uid = 3L, kind = DanmakuKind.GIFT, price = 10))
+            store.append(DanmakuItem(atMillis = 400L, text = "新舰长", user = "U3", uid = 4L, kind = DanmakuKind.MEMBER))
+            val immediateRaw = file.readText(Charsets.UTF_8)
+            assertTrue(immediateRaw.contains("重要SC"))
+            assertTrue(immediateRaw.contains("重要礼物"))
+            assertTrue(immediateRaw.contains("新舰长"))
+
+            // 紧接着的普通弹幕先缓冲，在房间转静默后由后台轻量定时 flush 自动落盘
+            store.append(DanmakuItem(atMillis = 500L, text = "静默前尾弹幕", user = "U4", uid = 5L))
+            val deadline = System.currentTimeMillis() + 3_500L
+            while (System.currentTimeMillis() < deadline && !file.readText(Charsets.UTF_8).contains("静默前尾弹幕")) {
+                Thread.sleep(100L)
+            }
+            assertTrue("静默房间缓冲弹幕应被后台定时 flush 刷出", file.readText(Charsets.UTF_8).contains("静默前尾弹幕"))
+        } finally {
+            store.finish()
+        }
+    }
+
+    @Test
     fun testDanmakuExportToAss() {
         val items = listOf(
             DanmakuItem(atMillis = 1000L, text = "第一条普通弹幕", user = "用户A", uid = 1L),

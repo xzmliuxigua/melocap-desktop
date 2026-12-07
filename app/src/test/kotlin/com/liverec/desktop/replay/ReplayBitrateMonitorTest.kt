@@ -236,4 +236,67 @@ class ReplayBitrateMonitorTest {
         assertEquals(0L, monitor.suggestLagCompensationMillis(triggerMediaMillis = 10_000L))
         assertEquals(0L, monitor.suggestLagCompensationMillis(triggerMediaMillis = 60_000L))
     }
+
+    @Test
+    fun `custom maxExtraMillis scales lookback window up to 20s and clamps shorter caps cleanly`() {
+        val monitor = ReplayBitrateMonitor()
+        // 0..83s 平稳 300 KB/s，84..88s 高能突增至 650 KB/s（早于 100s 触发 16 秒），89..99s 回落。
+        for (sec in 0 until 84) {
+            feedSecond(monitor, sec, 300 * 1024)
+        }
+        for (sec in 84..88) {
+            feedSecond(monitor, sec, 650 * 1024)
+        }
+        for (sec in 89..99) {
+            feedSecond(monitor, sec, 300 * 1024)
+        }
+
+        // 默认 8s 上限（自动回溯 10s）覆盖不到 16s 前的起手，返回 0。
+        assertEquals(0L, monitor.suggestLagCompensationMillis(triggerMediaMillis = 100_000L))
+        // 放宽到 18s 上限后自动扩展回溯窗口，精准识别 16s 前的动作起手。
+        assertEquals(
+            16_000L,
+            monitor.suggestLagCompensationMillis(triggerMediaMillis = 100_000L, maxExtraMillis = 18_000L),
+        )
+        // 若上限为 15s（自动回溯 17s），找到 16s 起手后钳位到 15s。
+        assertEquals(
+            15_000L,
+            monitor.suggestLagCompensationMillis(triggerMediaMillis = 100_000L, maxExtraMillis = 15_000L),
+        )
+        // 20s 满上限同样完整保留基线且不触发环形桶覆盖。
+        val maxCapMonitor = ReplayBitrateMonitor()
+        for (sec in 0 until 80) {
+            feedSecond(maxCapMonitor, sec, 300 * 1024)
+        }
+        for (sec in 80..83) {
+            feedSecond(maxCapMonitor, sec, 650 * 1024)
+        }
+        for (sec in 84..99) {
+            feedSecond(maxCapMonitor, sec, 300 * 1024)
+        }
+        assertEquals(
+            20_000L,
+            maxCapMonitor.suggestLagCompensationMillis(triggerMediaMillis = 100_000L, maxExtraMillis = 20_000L),
+        )
+
+        // 收紧上限到 3s / 2s 时，6s 前的起手被准确钳位。
+        val shortCapMonitor = ReplayBitrateMonitor()
+        for (sec in 0 until 54) {
+            feedSecond(shortCapMonitor, sec, 300 * 1024)
+        }
+        for (sec in 54..57) {
+            feedSecond(shortCapMonitor, sec, 650 * 1024)
+        }
+        for (sec in 58..59) {
+            feedSecond(shortCapMonitor, sec, 300 * 1024)
+        }
+        assertEquals(
+            3_000L,
+            shortCapMonitor.suggestLagCompensationMillis(triggerMediaMillis = 60_000L, maxExtraMillis = 3_000L),
+        )
+        assertEquals(
+            2_000L,
+            shortCapMonitor.suggestLagCompensationMillis(triggerMediaMillis = 60_000L, maxExtraMillis = 2_000L),
+        )
+    }
 }

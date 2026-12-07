@@ -1,9 +1,11 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,18 +22,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.liverec.desktop.danmaku.DensityBucket
+import com.liverec.desktop.danmaku.GiftSessionSummary
 import com.liverec.desktop.danmaku.densityBuckets
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -54,6 +61,7 @@ import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.splitSegments
+import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.Format
@@ -61,10 +69,69 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private data class IndexedDanmaku(
+    val index: Int,
+    val item: DanmakuItem,
+)
+
+private data class InspectorStats(
+    val totalCount: Int = 0,
+    val uniqueUsers: Int = 0,
+    val maxTimestampMs: Long = 0L,
+    val topUsers: List<Map.Entry<String, Int>> = emptyList(),
+    val minuteBuckets: List<DensityBucket> = emptyList(),
+    val giftSummary: GiftSessionSummary = GiftSessionSummary(),
+)
+
+private data class FilteredInspectorState(
+    val query: String = "",
+    val kind: DanmakuKind? = null,
+    val items: List<IndexedDanmaku> = emptyList(),
+    val timestamps: List<Long> = emptyList(),
+)
+
+private fun filterInspectorItems(
+    indexed: List<IndexedDanmaku>,
+    query: String,
+    kind: DanmakuKind?,
+): FilteredInspectorState {
+    if (query.isBlank() && kind == null) {
+        return FilteredInspectorState(
+            query = query,
+            kind = null,
+            items = indexed,
+            timestamps = indexed.map { it.item.atMillis },
+        )
+    }
+    val needle = query.trim()
+    val matched = ArrayList<IndexedDanmaku>()
+    val timestamps = ArrayList<Long>()
+    for (entry in indexed) {
+        val item = entry.item
+        if (kind != null && item.kind != kind) continue
+        if (needle.isNotEmpty() &&
+            !item.text.contains(needle, ignoreCase = true) &&
+            !item.user.contains(needle, ignoreCase = true) &&
+            item.medalName?.contains(needle, ignoreCase = true) != true
+        ) {
+            continue
+        }
+        matched += entry
+        timestamps += item.atMillis
+    }
+    return FilteredInspectorState(
+        query = query,
+        kind = kind,
+        items = matched,
+        timestamps = timestamps,
+    )
+}
 
 /**
  * 定位和高光回调参数均使用录制场次的源时间毫秒；调用方需按实际播放文件的时间线 sidecar 映射。
@@ -79,36 +146,77 @@ fun DanmakuInspectorDialog(
 ) {
     val coroutineScope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
-    var danmakuList by remember { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    var indexedDanmaku by remember(sessionDir) { mutableStateOf<List<IndexedDanmaku>>(emptyList()) }
+    var stats by remember(sessionDir) { mutableStateOf(InspectorStats()) }
+    var filteredState by remember(sessionDir) { mutableStateOf(FilteredInspectorState()) }
     var emoteBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var giftIconBitmaps by remember(sessionDir) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    val sessionMeta = remember(sessionDir) { SessionMetaStore.read(sessionDir) }
+    var sessionMeta by remember(sessionDir) { mutableStateOf<SessionMeta?>(null) }
     val sessionPlatform = sessionMeta?.platform
     val durationMillis = sessionMeta?.videoDurationMillis ?: 0L
-    val giftSummary = remember(danmakuList, sessionPlatform) { GiftMarkers.summarize(danmakuList, sessionPlatform) }
     var searchQuery by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
     var selectedKindFilter by remember { mutableStateOf<DanmakuKind?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val listState = rememberLazyListState()
     var pendingScrollBucket by remember { mutableStateOf<DensityBucket?>(null) }
 
-    // 异步加载弹幕（复用 DanmakuStore.read 完整保留表情 `e` 与 SC `h` 字段）并渐进加载表情图
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isEmpty()) {
+            debouncedQuery = ""
+        } else {
+            delay(150L)
+            debouncedQuery = searchQuery
+        }
+    }
+
+    // 异步读取场次元数据与弹幕，在后台线程单遍统计指标与分桶并渐进加载表情/礼物图标
     LaunchedEffect(sessionDir) {
         loading = true
         errorMessage = null
-        val (loadedItems, loadError) = withContext(Dispatchers.IO) {
+        val (loadedMeta, loadedItems, loadError) = withContext(Dispatchers.IO) {
+            val meta = SessionMetaStore.read(sessionDir)
             if (DanmakuStore.hasDanmaku(sessionDir)) {
                 try {
-                    DanmakuStore.read(sessionDir) to null
+                    Triple(meta, DanmakuStore.read(sessionDir), null)
                 } catch (e: Exception) {
-                    emptyList<DanmakuItem>() to "读取弹幕文件失败：${e.message}"
+                    Triple(meta, emptyList<DanmakuItem>(), "读取弹幕文件失败：${e.message}")
                 }
             } else {
-                emptyList<DanmakuItem>() to "未在该场次目录找到 danmaku.jsonl 文件"
+                Triple(meta, emptyList<DanmakuItem>(), "未在该场次目录找到 danmaku.jsonl 文件")
             }
         }
-        danmakuList = loadedItems
+        val platform = loadedMeta?.platform
+        val currentQuery = debouncedQuery
+        val currentKind = selectedKindFilter
+        val (computedIndexed, computedStats, computedFiltered) = withContext(Dispatchers.Default) {
+            val indexed = ArrayList<IndexedDanmaku>(loadedItems.size)
+            val timestamps = ArrayList<Long>(loadedItems.size)
+            val countsByUser = HashMap<String, Int>()
+            var maxTs = 0L
+            for (i in loadedItems.indices) {
+                val item = loadedItems[i]
+                indexed += IndexedDanmaku(i, item)
+                timestamps += item.atMillis
+                countsByUser[item.user] = (countsByUser[item.user] ?: 0) + 1
+                if (item.atMillis > maxTs) maxTs = item.atMillis
+            }
+            val topUsers = countsByUser.entries.sortedByDescending { it.value }.take(5)
+            val nextStats = InspectorStats(
+                totalCount = loadedItems.size,
+                uniqueUsers = countsByUser.size,
+                maxTimestampMs = maxTs,
+                topUsers = topUsers,
+                minuteBuckets = buildInspectorDensityBuckets(timestamps),
+                giftSummary = GiftMarkers.summarize(loadedItems, platform),
+            )
+            Triple(indexed, nextStats, filterInspectorItems(indexed, currentQuery, currentKind))
+        }
+        sessionMeta = loadedMeta
+        indexedDanmaku = computedIndexed
+        stats = computedStats
+        filteredState = computedFiltered
         errorMessage = loadError
         loading = false
 
@@ -123,7 +231,7 @@ fun DanmakuInspectorDialog(
                 AppLog.w("DanmakuInspector", "加载弹幕表情失败：${e.message}")
             }
         }
-        val giftIconUrls = GiftBannerLogic.iconUrlsOf(loadedItems, sessionPlatform)
+        val giftIconUrls = GiftBannerLogic.iconUrlsOf(loadedItems, platform)
         if (giftIconUrls.isNotEmpty()) {
             try {
                 EmoteImages.preloadProgressiveUrls(giftIconUrls) { snapshot ->
@@ -137,41 +245,41 @@ fun DanmakuInspectorDialog(
         }
     }
 
-    // 过滤弹幕
-    val filteredDanmaku = remember(danmakuList, searchQuery, selectedKindFilter) {
-        danmakuList.filter { item ->
-            val matchKind = selectedKindFilter == null || item.kind == selectedKindFilter
-            val matchSearch = searchQuery.isBlank() ||
-                item.text.contains(searchQuery, ignoreCase = true) ||
-                item.user.contains(searchQuery, ignoreCase = true) ||
-                (item.medalName?.contains(searchQuery, ignoreCase = true) == true)
-            matchKind && matchSearch
+    // 防抖后在后台线程池过滤弹幕，避免大列表阻塞 UI 线程
+    LaunchedEffect(indexedDanmaku, debouncedQuery, selectedKindFilter, loading) {
+        if (loading) return@LaunchedEffect
+        val current = filteredState
+        if (current.query == debouncedQuery &&
+            current.kind == selectedKindFilter &&
+            (debouncedQuery.isNotEmpty() || selectedKindFilter != null || current.items.size == indexedDanmaku.size)
+        ) {
+            return@LaunchedEffect
+        }
+        filteredState = withContext(Dispatchers.Default) {
+            filterInspectorItems(indexedDanmaku, debouncedQuery, selectedKindFilter)
         }
     }
 
-    LaunchedEffect(pendingScrollBucket, filteredDanmaku) {
+    val filteredDanmaku = filteredState.items
+
+    LaunchedEffect(pendingScrollBucket, filteredState) {
         val bucket = pendingScrollBucket ?: return@LaunchedEffect
-        val idx = findDanmakuIndexForBucket(filteredDanmaku.map { it.atMillis }, bucket)
+        if (filteredState.query.isNotEmpty() || filteredState.kind != null) return@LaunchedEffect
+        val idx = findDanmakuIndexForBucket(filteredState.timestamps, bucket)
         if (idx >= 0) {
             listState.animateScrollToItem(idx)
         }
         pendingScrollBucket = null
     }
 
-    // 统计指标
-    val totalCount = danmakuList.size
-    val uniqueUsers = remember(danmakuList) { danmakuList.map { it.user }.distinct().size }
-    val maxTimestampMs = remember(danmakuList) { danmakuList.maxOfOrNull { it.atMillis } ?: 0L }
+    // 统计指标（后台线程单遍计算结果）
+    val totalCount = stats.totalCount
+    val uniqueUsers = stats.uniqueUsers
+    val maxTimestampMs = stats.maxTimestampMs
     val effectiveDurationMillis = durationMillis.takeIf { it > 0L } ?: maxTimestampMs
-    val topUsers = remember(danmakuList) {
-        danmakuList.groupingBy { it.user }.eachCount()
-            .entries.sortedByDescending { it.value }.take(5)
-    }
-
-    // 按分钟（超 2 小时自动按等宽时段合并，上限 120 柱，避免截断末尾场次）分桶计算热度
-    val minuteBuckets = remember(danmakuList) {
-        buildInspectorDensityBuckets(danmakuList.map { it.atMillis })
-    }
+    val topUsers = stats.topUsers
+    val minuteBuckets = stats.minuteBuckets
+    val giftSummary = stats.giftSummary
 
     val blurTracker = LocalModalBlurTracker.current
     DisposableEffect(blurTracker) {
@@ -200,14 +308,19 @@ fun DanmakuInspectorDialog(
                     spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
                 )
                 .clip(modalShape)
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val cornerPx = 20.dp.toPx()
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(listOf(rimTop, rimBottom)),
-                        cornerRadius = CornerRadius(cornerPx, cornerPx),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
+                    val corner = CornerRadius(cornerPx, cornerPx)
+                    val rimBrush = Brush.verticalGradient(listOf(rimTop, rimBottom))
+                    val rimStroke = Stroke(width = 1.dp.toPx())
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            brush = rimBrush,
+                            cornerRadius = corner,
+                            style = rimStroke,
+                        )
+                    }
                 },
             color = frostedBg,
             tonalElevation = 0.dp,
@@ -250,7 +363,7 @@ fun DanmakuInspectorDialog(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         DesktopSecondaryButton(
-                            onClick = { DesktopUtils.openDirectory(sessionDir) },
+                            onClick = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(sessionDir) } },
                             modifier = Modifier.height(32.dp),
                         ) {
                             Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -343,41 +456,74 @@ fun DanmakuInspectorDialog(
                                 color = MaterialTheme.colorScheme.outline,
                             )
                         }
-                        Row(
+                        val peakColor = MaterialTheme.colorScheme.error
+                        val normalColor = MaterialTheme.colorScheme.primary
+                        val latestFilteredState by rememberUpdatedState(filteredState)
+                        val latestSearchQuery by rememberUpdatedState(searchQuery)
+                        val latestSelectedKind by rememberUpdatedState(selectedKindFilter)
+                        Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            minuteBuckets.forEach { bucket ->
-                                val heightDp = (bucket.ratio * 40).coerceAtLeast(3f).dp
-                                val isPeak = bucket.ratio > 0.75f
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(heightDp)
-                                        .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                                        .background(
-                                            if (isPeak) MaterialTheme.colorScheme.error
-                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.4f + bucket.ratio * 0.6f)
+                                .height(48.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .pointerInput(minuteBuckets) {
+                                    detectTapGestures { offset ->
+                                        val count = minuteBuckets.size
+                                        if (count <= 0 || size.width <= 0) return@detectTapGestures
+                                        val idx = ((offset.x / size.width.toFloat()) * count)
+                                            .toInt()
+                                            .coerceIn(0, count - 1)
+                                        val bucket = minuteBuckets[idx]
+                                        val directIndex = findDanmakuIndexForBucket(
+                                            latestFilteredState.timestamps,
+                                            bucket,
                                         )
-                                        .clickable {
-                                            val directIndex = findDanmakuIndexForBucket(
-                                                filteredDanmaku.map { it.atMillis },
-                                                bucket,
-                                            )
-                                            if (directIndex >= 0) {
-                                                coroutineScope.launch {
-                                                    listState.animateScrollToItem(directIndex)
-                                                }
-                                            } else if (searchQuery.isNotEmpty() || selectedKindFilter != null) {
-                                                searchQuery = ""
-                                                selectedKindFilter = null
-                                                pendingScrollBucket = bucket
+                                        if (directIndex >= 0) {
+                                            coroutineScope.launch {
+                                                listState.animateScrollToItem(directIndex)
                                             }
-                                        },
-                                )
+                                        } else if (latestSearchQuery.isNotEmpty() || latestSelectedKind != null) {
+                                            searchQuery = ""
+                                            debouncedQuery = ""
+                                            selectedKindFilter = null
+                                            pendingScrollBucket = bucket
+                                        }
+                                    }
+                                },
+                        ) {
+                            val count = minuteBuckets.size
+                            if (count <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
+                            val gapPx = 2.dp.toPx()
+                            val totalGap = gapPx * (count - 1).coerceAtLeast(0)
+                            val fitsGap = size.width > totalGap + count
+                            val barWidth = if (fitsGap) {
+                                (size.width - totalGap) / count
+                            } else {
+                                (size.width / count).coerceAtLeast(1f)
+                            }
+                            val step = if (fitsGap) barWidth + gapPx else size.width / count
+                            val maxBarHeight = 40.dp.toPx().coerceAtMost(size.height)
+                            val minBarHeight = 3.dp.toPx()
+                            val cornerPx = 2.dp.toPx()
+                            val corner = CornerRadius(cornerPx, cornerPx)
+                            clipRect {
+                                for (i in 0 until count) {
+                                    val bucket = minuteBuckets[i]
+                                    val barHeight = (bucket.ratio * maxBarHeight).coerceAtLeast(minBarHeight)
+                                    val x = i * step
+                                    val top = size.height - barHeight
+                                    val color = if (bucket.ratio > 0.75f) {
+                                        peakColor
+                                    } else {
+                                        normalColor.copy(alpha = (0.4f + bucket.ratio * 0.6f).coerceIn(0f, 1f))
+                                    }
+                                    drawRoundRect(
+                                        color = color,
+                                        topLeft = Offset(x, top),
+                                        size = Size(barWidth, barHeight + cornerPx),
+                                        cornerRadius = corner,
+                                    )
+                                }
                             }
                         }
                     }
@@ -473,9 +619,9 @@ fun DanmakuInspectorDialog(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             contentPadding = PaddingValues(8.dp),
                         ) {
-                            items(filteredDanmaku) { item ->
+                            items(filteredDanmaku, key = { it.index }) { entry ->
                                 DanmakuRow(
-                                    item = item,
+                                    item = entry.item,
                                     emoteBitmaps = emoteBitmaps,
                                     giftIconBitmaps = giftIconBitmaps,
                                     sessionPlatform = sessionPlatform,

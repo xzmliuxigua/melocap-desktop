@@ -4,22 +4,26 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 监控列表与全局偏好的持久化存储（desktop 版）。
@@ -28,10 +32,18 @@ class MonitorStore(val file: File = defaultFile()) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
+    private val persistLock = Any()
     private val writeLock = Mutex()
 
-    @Volatile
-    private var pendingWrite: Job? = null
+    private val dirtyGeneration = AtomicLong(0L)
+    private var persistedGeneration = 0L
+    private var activeFlushes = 0
+    private var writerJob: Job? = null
+    private var delayWakeup: CompletableDeferred<Unit>? = null
+    private var hasWrittenOnce = false
+    private var lastWriteStartedNanos = 0L
+
+    internal val diskWriteCount = AtomicInteger(0)
 
     private val _streamers = MutableStateFlow<List<Streamer>>(emptyList())
     val streamers: StateFlow<List<Streamer>> = _streamers.asStateFlow()
@@ -68,20 +80,27 @@ class MonitorStore(val file: File = defaultFile()) {
 
     fun upsert(streamer: Streamer) {
         val clean = streamer.sanitized()
-        synchronized(stateLock) {
-            _streamers.update { current ->
-                val index = current.indexOfFirst { it.id == clean.id }
-                if (index < 0) current + clean else current.toMutableList().apply { this[index] = clean }
-            }
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val index = current.indexOfFirst { it.id == clean.id }
+            if (index >= 0 && current[index] == clean) return@synchronized false
+            _streamers.value = if (index < 0) current + clean else current.toMutableList().apply { this[index] = clean }
+            dirtyGeneration.incrementAndGet()
+            true
         }
-        persistSoon()
+        if (changed) persistSoon()
     }
 
     fun remove(id: String) {
-        synchronized(stateLock) {
-            _streamers.update { current -> current.filterNot { it.id == id } }
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val next = current.filterNot { it.id == id }
+            if (next.size == current.size) return@synchronized false
+            _streamers.value = next
+            dirtyGeneration.incrementAndGet()
+            true
         }
-        persistSoon()
+        if (changed) persistSoon()
     }
 
     fun setEnabled(id: String, enabled: Boolean) {
@@ -123,48 +142,60 @@ class MonitorStore(val file: File = defaultFile()) {
     }
 
     private fun updateStreamer(id: String, transform: (Streamer) -> Streamer) {
-        var changed = false
-        synchronized(stateLock) {
-            _streamers.update { current ->
-                val index = current.indexOfFirst { it.id == id }
-                if (index < 0) return@update current
-                changed = true
-                current.toMutableList().apply { this[index] = transform(this[index]) }
-            }
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            val nextItem = transform(current[index])
+            if (nextItem == current[index]) return@synchronized false
+            _streamers.value = current.toMutableList().apply { this[index] = nextItem }
+            dirtyGeneration.incrementAndGet()
+            true
         }
         if (changed) persistSoon()
     }
 
     fun updateConfig(config: MonitorConfig) {
         val sanitized = config.sanitized()
-        synchronized(stateLock) {
+        val changed = synchronized(stateLock) {
+            if (_config.value == sanitized) return@synchronized false
             _config.value = sanitized
+            dirtyGeneration.incrementAndGet()
+            true
         }
+        if (!changed) return
         RecordingStorage.setRootDirectory(File(sanitized.recordingRootPath))
         persistSoon()
     }
 
     fun updateConfig(transform: (MonitorConfig) -> MonitorConfig) {
-        val sanitized = synchronized(stateLock) {
-            val next = transform(_config.value).sanitized()
+        val updated = synchronized(stateLock) {
+            val current = _config.value
+            val next = transform(current).sanitized()
+            if (current == next) return@synchronized null
             _config.value = next
+            dirtyGeneration.incrementAndGet()
             next
-        }
-        RecordingStorage.setRootDirectory(File(sanitized.recordingRootPath))
+        } ?: return
+        RecordingStorage.setRootDirectory(File(updated.recordingRootPath))
         persistSoon()
     }
 
     fun markOnboardingSeen(atMillis: Long) {
-        synchronized(stateLock) {
+        val changed = synchronized(stateLock) {
+            if (_onboardingSeenAtMillis.value == atMillis) return@synchronized false
             _onboardingSeenAtMillis.value = atMillis
+            dirtyGeneration.incrementAndGet()
+            true
         }
-        persistSoon()
+        if (changed) persistSoon()
     }
 
     fun markUpdateNotified(versionCode: Int) {
         val updated = synchronized(stateLock) {
             if (versionCode <= _lastNotifiedUpdateCode.value) return@synchronized false
             _lastNotifiedUpdateCode.value = versionCode
+            dirtyGeneration.incrementAndGet()
             true
         }
         if (updated) persistSoon()
@@ -175,6 +206,7 @@ class MonitorStore(val file: File = defaultFile()) {
             val outcome = ConfigTransfer.merge(_streamers.value, incoming)
             if (outcome.added > 0) {
                 _streamers.value = outcome.streamers
+                dirtyGeneration.incrementAndGet()
             }
             outcome.added
         }
@@ -183,33 +215,138 @@ class MonitorStore(val file: File = defaultFile()) {
     }
 
     fun updateStreamers(transform: (List<Streamer>) -> List<Streamer>) {
-        synchronized(stateLock) {
-            _streamers.update(transform)
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val next = transform(current)
+            if (next == current) return@synchronized false
+            _streamers.value = next
+            dirtyGeneration.incrementAndGet()
+            true
         }
-        persistSoon()
+        if (changed) persistSoon()
     }
 
     // ------------------------------------------------------------------ 落盘
 
+    /**
+     * 领先+尾随合批单写者：
+     * - 空闲时首次变更立即落盘，兼顾单次点击和单测零延迟；
+     * - 落盘期间或 [COALESCE_WINDOW_MILLIS] 窗口内的连续高频变更折叠为单次尾随原子 fsync。
+     */
     private fun persistSoon() {
-        pendingWrite = scope.launch {
-            writeLock.withLock { writeToDisk() }
+        synchronized(persistLock) {
+            if (writerJob?.isActive == true) return
+            writerJob = scope.launch {
+                drainPersistLoop()
+            }
+        }
+    }
+
+    private suspend fun drainPersistLoop() {
+        val current = currentCoroutineContext()[Job]
+        try {
+            while (true) {
+                val waitPlan: Pair<Long, CompletableDeferred<Unit>>? = synchronized(persistLock) {
+                    val dirty = dirtyGeneration.get()
+                    if (dirty <= persistedGeneration) {
+                        if (writerJob === current) writerJob = null
+                        return
+                    }
+                    if (!hasWrittenOnce || activeFlushes > 0) {
+                        null
+                    } else {
+                        val elapsedNanos = System.nanoTime() - lastWriteStartedNanos
+                        if (elapsedNanos >= COALESCE_WINDOW_NANOS) {
+                            null
+                        } else {
+                            val remainingMillis = ((COALESCE_WINDOW_NANOS - elapsedNanos) / 1_000_000L)
+                                .coerceAtLeast(1L)
+                            val wakeup = CompletableDeferred<Unit>()
+                            delayWakeup = wakeup
+                            remainingMillis to wakeup
+                        }
+                    }
+                }
+
+                if (waitPlan != null) {
+                    try {
+                        withTimeoutOrNull(waitPlan.first) { waitPlan.second.await() }
+                    } finally {
+                        synchronized(persistLock) {
+                            if (delayWakeup === waitPlan.second) delayWakeup = null
+                        }
+                    }
+                }
+
+                writeLock.withLock {
+                    val writeStartedNanos = System.nanoTime()
+                    val writtenGen = writeToDisk()
+                    if (writtenGen != null) {
+                        synchronized(persistLock) {
+                            if (writtenGen > persistedGeneration) persistedGeneration = writtenGen
+                            hasWrittenOnce = true
+                            lastWriteStartedNanos = writeStartedNanos
+                        }
+                    } else {
+                        // 写盘失败时不推进 persistedGeneration，跳出循环避免忙等，留待下次变更或 flush() 重试
+                        return
+                    }
+                }
+            }
+        } finally {
+            synchronized(persistLock) {
+                if (writerJob === current) {
+                    delayWakeup = null
+                    writerJob = null
+                }
+            }
         }
     }
 
     suspend fun flush() {
         withContext(NonCancellable + Dispatchers.IO) {
-            pendingWrite?.join()
-            writeLock.withLock { writeToDisk() }
+            val activeJob = synchronized(persistLock) {
+                activeFlushes++
+                delayWakeup?.complete(Unit)
+                writerJob
+            }
+            try {
+                activeJob?.join()
+                writeLock.withLock {
+                    val needWrite = synchronized(persistLock) {
+                        dirtyGeneration.get() > persistedGeneration || !file.isFile
+                    }
+                    if (needWrite) {
+                        val writeStartedNanos = System.nanoTime()
+                        val writtenGen = writeToDisk()
+                        if (writtenGen != null) {
+                            synchronized(persistLock) {
+                                if (writtenGen > persistedGeneration) persistedGeneration = writtenGen
+                                hasWrittenOnce = true
+                                lastWriteStartedNanos = writeStartedNanos
+                            }
+                        }
+                    }
+                }
+            } finally {
+                synchronized(persistLock) {
+                    activeFlushes = (activeFlushes - 1).coerceAtLeast(0)
+                }
+            }
         }
     }
 
-    private fun writeToDisk() {
-        try {
-            val text = synchronized(stateLock) { encode() }.toString(2)
+    private fun writeToDisk(): Long? {
+        val (snapshotGen, text) = synchronized(stateLock) {
+            dirtyGeneration.get() to encode().toString(2)
+        }
+        return try {
             AtomicFiles.writeTextAtomic(file, text, sync = true)
+            diskWriteCount.incrementAndGet()
+            snapshotGen
         } catch (e: Exception) {
             AppLog.e(TAG, "保存监控配置失败：${e.message}", e)
+            null
         }
     }
 
@@ -254,6 +391,8 @@ class MonitorStore(val file: File = defaultFile()) {
     companion object {
         private const val TAG = "MonitorStore"
         private const val SCHEMA_VERSION = 1
+        private const val COALESCE_WINDOW_MILLIS = 250L
+        private const val COALESCE_WINDOW_NANOS = COALESCE_WINDOW_MILLIS * 1_000_000L
 
         fun defaultFile(): File {
             val userHome = System.getProperty("user.home") ?: "."

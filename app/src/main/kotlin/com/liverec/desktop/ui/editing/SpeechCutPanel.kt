@@ -25,13 +25,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -59,15 +61,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -85,13 +91,17 @@ import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -116,7 +126,9 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToLong
 
 /** 时间线当前选中片段的轻量摘要，供「识别当前片段」菜单展示与禁用判定。 */
 data class SpeechCutSelectedSegmentInfo(
@@ -128,6 +140,55 @@ data class SpeechCutSelectedSegmentInfo(
 
 private val SILENCE_THRESHOLD_CHOICES = listOf(600L to "0.6s", 1_000L to "1.0s", 1_500L to "1.5s")
 private val PAUSE_PADDING_CHOICES = listOf(0L to "0ms", 80L to "80ms", 120L to "120ms", 200L to "200ms")
+
+internal const val SPEECH_CUT_MIN_SILENCE_MS = 200L
+internal const val SPEECH_CUT_MAX_SILENCE_MS = 5_000L
+internal const val SPEECH_CUT_MIN_PADDING_MS = 0L
+internal const val SPEECH_CUT_MAX_PADDING_MS = 500L
+
+private fun normalizeSpeechCutNumericText(raw: String): String = buildString(raw.length) {
+    for (ch in raw) {
+        append(
+            when (ch) {
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                '．', '。' -> '.'
+                '－' -> '-'
+                else -> ch
+            },
+        )
+    }
+}
+
+/** 解析用户输入的口播静音阈值（秒，支持小数如 `0.4` / `2.5` 与全角数字标点），合法值钳位至 `200..5000ms`。 */
+internal fun parseSpeechCutSilenceThresholdMillis(raw: String): Long? {
+    val secs = normalizeSpeechCutNumericText(raw).trim().toDoubleOrNull() ?: return null
+    if (!secs.isFinite() || secs < 0.0) return null
+    return (secs * 1000.0).roundToLong().coerceIn(SPEECH_CUT_MIN_SILENCE_MS, SPEECH_CUT_MAX_SILENCE_MS)
+}
+
+/** 解析用户输入的口播呼吸留白（毫秒，支持全角数字），合法值钳位至 `0..500ms`。 */
+internal fun parseSpeechCutPaddingMillis(raw: String): Long? {
+    val ms = normalizeSpeechCutNumericText(raw).trim().toLongOrNull() ?: return null
+    if (ms < 0L) return null
+    return ms.coerceIn(SPEECH_CUT_MIN_PADDING_MS, SPEECH_CUT_MAX_PADDING_MS)
+}
+
+private fun sanitizeSpeechCutNumeric(raw: String, allowDecimal: Boolean): String {
+    val normalized = normalizeSpeechCutNumericText(raw)
+    val sb = StringBuilder(normalized.length)
+    var hasDot = false
+    for (ch in normalized) {
+        when {
+            ch in '0'..'9' -> sb.append(ch)
+            allowDecimal && ch == '.' && !hasDot -> {
+                if (sb.isEmpty()) sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    return sb.toString()
+}
 
 /** 对口播文本内的关键词命中区段做大小写不敏感高亮。 */
 internal fun buildHighlightedSpeechText(
@@ -252,6 +313,18 @@ fun SpeechCutPanel(
     val visibleEntries = remember(document, showDeleted) { document.visibleEntries(showDeleted) }
     val visibleIds = remember(visibleEntries) { visibleEntries.map { it.id } }
     val entryById = remember(document) { document.entries.associateBy { it.id } }
+    val paragraphs = remember(visibleEntries) { groupSpeechCutParagraphs(visibleEntries) }
+    val paragraphIndexByEntryId = remember(paragraphs) {
+        buildMap(visibleEntries.size) {
+            paragraphs.forEachIndexed { pIdx, paragraph ->
+                for (entry in paragraph.entries) {
+                    put(entry.id, pIdx)
+                }
+            }
+        }
+    }
+    val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
     // 清理已不存在的选中 ID（例如切换项目或撤销后）
     LaunchedEffect(entryById) {
@@ -294,10 +367,12 @@ fun SpeechCutPanel(
         val target = entryById[id] ?: return
         selectedEntryIds = setOf(id)
         selectionAnchorId = id
+        paragraphIndexByEntryId[id]?.let { pIdx ->
+            coroutineScope.launch { listState.animateScrollToItem(pIdx) }
+        }
         onSeek(target.startMillis)
     }
 
-    val scrollState = rememberScrollState()
     val isRecognizing = recognitionProgress != null
 
     val contentBlock: @Composable () -> Unit = {
@@ -736,53 +811,19 @@ fun SpeechCutPanel(
                     )
                     DropdownMenu(
                         expanded = silenceSettingsExpanded,
-                        onDismissRequest = { silenceSettingsExpanded = false },
+                        onDismissRequest = {
+                            silenceSettingsExpanded = false
+                            currentOnTextEditingChange(false)
+                        },
                         containerColor = EditorColors.OverlaySurface,
                         border = BorderStroke(0.8.dp, EditorColors.Divider),
                         shape = RoundedCornerShape(10.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.widthIn(min = 196.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "静音气口判定阈值",
-                                color = EditorColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                SILENCE_THRESHOLD_CHOICES.forEach { (ms, label) ->
-                                    val active = options.minPauseMillis == ms
-                                    CompactOptionPill(
-                                        label = label,
-                                        selected = active,
-                                        onClick = {
-                                            onOptionsChange(options.copy(minPauseMillis = ms).sanitized())
-                                        },
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = EditorColors.Divider, thickness = 0.6.dp)
-                            Text(
-                                text = "剪除后保留呼吸留白",
-                                color = EditorColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                PAUSE_PADDING_CHOICES.forEach { (ms, label) ->
-                                    val active = options.keepPausePaddingMillis == ms
-                                    CompactOptionPill(
-                                        label = label,
-                                        selected = active,
-                                        onClick = {
-                                            onOptionsChange(options.copy(keepPausePaddingMillis = ms).sanitized())
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        SpeechCutSilenceTuningMenuContent(
+                            options = options,
+                            onOptionsChange = onOptionsChange,
+                            onTextEditingChange = currentOnTextEditingChange,
+                        )
                     }
                 }
 
@@ -880,13 +921,13 @@ fun SpeechCutPanel(
                     )
                 } else {
                     SpeechCutTranscriptFlow(
-                        entries = visibleEntries,
+                        paragraphs = paragraphs,
                         document = document,
                         playheadMsProvider = playheadMsProvider,
                         selectedEntryIds = selectedEntryIds,
                         searchQuery = searchQuery,
                         focusedMatchId = focusedMatchId,
-                        scrollState = scrollState,
+                        listState = listState,
                         onEntryClick = { entry ->
                             val (nextSel, nextAnchor) = computeMultiSelectEntryIds(
                                 visibleIds = visibleIds,
@@ -901,9 +942,12 @@ fun SpeechCutPanel(
                             onSeek(entry.startMillis)
                         },
                     )
-                    if (scrollState.maxValue > 0) {
+                    val canScroll by remember(listState) {
+                        derivedStateOf { listState.canScrollForward || listState.canScrollBackward }
+                    }
+                    if (canScroll) {
                         AppVerticalScrollbar(
-                            scrollState = scrollState,
+                            listState = listState,
                             modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp),
                         )
                     }
@@ -973,57 +1017,204 @@ fun SpeechCutPanel(
     }
 }
 
+private data class SpeechCutParagraph(
+    val key: String,
+    val entries: List<SpeechCutEntry>,
+)
+
+private const val MAX_ENTRIES_PER_PARAGRAPH = 8
+private const val MAX_CHARS_PER_PARAGRAPH = 120
+private const val PARAGRAPH_BREAK_PAUSE_MILLIS = 2_000L
+
+private fun groupSpeechCutParagraphs(entries: List<SpeechCutEntry>): List<SpeechCutParagraph> {
+    if (entries.isEmpty()) return emptyList()
+    val result = ArrayList<SpeechCutParagraph>((entries.size / 6).coerceAtLeast(1))
+    var current = ArrayList<SpeechCutEntry>(MAX_ENTRIES_PER_PARAGRAPH)
+    var chars = 0
+    fun flush() {
+        if (current.isEmpty()) return
+        result += SpeechCutParagraph(
+            key = "para-${current.first().id}",
+            entries = current,
+        )
+        current = ArrayList(MAX_ENTRIES_PER_PARAGRAPH)
+        chars = 0
+    }
+    for (entry in entries) {
+        val entryChars = when (entry) {
+            is SpeechCutEntry.Utterance -> entry.text.length
+            is SpeechCutEntry.Pause -> 8
+        }
+        if (current.isNotEmpty() &&
+            (current.size >= MAX_ENTRIES_PER_PARAGRAPH || chars + entryChars > MAX_CHARS_PER_PARAGRAPH)
+        ) {
+            flush()
+        }
+        current += entry
+        chars += entryChars
+        if (entry is SpeechCutEntry.Pause && entry.durationMillis >= PARAGRAPH_BREAK_PAUSE_MILLIS) {
+            flush()
+        }
+    }
+    flush()
+    return result
+}
+
+/** O(log N) 有效条目定位索引（前缀最大结束时间二分），避免 30fps `derivedStateOf` 线性扫描千级口播列表。 */
+private class ActiveSpeechEntryIndex(entries: List<SpeechCutEntry>) {
+    private val active: List<SpeechCutEntry> = entries.filterNot { it.deleted }
+    private val prefixMaxEnd: LongArray = LongArray(active.size).also { arr ->
+        var maxEnd = Long.MIN_VALUE
+        for (i in active.indices) {
+            val end = active[i].endMillis
+            if (end > maxEnd) maxEnd = end
+            arr[i] = maxEnd
+        }
+    }
+
+    fun entryIdAt(timelineMillis: Long): String? {
+        if (timelineMillis < 0L || active.isEmpty()) return null
+        var lo = 0
+        var hi = active.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (prefixMaxEnd[mid] <= timelineMillis) lo = mid + 1 else hi = mid
+        }
+        if (lo < active.size) {
+            val cand = active[lo]
+            if (timelineMillis >= cand.startMillis && timelineMillis < cand.endMillis) {
+                return cand.id
+            }
+        }
+        var i = lo - 1
+        while (i >= 0 && prefixMaxEnd[i] >= timelineMillis) {
+            if (active[i].endMillis == timelineMillis) return active[i].id
+            i--
+        }
+        return null
+    }
+}
+
+private fun formatEntryHoverHint(entry: SpeechCutEntry): String = when (entry) {
+    is SpeechCutEntry.Utterance -> buildString {
+        append(timecode(entry.startMillis))
+        append(" - ")
+        append(timecode(entry.endMillis))
+        if (entry.deleted) {
+            append(" · 已删除")
+        } else {
+            val reason = entry.fillerReason ?: if (entry.isRepeat) "检测到相邻重复口吃" else null
+            if (!reason.isNullOrBlank()) {
+                append(" · ")
+                append(reason)
+            }
+        }
+        if (!entry.translation.isNullOrBlank()) {
+            append(" · 译：")
+            append(entry.translation)
+        }
+    }
+    is SpeechCutEntry.Pause -> if (entry.deleted) {
+        "已删除静音停顿 ${entry.formatLabel()}"
+    } else {
+        "静音停顿 ${entry.formatLabel()}（${timecode(entry.startMillis)} - ${timecode(entry.endMillis)}）"
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeechCutTranscriptFlow(
-    entries: List<SpeechCutEntry>,
+    paragraphs: List<SpeechCutParagraph>,
     document: SpeechCutDocument,
     playheadMsProvider: () -> Long,
     selectedEntryIds: Set<String>,
     searchQuery: String,
     focusedMatchId: String?,
-    scrollState: androidx.compose.foundation.ScrollState,
+    listState: LazyListState,
     onEntryClick: (SpeechCutEntry) -> Unit,
 ) {
-    // 将 playhead 读取收敛到 Flow 层内部，减少外层工具条重组
-    val playheadMs = playheadMsProvider()
-    val activeEntryId = document.entryAt(playheadMs)?.id
+    // 使用 derivedStateOf + 前缀最大结束时间二分索引，仅在当前命中词条切换时重组，彻底隔离 30fps 播放头更新
+    val activeIndex = remember(document) { ActiveSpeechEntryIndex(document.entries) }
+    val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
+    val activeEntryId by remember(activeIndex) {
+        derivedStateOf { activeIndex.entryIdAt(currentPlayheadProvider()) }
+    }
+    var hoveredEntry by remember(document) { mutableStateOf<SpeechCutEntry?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .desktopSmoothWheelScroll(scrollState)
-            .verticalScroll(scrollState)
-            .padding(end = 8.dp, top = 2.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .desktopSmoothWheelScroll(listState),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 6.dp, end = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            entries.forEach { entry ->
-                val isSelected = entry.id in selectedEntryIds
-                val isPlayingHere = !entry.deleted && entry.id == activeEntryId
-                val isFocusedSearchMatch = entry.id == focusedMatchId
-                when (entry) {
-                    is SpeechCutEntry.Pause -> PauseTokenChip(
-                        entry = entry,
-                        selected = isSelected,
-                        activePlayhead = isPlayingHere,
-                        onClick = { onEntryClick(entry) },
-                    )
-                    is SpeechCutEntry.Utterance -> UtteranceTokenChip(
-                        entry = entry,
-                        selected = isSelected,
-                        activePlayhead = isPlayingHere,
-                        focusedMatch = isFocusedSearchMatch,
-                        searchQuery = searchQuery,
-                        onClick = { onEntryClick(entry) },
-                    )
+            items(
+                items = paragraphs,
+                key = { it.key },
+                contentType = { "speech_paragraph" },
+            ) { paragraph ->
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    paragraph.entries.forEach { entry ->
+                        androidx.compose.runtime.key(entry.id) {
+                            val isSelected = entry.id in selectedEntryIds
+                            val isPlayingHere = !entry.deleted && entry.id == activeEntryId
+                            val isFocusedSearchMatch = entry.id == focusedMatchId
+                            when (entry) {
+                                is SpeechCutEntry.Pause -> PauseTokenChip(
+                                    entry = entry,
+                                    selected = isSelected,
+                                    activePlayhead = isPlayingHere,
+                                    onHoverChange = { isHovered ->
+                                        if (isHovered) {
+                                            hoveredEntry = entry
+                                        } else if (hoveredEntry?.id == entry.id) {
+                                            hoveredEntry = null
+                                        }
+                                    },
+                                    onClick = { onEntryClick(entry) },
+                                )
+                                is SpeechCutEntry.Utterance -> UtteranceTokenChip(
+                                    entry = entry,
+                                    selected = isSelected,
+                                    activePlayhead = isPlayingHere,
+                                    focusedMatch = isFocusedSearchMatch,
+                                    searchQuery = searchQuery,
+                                    onHoverChange = { isHovered ->
+                                        if (isHovered) {
+                                            hoveredEntry = entry
+                                        } else if (hoveredEntry?.id == entry.id) {
+                                            hoveredEntry = null
+                                        }
+                                    },
+                                    onClick = { onEntryClick(entry) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        // 轻量悬停信息栏：替代为上千个词条逐一创建重型 TooltipBox/Popup
+        val currentHovered = hoveredEntry
+        Text(
+            text = currentHovered?.let(::formatEntryHoverHint) ?: "点击词条定位 · Ctrl/Shift 多选 · 悬停查看时间戳",
+            color = if (currentHovered != null) EditorColors.TextPrimary.copy(alpha = 0.84f) else EditorColors.TextSecondary.copy(alpha = 0.72f),
+            fontSize = 10.sp,
+            style = TabularNumberStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 3.dp, end = 6.dp),
+        )
     }
 }
 
@@ -1034,10 +1225,16 @@ private fun UtteranceTokenChip(
     activePlayhead: Boolean,
     focusedMatch: Boolean,
     searchQuery: String,
+    onHoverChange: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
     val interaction = remember(entry.id) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val latestHoverChange by rememberUpdatedState(onHoverChange)
+    LaunchedEffect(entry.id, hovered) { latestHoverChange(hovered) }
+    DisposableEffect(entry.id) {
+        onDispose { latestHoverChange(false) }
+    }
     val isFlagged = !entry.deleted && (entry.isFiller || entry.isRepeat)
     val shape = RoundedCornerShape(6.dp)
 
@@ -1063,25 +1260,6 @@ private fun UtteranceTokenChip(
         else -> EditorColors.TextPrimary.copy(alpha = 0.94f)
     }
 
-    val tooltipText = buildString {
-        append(timecode(entry.startMillis))
-        append(" - ")
-        append(timecode(entry.endMillis))
-        if (entry.deleted) {
-            append(" · 已删除")
-        } else {
-            val reason = entry.fillerReason ?: if (entry.isRepeat) "检测到相邻重复口吃" else null
-            if (!reason.isNullOrBlank()) {
-                append(" · ")
-                append(reason)
-            }
-        }
-        if (!entry.translation.isNullOrBlank()) {
-            append("\n译文：")
-            append(entry.translation)
-        }
-    }
-
     val highlightBg = if (focusedMatch) {
         EditorColors.Warning.copy(alpha = 0.45f)
     } else {
@@ -1097,56 +1275,54 @@ private fun UtteranceTokenChip(
         )
     }
 
-    AppTooltip(tooltipText) {
-        Row(
-            modifier = Modifier
-                .clip(shape)
-                .background(bg)
-                .then(if (borderColor != Color.Transparent) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 5.dp, vertical = 2.5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            if (isFlagged) {
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(EditorColors.Warning),
-                )
-            }
-            Text(
-                text = highlighted,
-                color = textColor,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                fontWeight = if (activePlayhead || selected) FontWeight.Medium else FontWeight.Normal,
-                textDecoration = when {
-                    entry.deleted -> TextDecoration.LineThrough
-                    isFlagged -> TextDecoration.Underline
-                    else -> TextDecoration.None
-                },
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .then(if (borderColor != Color.Transparent) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
             )
-            if (isFlagged) {
-                Text(
-                    text = if (entry.isRepeat && !entry.isFiller) "重复" else "水词",
-                    color = EditorColors.Warning,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(EditorColors.Warning.copy(alpha = 0.16f))
-                        .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
-                )
-            }
+            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (isFlagged) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(EditorColors.Warning),
+            )
+        }
+        Text(
+            text = highlighted,
+            color = textColor,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            fontWeight = if (activePlayhead || selected) FontWeight.Medium else FontWeight.Normal,
+            textDecoration = when {
+                entry.deleted -> TextDecoration.LineThrough
+                isFlagged -> TextDecoration.Underline
+                else -> TextDecoration.None
+            },
+        )
+        if (isFlagged) {
+            Text(
+                text = if (entry.isRepeat && !entry.isFiller) "重复" else "水词",
+                color = EditorColors.Warning,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(EditorColors.Warning.copy(alpha = 0.16f))
+                    .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
+            )
         }
     }
 }
@@ -1156,10 +1332,16 @@ private fun PauseTokenChip(
     entry: SpeechCutEntry.Pause,
     selected: Boolean,
     activePlayhead: Boolean,
+    onHoverChange: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
     val interaction = remember(entry.id) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val latestHoverChange by rememberUpdatedState(onHoverChange)
+    LaunchedEffect(entry.id, hovered) { latestHoverChange(hovered) }
+    DisposableEffect(entry.id) {
+        onDispose { latestHoverChange(false) }
+    }
     val shape = RoundedCornerShape(6.dp)
     val bg = when {
         entry.deleted -> EditorColors.Track.copy(alpha = 0.55f)
@@ -1179,38 +1361,31 @@ private fun PauseTokenChip(
         selected -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
-    val tooltip = if (entry.deleted) {
-        "已删除静音停顿 ${entry.formatLabel()}"
-    } else {
-        "静音停顿 ${entry.formatLabel()}（${timecode(entry.startMillis)} - ${timecode(entry.endMillis)}），点击跳转并可选中删除"
-    }
 
-    AppTooltip(tooltip) {
-        Box(
-            modifier = Modifier
-                .clip(shape)
-                .background(bg)
-                .border(0.7.dp, border, shape)
-                .hoverable(interaction)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .padding(horizontal = 5.dp, vertical = 2.5.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = entry.formatLabel(),
-                color = ink,
-                fontSize = 10.5.sp,
-                style = TabularNumberStyle,
-                textDecoration = if (entry.deleted) TextDecoration.LineThrough else TextDecoration.None,
-                maxLines = 1,
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(bg)
+            .border(0.7.dp, border, shape)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
             )
-        }
+            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = entry.formatLabel(),
+            color = ink,
+            fontSize = 10.5.sp,
+            style = TabularNumberStyle,
+            textDecoration = if (entry.deleted) TextDecoration.LineThrough else TextDecoration.None,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1585,15 +1760,359 @@ private fun SpeechToolbarChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpeechCutSilenceTuningMenuContent(
+    options: SpeechCutOptions,
+    onOptionsChange: (SpeechCutOptions) -> Unit,
+    onTextEditingChange: (Boolean) -> Unit,
+) {
+    var thresholdCustomExpanded by remember { mutableStateOf(false) }
+    var paddingCustomExpanded by remember { mutableStateOf(false) }
+    var thresholdFocused by remember { mutableStateOf(false) }
+    var paddingFocused by remember { mutableStateOf(false) }
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+
+    LaunchedEffect(thresholdFocused, paddingFocused) {
+        currentOnTextEditingChange(thresholdFocused || paddingFocused)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { currentOnTextEditingChange(false) }
+    }
+
+    val isCustomThreshold = SILENCE_THRESHOLD_CHOICES.none { it.first == options.minPauseMillis }
+    val isCustomPadding = PAUSE_PADDING_CHOICES.none { it.first == options.keepPausePaddingMillis }
+
+    Column(
+        modifier = Modifier.widthIn(min = 248.dp, max = 276.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // 1. 静音气口判定阈值
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "静音气口判定阈值",
+                color = EditorColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "≥${formatThresholdSec(options.minPauseMillis)}",
+                color = EditorColors.Accent,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SILENCE_THRESHOLD_CHOICES.forEach { (ms, label) ->
+                val active = options.minPauseMillis == ms && !thresholdCustomExpanded
+                CompactOptionPill(
+                    label = label,
+                    selected = active,
+                    onClick = {
+                        thresholdCustomExpanded = false
+                        onOptionsChange(options.copy(minPauseMillis = ms).sanitized())
+                    },
+                )
+            }
+            CompactOptionPill(
+                label = if (isCustomThreshold) "自定义 ${formatThresholdSec(options.minPauseMillis)}" else "自定义",
+                selected = isCustomThreshold || thresholdCustomExpanded,
+                onClick = { thresholdCustomExpanded = !thresholdCustomExpanded },
+                modifier = Modifier.testTag("speech-cut-threshold-custom-chip"),
+            )
+        }
+        if (thresholdCustomExpanded) {
+            SpeechCutInlineCustomStepper(
+                initialText = formatThresholdSec(options.minPauseMillis).removeSuffix("s"),
+                allowDecimal = true,
+                suffix = "s",
+                rangeHint = "范围 0.2 ~ 5.0 秒（Enter 应用）",
+                stepDelta = { raw, dir ->
+                    val base = parseSpeechCutSilenceThresholdMillis(raw) ?: options.minPauseMillis
+                    val next = (base + dir * 100L).coerceIn(SPEECH_CUT_MIN_SILENCE_MS, SPEECH_CUT_MAX_SILENCE_MS)
+                    formatThresholdSec(next).removeSuffix("s")
+                },
+                onApply = { raw ->
+                    val ms = parseSpeechCutSilenceThresholdMillis(raw) ?: return@SpeechCutInlineCustomStepper
+                    onOptionsChange(options.copy(minPauseMillis = ms).sanitized())
+                    thresholdCustomExpanded = false
+                },
+                onCancel = { thresholdCustomExpanded = false },
+                onFocusChanged = { thresholdFocused = it },
+                tagPrefix = "speech-cut-threshold",
+            )
+        }
+
+        HorizontalDivider(color = EditorColors.Divider, thickness = 0.6.dp)
+
+        // 2. 剪除后保留呼吸留白
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "剪除后保留呼吸留白",
+                color = EditorColors.TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "${options.keepPausePaddingMillis}ms",
+                color = EditorColors.Accent,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            PAUSE_PADDING_CHOICES.forEach { (ms, label) ->
+                val active = options.keepPausePaddingMillis == ms && !paddingCustomExpanded
+                CompactOptionPill(
+                    label = label,
+                    selected = active,
+                    onClick = {
+                        paddingCustomExpanded = false
+                        onOptionsChange(options.copy(keepPausePaddingMillis = ms).sanitized())
+                    },
+                )
+            }
+            CompactOptionPill(
+                label = if (isCustomPadding) "自定义 ${options.keepPausePaddingMillis}ms" else "自定义",
+                selected = isCustomPadding || paddingCustomExpanded,
+                onClick = { paddingCustomExpanded = !paddingCustomExpanded },
+                modifier = Modifier.testTag("speech-cut-padding-custom-chip"),
+            )
+        }
+        if (paddingCustomExpanded) {
+            SpeechCutInlineCustomStepper(
+                initialText = options.keepPausePaddingMillis.coerceIn(SPEECH_CUT_MIN_PADDING_MS, SPEECH_CUT_MAX_PADDING_MS).toString(),
+                allowDecimal = false,
+                suffix = "ms",
+                rangeHint = "范围 0 ~ 500 毫秒（Enter 应用）",
+                stepDelta = { raw, dir ->
+                    val base = parseSpeechCutPaddingMillis(raw) ?: options.keepPausePaddingMillis
+                    val next = (base + dir * 20L).coerceIn(SPEECH_CUT_MIN_PADDING_MS, SPEECH_CUT_MAX_PADDING_MS)
+                    next.toString()
+                },
+                onApply = { raw ->
+                    val ms = parseSpeechCutPaddingMillis(raw) ?: return@SpeechCutInlineCustomStepper
+                    onOptionsChange(options.copy(keepPausePaddingMillis = ms).sanitized())
+                    paddingCustomExpanded = false
+                },
+                onCancel = { paddingCustomExpanded = false },
+                onFocusChanged = { paddingFocused = it },
+                tagPrefix = "speech-cut-padding",
+            )
+        }
+    }
+}
+
+@Composable
+private fun SpeechCutInlineCustomStepper(
+    initialText: String,
+    allowDecimal: Boolean,
+    suffix: String,
+    rangeHint: String,
+    stepDelta: (currentText: String, dir: Int) -> String,
+    onApply: (String) -> Unit,
+    onCancel: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+    tagPrefix: String,
+) {
+    var fieldValue by remember(initialText) {
+        mutableStateOf(TextFieldValue(initialText, TextRange(0, initialText.length)))
+    }
+    val focusRequester = remember { FocusRequester() }
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnFocusChanged(false) }
+    }
+
+    val panelShape = RoundedCornerShape(7.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(panelShape)
+            .background(EditorColors.Panel)
+            .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.45f), panelShape)
+            .padding(horizontal = 6.dp, vertical = 5.dp)
+            .testTag("$tagPrefix-custom-row"),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SpeechCutStepperBtn(
+                label = "−",
+                onClick = {
+                    val next = stepDelta(fieldValue.text, -1)
+                    fieldValue = TextFieldValue(next, TextRange(next.length))
+                },
+                modifier = Modifier.testTag("$tagPrefix-minus"),
+            )
+            val inputShape = RoundedCornerShape(6.dp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(24.dp)
+                    .clip(inputShape)
+                    .background(EditorColors.InputBackground)
+                    .border(0.7.dp, EditorColors.Divider, inputShape)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                BasicTextField(
+                    value = fieldValue,
+                    onValueChange = { next ->
+                        val cleaned = sanitizeSpeechCutNumeric(next.text, allowDecimal).take(5)
+                        val start = next.selection.start.coerceIn(0, cleaned.length)
+                        val end = next.selection.end.coerceIn(0, cleaned.length)
+                        fieldValue = next.copy(text = cleaned, selection = TextRange(start, end))
+                    },
+                    singleLine = true,
+                    textStyle = TabularNumberStyle.copy(
+                        fontFamily = DesktopFontFamily,
+                        fontSize = 11.sp,
+                        color = EditorColors.TextPrimary,
+                        textAlign = TextAlign.End,
+                    ),
+                    cursorBrush = SolidColor(EditorColors.Accent),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { onApply(fieldValue.text) }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester)
+                        .testTag("$tagPrefix-input")
+                        .onFocusChanged { currentOnFocusChanged(it.isFocused) }
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (event.key) {
+                                Key.Enter, Key.NumPadEnter -> {
+                                    onApply(fieldValue.text)
+                                    true
+                                }
+                                Key.Escape -> {
+                                    onCancel()
+                                    true
+                                }
+                                Key.DirectionUp -> {
+                                    val next = stepDelta(fieldValue.text, 1)
+                                    fieldValue = TextFieldValue(next, TextRange(next.length))
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    val next = stepDelta(fieldValue.text, -1)
+                                    fieldValue = TextFieldValue(next, TextRange(next.length))
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                )
+                Text(
+                    text = suffix,
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.sp,
+                    style = TabularNumberStyle,
+                )
+            }
+            SpeechCutStepperBtn(
+                label = "+",
+                onClick = {
+                    val next = stepDelta(fieldValue.text, 1)
+                    fieldValue = TextFieldValue(next, TextRange(next.length))
+                },
+                modifier = Modifier.testTag("$tagPrefix-plus"),
+            )
+            val applyShape = RoundedCornerShape(6.dp)
+            Box(
+                modifier = Modifier
+                    .height(24.dp)
+                    .clip(applyShape)
+                    .background(EditorColors.Accent)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(role = Role.Button) { onApply(fieldValue.text) }
+                    .padding(horizontal = 8.dp)
+                    .testTag("$tagPrefix-apply"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "应用",
+                    color = EditorColors.OnAccent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Text(
+            text = rangeHint,
+            color = EditorColors.TextSecondary,
+            fontSize = 9.5.sp,
+            style = TabularNumberStyle,
+        )
+    }
+}
+
+@Composable
+private fun SpeechCutStepperBtn(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(shape)
+            .background(EditorColors.Raised)
+            .border(0.7.dp, EditorColors.Divider, shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = EditorColors.TextPrimary,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TabularNumberStyle,
+        )
+    }
+}
+
 @Composable
 private fun CompactOptionPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(6.dp)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .background(if (selected) EditorColors.AccentSoft else EditorColors.Raised)
             .border(0.7.dp, if (selected) EditorColors.Accent.copy(alpha = 0.6f) else EditorColors.Divider, shape)
@@ -1692,5 +2211,11 @@ private fun SpeechCutEmptyState(
     }
 }
 
-private fun formatThresholdSec(millis: Long): String =
-    String.format(Locale.US, "%.1fs", millis.coerceAtLeast(100L) / 1000.0)
+internal fun formatThresholdSec(millis: Long): String {
+    val safe = millis.coerceAtLeast(100L)
+    return if (safe % 100L == 0L) {
+        String.format(Locale.US, "%.1fs", safe / 1000.0)
+    } else {
+        String.format(Locale.US, "%.2f", safe / 1000.0).trimEnd('0').trimEnd('.') + "s"
+    }
+}

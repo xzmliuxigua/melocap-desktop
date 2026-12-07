@@ -57,12 +57,13 @@ internal object ConfigCodec {
         put("maxConcurrentRecordings", config.maxConcurrentRecordings)
         put("maxConcurrentConversions", config.maxConcurrentConversions)
         put("autoStartOnBoot", config.autoStartOnBoot)
+        val cleanCleanup = config.cleanup.sanitized()
         put(
             "cleanup",
             JSONObject().apply {
-                put("enabled", config.cleanup.enabled)
-                put("maxTotalBytes", config.cleanup.maxTotalBytes)
-                put("maxAgeDays", config.cleanup.maxAgeDays)
+                put("enabled", cleanCleanup.enabled)
+                put("maxTotalBytes", cleanCleanup.maxTotalBytes)
+                put("maxAgeDays", cleanCleanup.maxAgeDays)
             },
         )
         put("autoConvertToMp4", config.autoConvertToMp4)
@@ -71,10 +72,11 @@ internal object ConfigCodec {
         put("recordDanmaku", config.recordDanmaku)
         put("replayDurationSeconds", config.replayDurationSeconds)
         put("replayMaxBufferBytes", config.replayMaxBufferBytes)
+        put("replayBufferStorageMode", config.replayBufferStorageMode.id)
         put("replayAutoSaveOnDanmakuSurge", config.replayAutoSaveOnDanmakuSurge)
         put("replaySurgeSensitivity", config.replaySurgeSensitivity.id)
         put("replaySurgeCooldownSeconds", config.replaySurgeCooldownSeconds)
-        put("replaySurgeCustomEnabled", config.replaySurgeCustomEnabled)
+        put("replaySurgeCustomEnabled", true)
         put("replaySurgeWindowSeconds", config.replaySurgeWindowSeconds)
         put("replaySurgeMinBurstCount", config.replaySurgeMinBurstCount)
         put("replaySurgeMinMultiplier", sanitizeReplaySurgeMinMultiplier(config.replaySurgeMinMultiplier))
@@ -89,6 +91,22 @@ internal object ConfigCodec {
         put("replaySurgeAutoBookmarks", config.replaySurgeAutoBookmarks)
         put("replayManualIncrementalSave", config.replayManualIncrementalSave)
         put("replayHotkeyAction", config.replayHotkeyAction.id)
+        put(
+            "replayManualForwardPreSeconds",
+            sanitizeReplayManualForwardPreSeconds(config.replayManualForwardPreSeconds),
+        )
+        put(
+            "replayManualForwardPostSeconds",
+            sanitizeReplayManualForwardPostSeconds(config.replayManualForwardPostSeconds),
+        )
+        put(
+            "replayManualIncrementalOverlapSeconds",
+            sanitizeReplayManualIncrementalOverlapSeconds(config.replayManualIncrementalOverlapSeconds),
+        )
+        put(
+            "replaySurgeBitrateLagMaxSeconds",
+            sanitizeReplaySurgeBitrateLagMaxSeconds(config.replaySurgeBitrateLagMaxSeconds),
+        )
         val cleanReplayCleanup = config.replayCleanup.sanitized()
         put(
             "replayCleanup",
@@ -130,6 +148,53 @@ internal object ConfigCodec {
             json.has("collapseSimilarDanmaku") ->
                 json.optBoolean("collapseSimilarDanmaku", DanmakuFilterConfig().collapseDuplicates)
             else -> DanmakuFilterConfig().collapseDuplicates
+        }
+        val rawSurgePreSeconds = json.optInt(
+            "replaySurgePreSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
+        )
+        val rawSurgePostSeconds = json.optInt(
+            "replaySurgePostSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
+        )
+        val decodedManualForwardPreSeconds = if (
+            json.has("replayManualForwardPreSeconds") && !json.isNull("replayManualForwardPreSeconds")
+        ) {
+            json.optInt(
+                "replayManualForwardPreSeconds",
+                MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_PRE_SECONDS,
+            )
+        } else {
+            MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW
+        }
+        val legacySensitivity = ReplaySurgeSensitivity.fromId(json.optString("replaySurgeSensitivity"))
+        val hasAnyNumericSurgeField = json.has("replaySurgeWindowSeconds") ||
+            json.has("replaySurgeMinBurstCount") ||
+            json.has("replaySurgeMinMultiplier") ||
+            json.has("replaySurgeBaselineFloor")
+        val legacyCustomFlagPresent = json.has("replaySurgeCustomEnabled")
+        val migrateLegacyPreset = json.has("replaySurgeSensitivity") &&
+            ((legacyCustomFlagPresent && !json.optBoolean("replaySurgeCustomEnabled", false)) ||
+                (!legacyCustomFlagPresent && !hasAnyNumericSurgeField))
+        val migratedSurgeDefaults = if (migrateLegacyPreset) {
+            legacySensitivity.defaultParams
+        } else {
+            ReplaySurgeParams()
+        }
+        val decodedManualForwardPostSeconds = if (
+            json.has("replayManualForwardPostSeconds") && !json.isNull("replayManualForwardPostSeconds")
+        ) {
+            json.optInt(
+                "replayManualForwardPostSeconds",
+                MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+            )
+        } else {
+            val cleanLegacyPost = sanitizeReplaySurgePostSeconds(rawSurgePostSeconds)
+            if (cleanLegacyPost == 0) {
+                MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS
+            } else {
+                maxOf(10, cleanLegacyPost)
+            }
         }
         return MonitorConfig(
         aiProfiles = json.optJSONArray("aiProfiles")?.let { array -> (0 until array.length()).mapNotNull { i ->
@@ -203,37 +268,36 @@ internal object ConfigCodec {
         recordDanmaku = json.optBoolean("recordDanmaku", true),
         replayDurationSeconds = json.optInt("replayDurationSeconds", MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS),
         replayMaxBufferBytes = json.optLong("replayMaxBufferBytes", MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES),
+        replayBufferStorageMode = ReplayBufferStorageMode.fromId(json.optString("replayBufferStorageMode")),
         replayAutoSaveOnDanmakuSurge = json.optBoolean("replayAutoSaveOnDanmakuSurge", true),
-        replaySurgeSensitivity = ReplaySurgeSensitivity.fromId(json.optString("replaySurgeSensitivity")),
+        replaySurgeSensitivity = legacySensitivity,
         replaySurgeCooldownSeconds = json.optInt(
             "replaySurgeCooldownSeconds",
             MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS,
         ),
-        replaySurgeCustomEnabled = json.optBoolean("replaySurgeCustomEnabled", false),
-        replaySurgeWindowSeconds = json.optInt(
-            "replaySurgeWindowSeconds",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_WINDOW_SECONDS,
-        ),
-        replaySurgeMinBurstCount = json.optInt(
-            "replaySurgeMinBurstCount",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT,
-        ),
-        replaySurgeMinMultiplier = json.optDouble(
-            "replaySurgeMinMultiplier",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER,
-        ),
-        replaySurgeBaselineFloor = json.optDouble(
-            "replaySurgeBaselineFloor",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR,
-        ),
-        replaySurgePreSeconds = json.optInt(
-            "replaySurgePreSeconds",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
-        ),
-        replaySurgePostSeconds = json.optInt(
-            "replaySurgePostSeconds",
-            MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
-        ),
+        replaySurgeCustomEnabled = true,
+        replaySurgeWindowSeconds = if (migrateLegacyPreset) {
+            migratedSurgeDefaults.windowSeconds
+        } else {
+            json.optInt("replaySurgeWindowSeconds", migratedSurgeDefaults.windowSeconds)
+        },
+        replaySurgeMinBurstCount = if (migrateLegacyPreset) {
+            migratedSurgeDefaults.minBurstCount
+        } else {
+            json.optInt("replaySurgeMinBurstCount", migratedSurgeDefaults.minBurstCount)
+        },
+        replaySurgeMinMultiplier = if (migrateLegacyPreset) {
+            migratedSurgeDefaults.minMultiplier
+        } else {
+            json.optDouble("replaySurgeMinMultiplier", migratedSurgeDefaults.minMultiplier)
+        },
+        replaySurgeBaselineFloor = if (migrateLegacyPreset) {
+            migratedSurgeDefaults.baselineFloorRatePerSec
+        } else {
+            json.optDouble("replaySurgeBaselineFloor", migratedSurgeDefaults.baselineFloorRatePerSec)
+        },
+        replaySurgePreSeconds = rawSurgePreSeconds,
+        replaySurgePostSeconds = rawSurgePostSeconds,
         replaySurgeSmartExtend = json.optBoolean("replaySurgeSmartExtend", true),
         replaySurgeMaxPostSeconds = json.optInt(
             "replaySurgeMaxPostSeconds",
@@ -248,6 +312,16 @@ internal object ConfigCodec {
         replaySurgeAutoBookmarks = json.optBoolean("replaySurgeAutoBookmarks", true),
         replayManualIncrementalSave = json.optBoolean("replayManualIncrementalSave", true),
         replayHotkeyAction = ReplayHotkeyAction.fromId(json.optString("replayHotkeyAction")),
+        replayManualForwardPreSeconds = decodedManualForwardPreSeconds,
+        replayManualForwardPostSeconds = decodedManualForwardPostSeconds,
+        replayManualIncrementalOverlapSeconds = json.optInt(
+            "replayManualIncrementalOverlapSeconds",
+            MonitorConfig.DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+        ),
+        replaySurgeBitrateLagMaxSeconds = json.optInt(
+            "replaySurgeBitrateLagMaxSeconds",
+            MonitorConfig.DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
+        ),
         replayCleanup = json.optJSONObject("replayCleanup")?.let { rc ->
             ReplayCleanupPolicy(
                 enabled = rc.optBoolean("enabled", false),
@@ -548,6 +622,12 @@ internal object ConfigCodec {
         put("autoRecord", streamer.liveMode == LiveTriggerMode.FULL_RECORD)
         put("liveMode", streamer.liveMode.id)
         put("replayDurationSeconds", streamer.replayDurationSeconds)
+        put("replayAutoSaveOnSurge", streamer.replayAutoSaveOnSurge)
+        put("replaySurgeCustomEnabled", streamer.replaySurgeCustomEnabled)
+        put("replaySurgeWindowSeconds", sanitizeReplaySurgeWindowSeconds(streamer.replaySurgeWindowSeconds))
+        put("replaySurgeMinBurstCount", sanitizeReplaySurgeMinBurstCount(streamer.replaySurgeMinBurstCount))
+        put("replaySurgeMinMultiplier", sanitizeReplaySurgeMinMultiplier(streamer.replaySurgeMinMultiplier))
+        put("replaySurgeBaselineFloor", sanitizeReplaySurgeBaselineFloor(streamer.replaySurgeBaselineFloor))
         put("recordDanmaku", streamer.recordDanmaku)
         put("autoConvertToMp4", streamer.autoConvertToMp4)
         put("deleteSourceAfterConvert", streamer.deleteSourceAfterConvert)
@@ -595,6 +675,24 @@ internal object ConfigCodec {
             keepForever = json.optBoolean("keepForever", false),
             liveMode = liveMode,
             replayDurationSeconds = json.optInt("replayDurationSeconds", REPLAY_DURATION_INHERIT),
+            replayAutoSaveOnSurge = json.optInt("replayAutoSaveOnSurge", INHERIT_SWITCH),
+            replaySurgeCustomEnabled = json.optBoolean("replaySurgeCustomEnabled", false),
+            replaySurgeWindowSeconds = json.optInt(
+                "replaySurgeWindowSeconds",
+                ReplaySurgeParams.DEFAULT_WINDOW_SECONDS,
+            ),
+            replaySurgeMinBurstCount = json.optInt(
+                "replaySurgeMinBurstCount",
+                ReplaySurgeParams.DEFAULT_MIN_BURST_COUNT,
+            ),
+            replaySurgeMinMultiplier = json.optDouble(
+                "replaySurgeMinMultiplier",
+                ReplaySurgeParams.DEFAULT_MIN_MULTIPLIER,
+            ),
+            replaySurgeBaselineFloor = json.optDouble(
+                "replaySurgeBaselineFloor",
+                ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
+            ),
         ).sanitized()
     }
 

@@ -57,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -67,9 +68,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -86,8 +94,10 @@ import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.clipOffsetOf
+import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
 import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.ui.components.AppMotion
@@ -107,6 +117,7 @@ import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -132,14 +143,139 @@ private val GPU_EXPORT_CHANNELS: List<Pair<String?, String>> = listOf(
 )
 
 private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+private val VIDEO_TRIM_STEP_CHOICES: List<Pair<Long, String>> = listOf(
+    100L to "0.1s",
+    1_000L to "1s",
+    5_000L to "5s",
+)
 
-/** 规范化图片时长输入：仅保留数字与至多一个小数点，支持小数秒精确编辑。 */
-internal fun sanitizeSecondsInput(raw: String): String {
-    val sb = StringBuilder(raw.length)
-    var hasDot = false
+private fun normalizeInspectorNumericText(raw: String): String = buildString(raw.length) {
     for (ch in raw) {
+        append(
+            when (ch) {
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                '．', '。' -> '.'
+                '：' -> ':'
+                '－' -> '-'
+                else -> ch
+            },
+        )
+    }
+}
+
+/** 规范化视频入点/出点输入：将全角数字/冒号/小数点归一化为 ASCII，仅保留数字、至多两个冒号与至多一个小数点。 */
+internal fun sanitizeVideoTrimInput(raw: String): String {
+    val normalized = normalizeInspectorNumericText(raw)
+    val sb = StringBuilder(normalized.length)
+    var colons = 0
+    var hasDot = false
+    for (ch in normalized) {
         when {
-            ch.isDigit() -> sb.append(ch)
+            ch in '0'..'9' -> sb.append(ch)
+            ch == ':' && colons < 2 && !hasDot -> {
+                sb.append(':')
+                colons++
+            }
+            ch == '.' && !hasDot -> {
+                if (sb.isEmpty() || sb.last() == ':') sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    return sb.toString()
+}
+
+/** 格式化视频入点/出点时间码：整秒为 `hh:mm:ss`，含亚秒精度时保留 1~2 位小数（如 `00:01:30.5`）。 */
+internal fun formatVideoTrimTimecode(millis: Long): String {
+    val safe = millis.coerceAtLeast(0L)
+    val base = timecode(safe)
+    val rem = safe % 1_000L
+    if (rem == 0L) return base
+    return if (rem % 100L == 0L) {
+        "$base.${rem / 100L}"
+    } else {
+        val frac = String.format(Locale.ROOT, "%02d", (rem / 10.0).roundToInt().coerceIn(1, 99)).trimEnd('0')
+        "$base.$frac"
+    }
+}
+
+/**
+ * 解析视频入点/出点输入：支持纯秒数（如 `12.5`、`90`、`12.5s`）、`mm:ss(.d)` 与 `hh:mm:ss(.d)`（含中文全角数字/标点）。
+ * 非法、负值或越界分/秒格式返回 null。
+ */
+internal fun parseVideoTrimMillis(raw: String): Long? {
+    val trimmed = normalizeInspectorNumericText(raw).trim()
+        .removeSuffix("秒")
+        .removeSuffix("s")
+        .removeSuffix("S")
+        .trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("-")) return null
+    val parts = trimmed.split(':')
+    val totalSeconds: Double = when (parts.size) {
+        1 -> {
+            val secs = parts[0].toDoubleOrNull() ?: return null
+            if (!secs.isFinite() || secs < 0.0) return null
+            secs
+        }
+        2 -> {
+            val mins = parts[0].toLongOrNull() ?: return null
+            val secs = parts[1].toDoubleOrNull() ?: return null
+            if (mins < 0L || !secs.isFinite() || secs < 0.0 || secs >= 60.0) return null
+            mins * 60.0 + secs
+        }
+        3 -> {
+            val hours = parts[0].toLongOrNull() ?: return null
+            val mins = parts[1].toLongOrNull() ?: return null
+            val secs = parts[2].toDoubleOrNull() ?: return null
+            if (hours < 0L || mins !in 0L..59L || !secs.isFinite() || secs < 0.0 || secs >= 60.0) return null
+            hours * 3600.0 + mins * 60.0 + secs
+        }
+        else -> return null
+    }
+    val millis = (totalSeconds * 1000.0).roundToLong()
+    return millis.takeIf { it >= 0L }
+}
+
+/**
+ * 按片段当前区间与倍速最小源时长约束，将目标入点/出点安全钳位后换算为 `deltaMillis`：
+ * 绝不让入点 >= 出点，绝不低于 0，且在提供 [maxSourceMillis] 时不超过源素材总时长。
+ */
+internal fun computeVideoTrimTargetDeltaMillis(
+    segment: ClipSegment.Video,
+    edge: TrimEdge,
+    targetMillis: Long,
+    maxSourceMillis: Long? = null,
+): Long {
+    val safeSpeed = sanitizeSpeed(segment.speed)
+    val minSource = if (safeSpeed == 1f) {
+        MIN_VIDEO_MILLIS
+    } else {
+        ceil(MIN_VIDEO_MILLIS.toDouble() * safeSpeed.toDouble()).toLong().coerceAtLeast(1L)
+    }
+    return when (edge) {
+        TrimEdge.LEFT -> {
+            val maxStart = (segment.outMillis - minSource).coerceAtLeast(0L)
+            val clamped = targetMillis.coerceIn(0L, maxStart)
+            clamped - segment.inMillis
+        }
+        TrimEdge.RIGHT -> {
+            val minEnd = segment.inMillis + minSource
+            val upper = maxSourceMillis?.coerceAtLeast(minEnd) ?: Long.MAX_VALUE
+            val clamped = targetMillis.coerceIn(minEnd, upper)
+            clamped - segment.outMillis
+        }
+    }
+}
+
+/** 规范化图片时长输入：全角归一化后仅保留 ASCII 数字与至多一个小数点，支持小数秒精确编辑。 */
+internal fun sanitizeSecondsInput(raw: String): String {
+    val normalized = normalizeInspectorNumericText(raw)
+    val sb = StringBuilder(normalized.length)
+    var hasDot = false
+    for (ch in normalized) {
+        when {
+            ch in '0'..'9' -> sb.append(ch)
             ch == '.' && !hasDot -> {
                 if (sb.isEmpty()) sb.append('0')
                 sb.append('.')
@@ -160,9 +296,9 @@ internal fun formatStillSecondsInput(durationMillis: Long): String {
     }
 }
 
-/** 解析用户输入的图片秒数并夹到合法毫秒区间；输入非法返回 null。 */
+/** 解析用户输入的图片秒数（支持全角数字/小数点）并夹到合法毫秒区间；输入非法返回 null。 */
 internal fun parseStillDurationMillis(text: String): Long? {
-    val secs = text.trim().toDoubleOrNull() ?: return null
+    val secs = normalizeInspectorNumericText(text).trim().toDoubleOrNull() ?: return null
     if (!secs.isFinite() || secs <= 0.0) return null
     return (secs * 1000.0)
         .roundToLong()
@@ -960,7 +1096,7 @@ private fun SegmentDetails(
             InspectorHairline()
             InfoBlockRow(
                 label = "素材区间",
-                value = "${timecode(segment.inMillis)} → ${timecode(segment.outMillis)}",
+                value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
             )
         }
         if (!materialLabel.isNullOrBlank()) {
@@ -1023,35 +1159,16 @@ private fun SegmentDetails(
         }
         is ClipSegment.Video -> {
             if (onVideoTrimById != null) {
-                InspectorCardGroup {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("区间精调", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        if (onVideoResetTrimById != null && canResetTrim) {
-                            AppTooltip("恢复到该素材完整起止范围") {
-                                InspectorChip(
-                                    label = "恢复全长",
-                                    selected = false,
-                                    onClick = { onVideoResetTrimById(segment.id) },
-                                )
-                            }
-                        }
-                    }
-                    InspectorHairline()
-                    TrimStepRow(
-                        label = "入点",
-                        timeText = timecode(segment.inMillis),
-                        onMinus = { onVideoTrimById(segment.id, TrimEdge.LEFT, -1_000L) },
-                        onPlus = { onVideoTrimById(segment.id, TrimEdge.LEFT, 1_000L) },
-                    )
-                    TrimStepRow(
-                        label = "出点",
-                        timeText = timecode(segment.outMillis),
-                        onMinus = { onVideoTrimById(segment.id, TrimEdge.RIGHT, -1_000L) },
-                        onPlus = { onVideoTrimById(segment.id, TrimEdge.RIGHT, 1_000L) },
+                var trimStepMillis by remember { mutableLongStateOf(1_000L) }
+                key(segment.id) {
+                    VideoTrimSection(
+                        segment = segment,
+                        stepMillis = trimStepMillis,
+                        onSelectStepMillis = { trimStepMillis = it },
+                        canResetTrim = canResetTrim,
+                        onVideoTrimById = onVideoTrimById,
+                        onVideoResetTrimById = onVideoResetTrimById,
+                        onTextEditingChange = onTextEditingChange,
                     )
                 }
             }
@@ -1430,29 +1547,255 @@ private fun StillDurationSection(
 }
 
 @Composable
-private fun TrimStepRow(
-    label: String,
-    timeText: String,
-    onMinus: () -> Unit,
-    onPlus: () -> Unit,
+private fun VideoTrimSection(
+    segment: ClipSegment.Video,
+    stepMillis: Long,
+    onSelectStepMillis: (Long) -> Unit,
+    canResetTrim: Boolean,
+    onVideoTrimById: (segmentId: String, edge: TrimEdge, deltaMillis: Long) -> Unit,
+    onVideoResetTrimById: ((segmentId: String) -> Unit)?,
+    onTextEditingChange: (Boolean) -> Unit,
 ) {
+    val stepLabel = VIDEO_TRIM_STEP_CHOICES.firstOrNull { it.first == stepMillis }?.second ?: "1s"
+    var inFocused by remember(segment.id) { mutableStateOf(false) }
+    var outFocused by remember(segment.id) { mutableStateOf(false) }
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+
+    LaunchedEffect(inFocused, outFocused) {
+        currentOnTextEditingChange(inFocused || outFocused)
+    }
+    DisposableEffect(segment.id) {
+        onDispose { currentOnTextEditingChange(false) }
+    }
+
+    InspectorCardGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("区间精调", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            if (onVideoResetTrimById != null && canResetTrim) {
+                AppTooltip("恢复到该素材完整起止范围") {
+                    InspectorChip(
+                        label = "恢复全长",
+                        selected = false,
+                        onClick = { onVideoResetTrimById(segment.id) },
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("步长", color = EditorColors.TextSecondary, fontSize = 10.5.sp)
+            Spacer(Modifier.weight(1f))
+            VIDEO_TRIM_STEP_CHOICES.forEach { (ms, label) ->
+                InspectorChip(
+                    label = label,
+                    selected = stepMillis == ms,
+                    onClick = { onSelectStepMillis(ms) },
+                    modifier = Modifier.testTag("inspector-trim-step-$label"),
+                )
+            }
+        }
+        InspectorHairline()
+        VideoTrimEdgeRow(
+            label = "入点",
+            segment = segment,
+            edge = TrimEdge.LEFT,
+            valueMillis = segment.inMillis,
+            stepMillis = stepMillis,
+            stepLabel = stepLabel,
+            tagPrefix = "inspector-trim-in",
+            onVideoTrimById = onVideoTrimById,
+            onFocusChanged = { inFocused = it },
+        )
+        VideoTrimEdgeRow(
+            label = "出点",
+            segment = segment,
+            edge = TrimEdge.RIGHT,
+            valueMillis = segment.outMillis,
+            stepMillis = stepMillis,
+            stepLabel = stepLabel,
+            tagPrefix = "inspector-trim-out",
+            onVideoTrimById = onVideoTrimById,
+            onFocusChanged = { outFocused = it },
+        )
+        Text(
+            text = "可直输秒数（如 12.5）或时间码（如 01:30）",
+            color = EditorColors.TextSecondary,
+            fontSize = 9.5.sp,
+            style = TabularNumberStyle,
+        )
+    }
+}
+
+@Composable
+private fun VideoTrimEdgeRow(
+    label: String,
+    segment: ClipSegment.Video,
+    edge: TrimEdge,
+    valueMillis: Long,
+    stepMillis: Long,
+    stepLabel: String,
+    tagPrefix: String,
+    onVideoTrimById: (segmentId: String, edge: TrimEdge, deltaMillis: Long) -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
+) {
+    val currentSegment by rememberUpdatedState(segment)
+    val currentOnTrim by rememberUpdatedState(onVideoTrimById)
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+    val ownerId = remember { segment.id }
+
+    var text by remember(segment.id, valueMillis) {
+        mutableStateOf(formatVideoTrimTimecode(valueMillis))
+    }
+    var dirtyInput by remember(segment.id, valueMillis) { mutableStateOf(false) }
+    var wasFocused by remember(segment.id) { mutableStateOf(false) }
+    var focused by remember(segment.id) { mutableStateOf(false) }
+
+    fun currentEdgeMillis(seg: ClipSegment.Video): Long =
+        if (edge == TrimEdge.LEFT) seg.inMillis else seg.outMillis
+
+    fun commitTrimInput() {
+        val latest = currentSegment
+        if (!dirtyInput) return
+        val raw = text
+        dirtyInput = false
+        val currentMs = currentEdgeMillis(latest)
+        val parsed = parseVideoTrimMillis(raw)
+        // 先还原为当前真实值；若父层接受/钳位到新位置，随后的重组会自动刷新为新时间码，
+        // 若已触达素材时长边界而未变化，也不会残留越界假值。
+        text = formatVideoTrimTimecode(currentMs)
+        if (parsed != null && latest.id == ownerId) {
+            val delta = computeVideoTrimTargetDeltaMillis(latest, edge, parsed)
+            if (delta != 0L) {
+                currentOnTrim(ownerId, edge, delta)
+            }
+        }
+    }
+
+    fun cancelTrimInput() {
+        dirtyInput = false
+        text = formatVideoTrimTimecode(currentEdgeMillis(currentSegment))
+    }
+
+    fun applyStep(signedStepMillis: Long) {
+        val latest = currentSegment
+        val currentMs = currentEdgeMillis(latest)
+        val baseMs = if (dirtyInput) {
+            dirtyInput = false
+            val parsed = parseVideoTrimMillis(text)
+            text = formatVideoTrimTimecode(currentMs)
+            parsed ?: currentMs
+        } else {
+            currentMs
+        }
+        val target = baseMs + signedStepMillis
+        val delta = computeVideoTrimTargetDeltaMillis(latest, edge, target)
+        if (delta != 0L && latest.id == ownerId) {
+            currentOnTrim(ownerId, edge, delta)
+        }
+    }
+
+    DisposableEffect(ownerId) {
+        onDispose {
+            if (dirtyInput) {
+                commitTrimInput()
+            }
+            currentOnFocusChanged(false)
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, color = EditorColors.TextSecondary, fontSize = 11.sp)
-        Text(
-            text = timeText,
-            color = EditorColors.TextPrimary,
-            fontSize = 11.sp,
-            style = TabularNumberStyle,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Text(label, color = EditorColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
+        val inputShape = RoundedCornerShape(6.dp)
+        BasicTextField(
+            value = text,
+            onValueChange = { raw ->
+                val cleaned = sanitizeVideoTrimInput(raw).take(12)
+                if (cleaned != text) {
+                    text = cleaned
+                    dirtyInput = true
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { commitTrimInput() }),
+            textStyle = TabularNumberStyle.copy(
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.sp,
+                color = EditorColors.TextPrimary,
+            ),
+            cursorBrush = SolidColor(EditorColors.Accent),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("$tagPrefix-input")
+                .onFocusChanged { state ->
+                    val isNowFocused = state.isFocused
+                    if (wasFocused && !isNowFocused) {
+                        commitTrimInput()
+                    }
+                    wasFocused = isNowFocused
+                    focused = isNowFocused
+                    currentOnFocusChanged(isNowFocused)
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.Enter, Key.NumPadEnter -> {
+                            commitTrimInput()
+                            true
+                        }
+                        Key.Escape -> {
+                            cancelTrimInput()
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            decorationBox = { inner ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(25.dp)
+                        .clip(inputShape)
+                        .background(if (focused) EditorColors.Panel else EditorColors.InputBackground)
+                        .border(
+                            width = if (focused) 1.1.dp else 0.7.dp,
+                            color = if (focused) EditorColors.Accent else EditorColors.Divider,
+                            shape = inputShape,
+                        )
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    inner()
+                }
+            },
         )
-        InspectorChip(label = "-1s", selected = false, onClick = onMinus)
-        InspectorChip(label = "+1s", selected = false, onClick = onPlus)
+        InspectorChip(
+            label = "−",
+            selected = false,
+            onClick = { applyStep(-stepMillis) },
+            modifier = Modifier
+                .semantics { contentDescription = "$label -$stepLabel" }
+                .testTag("$tagPrefix-minus"),
+        )
+        InspectorChip(
+            label = "+",
+            selected = false,
+            onClick = { applyStep(stepMillis) },
+            modifier = Modifier
+                .semantics { contentDescription = "$label +$stepLabel" }
+                .testTag("$tagPrefix-plus"),
+        )
     }
 }
 
@@ -1504,6 +1847,7 @@ private fun InspectorChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -1516,7 +1860,7 @@ private fun InspectorChip(
     val border = if (selected) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider
     val ink = if (selected) EditorColors.Accent else EditorColors.TextPrimary
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .background(bg)
             .border(0.7.dp, border, shape)

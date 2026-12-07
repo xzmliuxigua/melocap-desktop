@@ -2,21 +2,24 @@ package com.liverec.desktop.ui.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -31,17 +34,16 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
-import com.liverec.desktop.danmaku.isScrollingDanmaku
-import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.Segment
+import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
 import com.liverec.desktop.player.MediaInfo
@@ -52,7 +54,9 @@ import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.ui.theme.DesktopFontFamily
-import kotlin.math.ceil
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -99,7 +103,18 @@ fun PlayerSurface(
     /** 统一弹幕样式配置（非空时完全接管字号、不透明度、区域、速度与常规/SC 开关，与硬压制 1:1 对齐）。 */
     danmakuStyle: DanmakuStyleConfig? = null,
     sessionPlatform: PlatformId? = null,
+    /** 可选高频视频帧提供器：提供时仅视频 Canvas 在绘制期读取，避免每帧重组 PlayerSurface/DanmakuLayer。 */
+    frameProvider: (() -> ImageBitmap?)? = null,
+    /** 可选高频播放进度提供器：提供时仅弹幕 Canvas 在绘制期读取，避免逐帧重组。 */
+    positionMillisProvider: (() -> Long)? = null,
 ) {
+    val latestFrame by rememberUpdatedState(frame)
+    val latestPositionMillis by rememberUpdatedState(positionMillis)
+    val fallbackFrameProvider = remember { { latestFrame } }
+    val fallbackPositionProvider = remember { { latestPositionMillis } }
+    val effectiveFrameProvider: () -> ImageBitmap? = frameProvider ?: fallbackFrameProvider
+    val effectivePositionProvider: () -> Long = positionMillisProvider ?: fallbackPositionProvider
+
     BoxWithConstraints(
         modifier = modifier
             .background(Color.Black)
@@ -108,13 +123,20 @@ fun PlayerSurface(
         val widthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else 0f
         val heightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
 
-        val sourceWidth = frame?.width?.takeIf { it > 0 } ?: media.width
-        val sourceHeight = frame?.height?.takeIf { it > 0 } ?: media.height
+        // 仅在视频帧真实宽高变化时触发重组；同分辨率逐帧换图不触发 PlayerSurface / DanmakuLayer 重组。
+        val sourceDimensions by remember(effectiveFrameProvider, media.width, media.height) {
+            derivedStateOf {
+                val activeFrame = effectiveFrameProvider()
+                val w = activeFrame?.width?.takeIf { it > 0 } ?: media.width
+                val h = activeFrame?.height?.takeIf { it > 0 } ?: media.height
+                IntSize(w, h)
+            }
+        }
         val viewportRect = computeDanmakuViewportRect(
             containerWidthPx = widthPx,
             containerHeightPx = heightPx,
-            videoWidth = sourceWidth,
-            videoHeight = sourceHeight,
+            videoWidth = sourceDimensions.width,
+            videoHeight = sourceDimensions.height,
             resizeMode = resizeMode,
             rotation = rotation,
             zoom = zoom,
@@ -128,26 +150,14 @@ fun PlayerSurface(
         }
         val textMeasurer = rememberTextMeasurer()
 
-        // ---- 视频层 ----
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = if (mirror == PlaybackMirrorMode.MIRRORED) -zoom.scale else zoom.scale
-                    scaleY = zoom.scale
-                    rotationZ = rotation.degrees
-                },
-        ) {
-            val bmp = frame ?: return@Canvas
-            if (bmp.width <= 0 || bmp.height <= 0) return@Canvas
-
-            val dest = videoFrameDestination(size.width, size.height, bmp.width, bmp.height, resizeMode)
-            if (dest.isEmpty) return@Canvas
-
-            clipRect(0f, 0f, size.width, size.height) {
-                drawImage(image = bmp, dstOffset = dest.topLeft, dstSize = dest.size)
-            }
-        }
+        // ---- 视频层（独立叶子 Canvas，仅绘制期读取帧，零重组）----
+        VideoFrameCanvas(
+            frameProvider = effectiveFrameProvider,
+            mirror = mirror,
+            rotation = rotation,
+            zoom = zoom,
+            resizeMode = resizeMode,
+        )
 
         // ---- 弹幕层（严格裁切并锚定至实际视频内容矩形 (dx, dy, dw, dh)，与烧录 1:1 等比一致）----
         if (danmakuEnabled && effectiveStyle.showNormal && danmaku.isNotEmpty() &&
@@ -155,7 +165,7 @@ fun PlayerSurface(
         ) {
             DanmakuLayer(
                 danmaku = danmaku,
-                positionMillis = positionMillis,
+                positionMillisProvider = effectivePositionProvider,
                 viewportRect = viewportRect,
                 style = effectiveStyle,
                 textMeasurer = textMeasurer,
@@ -181,6 +191,110 @@ fun PlayerSurface(
     }
 }
 
+@Composable
+private fun VideoFrameCanvas(
+    frameProvider: () -> ImageBitmap?,
+    mirror: PlaybackMirrorMode,
+    rotation: PlaybackRotation,
+    zoom: PlaybackZoomLevel,
+    resizeMode: PlaybackResizeMode,
+) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = if (mirror == PlaybackMirrorMode.MIRRORED) -zoom.scale else zoom.scale
+                scaleY = zoom.scale
+                rotationZ = rotation.degrees
+            },
+    ) {
+        val bmp = frameProvider() ?: return@Canvas
+        if (bmp.width <= 0 || bmp.height <= 0) return@Canvas
+
+        val dest = videoFrameDestination(size.width, size.height, bmp.width, bmp.height, resizeMode)
+        if (dest.isEmpty) return@Canvas
+
+        clipRect(0f, 0f, size.width, size.height) {
+            drawImage(image = bmp, dstOffset = dest.topLeft, dstSize = dest.size)
+        }
+    }
+}
+
+private const val SYNC_DANMAKU_TRACK_THRESHOLD = 256
+private const val DANMAKU_REBUILD_DEBOUNCE_MS = 150L
+private const val MAX_TEXT_LAYOUT_CACHE_ENTRIES = 512
+
+/**
+ * 轻量级无分配文本宽度估算器，用于后台 `DanmakuTrack.build` 轨道排布阶段：
+ * 彻底避免对 3–10 万条弹幕在主线程或内存中预建海量 `TextLayoutResult`。
+ * 略偏保守（约 +3% 余量）保证同轨弹幕绝不追尾重叠，绘制期再对当前可见弹幕按需精确测量。
+ */
+internal fun estimateDanmakuTextWidth(text: String, fontSizePx: Float): Float {
+    if (text.isEmpty() || !fontSizePx.isFinite() || fontSizePx <= 0f) return 0f
+    var units = 0f
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val c = text[i]
+        val code = c.code
+        when {
+            Character.isHighSurrogate(c) -> {
+                units += 1.20f
+                if (i + 1 < len && Character.isLowSurrogate(text[i + 1])) i++
+            }
+            code == 0x200D || code == 0xFE0E || code == 0xFE0F -> Unit
+            // CJK 统一表意/假名/韩文/全角符号及宽幅 BMP 图标符号（★☆♥♦♪—… 等）
+            code >= 0x2E80 || code in 0x2010..0x2BFF -> units += 1.05f
+            // 宽拉丁字母与宽 ASCII 符号（必须置于通用大小写分支之前，避免低估导致同轨重叠或左侧提前裁切）
+            c == 'W' || c == 'M' || c == '@' || c == '%' -> units += 0.98f
+            c == 'w' || c == 'm' || c == '#' || c == '&' -> units += 0.86f
+            // 窄字符（必须置于 a..z / A..Z 分支之前）
+            c == ' ' || c == 'i' || c == 'l' || c == 'I' || c == 'j' || c == 't' || c == 'f' || c == 'r' ||
+                c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == '|' || c == '\'' || c == '`' -> units += 0.36f
+            c in 'A'..'Z' -> units += 0.72f
+            c in 'a'..'z' || c in '0'..'9' -> units += 0.60f
+            code < 0x80 -> units += 0.58f
+            else -> units += 0.85f
+        }
+        i++
+    }
+    return units * fontSizePx
+}
+
+/** 将弹幕轨道与其配套的几何/字号/排版缓存原子打包，避免异步重建期间旧轨道混用新度量或已过滤弹幕。 */
+private class DanmakuRenderSnapshot(
+    val source: List<DanmakuItem>,
+    val sessionPlatform: PlatformId?,
+    val dw: Float,
+    val effectiveLaneCount: Int,
+    val laneHeightPx: Float,
+    val layoutCache: DanmakuTextLayoutCache,
+    val lineHeightPx: Float,
+    val stroke: Stroke,
+    val track: DanmakuTrack,
+)
+
+/** 仅缓存当前视口附近可见弹幕的精确文字排版，有界 LRU 防内存膨胀。 */
+private class DanmakuTextLayoutCache(
+    private val textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    private val textStyle: TextStyle,
+    private val maxEntries: Int = MAX_TEXT_LAYOUT_CACHE_ENTRIES,
+) {
+    private val cache = object : LinkedHashMap<String, TextLayoutResult>(maxEntries + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>?): Boolean =
+            size > maxEntries
+    }
+
+    val lineHeightPx: Float = getOrMeasure("汉").size.height.toFloat()
+
+    fun getOrMeasure(text: String): TextLayoutResult {
+        cache[text]?.let { return it }
+        val measured = textMeasurer.measure(text, textStyle)
+        cache[text] = measured
+        return measured
+    }
+}
+
 /**
  * 弹幕滚动层。
  *
@@ -190,7 +304,7 @@ fun PlayerSurface(
 @Composable
 private fun DanmakuLayer(
     danmaku: List<DanmakuItem>,
-    positionMillis: Long,
+    positionMillisProvider: () -> Long,
     viewportRect: Rect,
     style: DanmakuStyleConfig,
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
@@ -222,76 +336,157 @@ private fun DanmakuLayer(
             metrics.laneCount
         }
     }
-    val scrollingDanmaku = remember(danmaku, sessionPlatform) {
-        danmaku.filter { it.isScrollingDanmaku(sessionPlatform) }
-    }
 
-    // 文本排版按「文本/字号/列表」单独记忆，渐进下载表情批次回推时直接复用已测宽的 TextLayoutResult，不重复全量排版。
-    val measuredText = remember(scrollingDanmaku, dw, dh, metrics.fontSizePx) {
-        val textStyle = TextStyle(
-            color = Color.White,
-            fontFamily = DesktopFontFamily,
-            fontSize = fontSp,
-            fontWeight = FontWeight.Medium,
+    val emoteAspects = remember(emoteBitmaps) { EmoteImages.aspectsOfBitmaps(emoteBitmaps) }
+
+    val layoutCache = remember(textMeasurer, fontSp, density) {
+        DanmakuTextLayoutCache(
+            textMeasurer = textMeasurer,
+            textStyle = TextStyle(
+                color = Color.White,
+                fontFamily = DesktopFontFamily,
+                fontSize = fontSp,
+                fontWeight = FontWeight.Medium,
+            ),
         )
-        val layoutsByText = HashMap<String, TextLayoutResult>()
-        val measureExact: (String) -> Float = { text ->
-            val layout = layoutsByText.getOrPut(text) { textMeasurer.measure(text, textStyle) }
-            layout.size.width.toFloat()
-        }
-        val sampleLineHeight = layoutsByText.getOrPut("汉") { textMeasurer.measure("汉", textStyle) }
-            .size.height.toFloat().coerceAtLeast(metrics.fontSizePx)
-
-        // 先为纯文本/回退文字预测量，避免后续轨道构建重复触发排版
-        scrollingDanmaku.forEach { item ->
-            if (item.text.isNotEmpty()) measureExact(item.text)
-        }
-        MeasuredDanmakuText(layoutsByText, measureExact, sampleLineHeight)
     }
+    val lineHeightPx = maxOf(layoutCache.lineHeightPx, metrics.fontSizePx)
+    val stroke = remember(metrics.outlineWidthPx) {
+        Stroke(width = metrics.outlineWidthPx * 2f, join = StrokeJoin.Round)
+    }
+    val outlineColor = remember { Color.Black.copy(alpha = DanmakuLayout.OUTLINE_ALPHA_FACTOR) }
 
-    val prepared = remember(
-        measuredText,
+    // 小体量弹幕（<= 256 条）同步走精确 TextMeasurer 测宽，保证像素相位与烧录/排版基线 1:1 对齐；
+    // 海量弹幕移交 Dispatchers.Default 异步构建，并在同源窗口缩放或渐进表情加载时做 150ms 防抖合并。
+    val syncSnapshot = remember(
+        danmaku,
+        sessionPlatform,
         effectiveLaneCount,
         dw,
         metrics.fontSizePx,
         metrics.laneHeightPx,
         metrics.travelMillis,
-        emoteBitmaps,
+        emoteAspects,
+        layoutCache,
+        lineHeightPx,
+        stroke,
     ) {
-        val aspects = EmoteImages.aspectsOfBitmaps(emoteBitmaps)
-        val track = DanmakuTrack.build(
-            source = scrollingDanmaku,
-            laneCount = effectiveLaneCount,
-            viewWidthPx = dw,
-            textSizePx = metrics.fontSizePx,
-            measure = measuredText.measureExact,
-            emoteAspects = aspects,
-            laneHeightPx = metrics.laneHeightPx,
-            travelMillis = metrics.travelMillis,
-        )
-        PreparedDanmaku(track, measuredText.layoutsByText, measuredText.lineHeightPx)
-    }
-
-    LaunchedEffect(prepared.track) {
-        if (prepared.track.emoteStats.itemCount > 0) {
-            AppLog.i(
-                "PlayerSurface",
-                "表情诊断（预览）：${prepared.track.emoteStats.report(emoteBitmaps.size)}",
+        if (danmaku.size > SYNC_DANMAKU_TRACK_THRESHOLD) {
+            null
+        } else {
+            val scrolling = danmaku.filter { it.isScrollingDanmaku(sessionPlatform) }
+            val track = DanmakuTrack.build(
+                source = scrolling,
+                laneCount = effectiveLaneCount,
+                viewWidthPx = dw,
+                textSizePx = metrics.fontSizePx,
+                measure = { text -> layoutCache.getOrMeasure(text).size.width.toFloat() },
+                emoteAspects = emoteAspects,
+                laneHeightPx = metrics.laneHeightPx,
+                travelMillis = metrics.travelMillis,
+            )
+            DanmakuRenderSnapshot(
+                source = danmaku,
+                sessionPlatform = sessionPlatform,
+                dw = dw,
+                effectiveLaneCount = effectiveLaneCount,
+                laneHeightPx = metrics.laneHeightPx,
+                layoutCache = layoutCache,
+                lineHeightPx = lineHeightPx,
+                stroke = stroke,
+                track = track,
             )
         }
     }
 
-    val opacityPaint = remember(metrics.fillAlpha) {
-        if (metrics.fillAlpha < 1f) Paint().apply { alpha = metrics.fillAlpha } else null
+    var asyncSnapshot by remember { mutableStateOf<DanmakuRenderSnapshot?>(null) }
+    LaunchedEffect(
+        danmaku,
+        sessionPlatform,
+        effectiveLaneCount,
+        dw,
+        metrics.fontSizePx,
+        metrics.laneHeightPx,
+        metrics.travelMillis,
+        emoteAspects,
+        layoutCache,
+        lineHeightPx,
+        stroke,
+    ) {
+        if (danmaku.size <= SYNC_DANMAKU_TRACK_THRESHOLD) {
+            asyncSnapshot = null
+            return@LaunchedEffect
+        }
+        val prev = asyncSnapshot
+        val sourceChanged = prev == null || prev.source !== danmaku || prev.sessionPlatform != sessionPlatform
+        if (sourceChanged) {
+            // 切换场次或过滤条件变化时立即清空旧快照并无防抖重建，绝不绘制已被过滤掉的旧弹幕。
+            asyncSnapshot = null
+        } else {
+            // 同源列表因窗口缩放、字号拖动或渐进表情更新触发重排时防抖 150ms。
+            delay(DANMAKU_REBUILD_DEBOUNCE_MS)
+        }
+        val builtTrack = withContext(Dispatchers.Default) {
+            val scrolling = danmaku.filter { it.isScrollingDanmaku(sessionPlatform) }
+            DanmakuTrack.build(
+                source = scrolling,
+                laneCount = effectiveLaneCount,
+                viewWidthPx = dw,
+                textSizePx = metrics.fontSizePx,
+                measure = { text -> estimateDanmakuTextWidth(text, metrics.fontSizePx) },
+                emoteAspects = emoteAspects,
+                laneHeightPx = metrics.laneHeightPx,
+                travelMillis = metrics.travelMillis,
+            )
+        }
+        asyncSnapshot = DanmakuRenderSnapshot(
+            source = danmaku,
+            sessionPlatform = sessionPlatform,
+            dw = dw,
+            effectiveLaneCount = effectiveLaneCount,
+            laneHeightPx = metrics.laneHeightPx,
+            layoutCache = layoutCache,
+            lineHeightPx = lineHeightPx,
+            stroke = stroke,
+            track = builtTrack,
+        )
     }
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val track = prepared.track
+
+    val activeSnapshot = syncSnapshot ?: asyncSnapshot?.takeIf {
+        it.source === danmaku && it.sessionPlatform == sessionPlatform
+    }
+
+    LaunchedEffect(activeSnapshot?.track) {
+        val track = activeSnapshot?.track ?: return@LaunchedEffect
+        if (track.emoteStats.itemCount > 0) {
+            AppLog.i(
+                "PlayerSurface",
+                "表情诊断（预览）：${track.emoteStats.report(emoteBitmaps.size)}",
+            )
+        }
+    }
+
+    // 整层弹幕画布仅在外层套唯一 1 个离屏 alpha 图层，彻底消灭每条弹幕每帧 saveLayer/restore，
+    // 同时保持「描边+填充先合成、再一次性应用透明度」与硬压制 1:1 像素一致。
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                alpha = metrics.fillAlpha
+                compositingStrategy = if (metrics.fillAlpha < 0.999f) {
+                    CompositingStrategy.Offscreen
+                } else {
+                    CompositingStrategy.Auto
+                }
+            },
+    ) {
+        val snap = activeSnapshot ?: return@Canvas
+        val track = snap.track
+        val nowMillis = positionMillisProvider()
         val travel = track.travelMillis
-        val windowStart = positionMillis - travel
-        val stroke = Stroke(width = metrics.outlineWidthPx * 2f, join = StrokeJoin.Round)
-        val layerPad = ceil(stroke.width + 2f)
-        val outlineColor = Color.Black.copy(alpha = DanmakuLayout.OUTLINE_ALPHA_FACTOR)
+        val windowStart = nowMillis - travel
         val originTopY = dy + effectiveTopMargin
+        val renderLaneCount = minOf(snap.effectiveLaneCount, effectiveLaneCount)
 
         clipRect(
             left = viewportRect.left,
@@ -299,62 +494,54 @@ private fun DanmakuLayer(
             right = viewportRect.right,
             bottom = viewportRect.bottom,
         ) {
-            val canvas = drawContext.canvas
-            track.forEachVisible(windowStart, positionMillis) { i ->
+            track.forEachVisible(windowStart, nowMillis) { i ->
                 val lane = track.laneAt(i)
-                val laneSpan = track.laneSpanAt(i)
-                if (lane !in 0 until effectiveLaneCount) return@forEachVisible
-                val x = track.xAt(i, positionMillis, dx, dw)
-                val y = originTopY + lane * metrics.laneHeightPx
-                val bandHeight = laneSpan * metrics.laneHeightPx
+                val laneSpan = track.laneSpanAt(i).coerceAtLeast(1)
+                if (lane < 0 || lane + laneSpan > renderLaneCount) return@forEachVisible
+                val x = track.xAt(i, nowMillis, dx, snap.dw)
+                val y = originTopY + lane * snap.laneHeightPx
+                val bandHeight = laneSpan * snap.laneHeightPx
 
                 val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24))
-                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, prepared.lineHeightPx)
-                // 与烧录的单条弹幕 sprite 一样，先合成描边、填充与表情，再一次性应用透明度。
-                if (opacityPaint != null) {
-                    val itemHeight = maxOf(bandHeight, prepared.lineHeightPx, track.heightAt(i))
-                    val bounds = Rect(x - layerPad, y - layerPad, x + track.widthAt(i) + layerPad, y + itemHeight + layerPad)
-                        .intersect(viewportRect)
-                    if (bounds.isEmpty) return@forEachVisible
-                    canvas.saveLayer(bounds, opacityPaint)
-                }
-                try {
-                    // 文字复用排版，表情按轨道带垂直居中对齐。
-                    for (s in 0 until track.segmentCountAt(i)) {
-                        val segX = track.segmentXAt(i, s, x)
-                        when (val seg = track.segmentAt(i, s)) {
-                            is Segment.Text -> drawOutlinedDanmakuText(
-                                prepared.layoutsByText[seg.text], Offset(segX, textY), itemColor, outlineColor, stroke,
-                            )
+                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, snap.lineHeightPx)
 
-                            is Segment.Emote -> {
-                                val bmp = emoteBitmaps[seg.url]
-                                if (bmp != null) {
-                                    val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
-                                    val w = seg.width.roundToInt().coerceAtLeast(1)
-                                    val h = seg.height.roundToInt().coerceAtLeast(1)
-                                    val filterQuality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
-                                        FilterQuality.Medium
-                                    } else {
-                                        FilterQuality.High
-                                    }
-                                    drawImage(
-                                        image = bmp,
-                                        dstOffset = IntOffset(segX.roundToInt(), emoteTopF.roundToInt()),
-                                        dstSize = IntSize(w, h),
-                                        filterQuality = filterQuality,
-                                    )
+                // 绘制期仅对当前可见弹幕按需懒测量并走有界 LRU，同时以真实测宽串联混排文本与表情段。
+                var cursorX = x
+                val segCount = track.segmentCountAt(i)
+                for (s in 0 until segCount) {
+                    when (val seg = track.segmentAt(i, s)) {
+                        is Segment.Text -> {
+                            if (seg.text.isEmpty()) continue
+                            val layout = snap.layoutCache.getOrMeasure(seg.text)
+                            drawOutlinedDanmakuText(layout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
+                            cursorX += layout.size.width.toFloat()
+                        }
+
+                        is Segment.Emote -> {
+                            val bmp = emoteBitmaps[seg.url]
+                            if (bmp != null) {
+                                val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                                val w = seg.width.roundToInt().coerceAtLeast(1)
+                                val h = seg.height.roundToInt().coerceAtLeast(1)
+                                val filterQuality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
+                                    FilterQuality.Medium
                                 } else {
-                                    drawOutlinedDanmakuText(
-                                        prepared.layoutsByText[seg.fallbackText], Offset(segX, textY),
-                                        itemColor, outlineColor, stroke,
-                                    )
+                                    FilterQuality.High
                                 }
+                                drawImage(
+                                    image = bmp,
+                                    dstOffset = IntOffset(cursorX.roundToInt(), emoteTopF.roundToInt()),
+                                    dstSize = IntSize(w, h),
+                                    filterQuality = filterQuality,
+                                )
+                                cursorX += seg.width
+                            } else if (seg.fallbackText.isNotEmpty()) {
+                                val fallbackLayout = snap.layoutCache.getOrMeasure(seg.fallbackText)
+                                drawOutlinedDanmakuText(fallbackLayout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
+                                cursorX += fallbackLayout.size.width.toFloat()
                             }
                         }
                     }
-                } finally {
-                    if (opacityPaint != null) canvas.restore()
                 }
             }
         }
@@ -372,25 +559,6 @@ private fun DrawScope.drawOutlinedDanmakuText(
     drawText(layout, color = outlineColor, topLeft = topLeft, drawStyle = stroke)
     drawText(layout, color = fillColor, topLeft = topLeft)
 }
-
-/**
- * 弹幕层的一次性排版结果，播放过程中直接复用。
- *
- * @param track 分段与轨道分配（已用真实测宽与表情图宽高比对齐）
- * @param layoutsByText 按文本内容去重的排版结果缓存
- * @param lineHeightPx 文字行高，用于让表情图与文字视觉垂直居中
- */
-private class MeasuredDanmakuText(
-    val layoutsByText: MutableMap<String, TextLayoutResult>,
-    val measureExact: (String) -> Float,
-    val lineHeightPx: Float,
-)
-
-private class PreparedDanmaku(
-    val track: DanmakuTrack,
-    val layoutsByText: Map<String, TextLayoutResult>,
-    val lineHeightPx: Float,
-)
 
 internal fun danmakuVisibleBottomY(
     heightPx: Float,

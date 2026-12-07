@@ -8,6 +8,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStreamWriter
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * 一场录制的弹幕落盘。录制期只写这一个文件，ASS/XML 一律等录完再生成。
@@ -31,9 +36,14 @@ import java.io.OutputStreamWriter
 class DanmakuStore private constructor(private val file: File) {
 
     private val lock = Any()
+    private val storeKey: File = normalizeKey(file)
+    private val fileOutput: FileOutputStream
     private val out: BufferedWriter
     private var closed = false
+    private var lastFlushAtMillis = 0L
     private var lastSyncAt = System.currentTimeMillis()
+    private var lastSyncedCount = 0L
+    private var dirtySinceFlush = false
 
     var count: Long = 0L
         private set
@@ -46,10 +56,12 @@ class DanmakuStore private constructor(private val file: File) {
 
     init {
         file.parentFile?.mkdirs()
+        fileOutput = FileOutputStream(file, true)
         out = BufferedWriter(
-            OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8),
+            OutputStreamWriter(fileOutput, Charsets.UTF_8),
             BUFFER_CHARS,
         )
+        registerActiveStore(storeKey, this)
     }
 
     fun append(item: DanmakuItem) {
@@ -59,12 +71,49 @@ class DanmakuStore private constructor(private val file: File) {
             try {
                 out.write(json.toString())
                 out.write("\n")
-                out.flush()
                 count++
                 if (item.emotes.isNotEmpty()) emoteCount++
                 if (item.isGiftBannerEvent()) giftCount++
+                dirtySinceFlush = true
+                val now = System.currentTimeMillis()
+                val highPriority = item.kind == DanmakuKind.SUPER_CHAT ||
+                    item.kind == DanmakuKind.GIFT ||
+                    item.kind == DanmakuKind.MEMBER
+                if (highPriority || lastFlushAtMillis == 0L || now - lastFlushAtMillis >= FLUSH_INTERVAL_MILLIS) {
+                    out.flush()
+                    dirtySinceFlush = false
+                    lastFlushAtMillis = now
+                }
             } catch (e: IOException) {
                 AppLog.w(TAG, "弹幕写入失败：${e.message}", e)
+            }
+        }
+    }
+
+    /** 显式将内存缓冲刷入操作系统页缓存，确保并发读取可见。 */
+    fun flush() {
+        synchronized(lock) {
+            if (closed || !dirtySinceFlush) return
+            try {
+                out.flush()
+                dirtySinceFlush = false
+                lastFlushAtMillis = System.currentTimeMillis()
+            } catch (e: IOException) {
+                AppLog.w(TAG, "弹幕 flush 失败：${e.message}", e)
+            }
+        }
+    }
+
+    private fun flushIfIdleDirty(now: Long) {
+        synchronized(lock) {
+            if (closed || !dirtySinceFlush) return
+            if (now - lastFlushAtMillis < FLUSH_INTERVAL_MILLIS) return
+            try {
+                out.flush()
+                dirtySinceFlush = false
+                lastFlushAtMillis = now
+            } catch (e: IOException) {
+                AppLog.w(TAG, "弹幕定时 flush 失败：${e.message}", e)
             }
         }
     }
@@ -75,6 +124,7 @@ class DanmakuStore private constructor(private val file: File) {
             val now = System.currentTimeMillis()
             if (now - lastSyncAt < SYNC_INTERVAL_MILLIS) return false
             lastSyncAt = now
+            if (count == lastSyncedCount && !dirtySinceFlush) return false
             return flushAndSync()
         }
     }
@@ -83,8 +133,13 @@ class DanmakuStore private constructor(private val file: File) {
         synchronized(lock) {
             if (closed) return null
             closed = true
-            flushAndSync()
-            runCatching { out.close() }
+            try {
+                flushAndSync()
+            } finally {
+                runCatching { out.close() }
+                runCatching { fileOutput.close() }
+                unregisterActiveStore(storeKey, this)
+            }
             return if (count > 0) file else null
         }
     }
@@ -93,14 +148,22 @@ class DanmakuStore private constructor(private val file: File) {
         synchronized(lock) {
             if (closed) return
             closed = true
-            flushAndSync()
-            runCatching { out.close() }
+            try {
+                flushAndSync()
+            } finally {
+                runCatching { out.close() }
+                runCatching { fileOutput.close() }
+                unregisterActiveStore(storeKey, this)
+            }
         }
     }
 
     private fun flushAndSync(): Boolean = try {
         out.flush()
-        FileOutputStream(file, true).use { it.fd.sync() }
+        dirtySinceFlush = false
+        lastFlushAtMillis = System.currentTimeMillis()
+        fileOutput.fd.sync()
+        lastSyncedCount = count
         true
     } catch (e: IOException) {
         AppLog.w(TAG, "弹幕 sync 失败：${e.message}", e)
@@ -110,9 +173,57 @@ class DanmakuStore private constructor(private val file: File) {
     companion object {
         private const val TAG = "DanmakuStore"
         private const val BUFFER_CHARS = 64 * 1024
+        private const val FLUSH_INTERVAL_MILLIS = 1_000L
+        private const val PERIODIC_FLUSH_MILLIS = 1_500L
         private const val SYNC_INTERVAL_MILLIS = 5_000L
 
         const val FILE_NAME = "danmaku.jsonl"
+
+        private val activeStores = ConcurrentHashMap<File, DanmakuStore>()
+        private val periodicLock = Any()
+        private var flushScheduler: ScheduledExecutorService? = null
+        private var flushTask: ScheduledFuture<*>? = null
+
+        private fun normalizeKey(file: File): File =
+            file.absoluteFile.toPath().normalize().toFile()
+
+        private fun registerActiveStore(key: File, store: DanmakuStore) {
+            activeStores[key] = store
+            synchronized(periodicLock) {
+                if (flushTask == null) {
+                    val scheduler = flushScheduler ?: Executors.newSingleThreadScheduledExecutor { runnable ->
+                        Thread(runnable, "LiveRec-Danmaku-Flush").apply { isDaemon = true }
+                    }.also { flushScheduler = it }
+                    flushTask = scheduler.scheduleWithFixedDelay(
+                        ::flushAllActiveStores,
+                        PERIODIC_FLUSH_MILLIS,
+                        PERIODIC_FLUSH_MILLIS,
+                        TimeUnit.MILLISECONDS,
+                    )
+                }
+            }
+        }
+
+        private fun unregisterActiveStore(key: File, store: DanmakuStore) {
+            activeStores.remove(key, store)
+            synchronized(periodicLock) {
+                if (activeStores.isEmpty()) {
+                    flushTask?.cancel(false)
+                    flushTask = null
+                }
+            }
+        }
+
+        private fun flushAllActiveStores() {
+            val now = System.currentTimeMillis()
+            for (store in activeStores.values) {
+                runCatching { store.flushIfIdleDirty(now) }
+            }
+        }
+
+        private fun flushActiveStoreIfOpen(file: File) {
+            activeStores[normalizeKey(file)]?.flush()
+        }
 
         fun open(sessionDir: File): DanmakuStore = DanmakuStore(fileOf(sessionDir))
 
@@ -149,12 +260,16 @@ class DanmakuStore private constructor(private val file: File) {
             item.userFaceUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { put("face", it) }
         }
 
-        fun hasDanmaku(sessionDir: File): Boolean =
-            fileOf(sessionDir).let { it.isFile && it.length() > 0 }
+        fun hasDanmaku(sessionDir: File): Boolean {
+            val file = fileOf(sessionDir)
+            flushActiveStoreIfOpen(file)
+            return file.isFile && file.length() > 0
+        }
 
         /** 是否包含醒目留言（Super Chat）。快速流式扫描，不解析全量 JSON。 */
         fun hasSuperChat(sessionDir: File): Boolean {
             val file = fileOf(sessionDir)
+            flushActiveStoreIfOpen(file)
             if (!file.isFile || file.length() <= 0L) return false
             return try {
                 file.useLines { lines ->
@@ -168,6 +283,7 @@ class DanmakuStore private constructor(private val file: File) {
         /** 先按种类快筛，再只解析候选行；旧礼物由会话平台兜底，其他平台元数据不会误判。 */
         fun hasGiftBanners(sessionDir: File, platform: PlatformId? = null): Boolean {
             val file = fileOf(sessionDir)
+            flushActiveStoreIfOpen(file)
             if (!file.isFile || file.length() <= 0L) return false
             return try {
                 file.useLines { lines ->
@@ -184,6 +300,7 @@ class DanmakuStore private constructor(private val file: File) {
 
         fun read(sessionDir: File): List<DanmakuItem> {
             val file = fileOf(sessionDir)
+            flushActiveStoreIfOpen(file)
             if (!file.isFile) return emptyList()
             return try {
                 file.useLines { lines ->

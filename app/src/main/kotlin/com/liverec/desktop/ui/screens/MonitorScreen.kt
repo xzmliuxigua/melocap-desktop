@@ -100,7 +100,7 @@ internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
     Start("立即录制"), Stop("停止录制"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
-    SaveReplay("保存即时回放"), ForwardCaptureReplay("抓拍前瞻（前+后）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
+    SaveReplay("保存即时回放"), ForwardCaptureReplay("前瞻抓拍（续录）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
     OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库"),
 }

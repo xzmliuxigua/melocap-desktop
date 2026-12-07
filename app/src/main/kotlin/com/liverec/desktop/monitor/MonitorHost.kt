@@ -7,7 +7,9 @@ import com.liverec.desktop.data.AvatarCache
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
+import com.liverec.desktop.data.PerRoomSurgePolicy
 import com.liverec.desktop.data.PlaybackHistoryStore
+import com.liverec.desktop.data.ReplayBufferStorageMode
 import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
@@ -18,10 +20,12 @@ import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingCleaner
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.RoomOverrides
 import com.liverec.desktop.replay.ReplayController
 import com.liverec.desktop.replay.ReplayPhase
+import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.replay.ReplayStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -50,8 +55,9 @@ object MonitorHost {
 
     private data class ReplayPolicySnapshot(
         val durationSeconds: Int,
-        val maxBufferBytes: Long,
+        val bufferStorageMode: ReplayBufferStorageMode,
         val perRoomDurationByKey: Map<String, Int>,
+        val perRoomSurgeByKey: Map<String, PerRoomSurgePolicy>,
         val autoSaveOnSurge: Boolean,
         val surgeSensitivity: ReplaySurgeSensitivity,
         val surgeCooldownSeconds: Int,
@@ -70,6 +76,10 @@ object MonitorHost {
         val surgeAutoBookmarks: Boolean,
         val manualIncrementalSave: Boolean,
         val hotkeyAction: ReplayHotkeyAction,
+        val manualForwardPreSeconds: Int,
+        val manualForwardPostSeconds: Int,
+        val manualIncrementalOverlapSeconds: Int,
+        val surgeBitrateLagMaxSeconds: Int,
     )
 
     private const val TAG = "MonitorHost"
@@ -162,7 +172,8 @@ object MonitorHost {
         )
         ReplayController.configure(
             replayDurationSeconds = { storeInstance.config.value.replayDurationSeconds },
-            replayMaxBufferBytes = { storeInstance.config.value.replayMaxBufferBytes },
+            replayMaxBufferBytes = { 0L },
+            replayBufferStorageMode = { storeInstance.config.value.replayBufferStorageMode },
             recordDanmaku = { storeInstance.config.value.recordDanmaku },
             recordDanmakuGift = { storeInstance.config.value.recordDanmakuGift },
             minGiftPriceRmb = { storeInstance.config.value.minGiftPriceRmb },
@@ -172,7 +183,7 @@ object MonitorHost {
             replayAutoSaveOnDanmakuSurge = { storeInstance.config.value.replayAutoSaveOnDanmakuSurge },
             replaySurgeSensitivity = { storeInstance.config.value.replaySurgeSensitivity },
             replaySurgeCooldownSeconds = { storeInstance.config.value.replaySurgeCooldownSeconds },
-            replaySurgeCustomEnabled = { storeInstance.config.value.replaySurgeCustomEnabled },
+            replaySurgeCustomEnabled = { true },
             replaySurgeWindowSeconds = { storeInstance.config.value.replaySurgeWindowSeconds },
             replaySurgeMinBurstCount = { storeInstance.config.value.replaySurgeMinBurstCount },
             replaySurgeMinMultiplier = { storeInstance.config.value.replaySurgeMinMultiplier },
@@ -187,6 +198,11 @@ object MonitorHost {
             replaySurgeAutoBookmarks = { storeInstance.config.value.replaySurgeAutoBookmarks },
             replayManualIncrementalSave = { storeInstance.config.value.replayManualIncrementalSave },
             replayHotkeyAction = { storeInstance.config.value.replayHotkeyAction },
+            replayManualForwardPreSeconds = { MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW },
+            replayManualForwardPostSeconds = { storeInstance.config.value.replayManualForwardPostSeconds },
+            replayManualIncrementalOverlapSeconds = { storeInstance.config.value.replayManualIncrementalOverlapSeconds },
+            replaySurgeBitrateLagMaxSeconds = { storeInstance.config.value.replaySurgeBitrateLagMaxSeconds },
+            perRoomSurgePolicyByKey = { storeInstance.streamers.value.associate { it.sessionKey to it.replaySurgePolicy() } },
             onReplayExported = { dir -> scheduleReplayCleanupAfterExport(dir) },
         )
 
@@ -201,12 +217,13 @@ object MonitorHost {
             combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
                 ReplayPolicySnapshot(
                     durationSeconds = cfg.replayDurationSeconds,
-                    maxBufferBytes = cfg.replayMaxBufferBytes,
+                    bufferStorageMode = cfg.replayBufferStorageMode,
                     perRoomDurationByKey = streamers.associate { it.sessionKey to it.replayDurationSeconds },
+                    perRoomSurgeByKey = streamers.associate { it.sessionKey to it.replaySurgePolicy() },
                     autoSaveOnSurge = cfg.replayAutoSaveOnDanmakuSurge,
                     surgeSensitivity = cfg.replaySurgeSensitivity,
                     surgeCooldownSeconds = cfg.replaySurgeCooldownSeconds,
-                    surgeCustomEnabled = cfg.replaySurgeCustomEnabled,
+                    surgeCustomEnabled = true,
                     surgeWindowSeconds = cfg.replaySurgeWindowSeconds,
                     surgeMinBurstCount = cfg.replaySurgeMinBurstCount,
                     surgeMinMultiplier = cfg.replaySurgeMinMultiplier,
@@ -221,11 +238,15 @@ object MonitorHost {
                     surgeAutoBookmarks = cfg.replaySurgeAutoBookmarks,
                     manualIncrementalSave = cfg.replayManualIncrementalSave,
                     hotkeyAction = cfg.replayHotkeyAction,
+                    manualForwardPreSeconds = MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW,
+                    manualForwardPostSeconds = cfg.replayManualForwardPostSeconds,
+                    manualIncrementalOverlapSeconds = cfg.replayManualIncrementalOverlapSeconds,
+                    surgeBitrateLagMaxSeconds = cfg.replaySurgeBitrateLagMaxSeconds,
                 )
             }.distinctUntilChanged().collect { policy ->
                 ReplayController.applyConfigUpdate(
                     globalDurationSeconds = policy.durationSeconds,
-                    maxBufferBytes = policy.maxBufferBytes,
+                    maxBufferBytes = 0L,
                     perRoomDurationByKey = policy.perRoomDurationByKey,
                     autoSaveOnDanmakuSurge = policy.autoSaveOnSurge,
                     surgeSensitivity = policy.surgeSensitivity,
@@ -245,6 +266,12 @@ object MonitorHost {
                     surgeAutoBookmarks = policy.surgeAutoBookmarks,
                     manualIncrementalSave = policy.manualIncrementalSave,
                     hotkeyAction = policy.hotkeyAction,
+                    manualForwardPreSeconds = policy.manualForwardPreSeconds,
+                    manualForwardPostSeconds = policy.manualForwardPostSeconds,
+                    manualIncrementalOverlapSeconds = policy.manualIncrementalOverlapSeconds,
+                    surgeBitrateLagMaxSeconds = policy.surgeBitrateLagMaxSeconds,
+                    storageMode = policy.bufferStorageMode,
+                    perRoomSurgeByKey = policy.perRoomSurgeByKey,
                 )
             }
         }
@@ -271,17 +298,16 @@ object MonitorHost {
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
 
-        // 录制或回放缓冲活跃时按配置阻止睡眠；会话和防休眠开关都可能随时变化。
+        // 录制或回放缓冲活跃时按配置阻止睡眠；仅派生关键开关与活跃相位状态并去重，避免高频重复调用系统 API。
         scope.launch {
             combine(
-                storeInstance.config,
-                RecordingController.sessions,
-                ReplayController.sessions,
-            ) { cfg, sessions, replaySessions ->
-                val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
-                val replayCount = replaySessions.count { it.phase == ReplayPhase.PREPARING || it.phase == ReplayPhase.BUFFERING }
-                shouldPreventSleep(cfg.preventSleepWhileRecording, recordingCount + replayCount)
-            }.collect { preventSleep ->
+                storeInstance.config.map { it.preventSleepWhileRecording }.distinctUntilChanged(),
+                RecordingController.sessions.map(::hasActiveRecordingSession).distinctUntilChanged(),
+                ReplayController.sessions.map(::hasActiveReplaySession).distinctUntilChanged(),
+            ) { preventSleepEnabled, hasActiveRecording, hasActiveReplay ->
+                val activeCount = (if (hasActiveRecording) 1 else 0) + (if (hasActiveReplay) 1 else 0)
+                shouldPreventSleep(preventSleepEnabled, activeCount)
+            }.distinctUntilChanged().collect { preventSleep ->
                 SleepGuard.setPreventSleep(preventSleep)
             }
         }
@@ -290,9 +316,12 @@ object MonitorHost {
         shutdownRequested.set(false)
         wantedCollectorJob?.cancel()
         wantedCollectorJob = scope.launch {
-            combine(storeInstance.config, storeInstance.streamers) { cfg, list ->
-                cfg.monitoringEnabled && list.any { it.enabled }
-            }.collect { isWanted ->
+            combine(
+                storeInstance.config.map { it.monitoringEnabled }.distinctUntilChanged(),
+                storeInstance.streamers.map { list -> list.any { it.enabled } }.distinctUntilChanged(),
+            ) { monitoringEnabled, hasEnabled ->
+                monitoringEnabled && hasEnabled
+            }.distinctUntilChanged().collect { isWanted ->
                 _wanted.value = isWanted
                 if (shutdownRequested.get()) return@collect
                 if (isWanted && !_running.value) {
@@ -303,18 +332,40 @@ object MonitorHost {
             }
         }
 
-        // 「只监控」房间的开播提醒记账。状态流每推一帧都重算一次，
-        // 重复弹窗与漏报都由 [liveAlerts] 负责。
+        // 「只监控」房间的开播提醒记账。仅在状态相位、只监控列表或活跃会话键集合变化时重算，
+        // 不随录制字节数/时长跳动高频分配集合。重复弹窗与漏报由 [liveAlerts] 负责。
         scope.launch {
+            val statusPhases = _statuses.distinctUntilChanged(::sameRoomStatusPhases)
+            val watchOnlyStreamers = storeInstance.streamers
+                .map { list -> list.filter { it.liveMode == LiveTriggerMode.WATCH_ONLY } }
+                .distinctUntilChanged()
+            val recordingKeys = RecordingController.sessions
+                .distinctUntilChanged(::sameRecordingSessionKeys)
+                .map { sessions ->
+                    if (sessions.isEmpty()) emptySet() else sessions.mapTo(HashSet(sessions.size)) { it.key }
+                }
+                .distinctUntilChanged()
+            val replayKeys = ReplayController.sessions
+                .distinctUntilChanged(::sameReplaySessionKeys)
+                .map { replaySessions ->
+                    if (replaySessions.isEmpty()) emptySet() else replaySessions.mapTo(HashSet(replaySessions.size)) { it.key }
+                }
+                .distinctUntilChanged()
             combine(
-                _statuses,
-                storeInstance.streamers,
-                RecordingController.sessions,
-                ReplayController.sessions,
-            ) { statuses, streamers, sessions, replaySessions ->
-                val recordingKeys = sessions.mapTo(mutableSetOf()) { it.key }
-                replaySessions.mapTo(recordingKeys) { it.key }
-                Triple(statuses, streamers.filter { it.liveMode == LiveTriggerMode.WATCH_ONLY }, recordingKeys)
+                statusPhases,
+                watchOnlyStreamers,
+                recordingKeys,
+                replayKeys,
+            ) { statuses, streamers, recKeys, repKeys ->
+                val activeKeys = when {
+                    recKeys.isEmpty() -> repKeys
+                    repKeys.isEmpty() -> recKeys
+                    else -> HashSet<String>(recKeys.size + repKeys.size).apply {
+                        addAll(recKeys)
+                        addAll(repKeys)
+                    }
+                }
+                Triple(statuses, streamers, activeKeys)
             }.distinctUntilChanged().collect { (statuses, streamers, recordingKeys) ->
                 val result = liveAlerts(
                     notified = liveAlertState.notified,
@@ -579,6 +630,49 @@ object MonitorHost {
                 }
             }
         }
+    }
+
+    private fun hasActiveRecordingSession(sessions: List<RecordingSession>): Boolean {
+        for (i in sessions.indices) {
+            val phase = sessions[i].phase
+            if (phase == Phase.PREPARING || phase == Phase.RECORDING) return true
+        }
+        return false
+    }
+
+    private fun hasActiveReplaySession(sessions: List<ReplaySession>): Boolean {
+        for (i in sessions.indices) {
+            val phase = sessions[i].phase
+            if (phase == ReplayPhase.PREPARING || phase == ReplayPhase.BUFFERING) return true
+        }
+        return false
+    }
+
+    private fun sameRecordingSessionKeys(old: List<RecordingSession>, new: List<RecordingSession>): Boolean {
+        if (old === new) return true
+        if (old.size != new.size) return false
+        for (i in old.indices) {
+            if (old[i].key != new[i].key) return false
+        }
+        return true
+    }
+
+    private fun sameReplaySessionKeys(old: List<ReplaySession>, new: List<ReplaySession>): Boolean {
+        if (old === new) return true
+        if (old.size != new.size) return false
+        for (i in old.indices) {
+            if (old[i].key != new[i].key) return false
+        }
+        return true
+    }
+
+    private fun sameRoomStatusPhases(old: Map<String, RoomStatus>, new: Map<String, RoomStatus>): Boolean {
+        if (old === new) return true
+        if (old.size != new.size) return false
+        for ((id, status) in old) {
+            if (new[id]?.phase != status.phase) return false
+        }
+        return true
     }
 
     private object Driver : RecordingDriver {

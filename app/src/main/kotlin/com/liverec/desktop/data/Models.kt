@@ -17,6 +17,23 @@ const val INHERIT_SWITCH = -1
 const val SWITCH_OFF = 0
 const val SWITCH_ON = 1
 
+data class PerRoomSurgePolicy(
+    val autoSave: Int = INHERIT_SWITCH,
+    val customEnabled: Boolean = false,
+    val params: ReplaySurgeParams = ReplaySurgeParams(),
+) {
+    fun sanitized(): PerRoomSurgePolicy = copy(
+        autoSave = sanitizePerRoomSwitch(autoSave),
+        params = params.sanitized(),
+    )
+
+    fun effectiveAutoSave(globalEnabled: Boolean): Boolean =
+        effectiveSwitch(autoSave, globalEnabled)
+
+    fun effectiveParams(globalParams: ReplaySurgeParams): ReplaySurgeParams =
+        if (customEnabled) params.sanitized() else globalParams.sanitized()
+}
+
 data class ReplaySurgeParams(
     val windowSeconds: Int = DEFAULT_WINDOW_SECONDS,
     val minBurstCount: Int = DEFAULT_MIN_BURST_COUNT,
@@ -97,6 +114,18 @@ enum class ReplaySurgeSensitivity(
     }
 }
 
+enum class ReplayBufferStorageMode(val id: String, val displayName: String) {
+    DISK("disk", "磁盘缓存"),
+    RAM("ram", "纯内存（零写盘）");
+
+    companion object {
+        val DEFAULT = DISK
+
+        fun fromId(id: String?): ReplayBufferStorageMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: DEFAULT
+    }
+}
+
 enum class ReplayHotkeyAction(
     val id: String,
     val displayName: String,
@@ -109,8 +138,8 @@ enum class ReplayHotkeyAction(
     ),
     FORWARD_CAPTURE(
         "forward",
-        "前瞻抓拍（前+后）",
-        "按下热键保留激增前铺垫并继续往后录完整反应",
+        "前瞻抓拍",
+        "按下热键存下当前回溯缓冲，并继续往后多录设定时长",
     );
 
     companion object {
@@ -159,11 +188,36 @@ data class Streamer(
     val keepForever: Boolean = false,
     val liveMode: LiveTriggerMode = if (autoRecord) LiveTriggerMode.FULL_RECORD else LiveTriggerMode.WATCH_ONLY,
     val replayDurationSeconds: Int = REPLAY_DURATION_INHERIT,
+    /** 单主播弹幕激增自动抓拍开关；INHERIT_SWITCH = 跟随全局。 */
+    val replayAutoSaveOnSurge: Int = INHERIT_SWITCH,
+    /** 单主播是否使用独立触发灵敏度；false = 跟随全局默认。 */
+    val replaySurgeCustomEnabled: Boolean = false,
+    val replaySurgeWindowSeconds: Int = ReplaySurgeParams.DEFAULT_WINDOW_SECONDS,
+    val replaySurgeMinBurstCount: Int = ReplaySurgeParams.DEFAULT_MIN_BURST_COUNT,
+    val replaySurgeMinMultiplier: Double = ReplaySurgeParams.DEFAULT_MIN_MULTIPLIER,
+    val replaySurgeBaselineFloor: Double = ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
     val sessionKey: String get() = "${platform.key}:$roomId"
     val isInstantReplay: Boolean get() = liveMode == LiveTriggerMode.INSTANT_REPLAY
+
+    fun replaySurgePolicy(): PerRoomSurgePolicy = PerRoomSurgePolicy(
+        autoSave = replayAutoSaveOnSurge,
+        customEnabled = replaySurgeCustomEnabled,
+        params = ReplaySurgeParams(
+            windowSeconds = replaySurgeWindowSeconds,
+            minBurstCount = replaySurgeMinBurstCount,
+            minMultiplier = replaySurgeMinMultiplier,
+            baselineFloorRatePerSec = replaySurgeBaselineFloor,
+        ),
+    ).sanitized()
+
+    fun effectiveReplayAutoSaveOnSurge(globalEnabled: Boolean): Boolean =
+        replaySurgePolicy().effectiveAutoSave(globalEnabled)
+
+    fun effectiveReplaySurgeParams(globalParams: ReplaySurgeParams): ReplaySurgeParams =
+        replaySurgePolicy().effectiveParams(globalParams)
 
     fun withLiveMode(mode: LiveTriggerMode): Streamer =
         copy(liveMode = mode, autoRecord = mode == LiveTriggerMode.FULL_RECORD)
@@ -177,6 +231,11 @@ data class Streamer(
         },
         autoRecord = !isInstantReplay && autoRecord,
         replayDurationSeconds = sanitizePerRoomReplayDurationSeconds(replayDurationSeconds),
+        replayAutoSaveOnSurge = sanitizePerRoomSwitch(replayAutoSaveOnSurge),
+        replaySurgeWindowSeconds = sanitizeReplaySurgeWindowSeconds(replaySurgeWindowSeconds),
+        replaySurgeMinBurstCount = sanitizeReplaySurgeMinBurstCount(replaySurgeMinBurstCount),
+        replaySurgeMinMultiplier = sanitizeReplaySurgeMinMultiplier(replaySurgeMinMultiplier),
+        replaySurgeBaselineFloor = sanitizeReplaySurgeBaselineFloor(replaySurgeBaselineFloor),
         quality = sanitizeQuality(platform, quality),
         segmentMinutes = sanitizePerRoomSegmentMinutes(segmentMinutes),
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
@@ -446,9 +505,15 @@ data class CleanupPolicy(
 ) {
     val effective: Boolean get() = enabled && (maxTotalBytes > 0 || maxAgeDays > 0)
 
+    fun sanitized(): CleanupPolicy = copy(
+        maxTotalBytes = maxTotalBytes.coerceAtLeast(0L),
+        maxAgeDays = maxAgeDays.coerceIn(0, MAX_AGE_DAYS),
+    )
+
     companion object {
         const val GB = 1024L * 1024 * 1024
         const val DEFAULT_MAX_TOTAL_BYTES = 50L * GB
+        const val MAX_AGE_DAYS = 3650
 
         val SIZE_CHOICES = listOf(10L * GB, 20L * GB, 50L * GB, 100L * GB, 0L)
         val AGE_CHOICES = listOf(0, 3, 7, 30, 90)
@@ -467,13 +532,14 @@ data class ReplayCleanupPolicy(
 
     fun sanitized(): ReplayCleanupPolicy = copy(
         maxTotalBytes = maxTotalBytes.coerceAtLeast(0L),
-        maxAgeDays = maxAgeDays.coerceAtLeast(0),
+        maxAgeDays = maxAgeDays.coerceIn(0, MAX_AGE_DAYS),
     )
 
     companion object {
         const val GB = CleanupPolicy.GB
         const val DEFAULT_MAX_TOTAL_BYTES = 15L * GB
         const val DEFAULT_MAX_AGE_DAYS = 14
+        const val MAX_AGE_DAYS = CleanupPolicy.MAX_AGE_DAYS
 
         val MAX_BYTES_CHOICES = listOf(5L * GB, 10L * GB, 15L * GB, 30L * GB, 50L * GB, 0L)
         val MAX_AGE_DAYS_CHOICES = listOf(0, 3, 7, 14, 30, 90)
@@ -548,15 +614,16 @@ data class MonitorConfig(
     val danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     val danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
 
-    // 即时回放：房间可覆写时长，容量上限为 0 表示不限制，热键只在本机生效。
+    // 即时回放：房间可覆写时长与灵敏度，按回溯时间与本机安全上限管理，热键与存储方式只在本机生效。
     val replayDurationSeconds: Int = DEFAULT_REPLAY_DURATION_SECONDS,
     val replayMaxBufferBytes: Long = DEFAULT_REPLAY_MAX_BUFFER_BYTES,
+    val replayBufferStorageMode: ReplayBufferStorageMode = ReplayBufferStorageMode.DEFAULT,
     val replayHotkeyEnabled: Boolean = true,
     val replayHotkey: String = DEFAULT_REPLAY_HOTKEY,
     val replayAutoSaveOnDanmakuSurge: Boolean = true,
     val replaySurgeSensitivity: ReplaySurgeSensitivity = ReplaySurgeSensitivity.DEFAULT,
     val replaySurgeCooldownSeconds: Int = DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS,
-    val replaySurgeCustomEnabled: Boolean = false,
+    val replaySurgeCustomEnabled: Boolean = true,
     val replaySurgeWindowSeconds: Int = DEFAULT_REPLAY_SURGE_WINDOW_SECONDS,
     val replaySurgeMinBurstCount: Int = DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT,
     val replaySurgeMinMultiplier: Double = DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER,
@@ -571,19 +638,19 @@ data class MonitorConfig(
     val replaySurgeAutoBookmarks: Boolean = true,
     val replayManualIncrementalSave: Boolean = true,
     val replayHotkeyAction: ReplayHotkeyAction = ReplayHotkeyAction.DEFAULT,
+    val replayManualForwardPreSeconds: Int = DEFAULT_REPLAY_MANUAL_FORWARD_PRE_SECONDS,
+    val replayManualForwardPostSeconds: Int = DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+    val replayManualIncrementalOverlapSeconds: Int = DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+    val replaySurgeBitrateLagMaxSeconds: Int = DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
     val replayCleanup: ReplayCleanupPolicy = ReplayCleanupPolicy(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
-        if (replaySurgeCustomEnabled) {
-            ReplaySurgeParams(
-                windowSeconds = replaySurgeWindowSeconds,
-                minBurstCount = replaySurgeMinBurstCount,
-                minMultiplier = replaySurgeMinMultiplier,
-                baselineFloorRatePerSec = replaySurgeBaselineFloor,
-            ).sanitized()
-        } else {
-            replaySurgeSensitivity.defaultParams
-        }
+        ReplaySurgeParams(
+            windowSeconds = replaySurgeWindowSeconds,
+            minBurstCount = replaySurgeMinBurstCount,
+            minMultiplier = replaySurgeMinMultiplier,
+            baselineFloorRatePerSec = replaySurgeBaselineFloor,
+        ).sanitized()
 
     fun sanitized(): MonitorConfig {
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(replaySurgePostSeconds)
@@ -607,6 +674,10 @@ data class MonitorConfig(
             replaySurgePostSeconds = cleanPostSeconds,
             replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(replaySurgeMaxPostSeconds, cleanPostSeconds),
             replaySurgeQuietTailSeconds = sanitizeReplaySurgeQuietTailSeconds(replaySurgeQuietTailSeconds),
+            replayManualForwardPreSeconds = sanitizeReplayManualForwardPreSeconds(replayManualForwardPreSeconds),
+            replayManualForwardPostSeconds = sanitizeReplayManualForwardPostSeconds(replayManualForwardPostSeconds),
+            replayManualIncrementalOverlapSeconds = sanitizeReplayManualIncrementalOverlapSeconds(replayManualIncrementalOverlapSeconds),
+            replaySurgeBitrateLagMaxSeconds = sanitizeReplaySurgeBitrateLagMaxSeconds(replaySurgeBitrateLagMaxSeconds),
             replayCleanup = replayCleanup.sanitized(),
             subtitleEngineMode = if (subtitleEngineMode == "cloud") "cloud" else "local",
             subtitleAsrApiUrl = subtitleAsrApiUrl.trim(),
@@ -621,10 +692,7 @@ data class MonitorConfig(
             subtitleStyle = subtitleStyle.sanitized(),
             danmakuStyle = danmakuStyle.sanitized(),
             danmakuFilter = danmakuFilter.sanitized(),
-            cleanup = cleanup.copy(
-                maxTotalBytes = cleanup.maxTotalBytes.coerceAtLeast(0L),
-                maxAgeDays = cleanup.maxAgeDays.coerceAtLeast(0),
-            ),
+            cleanup = cleanup.sanitized(),
         )
     }
 
@@ -654,13 +722,13 @@ data class MonitorConfig(
 
         val REPLAY_DURATION_CHOICES = listOf(30, 60, 120, 180, 300, 600, 900, 1200)
 
-        const val DEFAULT_REPLAY_MAX_BUFFER_BYTES = 2L * CleanupPolicy.GB
+        const val DEFAULT_REPLAY_MAX_BUFFER_BYTES = 0L
 
         val REPLAY_BUFFER_SIZE_CHOICES = listOf(1L * CleanupPolicy.GB, 2L * CleanupPolicy.GB, 4L * CleanupPolicy.GB, 8L * CleanupPolicy.GB, 0L)
 
         const val DEFAULT_REPLAY_HOTKEY = "Alt+F10"
 
-        const val MIN_REPLAY_SURGE_COOLDOWN_SECONDS = 30
+        const val MIN_REPLAY_SURGE_COOLDOWN_SECONDS = 10
         const val MAX_REPLAY_SURGE_COOLDOWN_SECONDS = 600
         const val DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS = 60
 
@@ -683,25 +751,45 @@ data class MonitorConfig(
         const val DEFAULT_REPLAY_SURGE_BASELINE_FLOOR = ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC
 
         const val REPLAY_SURGE_PRE_FOLLOW_WINDOW = 0
-        const val MIN_REPLAY_SURGE_PRE_SECONDS = 15
+        const val MIN_REPLAY_SURGE_PRE_SECONDS = 5
         const val MAX_REPLAY_SURGE_PRE_SECONDS = MAX_REPLAY_DURATION_SECONDS
         const val DEFAULT_REPLAY_SURGE_PRE_SECONDS = 30
         val REPLAY_SURGE_PRE_CHOICES = listOf(15, 30, 60, 120, REPLAY_SURGE_PRE_FOLLOW_WINDOW)
 
         const val MIN_REPLAY_SURGE_POST_SECONDS = 0
-        const val MAX_REPLAY_SURGE_POST_SECONDS = 120
+        const val MAX_REPLAY_SURGE_POST_SECONDS = 180
         const val DEFAULT_REPLAY_SURGE_POST_SECONDS = 20
         val REPLAY_SURGE_POST_CHOICES = listOf(0, 10, 15, 20, 30, 45, 60)
 
-        const val MIN_REPLAY_SURGE_MAX_POST_SECONDS = 20
-        const val MAX_REPLAY_SURGE_MAX_POST_SECONDS = 300
+        const val MIN_REPLAY_SURGE_MAX_POST_SECONDS = 10
+        const val MAX_REPLAY_SURGE_MAX_POST_SECONDS = 600
         const val DEFAULT_REPLAY_SURGE_MAX_POST_SECONDS = 60
         val REPLAY_SURGE_MAX_POST_CHOICES = listOf(30, 45, 60, 90, 120, 180)
 
-        const val MIN_REPLAY_SURGE_QUIET_TAIL_SECONDS = 4
-        const val MAX_REPLAY_SURGE_QUIET_TAIL_SECONDS = 30
+        const val MIN_REPLAY_SURGE_QUIET_TAIL_SECONDS = 3
+        const val MAX_REPLAY_SURGE_QUIET_TAIL_SECONDS = 60
         const val DEFAULT_REPLAY_SURGE_QUIET_TAIL_SECONDS = 12
         val REPLAY_SURGE_QUIET_TAIL_CHOICES = listOf(6, 8, 12, 15, 20)
+
+        const val MIN_REPLAY_MANUAL_FORWARD_PRE_SECONDS = 5
+        const val MAX_REPLAY_MANUAL_FORWARD_PRE_SECONDS = MAX_REPLAY_DURATION_SECONDS
+        const val DEFAULT_REPLAY_MANUAL_FORWARD_PRE_SECONDS = REPLAY_SURGE_PRE_FOLLOW_WINDOW
+        val REPLAY_MANUAL_FORWARD_PRE_CHOICES = listOf(15, 30, 60, 120, REPLAY_SURGE_PRE_FOLLOW_WINDOW)
+
+        const val MIN_REPLAY_MANUAL_FORWARD_POST_SECONDS = 5
+        const val MAX_REPLAY_MANUAL_FORWARD_POST_SECONDS = 300
+        const val DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS = DEFAULT_REPLAY_SURGE_POST_SECONDS
+        val REPLAY_MANUAL_FORWARD_POST_CHOICES = listOf(10, 15, 20, 30, 45, 60, 90, 120)
+
+        const val DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS = 5
+        const val MIN_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS = 0
+        const val MAX_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS = 30
+        val REPLAY_MANUAL_INCREMENTAL_OVERLAP_CHOICES = listOf(0, 3, 5, 10, 15, 30)
+
+        const val DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS = 8
+        const val MIN_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS = 2
+        const val MAX_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS = 20
+        val REPLAY_SURGE_BITRATE_LAG_MAX_CHOICES = listOf(4, 6, 8, 10, 12, 15, 20)
 
         fun defaultRecordingRoot(): String {
             val userHome = System.getProperty("user.home") ?: "C:"
@@ -722,14 +810,18 @@ fun sanitizePerRoomReplayDurationSeconds(seconds: Int): Int =
 fun effectiveReplayDurationSeconds(perRoom: Int, global: Int): Int =
     sanitizeReplayDurationSeconds(if (perRoom == REPLAY_DURATION_INHERIT) global else perRoom)
 
-fun formatReplayDurationLabel(seconds: Int, inheritLabel: String = "跟随全局默认"): String {
-    if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
-    val clean = sanitizeReplayDurationSeconds(seconds)
+fun formatCompactSecondsLabel(seconds: Int): String {
+    val clean = seconds.coerceAtLeast(0)
     return when {
         clean < 60 -> "$clean 秒"
         clean % 60 == 0 -> "${clean / 60} 分钟"
         else -> "${clean / 60} 分 ${clean % 60} 秒"
     }
+}
+
+fun formatReplayDurationLabel(seconds: Int, inheritLabel: String = "跟随全局默认"): String {
+    if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
+    return formatCompactSecondsLabel(sanitizeReplayDurationSeconds(seconds))
 }
 
 fun sanitizeReplaySurgeCooldownSeconds(seconds: Int): Int =
@@ -738,14 +830,15 @@ fun sanitizeReplaySurgeCooldownSeconds(seconds: Int): Int =
         MonitorConfig.MAX_REPLAY_SURGE_COOLDOWN_SECONDS,
     )
 
-fun formatReplaySurgeCooldownLabel(seconds: Int): String {
-    val clean = sanitizeReplaySurgeCooldownSeconds(seconds)
-    return when {
-        clean < 60 -> "$clean 秒"
-        clean % 60 == 0 -> "${clean / 60} 分钟"
-        else -> "${clean / 60} 分 ${clean % 60} 秒"
-    }
+fun formatReplaySurgeParamsSummary(params: ReplaySurgeParams): String {
+    val clean = params.sanitized()
+    return "${clean.windowSeconds} 秒 ≥ ${clean.minBurstCount} 条 · " +
+        "${String.format(java.util.Locale.ROOT, "%.1f", clean.minMultiplier)} 倍 · 保底 " +
+        "${String.format(java.util.Locale.ROOT, "%.2f", clean.baselineFloorRatePerSec)} 条/秒"
 }
+
+fun formatReplaySurgeCooldownLabel(seconds: Int): String =
+    formatCompactSecondsLabel(sanitizeReplaySurgeCooldownSeconds(seconds))
 
 fun sanitizeReplaySurgeWindowSeconds(seconds: Int): Int =
     seconds.coerceIn(
@@ -838,6 +931,48 @@ fun formatReplaySurgeQuietTailLabel(seconds: Int): String {
     return "$clean 秒"
 }
 
+fun sanitizeReplayManualForwardPreSeconds(seconds: Int): Int =
+    if (seconds == MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW) {
+        MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW
+    } else {
+        seconds.coerceIn(
+            MonitorConfig.MIN_REPLAY_MANUAL_FORWARD_PRE_SECONDS,
+            MonitorConfig.MAX_REPLAY_MANUAL_FORWARD_PRE_SECONDS,
+        )
+    }
+
+fun sanitizeReplayManualForwardPostSeconds(seconds: Int): Int =
+    seconds.coerceIn(
+        MonitorConfig.MIN_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+        MonitorConfig.MAX_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+    )
+
+fun sanitizeReplayManualIncrementalOverlapSeconds(seconds: Int): Int =
+    seconds.coerceIn(
+        MonitorConfig.MIN_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+        MonitorConfig.MAX_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+    )
+
+fun sanitizeReplaySurgeBitrateLagMaxSeconds(seconds: Int): Int =
+    seconds.coerceIn(
+        MonitorConfig.MIN_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
+        MonitorConfig.MAX_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
+    )
+
+fun formatReplayManualForwardPreLabel(seconds: Int): String {
+    val clean = sanitizeReplayManualForwardPreSeconds(seconds)
+    return if (clean == MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW) {
+        "跟随回溯时长"
+    } else {
+        formatReplaySurgeSpanSeconds(clean)
+    }
+}
+
+fun formatReplayManualForwardPostLabel(seconds: Int): String {
+    val clean = sanitizeReplayManualForwardPostSeconds(seconds)
+    return formatReplaySurgeSpanSeconds(clean)
+}
+
 fun formatReplayCleanupMaxBytesLabel(bytes: Long): String {
     val clean = bytes.coerceAtLeast(0L)
     return when {
@@ -848,7 +983,7 @@ fun formatReplayCleanupMaxBytesLabel(bytes: Long): String {
 }
 
 fun formatReplayCleanupMaxAgeLabel(days: Int): String {
-    val clean = days.coerceAtLeast(0)
+    val clean = days.coerceIn(0, ReplayCleanupPolicy.MAX_AGE_DAYS)
     return if (clean == 0) "不限制" else "$clean 天"
 }
 
@@ -876,7 +1011,7 @@ internal fun formatSegmentMinutesLabel(
 ): String = when (minutes) {
     SEGMENT_INHERIT -> inheritLabel
     SEGMENT_NEVER -> "不切割"
-    else -> "$minutes 分钟"
+    else -> "${sanitizeSegmentMinutes(minutes)} 分钟"
 }
 
 internal fun sanitizePerRoomRecordDanmaku(value: Int): Int = when (value) {

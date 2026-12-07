@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -79,16 +80,23 @@ internal fun StreamerDanmakuToggle(
 fun EditStreamerDialog(
     streamer: Streamer,
     onDismissRequest: () -> Unit,
+    globalConfig: MonitorConfig? = null,
+    onSave: ((Streamer) -> Unit)? = null,
 ) {
-    val initialGlobal = remember(streamer.id) { MonitorHost.config.value }
+    val initialGlobal = remember(streamer.id, globalConfig) { globalConfig ?: MonitorHost.config.value }
     var displayName by remember(streamer.id) { mutableStateOf(streamer.displayName) }
     var liveMode by remember(streamer.id) { mutableStateOf(streamer.liveMode) }
     var selectedQuality by remember(streamer.id) { mutableStateOf(streamer.quality) }
-    var segmentMinutes by remember(streamer.id) {
-        mutableStateOf(effectiveSegmentMinutes(streamer.segmentMinutes, initialGlobal.segmentMinutes))
-    }
-    var segmentTouched by remember(streamer.id) { mutableStateOf(false) }
+    var segmentMinutes by remember(streamer.id) { mutableIntStateOf(streamer.segmentMinutes) }
     var replayDurationSeconds by remember(streamer.id) { mutableIntStateOf(streamer.replayDurationSeconds) }
+    val initialGlobalSurge = remember(streamer.id, initialGlobal) { initialGlobal.effectiveReplaySurgeParams() }
+    var replayAutoSaveOnSurge by remember(streamer.id) { mutableIntStateOf(streamer.replayAutoSaveOnSurge) }
+    var replaySurgeCustomEnabled by remember(streamer.id) { mutableStateOf(streamer.replaySurgeCustomEnabled) }
+    var replaySurgeParams by remember(streamer.id) {
+        mutableStateOf(
+            if (streamer.replaySurgeCustomEnabled) streamer.replaySurgePolicy().params else initialGlobalSurge,
+        )
+    }
     var recordDanmaku by remember(streamer.id) {
         mutableStateOf(effectiveRecordDanmaku(streamer.recordDanmaku, initialGlobal.recordDanmaku))
     }
@@ -114,9 +122,6 @@ fun EditStreamerDialog(
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
     val qualityChoices = remember(qualityOptions) { listOf(QUALITY_AUTO) + qualityOptions.map { it.code } }
-    val segmentChoices = remember(segmentMinutes) {
-        (MonitorConfig.SEGMENT_MINUTE_CHOICES + segmentMinutes).distinct()
-    }
     val scrollState = rememberScrollState()
 
     val scope = rememberCoroutineScope()
@@ -129,44 +134,54 @@ fun EditStreamerDialog(
         onDismissRequest = onDismissRequest,
         title = "配置主播设置",
         subtitle = "${streamer.platform.displayName} · 房间 ${streamer.roomId}",
-        width = 500.dp,
+        width = 520.dp,
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
-                    MonitorHost.store.upsert(
-                        streamer.withLiveMode(liveMode).copy(
-                            displayName = displayName.trim(),
-                            quality = selectedQuality,
-                            segmentMinutes = if (segmentTouched) segmentMinutes else streamer.segmentMinutes,
-                            replayDurationSeconds = replayDurationSeconds,
-                            recordDanmaku = if (danmakuTouched) {
-                                if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
-                            } else {
-                                streamer.recordDanmaku
-                            },
-                            autoConvertToMp4 = if (mp4Touched) {
-                                if (autoConvertToMp4) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.autoConvertToMp4
-                            },
-                            deleteSourceAfterConvert = if (deleteSourceTouched) {
-                                if (deleteSourceAfterConvert) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.deleteSourceAfterConvert
-                            },
-                            recordDanmakuGift = if (giftTouched) {
-                                if (recordDanmakuGift) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.recordDanmakuGift
-                            },
-                            recordDanmakuSuperChat = if (scTouched) {
-                                if (recordDanmakuSuperChat) SWITCH_ON else SWITCH_OFF
-                            } else {
-                                streamer.recordDanmakuSuperChat
-                            },
-                            keepForever = keepForever,
-                        ),
+                    val cleanSurge = replaySurgeParams.sanitized()
+                    val updated = streamer.withLiveMode(liveMode).copy(
+                        displayName = displayName.trim(),
+                        quality = selectedQuality,
+                        segmentMinutes = segmentMinutes,
+                        replayDurationSeconds = replayDurationSeconds,
+                        replayAutoSaveOnSurge = replayAutoSaveOnSurge,
+                        replaySurgeCustomEnabled = replaySurgeCustomEnabled,
+                        replaySurgeWindowSeconds = cleanSurge.windowSeconds,
+                        replaySurgeMinBurstCount = cleanSurge.minBurstCount,
+                        replaySurgeMinMultiplier = cleanSurge.minMultiplier,
+                        replaySurgeBaselineFloor = cleanSurge.baselineFloorRatePerSec,
+                        recordDanmaku = if (danmakuTouched) {
+                            if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
+                        } else {
+                            streamer.recordDanmaku
+                        },
+                        autoConvertToMp4 = if (mp4Touched) {
+                            if (autoConvertToMp4) SWITCH_ON else SWITCH_OFF
+                        } else {
+                            streamer.autoConvertToMp4
+                        },
+                        deleteSourceAfterConvert = if (deleteSourceTouched) {
+                            if (deleteSourceAfterConvert) SWITCH_ON else SWITCH_OFF
+                        } else {
+                            streamer.deleteSourceAfterConvert
+                        },
+                        recordDanmakuGift = if (giftTouched) {
+                            if (recordDanmakuGift) SWITCH_ON else SWITCH_OFF
+                        } else {
+                            streamer.recordDanmakuGift
+                        },
+                        recordDanmakuSuperChat = if (scTouched) {
+                            if (recordDanmakuSuperChat) SWITCH_ON else SWITCH_OFF
+                        } else {
+                            streamer.recordDanmakuSuperChat
+                        },
+                        keepForever = keepForever,
                     )
+                    if (onSave != null) {
+                        onSave(updated)
+                    } else {
+                        MonitorHost.store.upsert(updated)
+                    }
                     onDismissRequest()
                 },
             ) {
@@ -188,6 +203,7 @@ fun EditStreamerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(scrollState)
+                    .desktopSmoothWheelScroll(scrollState, pass = PointerEventPass.Main)
                     .animateContentSize(AppMotion.ExpandSpring)
                     .padding(end = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -288,29 +304,29 @@ fun EditStreamerDialog(
                 )
 
                 when (liveMode) {
-                    LiveTriggerMode.FULL_RECORD -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "录制分段时长",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelSecondary,
+                    LiveTriggerMode.FULL_RECORD -> StreamerSegmentDurationControl(
+                        selected = segmentMinutes,
+                        globalSegmentMinutes = initialGlobal.segmentMinutes,
+                        onSelect = { segmentMinutes = it },
+                    )
+                    LiveTriggerMode.INSTANT_REPLAY -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StreamerReplayDurationControl(
+                            selected = replayDurationSeconds,
+                            globalDurationSeconds = initialGlobal.replayDurationSeconds,
+                            onSelect = { replayDurationSeconds = it },
                         )
-                        DesktopDropdown(
-                            options = segmentChoices,
-                            selected = segmentMinutes,
-                            labelFor = { mins -> formatSegmentMinutesLabel(mins) },
-                            onSelect = {
-                                segmentMinutes = it
-                                segmentTouched = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                        StreamerReplaySurgeSection(
+                            autoSave = replayAutoSaveOnSurge,
+                            onAutoSaveChange = { replayAutoSaveOnSurge = it },
+                            customEnabled = replaySurgeCustomEnabled,
+                            onCustomEnabledChange = { replaySurgeCustomEnabled = it },
+                            params = replaySurgeParams,
+                            onParamsChange = { replaySurgeParams = it },
+                            globalAutoSave = initialGlobal.replayAutoSaveOnDanmakuSurge,
+                            globalParams = initialGlobalSurge,
+                            recordDanmakuEnabled = recordDanmaku,
                         )
                     }
-                    LiveTriggerMode.INSTANT_REPLAY -> StreamerReplayDurationControl(
-                        selected = replayDurationSeconds,
-                        globalDurationSeconds = initialGlobal.replayDurationSeconds,
-                        onSelect = { replayDurationSeconds = it },
-                    )
                     LiveTriggerMode.WATCH_ONLY -> Unit
                 }
 

@@ -26,6 +26,9 @@ import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.avatarChipOf
 import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 /**
@@ -50,12 +53,43 @@ fun StreamerAvatar(
         if (!platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) "$platformKey:$roomId" else null
     }
 
-    val directory by RoomDirectory.entries.collectAsState()
-    val effectiveUrl = avatarUrl?.takeIf { it.isNotBlank() }
-        ?: sessionKey?.let { directory[it]?.avatarUrl?.takeIf { u -> u.isNotBlank() } }
+    val explicitUrl = avatarUrl?.takeIf { it.isNotBlank() }
+    val directoryUrlPair by remember(sessionKey, explicitUrl) {
+        if (explicitUrl != null || sessionKey == null) {
+            flowOf(sessionKey to null)
+        } else {
+            RoomDirectory.entries
+                .map { entries -> sessionKey to entries[sessionKey]?.avatarUrl?.takeIf { u -> u.isNotBlank() } }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(
+        initial = sessionKey to if (explicitUrl != null || sessionKey == null) {
+            null
+        } else {
+            RoomDirectory.entries.value[sessionKey]?.avatarUrl?.takeIf { u -> u.isNotBlank() }
+        },
+    )
+    // 切换 sessionKey 首帧 collectAsState 尚未切流时，校验 key 并同步回退读取当前条目，杜绝跨主播串图污染缓存。
+    val effectiveUrl = explicitUrl ?: when {
+        sessionKey == null -> null
+        directoryUrlPair.first == sessionKey -> directoryUrlPair.second
+        else -> RoomDirectory.entries.value[sessionKey]?.avatarUrl?.takeIf { u -> u.isNotBlank() }
+    }
 
-    val revisions by AvatarCache.revisions.collectAsState()
-    val revision = sessionKey?.let { revisions[it] ?: 0 } ?: 0
+    val revisionPair by remember(sessionKey) {
+        if (sessionKey == null) {
+            flowOf(null to 0)
+        } else {
+            AvatarCache.revisions
+                .map { revisions -> sessionKey to (revisions[sessionKey] ?: 0) }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(initial = sessionKey to (sessionKey?.let { AvatarCache.revisions.value[it] ?: 0 } ?: 0))
+    val revision = when {
+        sessionKey == null -> 0
+        revisionPair.first == sessionKey -> revisionPair.second
+        else -> AvatarCache.revisions.value[sessionKey] ?: 0
+    }
 
     var avatarBitmap by remember(sessionKey) {
         mutableStateOf(sessionKey?.let(AvatarCache::cachedSync))

@@ -4,7 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,9 +17,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -31,6 +40,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DEFAULT_MAX_DENSITY_BUCKETS
@@ -43,6 +54,7 @@ import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 弹幕密度条：桶宽随实际渲染宽度变化，礼物标记始终使用事件的真实毫秒位置。
@@ -58,6 +70,7 @@ import kotlin.math.abs
  * @param viewportStartFraction 可见窗口起点占总时长的比例（0..1），默认 0f 表示整场
  * @param viewportEndFraction 可见窗口终点占总时长的比例（0..1），默认 1f 表示整场
  * @param onGiftMarkerClip 右键礼物标记预填高光区间，由调用方确认后才导出
+ * @param playheadMillisProvider 可选高频播放头提供器；传入时仅播放头独立 Canvas 读取，避免每帧重组整个波形条
  */
 @Composable
 fun DanmakuDensityStrip(
@@ -73,6 +86,7 @@ fun DanmakuDensityStrip(
     giftMarkers: List<GiftHighlightMarker> = emptyList(),
     onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)? = null,
     onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)? = null,
+    playheadMillisProvider: (() -> Long?)? = null,
 ) {
     if ((timestamps.isEmpty() && giftMarkers.isEmpty()) || totalMillis <= 0L) return
 
@@ -95,6 +109,10 @@ fun DanmakuDensityStrip(
         totalMillis
     }
     val windowDurationMs = (windowEndMs - windowStartMs).coerceAtLeast(1L)
+
+    val latestPlayheadMillis by rememberUpdatedState(playheadMillis)
+    val fallbackPlayheadProvider = remember { { latestPlayheadMillis } }
+    val effectivePlayheadProvider: () -> Long? = playheadMillisProvider ?: fallbackPlayheadProvider
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth().height(height)) {
         val widthPx = constraints.maxWidth
@@ -119,161 +137,389 @@ fun DanmakuDensityStrip(
         val density = LocalDensity.current
         val markerTolerancePx = with(density) { 10.dp.toPx() }
         val markerRadiusPx = with(density) { 3.dp.toPx() }
-        val measurer = rememberTextMeasurer()
-        // 只保存指针位置；缩放、平移或标记刷新后立即用新视口重算，避免旧悬浮目标残留。
-        var hoverX by remember { mutableStateOf<Float?>(null) }
-        val hoveredX = hoverX
-        val hoverMillis = hoveredX?.let {
-            densityTimeAtPixel(it, widthPx.toFloat(), windowStartMs, windowEndMs)
-        }
-        val hoverBucket = hoverMillis?.let { ms ->
-            buckets.firstOrNull { ms >= it.startMillis && ms < it.endMillis } ?: buckets.lastOrNull()
-        }
-        val hoverMarker = hoveredX?.let {
-            giftMarkerAtPixel(visibleMarkers, it, widthPx.toFloat(), windowStartMs, windowEndMs, markerTolerancePx)
-        }
-
-        val currentOnSeek by rememberUpdatedState(onSeek)
-        val currentOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
-        val currentVisibleMarkers by rememberUpdatedState(visibleMarkers)
-        val currentWindowStartMs by rememberUpdatedState(windowStartMs)
-        val currentWindowEndMs by rememberUpdatedState(windowEndMs)
 
         val barColor = if (onDarkSurface) EditorColors.Accent else AppleColors.SystemBlue
         val peakColor = AppleColors.SystemRed
-        val markerColor = GiftBannerLogic.tierColorsFor(priceYuan = 50.0, guardLevel = 0).accentBg
+        val markerColor = remember { GiftBannerLogic.tierColorsFor(priceYuan = 50.0, guardLevel = 0).accentBg }
         val playheadColor = if (onDarkSurface) Color.White else AppleColors.LabelPrimary
         val tooltipBg = if (onDarkSurface) Color(0xE6181B22) else AppleColors.CardBackground.copy(alpha = 0.96f)
         val tooltipTextColor = if (onDarkSurface) Color.White else AppleColors.LabelPrimary
-        val tooltipStyle = TextStyle(
-            fontFamily = DesktopFontFamily,
-            fontSize = 10.sp,
-            color = tooltipTextColor,
-        )
 
-        ContextMenuArea(items = {
-            val marker = hoverMarker
-            val clip = onGiftMarkerClip
-            if (marker != null && clip != null) {
-                listOf(ContextMenuItem("按此切高光") { clip(marker) })
-            } else {
-                emptyList()
-            }
-        }) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerHoverIcon(if (onSeek != null || onGiftMarkerClick != null || onGiftMarkerClip != null) PointerIcon.Hand else PointerIcon.Default)
-                    .pointerInput(totalMillis, markerTolerancePx) {
-                        detectTapGestures { offset ->
-                            if (size.width <= 0) return@detectTapGestures
-                            val wStart = currentWindowStartMs
-                            val wEnd = currentWindowEndMs
-                            val marker = giftMarkerAtPixel(
-                                currentVisibleMarkers, offset.x, size.width.toFloat(), wStart, wEnd, markerTolerancePx,
-                            )
-                            val onMarkerClick = currentOnGiftMarkerClick
-                            if (marker != null && onMarkerClick != null) {
-                                onMarkerClick(marker)
-                            } else {
-                                currentOnSeek?.invoke(
-                                    densityTimeAtPixel(offset.x, size.width.toFloat(), wStart, wEnd),
-                                )
-                            }
-                        }
-                    }
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                // 在右键菜单处理 Press 之前更新位置，右键和悬浮使用相同命中逻辑。
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val pos = event.changes.firstOrNull()?.position
-                                hoverX = if (event.type == PointerEventType.Exit || pos == null || size.width <= 0) {
-                                    null
-                                } else {
-                                    pos.x
-                                }
-                            }
-                        }
-                    },
-            ) {
-                val gap = 1f
-                val usableHeight = (size.height - with(density) { 14.dp.toPx() }).coerceAtLeast(4f)
+        Box(modifier = Modifier.fillMaxSize()) {
+            // ---- 层 1：静态柱状图 + 礼物高光标记（独立叶子组件，结构性隔离 hover 状态与播放头）----
+            StaticDanmakuDensityLayer(
+                buckets = buckets,
+                visibleMarkers = visibleMarkers,
+                windowStartMs = windowStartMs,
+                windowEndMs = windowEndMs,
+                windowDurationMs = windowDurationMs,
+                barColor = barColor,
+                peakColor = peakColor,
+                markerColor = markerColor,
+                markerRadiusPx = markerRadiusPx,
+            )
 
-                buckets.forEach { bucket ->
-                    if (bucket.count == 0) return@forEach
-                    val (x0, x1) = bucketPixelRange(bucket, windowStartMs, windowDurationMs, size.width)
-                    val drawW = (x1 - x0 - gap).coerceAtLeast(1f)
-                    val h = (bucket.ratio * usableHeight).coerceAtLeast(2f)
-                    drawRect(
-                        color = if (bucket.ratio >= 0.75f) peakColor else barColor.copy(alpha = 0.35f + bucket.ratio * 0.65f),
-                        topLeft = Offset(x0, size.height - h),
-                        size = Size(drawW, h),
+            // ---- 层 2：高频动态播放头（独立叶子 Canvas，仅绘制期读 playheadProvider，零重组）----
+            DanmakuDensityPlayheadLayer(
+                playheadProvider = effectivePlayheadProvider,
+                windowStartMs = windowStartMs,
+                windowEndMs = windowEndMs,
+                playheadColor = playheadColor,
+            )
+
+            // ---- 层 3：指针交互、右键菜单与悬浮气泡（hoverX 仅在此子树内变化，不触发层 1/2 重组与重烘焙）----
+            DanmakuDensityInteractionLayer(
+                buckets = buckets,
+                visibleMarkers = visibleMarkers,
+                totalMillis = totalMillis,
+                widthPx = widthPx,
+                windowStartMs = windowStartMs,
+                windowEndMs = windowEndMs,
+                markerTolerancePx = markerTolerancePx,
+                markerRadiusPx = markerRadiusPx,
+                markerColor = markerColor,
+                tooltipBg = tooltipBg,
+                tooltipTextColor = tooltipTextColor,
+                onSeek = onSeek,
+                onGiftMarkerClick = onGiftMarkerClick,
+                onGiftMarkerClip = onGiftMarkerClip,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaticDanmakuDensityLayer(
+    buckets: List<DensityBucket>,
+    visibleMarkers: List<GiftHighlightMarker>,
+    windowStartMs: Long,
+    windowEndMs: Long,
+    windowDurationMs: Long,
+    barColor: Color,
+    peakColor: Color,
+    markerColor: Color,
+    markerRadiusPx: Float,
+) {
+    Spacer(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val wPx = size.width.roundToInt()
+                val hPx = size.height.roundToInt()
+                val usableHeight = (size.height - 14.dp.toPx()).coerceAtLeast(4f)
+                val markerStrokePx = 1.dp.toPx()
+                val radius = markerRadiusPx.coerceAtMost(size.height / 2f)
+
+                val bakedBitmap = if (wPx in 1..8192 && hPx in 1..1024) {
+                    bakeDensityLayerBitmap(
+                        widthPx = wPx,
+                        heightPx = hPx,
+                        canvasWidth = size.width,
+                        canvasHeight = size.height,
+                        usableHeight = usableHeight,
+                        buckets = buckets,
+                        visibleMarkers = visibleMarkers,
+                        windowStartMs = windowStartMs,
+                        windowEndMs = windowEndMs,
+                        windowDurationMs = windowDurationMs,
+                        barColor = barColor,
+                        peakColor = peakColor,
+                        markerColor = markerColor,
+                        markerRadiusPx = radius,
+                        markerStrokePx = markerStrokePx,
                     )
+                } else {
+                    null
                 }
 
-                playheadMillis?.let { ms ->
-                    if (ms in windowStartMs..windowEndMs) {
-                        val x = densityTimeToPixel(ms, size.width, windowStartMs, windowEndMs)
-                        drawLine(
-                            color = playheadColor.copy(alpha = 0.9f),
-                            start = Offset(x, 0f),
-                            end = Offset(x, size.height),
-                            strokeWidth = 1.5f,
-                        )
-                    }
-                }
-
-                visibleMarkers.forEach { marker ->
-                    val x = densityTimeToPixel(marker.atMillis, size.width, windowStartMs, windowEndMs)
-                    val radius = markerRadiusPx.coerceAtMost(size.height / 2f)
-                    drawLine(
-                        color = markerColor,
-                        start = Offset(x, radius * 2f),
-                        end = Offset(x, size.height),
-                        strokeWidth = with(density) { (if (hoverMarker == marker) 2.dp else 1.dp).toPx() },
-                    )
-                    drawPath(
-                        path = Path().apply {
+                val fallbackDiamondPath = if (bakedBitmap == null && visibleMarkers.isNotEmpty()) {
+                    Path().apply {
+                        visibleMarkers.forEach { marker ->
+                            val x = densityTimeToPixel(marker.atMillis, size.width, windowStartMs, windowEndMs)
                             moveTo(x, 0f)
                             lineTo(x + radius, radius)
                             lineTo(x, radius * 2f)
                             lineTo(x - radius, radius)
                             close()
-                        },
-                        color = markerColor,
-                    )
+                        }
+                    }
+                } else {
+                    null
                 }
 
-                val marker = hoverMarker
-                val label = if (marker != null) {
-                    "${formatClock(marker.atMillis)} · ${marker.title}\n${marker.subtitle} · 点击定位" +
-                        if (onGiftMarkerClip != null) " · 右键切高光" else ""
-                } else {
-                    hoverBucket?.let { "${formatClock(it.startMillis)} · ${it.count} 条" }
+                onDrawBehind {
+                    if (bakedBitmap != null) {
+                        drawImage(
+                            image = bakedBitmap,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(wPx, hPx),
+                            filterQuality = FilterQuality.None,
+                        )
+                    } else {
+                        val gap = 1f
+                        buckets.forEach { bucket ->
+                            if (bucket.count == 0) return@forEach
+                            val (x0, x1) = bucketPixelRange(bucket, windowStartMs, windowDurationMs, size.width)
+                            val drawW = (x1 - x0 - gap).coerceAtLeast(1f)
+                            val h = (bucket.ratio * usableHeight).coerceAtLeast(2f)
+                            drawRect(
+                                color = if (bucket.ratio >= 0.75f) peakColor else barColor.copy(alpha = 0.35f + bucket.ratio * 0.65f),
+                                topLeft = Offset(x0, size.height - h),
+                                size = Size(drawW, h),
+                            )
+                        }
+                        visibleMarkers.forEach { marker ->
+                            val x = densityTimeToPixel(marker.atMillis, size.width, windowStartMs, windowEndMs)
+                            drawLine(
+                                color = markerColor,
+                                start = Offset(x, radius * 2f),
+                                end = Offset(x, size.height),
+                                strokeWidth = markerStrokePx,
+                            )
+                        }
+                        fallbackDiamondPath?.let { path ->
+                            drawPath(path = path, color = markerColor)
+                        }
+                    }
                 }
-                if (label != null && size.width > 12f) {
-                    val padding = 6f
-                    val layout = measurer.measure(
-                        label, tooltipStyle,
-                        overflow = TextOverflow.Ellipsis,
-                        maxLines = 3,
-                        constraints = Constraints(maxWidth = (size.width - padding * 2).toInt().coerceAtLeast(1)),
-                    )
-                    val boxW = layout.size.width + padding * 2
-                    val boxH = layout.size.height + padding
-                    val left = ((hoveredX ?: 0f) - boxW / 2).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
-                    val top = 1f
-                    drawRect(
-                        color = tooltipBg,
-                        topLeft = Offset(left, top),
-                        size = Size(boxW, boxH),
-                    )
-                    drawText(layout, topLeft = Offset(left + padding, top + padding / 2))
+            },
+    )
+}
+
+@Composable
+private fun DanmakuDensityPlayheadLayer(
+    playheadProvider: () -> Long?,
+    windowStartMs: Long,
+    windowEndMs: Long,
+    playheadColor: Color,
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val ms = playheadProvider() ?: return@Canvas
+        if (ms in windowStartMs..windowEndMs) {
+            val x = densityTimeToPixel(ms, size.width, windowStartMs, windowEndMs)
+            drawLine(
+                color = playheadColor.copy(alpha = 0.9f),
+                start = Offset(x, 0f),
+                end = Offset(x, size.height),
+                strokeWidth = 1.5f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DanmakuDensityInteractionLayer(
+    buckets: List<DensityBucket>,
+    visibleMarkers: List<GiftHighlightMarker>,
+    totalMillis: Long,
+    widthPx: Int,
+    windowStartMs: Long,
+    windowEndMs: Long,
+    markerTolerancePx: Float,
+    markerRadiusPx: Float,
+    markerColor: Color,
+    tooltipBg: Color,
+    tooltipTextColor: Color,
+    onSeek: ((Long) -> Unit)?,
+    onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)?,
+    onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)?,
+) {
+    val measurer = rememberTextMeasurer()
+    // 只保存指针位置；缩放、平移或标记刷新后立即用新视口重算，避免旧悬浮目标残留。
+    var hoverX by remember { mutableStateOf<Float?>(null) }
+    val hoveredX = hoverX
+    val hoverMillis = hoveredX?.let {
+        densityTimeAtPixel(it, widthPx.toFloat(), windowStartMs, windowEndMs)
+    }
+    val hoverBucket = hoverMillis?.let { ms -> bucketAtMillis(buckets, ms) }
+    val hoverMarker = hoveredX?.let {
+        giftMarkerAtPixel(visibleMarkers, it, widthPx.toFloat(), windowStartMs, windowEndMs, markerTolerancePx)
+    }
+
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
+    val currentVisibleMarkers by rememberUpdatedState(visibleMarkers)
+    val currentWindowStartMs by rememberUpdatedState(windowStartMs)
+    val currentWindowEndMs by rememberUpdatedState(windowEndMs)
+
+    val tooltipStyle = remember(tooltipTextColor) {
+        TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 10.sp,
+            color = tooltipTextColor,
+        )
+    }
+    val hoverLabel = remember(hoverMarker, hoverBucket, onGiftMarkerClip != null) {
+        val marker = hoverMarker
+        if (marker != null) {
+            "${formatClock(marker.atMillis)} · ${marker.title}\n${marker.subtitle} · 点击定位" +
+                if (onGiftMarkerClip != null) " · 右键切高光" else ""
+        } else {
+            hoverBucket?.let { "${formatClock(it.startMillis)} · ${it.count} 条" }
+        }
+    }
+    val hoverTextLayout = remember(hoverLabel, widthPx, tooltipStyle, measurer) {
+        val label = hoverLabel ?: return@remember null
+        if (widthPx <= 12) return@remember null
+        val padding = 6f
+        measurer.measure(
+            label,
+            tooltipStyle,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 3,
+            constraints = Constraints(maxWidth = (widthPx - padding * 2).toInt().coerceAtLeast(1)),
+        )
+    }
+
+    ContextMenuArea(items = {
+        val marker = hoverMarker
+        val clip = onGiftMarkerClip
+        if (marker != null && clip != null) {
+            listOf(ContextMenuItem("按此切高光") { clip(marker) })
+        } else {
+            emptyList()
+        }
+    }) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerHoverIcon(if (onSeek != null || onGiftMarkerClick != null || onGiftMarkerClip != null) PointerIcon.Hand else PointerIcon.Default)
+                .pointerInput(totalMillis, markerTolerancePx) {
+                    detectTapGestures { offset ->
+                        if (size.width <= 0) return@detectTapGestures
+                        val wStart = currentWindowStartMs
+                        val wEnd = currentWindowEndMs
+                        val marker = giftMarkerAtPixel(
+                            currentVisibleMarkers, offset.x, size.width.toFloat(), wStart, wEnd, markerTolerancePx,
+                        )
+                        val onMarkerClick = currentOnGiftMarkerClick
+                        if (marker != null && onMarkerClick != null) {
+                            onMarkerClick(marker)
+                        } else {
+                            currentOnSeek?.invoke(
+                                densityTimeAtPixel(offset.x, size.width.toFloat(), wStart, wEnd),
+                            )
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            // 在右键菜单处理 Press 之前更新位置，右键和悬浮使用相同命中逻辑。
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pos = event.changes.firstOrNull()?.position
+                            hoverX = if (event.type == PointerEventType.Exit || pos == null || size.width <= 0) {
+                                null
+                            } else {
+                                pos.x
+                            }
+                        }
+                    }
+                },
+        ) {
+            if (hoveredX != null && (hoverMarker != null || hoverTextLayout != null)) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    hoverMarker?.let { marker ->
+                        val x = densityTimeToPixel(marker.atMillis, size.width, windowStartMs, windowEndMs)
+                        val radius = markerRadiusPx.coerceAtMost(size.height / 2f)
+                        drawLine(
+                            color = markerColor,
+                            start = Offset(x, radius * 2f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 2.dp.toPx(),
+                        )
+                    }
+                    hoverTextLayout?.let { layout ->
+                        val padding = 6f
+                        val boxW = layout.size.width + padding * 2f
+                        val boxH = layout.size.height + padding
+                        val left = (hoveredX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+                        val top = 1f
+                        drawRect(
+                            color = tooltipBg,
+                            topLeft = Offset(left, top),
+                            size = Size(boxW, boxH),
+                        )
+                        drawText(layout, topLeft = Offset(left + padding, top + padding / 2f))
+                    }
                 }
             }
         }
     }
+}
+
+private fun bakeDensityLayerBitmap(
+    widthPx: Int,
+    heightPx: Int,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    usableHeight: Float,
+    buckets: List<DensityBucket>,
+    visibleMarkers: List<GiftHighlightMarker>,
+    windowStartMs: Long,
+    windowEndMs: Long,
+    windowDurationMs: Long,
+    barColor: Color,
+    peakColor: Color,
+    markerColor: Color,
+    markerRadiusPx: Float,
+    markerStrokePx: Float,
+): ImageBitmap {
+    val bitmap = ImageBitmap(widthPx, heightPx)
+    val canvas = ComposeCanvas(bitmap)
+    val paint = Paint().apply { isAntiAlias = false }
+    val gap = 1f
+    for (bucket in buckets) {
+        if (bucket.count == 0) continue
+        val (x0, x1) = bucketPixelRange(bucket, windowStartMs, windowDurationMs, canvasWidth)
+        val drawW = (x1 - x0 - gap).coerceAtLeast(1f)
+        val h = (bucket.ratio * usableHeight).coerceAtLeast(2f)
+        paint.color = if (bucket.ratio >= 0.75f) peakColor else barColor.copy(alpha = 0.35f + bucket.ratio * 0.65f)
+        canvas.drawRect(Rect(x0, canvasHeight - h, x0 + drawW, canvasHeight), paint)
+    }
+
+    if (visibleMarkers.isNotEmpty()) {
+        val linePaint = Paint().apply {
+            isAntiAlias = true
+            color = markerColor
+            style = PaintingStyle.Stroke
+            strokeWidth = markerStrokePx
+        }
+        val fillPaint = Paint().apply {
+            isAntiAlias = true
+            color = markerColor
+            style = PaintingStyle.Fill
+        }
+        val diamonds = Path()
+        for (marker in visibleMarkers) {
+            val x = densityTimeToPixel(marker.atMillis, canvasWidth, windowStartMs, windowEndMs)
+            canvas.drawLine(Offset(x, markerRadiusPx * 2f), Offset(x, canvasHeight), linePaint)
+            diamonds.moveTo(x, 0f)
+            diamonds.lineTo(x + markerRadiusPx, markerRadiusPx)
+            diamonds.lineTo(x, markerRadiusPx * 2f)
+            diamonds.lineTo(x - markerRadiusPx, markerRadiusPx)
+            diamonds.close()
+        }
+        canvas.drawPath(diamonds, fillPaint)
+    }
+    return bitmap
+}
+
+/** O(log B) 二分查找命中时间戳的桶，替代悬浮时的 O(B) 线性扫描。 */
+private fun bucketAtMillis(buckets: List<DensityBucket>, millis: Long): DensityBucket? {
+    if (buckets.isEmpty()) return null
+    var lo = 0
+    var hi = buckets.lastIndex
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val b = buckets[mid]
+        when {
+            millis < b.startMillis -> hi = mid - 1
+            millis >= b.endMillis -> lo = mid + 1
+            else -> return b
+        }
+    }
+    return buckets.lastOrNull()
 }
 
 /** 绘制与标记命中共用视口映射，不把缩放后的坐标误当成整场比例。 */
@@ -322,9 +568,12 @@ private fun isSortedNonDecreasing(list: List<Long>): Boolean {
     return true
 }
 
-private fun lowerBound(sorted: List<Long>, target: Long): Int {
-    var lo = 0
-    var hi = sorted.size
+private fun lowerBound(sorted: List<Long>, target: Long): Int =
+    lowerBoundRange(sorted, 0, sorted.size, target)
+
+private fun lowerBoundRange(sorted: List<Long>, fromIndex: Int, toIndex: Int, target: Long): Int {
+    var lo = fromIndex
+    var hi = toIndex
     while (lo < hi) {
         val mid = (lo + hi) ushr 1
         if (sorted[mid] < target) lo = mid + 1 else hi = mid
@@ -348,7 +597,7 @@ internal fun windowedDensityBuckets(
     val toIdx = if (windowEndMs >= totalMillis) {
         sortedTimestamps.size
     } else {
-        lowerBound(sortedTimestamps, windowEndMs)
+        lowerBoundRange(sortedTimestamps, fromIdx, sortedTimestamps.size, windowEndMs)
     }
     if (fromIdx >= toIdx) return emptyList()
 
@@ -360,10 +609,25 @@ internal fun windowedDensityBuckets(
         .coerceAtLeast(1)
 
     val counts = IntArray(bucketCount)
-    for (i in fromIdx until toIdx) {
-        val rel = (sortedTimestamps[i] - windowStartMs).coerceAtLeast(0L)
-        val idx = (rel / bucketMillis).coerceIn(0L, bucketCount - 1L).toInt()
-        counts[idx]++
+    val sliceSize = toIdx - fromIdx
+    if (sliceSize <= bucketCount * 4) {
+        // 稀疏窗口直接单遍遍历极少数命中元素
+        for (i in fromIdx until toIdx) {
+            val rel = (sortedTimestamps[i] - windowStartMs).coerceAtLeast(0L)
+            val idx = (rel / bucketMillis).coerceIn(0L, bucketCount - 1L).toInt()
+            counts[idx]++
+        }
+    } else {
+        // 密集窗口利用已排序特性做单调推进二分定位各桶边界，O(B log N) 彻底消除海量弹幕全量扫描与 64 位除法
+        var cursor = fromIdx
+        for (b in 0 until bucketCount - 1) {
+            if (cursor >= toIdx) break
+            val nextBoundary = windowStartMs + (b + 1).toLong() * bucketMillis
+            val nextIdx = lowerBoundRange(sortedTimestamps, cursor, toIdx, nextBoundary)
+            counts[b] = nextIdx - cursor
+            cursor = nextIdx
+        }
+        counts[bucketCount - 1] = toIdx - cursor
     }
 
     val localMax = counts.maxOrNull() ?: 0

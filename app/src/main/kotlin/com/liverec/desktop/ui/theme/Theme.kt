@@ -19,11 +19,13 @@ import com.liverec.desktop.ui.components.AppleContextMenuRepresentation
 /**
  * 动态应用配色契约（支持方案 A 剪映暗黑风 与 方案 B macOS 磨砂白 一键即时无缝切换）。
  */
+@Immutable
 class AppColors(
     val isDark: Boolean,
     val windowBackground: Color,
     val sidebarBackground: Color,
     val cardBackground: Color,
+    val subPanelBackground: Color,
     val surfaceElevated: Color,
     val surfaceHover: Color,
     val hairlineBorder: Color,
@@ -38,35 +40,37 @@ class AppColors(
 // 西瓜清润浅色主题 (Light Mode — 对齐移动端清润薄荷卡片阶梯)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFF5F6FA),   // 清润灰白画布
-    sidebarBackground = Color(0xFFECEFF4),  // 侧边栏柔和薄荷雾灰
+    windowBackground = Color(0xFFF2F4F8),   // 清润灰白画布（与白卡片拉开层次）
+    sidebarBackground = Color(0xFFEAEEF4),  // 侧边栏柔和薄荷雾灰
     cardBackground = Color(0xFFFFFFFF),     // 纯净白浮层卡片
-    surfaceElevated = Color(0xFFE3E7EE),    // 控件/分段槽底色
-    surfaceHover = Color(0xFFD8DDE6),       // 悬浮反馈态
-    hairlineBorder = Color(0xFFE3E6EE),     // 极细柔边
-    hairlineBorderLight = Color(0xFFD1D6E0),
+    subPanelBackground = Color(0xFFF6F8FB), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
+    surfaceElevated = Color(0xFFE5E9F1),    // 控件/分段槽底色
+    surfaceHover = Color(0xFFD9DFE9),       // 悬浮反馈态
+    hairlineBorder = Color(0xFFDCE1EA),     // 清晰卡片柔边
+    hairlineBorderLight = Color(0xFFC6CEDB),
     hairlineActive = Color(0x59156E25),
     labelPrimary = Color(0xFF0D0D12),       // 一级墨黑文本
-    labelSecondary = Color(0xFF5E606B),     // 二级描述
-    labelTertiary = Color(0xFF7D808D),      // 三级次要说明
-    labelQuaternary = Color(0xFFA8ABB6),    // 四级占位弱文本
+    labelSecondary = Color(0xFF555866),     // 二级清晰描述
+    labelTertiary = Color(0xFF787C8B),      // 三级次要说明
+    labelQuaternary = Color(0xFFA6AAB6),    // 四级占位弱文本
 )
 
-// 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑)
+// 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑并强化层级边界与可读对比)
 val DarkAppColors = AppColors(
     isDark = true,
-    windowBackground = Color(0xFF0E0F14),   // 极夜墨黑画布
-    sidebarBackground = Color(0xFF14151C),  // 侧边栏深炭蓝灰
-    cardBackground = Color(0xFF1A1B22),     // 卡片抬升层
-    surfaceElevated = Color(0xFF22242E),    // 控件/分段槽底色
-    surfaceHover = Color(0xFF2B2D3A),       // 悬浮反馈态
-    hairlineBorder = Color(0xFF262834),     // 发丝细边框
-    hairlineBorderLight = Color(0xFF363949),
-    hairlineActive = Color(0x7834C759),
-    labelPrimary = Color(0xFFF2F2F5),       // 高纯度主文字
-    labelSecondary = Color(0xFFA0A0AE),     // 次级描述灰
-    labelTertiary = Color(0xFF7B7D8E),      // 弱化标注
-    labelQuaternary = Color(0xFF595B6A),    // 占位弱文本
+    windowBackground = Color(0xFF0C0D12),   // 深邃夜色画布
+    sidebarBackground = Color(0xFF13141B),  // 侧边栏深炭蓝灰
+    cardBackground = Color(0xFF191B23),     // 卡片抬升层（与画布边界更明显）
+    subPanelBackground = Color(0xFF13151C), // 子设置内嵌深槽（与父卡片形成明确视觉分区）
+    surfaceElevated = Color(0xFF242734),    // 控件/分段槽底色
+    surfaceHover = Color(0xFF2E3242),       // 悬浮反馈态
+    hairlineBorder = Color(0xFF2C3040),     // 清晰的发丝细边框
+    hairlineBorderLight = Color(0xFF3E4358),
+    hairlineActive = Color(0x8834C759),
+    labelPrimary = Color(0xFFF4F5F7),       // 高纯度主文字
+    labelSecondary = Color(0xFFA8AAB8),     // 更清晰易读的次级描述灰
+    labelTertiary = Color(0xFF818496),      // 弱化标注
+    labelQuaternary = Color(0xFF5D6072),    // 占位弱文本
 )
 
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
@@ -83,6 +87,7 @@ object AppleColors {
     val WindowBackground: Color @Composable get() = LocalAppColors.current.windowBackground
     val SidebarBackground: Color @Composable get() = LocalAppColors.current.sidebarBackground
     val CardBackground: Color @Composable get() = LocalAppColors.current.cardBackground
+    val SubPanelBackground: Color @Composable get() = LocalAppColors.current.subPanelBackground
     val SurfaceElevated: Color @Composable get() = LocalAppColors.current.surfaceElevated
     val SurfaceHover: Color @Composable get() = LocalAppColors.current.surfaceHover
     val HairlineBorder: Color @Composable get() = LocalAppColors.current.hairlineBorder
@@ -205,54 +210,59 @@ val TabularNumberStyle = TextStyle(
     fontFeatureSettings = "tnum",
 )
 
+private val DarkMaterialColorScheme = darkColorScheme(
+    primary = AppleColors.AccentDark,
+    secondary = AppleColors.AccentDark,
+    onPrimary = Color(0xFF051C0B),
+    background = DarkAppColors.windowBackground,
+    onBackground = DarkAppColors.labelPrimary,
+    surface = DarkAppColors.cardBackground,
+    onSurface = DarkAppColors.labelPrimary,
+    surfaceVariant = DarkAppColors.surfaceElevated,
+    onSurfaceVariant = DarkAppColors.labelSecondary,
+    surfaceContainerLowest = DarkAppColors.windowBackground,
+    surfaceContainerLow = DarkAppColors.sidebarBackground,
+    surfaceContainer = DarkAppColors.cardBackground,
+    surfaceContainerHigh = DarkAppColors.cardBackground,
+    surfaceContainerHighest = DarkAppColors.surfaceElevated,
+    outline = DarkAppColors.hairlineBorder,
+    error = AppleColors.SystemRed,
+    onError = Color.White,
+)
+
+private val LightMaterialColorScheme = lightColorScheme(
+    primary = AppleColors.AccentLight,
+    secondary = AppleColors.AccentLight,
+    onPrimary = Color.White,
+    background = LightAppColors.windowBackground,
+    onBackground = LightAppColors.labelPrimary,
+    surface = LightAppColors.cardBackground,
+    onSurface = LightAppColors.labelPrimary,
+    surfaceVariant = LightAppColors.surfaceElevated,
+    onSurfaceVariant = LightAppColors.labelSecondary,
+    surfaceContainerLowest = LightAppColors.windowBackground,
+    surfaceContainerLow = LightAppColors.sidebarBackground,
+    surfaceContainer = LightAppColors.cardBackground,
+    surfaceContainerHigh = LightAppColors.cardBackground,
+    surfaceContainerHighest = LightAppColors.surfaceElevated,
+    outline = LightAppColors.hairlineBorder,
+    error = AppleColors.SystemRed,
+    onError = Color.White,
+)
+
+private val DesktopShapes = androidx.compose.material3.Shapes(
+    small = AppDimens.RadiusControl,
+    medium = AppDimens.RadiusCard,
+    large = RoundedCornerShape(16.dp),
+)
+
 @Composable
 fun LiveRecDesktopTheme(
     isDark: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val colors = if (isDark) DarkAppColors else LightAppColors
-    val materialScheme = if (isDark) {
-        darkColorScheme(
-            primary = AppleColors.AccentDark,
-            secondary = AppleColors.AccentDark,
-            onPrimary = Color(0xFF051C0B),
-            background = colors.windowBackground,
-            onBackground = colors.labelPrimary,
-            surface = colors.cardBackground,
-            onSurface = colors.labelPrimary,
-            surfaceVariant = colors.surfaceElevated,
-            onSurfaceVariant = colors.labelSecondary,
-            surfaceContainerLowest = colors.windowBackground,
-            surfaceContainerLow = colors.sidebarBackground,
-            surfaceContainer = colors.cardBackground,
-            surfaceContainerHigh = colors.cardBackground,
-            surfaceContainerHighest = colors.surfaceElevated,
-            outline = colors.hairlineBorder,
-            error = AppleColors.SystemRed,
-            onError = Color.White,
-        )
-    } else {
-        lightColorScheme(
-            primary = AppleColors.AccentLight,
-            secondary = AppleColors.AccentLight,
-            onPrimary = Color.White,
-            background = colors.windowBackground,
-            onBackground = colors.labelPrimary,
-            surface = colors.cardBackground,
-            onSurface = colors.labelPrimary,
-            surfaceVariant = colors.surfaceElevated,
-            onSurfaceVariant = colors.labelSecondary,
-            surfaceContainerLowest = colors.windowBackground,
-            surfaceContainerLow = colors.sidebarBackground,
-            surfaceContainer = colors.cardBackground,
-            surfaceContainerHigh = colors.cardBackground,
-            surfaceContainerHighest = colors.surfaceElevated,
-            outline = colors.hairlineBorder,
-            error = AppleColors.SystemRed,
-            onError = Color.White,
-        )
-    }
-
+    val materialScheme = if (isDark) DarkMaterialColorScheme else LightMaterialColorScheme
     val contextMenuRep = remember(isDark) { AppleContextMenuRepresentation(isDark) }
 
     CompositionLocalProvider(
@@ -263,11 +273,7 @@ fun LiveRecDesktopTheme(
         MaterialTheme(
             colorScheme = materialScheme,
             typography = DesktopTypography,
-            shapes = androidx.compose.material3.Shapes(
-                small = AppDimens.RadiusControl,
-                medium = AppDimens.RadiusCard,
-                large = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
-            ),
+            shapes = DesktopShapes,
             content = {
                 CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides colors.labelPrimary) {
                     ProvideTextStyle(value = DesktopTypography.bodyMedium, content = content)

@@ -89,6 +89,7 @@ internal data class PlaybackMediaInfo(
     val mirrorMode: PlaybackMirrorMode = PlaybackMirrorMode.NORMAL,
     val rotation: PlaybackRotation = PlaybackRotation.ROTATION_0,
     val sleepTimer: PlaybackSleepTimer = PlaybackSleepTimer.OFF,
+    val sleepTimerLabel: String? = null,
     val nightFilter: PlaybackNightFilter = PlaybackNightFilter.OFF,
     val warmFilter: PlaybackWarmFilter = PlaybackWarmFilter.OFF,
     val boostSpeed: PlaybackBoostSpeed = PlaybackBoostSpeed.BOOST_2X,
@@ -275,7 +276,9 @@ internal fun MediaInfoDialog(
                 InfoRow("倍速与画面", "${formatSpeedLabel(info.speed)} · $screenDisplay")
                 InfoRow("长按加速档", info.boostSpeed.label)
                 InfoRow("循环模式", info.repeatMode.label)
-                if (info.sleepTimer.isActive) InfoRow("睡眠定时", info.sleepTimer.label)
+                val activeSleepLabel = info.sleepTimerLabel?.takeIf { it.isNotBlank() }
+                    ?: info.sleepTimer.takeIf { it.isActive }?.label
+                if (activeSleepLabel != null) InfoRow("睡眠定时", activeSleepLabel)
                 if (info.nightFilter.isActive) InfoRow("夜间护眼", info.nightFilter.description)
                 if (info.warmFilter.isActive) InfoRow("暖光护眼", info.warmFilter.description)
                 InfoRow("时间显示", info.timeDisplayMode.label)

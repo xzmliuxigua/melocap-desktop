@@ -11,7 +11,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -96,10 +95,48 @@ class FlvRecorder(
     fun segmentDurations(): List<Pair<String, Long>> = synchronized(finishedSpans) { finishedSpans.toList() }
 
     /** 自首个实际写入的媒体帧起的标签时间轴位置。录制、弹幕与字幕各自的时基不变。 */
-    fun currentTimelineMillis(): Long = _stats.value.markerPositionMillis
+    fun currentTimelineMillis(): Long = markerPositionMillis
+
+    /** 当前全局输出时间轴位置（毫秒），供弹幕等对时使用，不受状态流节流影响。 */
+    fun currentOutputDurationMillis(): Long = maxOutputTs.coerceAtLeast(0L)
 
     internal var onFinishing: (() -> Unit)? = null
     private var firstMarkerFrameOutTs: Long? = null
+
+    @Volatile
+    private var running = false
+
+    @Volatile
+    private var startedAtMillis = 0L
+
+    @Volatile
+    private var firstTagAtMillis = 0L
+
+    @Volatile
+    private var bytesTotal = 0L
+
+    @Volatile
+    private var currentSegmentBytes = 0L
+
+    @Volatile
+    private var segmentsOpened = 0
+
+    @Volatile
+    private var segmentsFinished = 0
+
+    @Volatile
+    private var reconnects = 0
+
+    @Volatile
+    private var kbps = 0
+
+    @Volatile
+    private var lastError: String? = null
+
+    @Volatile
+    private var markerPositionMillis = 0L
+
+    private var lastStatsPublishNanos = 0L
 
     @Volatile
     private var stopped = false
@@ -133,7 +170,9 @@ class FlvRecorder(
 
     suspend fun run() {
         val startedAt = System.currentTimeMillis()
-        _stats.update { it.copy(startedAtMillis = startedAt, running = true) }
+        startedAtMillis = startedAt
+        running = true
+        publishStatsNow()
         lastSpeedSampleAt = startedAt
         if (tagSink == null) AppLog.i(TAG, "开始录制 → ${sessionDir.absolutePath}")
         else AppLog.i(TAG, "开始缓存 FLV 流")
@@ -154,10 +193,12 @@ class FlvRecorder(
                     throw e
                 } catch (e: StreamNotAvailableException) {
                     AppLog.i(TAG, "平台报告没有可用流（${e.message}），判定直播已结束")
-                    _stats.update { it.copy(lastError = e.message) }
+                    lastError = e.message
+                    publishStatsNow()
                     break
                 } catch (e: Exception) {
-                    _stats.update { it.copy(lastError = e.message ?: e.javaClass.simpleName) }
+                    lastError = e.message ?: e.javaClass.simpleName
+                    publishStatsNow()
                     AppLog.w(TAG, "拉流中断：${e.message}", e)
                 }
 
@@ -170,11 +211,13 @@ class FlvRecorder(
                 }
 
                 if (pulled >= HEALTHY_BYTES) consecutiveFailures = 0 else consecutiveFailures++
-                _stats.update { it.copy(reconnects = it.reconnects + 1) }
+                reconnects++
+                publishStatsNow()
 
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     val message = "连续 $consecutiveFailures 次拉流失败，停止录制"
-                    _stats.update { it.copy(lastError = message) }
+                    lastError = message
+                    publishStatsNow()
                     AppLog.e(TAG, message)
                     break
                 }
@@ -194,23 +237,19 @@ class FlvRecorder(
                 try {
                     tagSink.close(maxOutputTs.coerceAtLeast(0L))
                 } catch (e: Exception) {
-                    _stats.update { it.copy(lastError = e.message ?: e.javaClass.simpleName) }
+                    lastError = e.message ?: e.javaClass.simpleName
                     AppLog.w(TAG, "FLV Tag Sink 收尾失败：${e.message}", e)
                 }
             }
             val outputMillis = maxOutputTs.coerceAtLeast(0L)
-            _stats.update {
-                it.copy(
-                    running = false,
-                    kbps = 0,
-                    currentSegmentBytes = 0L,
-                    outputDurationMillis = outputMillis,
-                )
-            }
+            running = false
+            kbps = 0
+            currentSegmentBytes = 0L
+            publishStatsNow()
             AppLog.i(
                 TAG,
-                "录制结束，共 ${RecordingStorage.formatSize(_stats.value.bytesTotal)}，" +
-                    "${_stats.value.segmentsFinished} 个分段，视频时长 ${outputMillis / 1000}s",
+                "录制结束，共 ${RecordingStorage.formatSize(bytesTotal)}，" +
+                    "$segmentsFinished 个分段，视频时长 ${outputMillis / 1000}s",
             )
         }
     }
@@ -370,8 +409,9 @@ class FlvRecorder(
                     lastRawTs = tag.timestamp
                     lastAdvanceWall = now
                     if (firstTagOfConnection) {
-                        if (_stats.value.firstTagAtMillis == 0L) {
-                            _stats.update { it.copy(firstTagAtMillis = now) }
+                        if (firstTagAtMillis == 0L) {
+                            firstTagAtMillis = now
+                            publishStatsNow()
                         }
                     }
                     if (tagSink != null) {
@@ -405,13 +445,15 @@ class FlvRecorder(
                     maxOutputTs = outTs
                     val written = tagSink.onTag(normalizedTag, outTs, now)
                     pulled += written
-                    _stats.update { it.copy(bytesTotal = it.bytesTotal + written, outputDurationMillis = outTs) }
+                    bytesTotal += written
+                    publishStatsThrottled()
                 }
-                updateSpeed()
+                updateSpeed(now)
             }
         } finally {
             val wallMillis = System.currentTimeMillis() - connectionWallStart
             if (tagsThisConnection > 0) {
+                publishStatsNow()
                 AppLog.i(
                     TAG,
                     "本次连接对账：墙钟 ${wallMillis / 1000}s / 流时钟 " +
@@ -467,19 +509,14 @@ class FlvRecorder(
         }
         seg.writeTag(tag, outTs - segmentStartOutTs)
 
-        val markerPosition = if ((tag.isVideo || tag.isAudio) && !tag.isVideoConfig && !tag.isAudioConfig && tag.data.isNotEmpty()) {
+        if ((tag.isVideo || tag.isAudio) && !tag.isVideoConfig && !tag.isAudioConfig && tag.data.isNotEmpty()) {
             val origin = firstMarkerFrameOutTs ?: outTs.also { firstMarkerFrameOutTs = it }
-            outTs - origin
-        } else currentTimelineMillis()
-        val written = tag.data.size + 15L
-        _stats.update {
-            it.copy(
-                bytesTotal = it.bytesTotal + written,
-                currentSegmentBytes = seg.bytes,
-                outputDurationMillis = outTs,
-                markerPositionMillis = markerPosition,
-            )
+            markerPositionMillis = outTs - origin
         }
+        val written = tag.data.size + 15L
+        bytesTotal += written
+        currentSegmentBytes = seg.bytes
+        publishStatsThrottled()
         return written
     }
 
@@ -496,7 +533,9 @@ class FlvRecorder(
         }
 
         segmentHasFrames = false
-        _stats.update { it.copy(segmentsOpened = it.segmentsOpened + 1) }
+        segmentsOpened++
+        currentSegmentBytes = writer.bytes
+        publishStatsNow()
         AppLog.i(TAG, "开新分段 $name")
         return writer
     }
@@ -512,26 +551,57 @@ class FlvRecorder(
             val span = (spanEnd - spanStart).coerceAtLeast(0L)
             synchronized(finishedSpans) { finishedSpans.add(finished.name to span) }
             runCatching { onSegmentClosed?.invoke(finished, spanStart) }
-            _stats.update { it.copy(segmentsFinished = it.segmentsFinished + 1, currentSegmentBytes = 0L) }
+            segmentsFinished++
+            currentSegmentBytes = 0L
+            publishStatsNow()
             AppLog.i(
                 TAG,
                 "分段收尾 ${finished.name} ${RecordingStorage.formatSize(finished.length())} " +
                     "${seg.durationMillis() / 1000}s",
             )
         } else {
+            currentSegmentBytes = 0L
             seg.abandon()
         }
     }
 
-    private fun updateSpeed() {
-        val now = System.currentTimeMillis()
+    private fun updateSpeed(now: Long) {
         val elapsed = now - lastSpeedSampleAt
         if (elapsed < SPEED_SAMPLE_MILLIS) return
-        val bytes = _stats.value.bytesTotal
-        val kbps = ((bytes - lastSpeedSampleBytes) * 8 / elapsed).toInt()
+        val bytes = bytesTotal
+        val nextKbps = ((bytes - lastSpeedSampleBytes) * 8 / elapsed).toInt()
         lastSpeedSampleAt = now
         lastSpeedSampleBytes = bytes
-        _stats.update { it.copy(kbps = kbps) }
+        kbps = nextKbps
+        publishStatsThrottled()
+    }
+
+    private fun buildStatsSnapshot(): RecorderStats = RecorderStats(
+        running = running,
+        startedAtMillis = startedAtMillis,
+        firstTagAtMillis = firstTagAtMillis,
+        outputDurationMillis = maxOutputTs.coerceAtLeast(0L),
+        bytesTotal = bytesTotal,
+        segmentsOpened = segmentsOpened,
+        segmentsFinished = segmentsFinished,
+        reconnects = reconnects,
+        currentSegmentBytes = currentSegmentBytes,
+        kbps = kbps,
+        lastError = lastError,
+        markerPositionMillis = markerPositionMillis,
+    )
+
+    private fun publishStatsNow() {
+        lastStatsPublishNanos = System.nanoTime()
+        _stats.value = buildStatsSnapshot()
+    }
+
+    private fun publishStatsThrottled() {
+        val nowNanos = System.nanoTime()
+        if (lastStatsPublishNanos == 0L || nowNanos - lastStatsPublishNanos >= STATS_PUBLISH_INTERVAL_NANOS) {
+            lastStatsPublishNanos = nowNanos
+            _stats.value = buildStatsSnapshot()
+        }
     }
 
     private fun backoffMillis(failures: Int): Long {
@@ -553,6 +623,7 @@ class FlvRecorder(
         private const val INITIAL_BACKOFF_MILLIS = 2_000L
         private const val MAX_BACKOFF_MILLIS = 60_000L
         private const val SPEED_SAMPLE_MILLIS = 2_000L
+        private const val STATS_PUBLISH_INTERVAL_NANOS = 250_000_000L
         private const val CONFIG_FALLBACK_TAGS = 300L
     }
 }

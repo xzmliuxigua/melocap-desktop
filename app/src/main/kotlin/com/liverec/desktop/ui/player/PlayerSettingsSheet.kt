@@ -23,6 +23,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Slider
@@ -31,22 +33,38 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DanmakuFilter
@@ -59,6 +77,10 @@ import com.liverec.desktop.player.DANMAKU_FONT_SCALE_PRESETS
 import com.liverec.desktop.player.DANMAKU_MAX_PER_SECOND_PRESETS
 import com.liverec.desktop.player.DANMAKU_OPACITY_PRESETS
 import com.liverec.desktop.player.DANMAKU_SPEED_PRESETS
+import com.liverec.desktop.player.MAX_CUSTOM_NUDGE_SECONDS
+import com.liverec.desktop.player.MAX_CUSTOM_SLEEP_MINUTES
+import com.liverec.desktop.player.MIN_CUSTOM_NUDGE_SECONDS
+import com.liverec.desktop.player.MIN_CUSTOM_SLEEP_MINUTES
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
@@ -72,6 +94,10 @@ import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.player.countActiveDanmakuFilters
 import com.liverec.desktop.player.formatDanmakuAreaReadout
 import com.liverec.desktop.player.formatDanmakuScaleFactor
+import com.liverec.desktop.player.parseCustomNudgeSeconds
+import com.liverec.desktop.player.parseCustomSleepMinutes
+import com.liverec.desktop.player.sanitizeCustomNudgeSeconds
+import com.liverec.desktop.player.sanitizeCustomSleepMinutes
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -137,10 +163,39 @@ fun PlayerSettingsSheet(
     superChatOn: Boolean = true,
     onSuperChatOn: (Boolean) -> Unit = {},
     hasSuperChat: Boolean = false,
+    customNudgeSeconds: Int? = null,
+    onCustomNudgeSeconds: (Int) -> Unit = {},
+    customSleepMinutes: Int? = null,
+    onCustomSleepMinutes: (Int) -> Unit = {},
+    onTextEditingChange: (Boolean) -> Unit = {},
 ) {
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     val safeStyle = remember(danmakuStyle) { danmakuStyle.sanitized() }
     val safeFilter = remember(danmakuFilter) { danmakuFilter.sanitized() }
+    var focusedFields by remember { mutableStateOf(emptySet<String>()) }
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+
+    fun setFieldFocused(fieldKey: String, focused: Boolean) {
+        val next = if (focused) focusedFields + fieldKey else focusedFields - fieldKey
+        if (next != focusedFields) {
+            focusedFields = next
+            currentOnTextEditingChange(next.isNotEmpty())
+        }
+    }
+
+    LaunchedEffect(activeTab) {
+        if (focusedFields.isNotEmpty()) {
+            focusedFields = emptySet()
+            currentOnTextEditingChange(false)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            focusedFields = emptySet()
+            currentOnTextEditingChange(false)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -251,6 +306,7 @@ fun PlayerSettingsSheet(
                             onDanmakuOn = onDanmakuOn,
                             onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
                             onFilterChange = { onDanmakuFilterChange(it.sanitized()) },
+                            onFieldFocusChange = ::setFieldFocused,
                         )
                         SectionHeaderWithAction(title = "事件叠层", actionLabel = null, onAction = {})
                         PlayerOverlayToggleRow(
@@ -318,11 +374,25 @@ fun PlayerSettingsSheet(
                         )
 
                         SectionTitle("操作")
-                        OptionRow(
+                        PlayerCustomDurationOptionRow(
                             title = "快进/快退步长",
-                            items = PlaybackNudgeStep.entries.map { it.buttonText },
-                            selectedIndex = nudgeStep.ordinal,
-                            onPick = { onNudgeStep(PlaybackNudgeStep.entries[it]) },
+                            presetLabels = PlaybackNudgeStep.entries.map { it.buttonText },
+                            selectedPresetIndex = if (customNudgeSeconds != null) -1 else nudgeStep.ordinal,
+                            customActiveValue = customNudgeSeconds?.let(::sanitizeCustomNudgeSeconds),
+                            customChipText = customNudgeSeconds?.let { "自定义 (${sanitizeCustomNudgeSeconds(it)}s)" } ?: "自定义",
+                            defaultDraftValue = customNudgeSeconds?.let(::sanitizeCustomNudgeSeconds) ?: 15,
+                            minValue = MIN_CUSTOM_NUDGE_SECONDS,
+                            maxValue = MAX_CUSTOM_NUDGE_SECONDS,
+                            step = 1,
+                            shiftStep = 5,
+                            unitSuffix = "秒",
+                            confirmLabel = "应用",
+                            rangeHint = "自定义步长范围 $MIN_CUSTOM_NUDGE_SECONDS~$MAX_CUSTOM_NUDGE_SECONDS 秒（↑↓ 微调，Enter 应用）",
+                            chipTagPrefix = "player-nudge",
+                            parseValue = ::parseCustomNudgeSeconds,
+                            onPickPreset = { onNudgeStep(PlaybackNudgeStep.entries[it]) },
+                            onConfirmCustom = onCustomNudgeSeconds,
+                            onInputFocusChange = { focused -> setFieldFocused("player-nudge", focused) },
                         )
                         OptionRow(
                             title = "按住倍速（长按画面）",
@@ -336,11 +406,25 @@ fun PlayerSettingsSheet(
                             selectedIndex = timeDisplay.ordinal,
                             onPick = { onTimeDisplay(PlaybackTimeDisplayMode.entries[it]) },
                         )
-                        OptionRow(
+                        PlayerCustomDurationOptionRow(
                             title = "睡眠定时",
-                            items = PlaybackSleepTimer.entries.map { it.label },
-                            selectedIndex = sleepTimer.ordinal,
-                            onPick = { onSleepTimer(PlaybackSleepTimer.entries[it]) },
+                            presetLabels = PlaybackSleepTimer.entries.map { it.label },
+                            selectedPresetIndex = if (customSleepMinutes != null) -1 else sleepTimer.ordinal,
+                            customActiveValue = customSleepMinutes?.let(::sanitizeCustomSleepMinutes),
+                            customChipText = customSleepMinutes?.let { "自定义 (${sanitizeCustomSleepMinutes(it)}分)" } ?: "自定义",
+                            defaultDraftValue = customSleepMinutes?.let(::sanitizeCustomSleepMinutes) ?: 45,
+                            minValue = MIN_CUSTOM_SLEEP_MINUTES,
+                            maxValue = MAX_CUSTOM_SLEEP_MINUTES,
+                            step = 1,
+                            shiftStep = 10,
+                            unitSuffix = "分",
+                            confirmLabel = "开始",
+                            rangeHint = "自定义定时范围 $MIN_CUSTOM_SLEEP_MINUTES~$MAX_CUSTOM_SLEEP_MINUTES 分钟（↑↓ 微调，Enter 开始）",
+                            chipTagPrefix = "player-sleep",
+                            parseValue = ::parseCustomSleepMinutes,
+                            onPickPreset = { onSleepTimer(PlaybackSleepTimer.entries[it]) },
+                            onConfirmCustom = onCustomSleepMinutes,
+                            onInputFocusChange = { focused -> setFieldFocused("player-sleep", focused) },
                         )
 
                         if (onOpenSubtitleStyle != null || onOpenMediaInfo != null) {
@@ -423,6 +507,7 @@ private fun PlayerDanmakuSettingsBody(
     onDanmakuOn: (Boolean) -> Unit,
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onFilterChange: (DanmakuFilterConfig) -> Unit,
+    onFieldFocusChange: (fieldKey: String, focused: Boolean) -> Unit,
 ) {
     // 顶部状态概览条：实时显示过滤命中数与 1:1 同步说明
     Row(
@@ -664,6 +749,7 @@ private fun PlayerDanmakuSettingsBody(
         },
         minLines = 2,
         fieldTag = "player-danmaku-keyword-input",
+        onFocusChanged = { onFieldFocusChange("danmaku-keywords", it) },
     )
 
     Spacer(Modifier.height(8.dp))
@@ -693,6 +779,7 @@ private fun PlayerDanmakuSettingsBody(
         },
         minLines = 2,
         fieldTag = "player-danmaku-regex-input",
+        onFocusChanged = { onFieldFocusChange("danmaku-regex", it) },
     )
     if (invalidRegexes.isNotEmpty()) {
         Box(
@@ -734,6 +821,7 @@ private fun PlayerDanmakuSettingsBody(
         },
         minLines = 1,
         fieldTag = "player-danmaku-user-input",
+        onFocusChanged = { onFieldFocusChange("danmaku-users", it) },
     )
 
     Spacer(Modifier.height(8.dp))
@@ -820,7 +908,7 @@ private fun PlayerDanmakuSettingsBody(
             value = minLenDraft,
             placeholder = "不限",
             onValueChange = { raw ->
-                val digits = raw.filter { it.isDigit() }.take(3)
+                val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
                 minLenDraft = digits
                 val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                 onFilterChange(filter.copy(minTextLength = value))
@@ -828,6 +916,7 @@ private fun PlayerDanmakuSettingsBody(
             minLines = 1,
             numeric = true,
             fieldTag = "player-danmaku-min-length",
+            onFocusChanged = { onFieldFocusChange("danmaku-min-len", it) },
             modifier = Modifier.weight(1f),
         )
         SheetTextField(
@@ -835,7 +924,7 @@ private fun PlayerDanmakuSettingsBody(
             value = maxLenDraft,
             placeholder = "不限",
             onValueChange = { raw ->
-                val digits = raw.filter { it.isDigit() }.take(3)
+                val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
                 maxLenDraft = digits
                 val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                 onFilterChange(filter.copy(maxTextLength = value))
@@ -843,6 +932,7 @@ private fun PlayerDanmakuSettingsBody(
             minLines = 1,
             numeric = true,
             fieldTag = "player-danmaku-max-length",
+            onFocusChanged = { onFieldFocusChange("danmaku-max-len", it) },
             modifier = Modifier.weight(1f),
         )
     }
@@ -1109,6 +1199,20 @@ private fun SheetSwitch(
     )
 }
 
+private fun sanitizeSheetAsciiDigits(raw: String, maxLength: Int): String {
+    val sb = StringBuilder(raw.length.coerceAtMost(maxLength))
+    for (ch in raw) {
+        val ascii = when (ch) {
+            in '0'..'9' -> ch
+            in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+            else -> continue
+        }
+        sb.append(ascii)
+        if (sb.length >= maxLength) break
+    }
+    return sb.toString()
+}
+
 @Composable
 private fun SheetTextField(
     label: String,
@@ -1121,7 +1225,12 @@ private fun SheetTextField(
     minLines: Int = 1,
     numeric: Boolean = false,
     fieldTag: String? = null,
+    onFocusChanged: (Boolean) -> Unit = {},
 ) {
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+    DisposableEffect(fieldTag ?: label) {
+        onDispose { currentOnFocusChanged(false) }
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1169,6 +1278,7 @@ private fun SheetTextField(
                     shape = shape,
                 )
                 .padding(horizontal = 9.dp, vertical = 6.dp)
+                .onFocusChanged { currentOnFocusChanged(it.isFocused) }
                 .let { if (fieldTag != null) it.testTag(fieldTag) else it },
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.TopStart) {
@@ -1215,5 +1325,267 @@ private fun OptionRow(
                 )
             }
         }
+    }
+}
+
+/**
+ * 播放器设置抽屉内联自定义时长选项行（严禁弹 Dialog，防止丢快捷键焦点）：
+ * 预设芯片行末附带「自定义」芯片，点击在行内展开 1 行紧凑步进与直输控制。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlayerCustomDurationOptionRow(
+    title: String,
+    presetLabels: List<String>,
+    selectedPresetIndex: Int,
+    customActiveValue: Int?,
+    customChipText: String,
+    defaultDraftValue: Int,
+    minValue: Int,
+    maxValue: Int,
+    step: Int,
+    shiftStep: Int,
+    unitSuffix: String,
+    confirmLabel: String,
+    rangeHint: String,
+    chipTagPrefix: String,
+    parseValue: (String) -> Int?,
+    onPickPreset: (Int) -> Unit,
+    onConfirmCustom: (Int) -> Unit,
+    onInputFocusChange: (Boolean) -> Unit = {},
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var draftField by remember(customActiveValue) {
+        val text = (customActiveValue ?: defaultDraftValue).toString()
+        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+    }
+    val focusRequester = remember { FocusRequester() }
+    val currentOnInputFocusChange by rememberUpdatedState(onInputFocusChange)
+    val parsedDraft = parseValue(draftField.text)
+    val canConfirm = parsedDraft != null
+
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            val initialText = (customActiveValue ?: defaultDraftValue).toString()
+            draftField = TextFieldValue(initialText, TextRange(0, initialText.length))
+            runCatching { focusRequester.requestFocus() }
+        } else {
+            currentOnInputFocusChange(false)
+        }
+    }
+
+    DisposableEffect(chipTagPrefix) {
+        onDispose { currentOnInputFocusChange(false) }
+    }
+
+    fun stepDraft(delta: Int) {
+        val current = parseValue(draftField.text) ?: customActiveValue ?: defaultDraftValue
+        val next = (current + delta).coerceIn(minValue, maxValue)
+        val nextText = next.toString()
+        draftField = TextFieldValue(nextText, TextRange(nextText.length))
+    }
+
+    fun commitDraft() {
+        val parsed = parseValue(draftField.text) ?: return
+        val nextText = parsed.toString()
+        draftField = TextFieldValue(nextText, TextRange(nextText.length))
+        onConfirmCustom(parsed)
+        currentOnInputFocusChange(false)
+        expanded = false
+    }
+
+    Column(modifier = Modifier.padding(vertical = 5.dp)) {
+        Text(
+            text = title,
+            fontFamily = DesktopFontFamily,
+            color = EditorColors.TextSecondary,
+            fontSize = 11.sp,
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            presetLabels.forEachIndexed { index, label ->
+                SheetChip(
+                    label = label,
+                    selected = index == selectedPresetIndex,
+                    onClick = {
+                        expanded = false
+                        onPickPreset(index)
+                    },
+                    modifier = Modifier.testTag("$chipTagPrefix-preset-$index"),
+                )
+            }
+            SheetChip(
+                label = customChipText,
+                selected = customActiveValue != null || expanded,
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("$chipTagPrefix-custom-chip"),
+            )
+        }
+
+        if (expanded) {
+            DisposableEffect(Unit) {
+                onDispose { currentOnInputFocusChange(false) }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            val panelShape = RoundedCornerShape(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(panelShape)
+                    .background(EditorColors.Panel)
+                    .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.42f), panelShape)
+                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                    .testTag("$chipTagPrefix-custom-row"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    InlineStepperButton(
+                        label = "−",
+                        onClick = { stepDraft(-step) },
+                        modifier = Modifier.testTag("$chipTagPrefix-custom-minus"),
+                    )
+                    val inputShape = RoundedCornerShape(7.dp)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                            .clip(inputShape)
+                            .background(EditorColors.InputBackground)
+                            .border(0.8.dp, EditorColors.Divider, inputShape)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicTextField(
+                            value = draftField,
+                            onValueChange = { next ->
+                                val digits = sanitizeSheetAsciiDigits(next.text, maxLength = 3)
+                                val start = next.selection.start.coerceIn(0, digits.length)
+                                val end = next.selection.end.coerceIn(0, digits.length)
+                                draftField = next.copy(text = digits, selection = TextRange(start, end))
+                            },
+                            singleLine = true,
+                            textStyle = TabularNumberStyle.copy(
+                                fontFamily = DesktopFontFamily,
+                                fontSize = 11.5.sp,
+                                color = EditorColors.TextPrimary,
+                                textAlign = TextAlign.End,
+                            ),
+                            cursorBrush = SolidColor(EditorColors.Accent),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { commitDraft() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(focusRequester)
+                                .onFocusChanged { currentOnInputFocusChange(it.isFocused) }
+                                .testTag("$chipTagPrefix-custom-input")
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when (event.key) {
+                                        Key.Enter, Key.NumPadEnter -> {
+                                            commitDraft()
+                                            true
+                                        }
+                                        Key.Escape -> {
+                                            currentOnInputFocusChange(false)
+                                            expanded = false
+                                            true
+                                        }
+                                        Key.DirectionUp -> {
+                                            stepDraft(if (event.isShiftPressed) shiftStep else step)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            stepDraft(-(if (event.isShiftPressed) shiftStep else step))
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
+                        )
+                        Text(
+                            text = unitSuffix,
+                            fontFamily = DesktopFontFamily,
+                            fontSize = 10.5.sp,
+                            color = EditorColors.TextSecondary,
+                        )
+                    }
+                    InlineStepperButton(
+                        label = "+",
+                        onClick = { stepDraft(step) },
+                        modifier = Modifier.testTag("$chipTagPrefix-custom-plus"),
+                    )
+                    val applyShape = RoundedCornerShape(7.dp)
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(applyShape)
+                            .background(if (canConfirm) EditorColors.Accent else EditorColors.Raised)
+                            .then(
+                                if (canConfirm) Modifier
+                                else Modifier.border(0.7.dp, EditorColors.Divider, applyShape),
+                            )
+                            .pointerHoverIcon(if (canConfirm) PointerIcon.Hand else PointerIcon.Default)
+                            .clickable(enabled = canConfirm, onClick = ::commitDraft)
+                            .padding(horizontal = 10.dp)
+                            .testTag("$chipTagPrefix-custom-confirm"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = confirmLabel,
+                            fontFamily = DesktopFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canConfirm) EditorColors.OnAccent else EditorColors.TextSecondary.copy(alpha = 0.55f),
+                        )
+                    }
+                }
+                Text(
+                    text = rangeHint,
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 10.sp,
+                    color = EditorColors.TextSecondary,
+                    style = TabularNumberStyle,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineStepperButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(7.dp)
+    Box(
+        modifier = modifier
+            .width(26.dp)
+            .height(26.dp)
+            .clip(shape)
+            .background(EditorColors.Raised)
+            .border(0.7.dp, EditorColors.Divider, shape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = TabularNumberStyle,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = EditorColors.TextPrimary,
+        )
     }
 }

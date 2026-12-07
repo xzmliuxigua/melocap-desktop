@@ -113,8 +113,13 @@ object ExportLibrary {
         val label: String,
         /** 剪辑成片的原名（只做副标题展示，不进文件名）。 */
         val originName: String? = null,
+        /** 扫描构建时一次性快照的文件大小，避免组合期同步 `file.length()`。 */
+        val sizeBytes: Long = file.length(),
+        /** 扫描构建时一次性快照的最后修改时间，避免组合期同步 `file.lastModified()`。 */
+        val lastModifiedMillis: Long = file.lastModified(),
+        /** 扫描构建时一次性快照的规范路径，避免组合期同步 `file.canonicalPath`。 */
+        val canonicalPath: String = runCatching { file.canonicalPath }.getOrElse { file.absolutePath },
     ) {
-        val sizeBytes: Long get() = file.length()
         val isPlayable: Boolean get() = sizeBytes > 0L
     }
 
@@ -152,10 +157,16 @@ object ExportLibrary {
             else -> base
         }
 
+        val modified = file.lastModified()
+        val size = file.length()
+        val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
         return Item(
             file = file,
-            atMillis = parsed ?: file.lastModified(),
+            atMillis = parsed ?: modified,
             label = label,
+            sizeBytes = size,
+            lastModifiedMillis = modified,
+            canonicalPath = canonical,
         )
     }
 

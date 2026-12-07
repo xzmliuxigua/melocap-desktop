@@ -26,9 +26,13 @@ data class FilmEntry(
     val name: String,
     /** 导出时刻。文件名里那个时间戳；认不出来时退回文件的修改时间。 */
     val createdAtMillis: Long,
+    /** 扫描构建时一次性快照的文件大小，避免组合期同步 `file.length()`。 */
+    val sizeBytes: Long = file.length(),
+    /** 扫描构建时一次性快照的最后修改时间，避免组合期同步 `file.lastModified()`。 */
+    val lastModifiedMillis: Long = file.lastModified(),
+    /** 扫描构建时一次性快照的规范路径，避免组合期同步 `file.canonicalPath`。 */
+    val canonicalPath: String = runCatching { file.canonicalPath }.getOrElse { file.absolutePath },
 ) {
-    val sizeBytes: Long get() = file.length()
-
     /**
      * 有内容才播得动。
      *
@@ -127,13 +131,19 @@ fun listFilms(dir: File): List<FilmEntry> {
     return files
         .map { file ->
             val parsed = parseFilmName(file.name)
+            val modified = file.lastModified()
+            val size = file.length()
+            val canonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
             FilmEntry(
                 file = file,
                 // 没名字（时间戳后面什么都没有）时显示时间戳本身，
                 // 而不是一行空白 —— 卡片上总得有东西能认出是哪一条
                 name = parsed?.second?.takeIf { it.isNotBlank() }
                     ?: file.name.dropLast(FILM_SUFFIX.length),
-                createdAtMillis = parsed?.first ?: file.lastModified(),
+                createdAtMillis = parsed?.first ?: modified,
+                sizeBytes = size,
+                lastModifiedMillis = modified,
+                canonicalPath = canonical,
             )
         }
         .sortedWith(

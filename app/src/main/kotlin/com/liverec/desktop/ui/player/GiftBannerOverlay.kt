@@ -54,9 +54,10 @@ fun GiftBannerOverlay(
     modifier: Modifier = Modifier,
     sessionPlatform: PlatformId? = null,
     extraBottomInsetPx: Float = 0f,
+    precomputedBanners: List<GiftBannerEntry>? = null,
 ) {
-    val banners = remember(items, sessionPlatform) {
-        GiftBannerLogic.buildBanners(items, sessionPlatform)
+    val banners = remember(precomputedBanners, items, sessionPlatform) {
+        precomputedBanners ?: GiftBannerLogic.buildBanners(items, sessionPlatform)
     }
     val active = remember(banners, positionMillis / 250L) {
         GiftBannerLogic.activeBanners(banners, positionMillis, GiftBannerLogic.MAX_VISIBLE)

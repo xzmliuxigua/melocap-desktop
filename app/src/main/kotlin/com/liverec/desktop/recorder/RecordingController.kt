@@ -15,6 +15,7 @@ import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.INHERIT_SWITCH
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.PerRoomSurgePolicy
 import com.liverec.desktop.data.SEGMENT_INHERIT
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.SessionMarkerStore
@@ -95,6 +96,7 @@ data class RoomOverrides(
     val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
+    val replaySurgePolicy: PerRoomSurgePolicy = PerRoomSurgePolicy(),
 ) {
     companion object {
         fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
@@ -102,6 +104,7 @@ data class RoomOverrides(
             deleteSourceAfterConvert = streamer.deleteSourceAfterConvert,
             recordDanmakuGift = streamer.recordDanmakuGift,
             recordDanmakuSuperChat = streamer.recordDanmakuSuperChat,
+            replaySurgePolicy = streamer.replaySurgePolicy(),
         )
     }
 }
@@ -114,6 +117,7 @@ object RecordingController {
     private const val TAG = "RecordingController"
     private const val HEAVY_LOSS_MILLIS = 2 * 60_000L
     private const val STOP_FORCE_CANCEL_MILLIS = 3_000L
+    private const val STATS_MIRROR_INTERVAL_NANOS = 250_000_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Any()
@@ -453,11 +457,6 @@ object RecordingController {
                 is LiveState.Failure -> throw IllegalStateException(status.reason, status.cause)
             }
 
-            RecordingStorage.recoverOrphans(
-                excludedSessionDirs = activeSessionPaths(),
-                migrateLegacy = activeSessionPaths().isEmpty(),
-            )
-
             val anchorName = displayName?.takeIf { it.isNotBlank() && it != roomId && it != roomInput }
                 ?: RoomDirectory.anchorOf(directoryKey)?.takeIf { it.isNotBlank() }
                 ?: runCatching { live.roomInfo(roomId)?.anchorName }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -508,8 +507,19 @@ object RecordingController {
             }
 
             mirror = scope.launch {
-                recorder.stats.collect { stats ->
-                    val info = lastInfo.get()
+                val mirrorLock = Any()
+                var lastPublishedStats: RecorderStats? = null
+                var lastPublishedTitle: String? = null
+                var lastPublishedAnchor: String? = null
+                var lastPublishedQuality: String? = null
+                var lastPublishNanos = 0L
+                var pendingStats: RecorderStats? = null
+                var pendingInfo: StreamInfo? = null
+                var trailingJob: Job? = null
+                var publishSeq = 0L
+                var appliedSeq = 0L
+
+                fun applyMirror(stats: RecorderStats, info: StreamInfo?, seq: Long) {
                     if (info != null) {
                         val title = info.roomTitle?.takeIf { it.isNotBlank() }
                         val anchor = info.anchorName?.takeIf { it.isNotBlank() }
@@ -522,13 +532,82 @@ object RecordingController {
                             )
                         }
                     }
-                    mutate(key, recordingId) {
-                        it.copy(
-                            stats = stats,
-                            title = info?.roomTitle ?: it.title,
-                            anchorName = info?.anchorName ?: it.anchorName,
-                            qualityLabel = info?.qualityLabel ?: it.qualityLabel,
-                        )
+                    synchronized(mirrorLock) {
+                        if (seq < appliedSeq) return
+                        appliedSeq = seq
+                        mutate(key, recordingId) {
+                            it.copy(
+                                stats = stats,
+                                title = info?.roomTitle ?: it.title,
+                                anchorName = info?.anchorName ?: it.anchorName,
+                                qualityLabel = info?.qualityLabel ?: it.qualityLabel,
+                            )
+                        }
+                    }
+                }
+
+                recorder.stats.collect { stats ->
+                    val info = lastInfo.get()
+                    val nowNanos = System.nanoTime()
+                    var immediateSeq = 0L
+                    synchronized(mirrorLock) {
+                        val prev = lastPublishedStats
+                        val structuralChange = prev == null ||
+                            prev.running != stats.running ||
+                            prev.startedAtMillis != stats.startedAtMillis ||
+                            prev.firstTagAtMillis != stats.firstTagAtMillis ||
+                            prev.segmentsOpened != stats.segmentsOpened ||
+                            prev.segmentsFinished != stats.segmentsFinished ||
+                            prev.reconnects != stats.reconnects ||
+                            prev.lastError != stats.lastError ||
+                            (info?.roomTitle != null && info.roomTitle != lastPublishedTitle) ||
+                            (info?.anchorName != null && info.anchorName != lastPublishedAnchor) ||
+                            (info?.qualityLabel != null && info.qualityLabel != lastPublishedQuality)
+
+                        val elapsedNanos = nowNanos - lastPublishNanos
+                        if (structuralChange || elapsedNanos >= STATS_MIRROR_INTERVAL_NANOS) {
+                            trailingJob?.cancel()
+                            trailingJob = null
+                            pendingStats = null
+                            pendingInfo = null
+                            lastPublishedStats = stats
+                            lastPublishedTitle = info?.roomTitle ?: lastPublishedTitle
+                            lastPublishedAnchor = info?.anchorName ?: lastPublishedAnchor
+                            lastPublishedQuality = info?.qualityLabel ?: lastPublishedQuality
+                            lastPublishNanos = nowNanos
+                            immediateSeq = ++publishSeq
+                        } else {
+                            pendingStats = stats
+                            pendingInfo = info
+                            if (trailingJob == null) {
+                                val waitMillis = ((STATS_MIRROR_INTERVAL_NANOS - elapsedNanos) / 1_000_000L)
+                                    .coerceAtLeast(1L)
+                                trailingJob = launch {
+                                    val selfJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+                                    kotlinx.coroutines.delay(waitMillis)
+                                    val snapshot = synchronized(mirrorLock) {
+                                        if (trailingJob !== selfJob) return@synchronized null
+                                        trailingJob = null
+                                        val s = pendingStats ?: return@synchronized null
+                                        val i = pendingInfo
+                                        pendingStats = null
+                                        pendingInfo = null
+                                        lastPublishedStats = s
+                                        lastPublishedTitle = i?.roomTitle ?: lastPublishedTitle
+                                        lastPublishedAnchor = i?.anchorName ?: lastPublishedAnchor
+                                        lastPublishedQuality = i?.qualityLabel ?: lastPublishedQuality
+                                        lastPublishNanos = System.nanoTime()
+                                        Triple(s, i, ++publishSeq)
+                                    }
+                                    if (snapshot != null) {
+                                        applyMirror(snapshot.first, snapshot.second, snapshot.third)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (immediateSeq > 0L) {
+                        applyMirror(stats, info, immediateSeq)
                     }
                 }
             }
@@ -549,7 +628,7 @@ object RecordingController {
             mutate(key, recordingId) { it.copy(message = e.message ?: e.javaClass.simpleName) }
         } finally {
             sealLiveMarkers(key, recordingId)
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try {
                     mirror?.cancel()
                     danmaku?.cancel()
@@ -585,38 +664,40 @@ object RecordingController {
                         SessionMetaStore.write(dir, finalMeta)
                         com.liverec.desktop.translate.SubtitleService.finishSession(dir)
 
-                        // 录制结束时，若抓到了弹幕，自动输出一份标准的 ASS 字幕与 B站 XML
-                        runCatching {
-                            if (DanmakuStore.hasDanmaku(dir)) {
-                                val rawItems = DanmakuStore.read(dir)
-                                if (rawItems.isNotEmpty()) {
-                                    val items = if (filterDuplicateDanmakuProvider()) {
-                                        com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
-                                    } else {
-                                        rawItems
-                                    }
-                                    val assText = DanmakuExport.toCombinedAss(
-                                        items = items,
-                                        width = 1920,
-                                        height = 1080,
-                                        title = finalMeta.roomTitle ?: finalMeta.label,
-                                        includeNormal = true,
-                                        includeSuperChat = true,
-                                        includeGiftBanners = true,
-                                        sessionPlatform = finalMeta.platform,
-                                    )
-                                    AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
+                        // 录制结束时，若抓到了弹幕，在 IO 线程池自动输出一份标准的 ASS 字幕与 B站 XML
+                        kotlinx.coroutines.withContext(Dispatchers.IO) {
+                            runCatching {
+                                if (DanmakuStore.hasDanmaku(dir)) {
+                                    val rawItems = DanmakuStore.read(dir)
+                                    if (rawItems.isNotEmpty()) {
+                                        val items = if (filterDuplicateDanmakuProvider()) {
+                                            com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
+                                        } else {
+                                            rawItems
+                                        }
+                                        val assText = DanmakuExport.toCombinedAss(
+                                            items = items,
+                                            width = 1920,
+                                            height = 1080,
+                                            title = finalMeta.roomTitle ?: finalMeta.label,
+                                            includeNormal = true,
+                                            includeSuperChat = true,
+                                            includeGiftBanners = true,
+                                            sessionPlatform = finalMeta.platform,
+                                        )
+                                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
 
-                                    val xmlText = DanmakuExport.toXml(
-                                        items = items,
-                                        startedAtMillis = finalMeta.firstTagAtMillis,
-                                    )
-                                    AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
-                                    AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
+                                        val xmlText = DanmakuExport.toXml(
+                                            items = items,
+                                            startedAtMillis = finalMeta.firstTagAtMillis,
+                                        )
+                                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
+                                        AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
+                                    }
                                 }
+                            }.onFailure { e ->
+                                AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
                             }
-                        }.onFailure { e ->
-                            AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
                         }
 
                         val lost = finalMeta.lostMillis
@@ -647,7 +728,7 @@ object RecordingController {
     ) {
         recorder.stats.first { it.firstTagAtMillis > 0L }
 
-        val position: () -> Long = { recorder.stats.value.outputDurationMillis }
+        val position: () -> Long = { recorder.currentOutputDurationMillis() }
         val client = DanmakuClients.create(platform, position) ?: run {
             AppLog.i(TAG, "${platform.displayName} 的弹幕还没实现，本场只录视频")
             return

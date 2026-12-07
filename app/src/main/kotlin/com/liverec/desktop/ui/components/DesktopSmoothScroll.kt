@@ -1,7 +1,8 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.ScrollableState
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
@@ -16,10 +17,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
+
+private const val WHEEL_DECAY_RATE = 18f
+private const val TRACKPAD_DECAY_RATE = 38f
+private const val TRACKPAD_DELTA_THRESHOLD = 0.35f
 
 /**
  * 计算单帧指数衰减滚动步进，返回 `(本帧滚动像素, 剩余待滚动像素)`。
@@ -28,7 +35,7 @@ import kotlin.math.exp
 internal fun stepSmoothScroll(
     remainingPx: Float,
     dtSeconds: Float,
-    decayRate: Float = 18f,
+    decayRate: Float = WHEEL_DECAY_RATE,
     snapThresholdPx: Float = 0.5f,
 ): Pair<Float, Float> {
     if (!remainingPx.isFinite() || abs(remainingPx) <= snapThresholdPx) {
@@ -61,12 +68,21 @@ internal fun accumulateSmoothScrollDelta(
 
 private class SmoothScrollDriver {
     var remainingPx: Float = 0f
+    var decayRate: Float = WHEEL_DECAY_RATE
     var animJob: Job? = null
+
+    fun cancel() {
+        remainingPx = 0f
+        animJob?.cancel()
+        animJob = null
+    }
 }
 
 /**
- * 帧率自适应平滑滚轮滚动：拦截垂直鼠标滚轮，按真实帧间隔平滑插值驱动 [ScrollableState]。
- * 不带 Ctrl/Meta/Shift 修饰键才介入；到顶/到底时自动放行给外层容器。
+ * 帧率自适应平滑滚轮滚动：拦截垂直鼠标滚轮，在单次 [MutatePriority.Default] 滚动会话中按真实帧间隔平滑插值驱动 [ScrollableState]。
+ * - 拖动滚动条、程序化 `animateScrollToItem` 或触摸手势均可通过 `MutatorMutex` 无缝打断滚轮惯性，不抢滚动条，也不每帧反复开关 `isScrollInProgress`；
+ * - 对微小高频触控板事件提高衰减收敛速率以消除发飘感；
+ * - 不带 Ctrl/Meta/Shift 修饰键才介入；到顶/到底时自动放行给外层容器。
  */
 fun Modifier.desktopSmoothWheelScroll(
     state: ScrollableState,
@@ -78,6 +94,11 @@ fun Modifier.desktopSmoothWheelScroll(
     val density = LocalDensity.current
     val stepPx = with(density) { stepDp.toPx() }
     val driver = remember(state) { SmoothScrollDriver() }
+
+    DisposableEffect(driver, enabled) {
+        if (!enabled) driver.cancel()
+        onDispose { driver.cancel() }
+    }
 
     pointerInput(state, stepPx, pass, enabled) {
         if (!enabled) return@pointerInput
@@ -101,6 +122,12 @@ fun Modifier.desktopSmoothWheelScroll(
                 if (atBoundary && abs(driver.remainingPx) < 0.5f) continue
 
                 event.changes.forEach { it.consume() }
+                // 微小高频触控板/高精度滚轮事件收紧衰减速率，跟手不发飘；常规棘轮滚轮保持柔顺惯性。
+                driver.decayRate = if (abs(dy) < TRACKPAD_DELTA_THRESHOLD) {
+                    TRACKPAD_DECAY_RATE
+                } else {
+                    WHEEL_DECAY_RATE
+                }
                 driver.remainingPx = accumulateSmoothScrollDelta(
                     currentRemainingPx = driver.remainingPx,
                     deltaPx = dy * stepPx,
@@ -108,26 +135,41 @@ fun Modifier.desktopSmoothWheelScroll(
 
                 if (driver.animJob?.isActive != true) {
                     driver.animJob = scope.launch {
-                        var lastNanos = 0L
-                        while (abs(driver.remainingPx) > 0f) {
-                            val consumedDelta = withFrameNanos { frameNanos ->
-                                val dt = if (lastNanos == 0L) {
-                                    1f / 60f
-                                } else {
-                                    (frameNanos - lastNanos) / 1_000_000_000f
+                        val currentJob = currentCoroutineContext()[Job]
+                        try {
+                            state.scroll(MutatePriority.Default) {
+                                var lastNanos = 0L
+                                while (abs(driver.remainingPx) > 0f) {
+                                    val consumedDelta = withFrameNanos { frameNanos ->
+                                        val dt = if (lastNanos == 0L) {
+                                            1f / 60f
+                                        } else {
+                                            (frameNanos - lastNanos) / 1_000_000_000f
+                                        }
+                                        lastNanos = frameNanos
+                                        val (step, next) = stepSmoothScroll(
+                                            remainingPx = driver.remainingPx,
+                                            dtSeconds = dt,
+                                            decayRate = driver.decayRate,
+                                        )
+                                        driver.remainingPx = next
+                                        step
+                                    }
+                                    if (consumedDelta != 0f) {
+                                        val applied = scrollBy(consumedDelta)
+                                        if (abs(applied) < 0.01f && abs(consumedDelta) >= 0.5f) {
+                                            driver.remainingPx = 0f
+                                            break
+                                        }
+                                    }
                                 }
-                                lastNanos = frameNanos
-                                val (step, next) = stepSmoothScroll(driver.remainingPx, dt)
-                                driver.remainingPx = next
-                                step
                             }
-                            if (consumedDelta != 0f) {
-                                val applied = state.scrollBy(consumedDelta)
-                                if (abs(applied) < 0.01f && abs(consumedDelta) >= 0.5f) {
-                                    driver.remainingPx = 0f
-                                    break
-                                }
+                        } catch (e: CancellationException) {
+                            // 仅当自身仍为当前活跃滚动任务时才清零惯性，避免旧取消竞态抹掉新启动的滚轮位移。
+                            if (driver.animJob === currentJob) {
+                                driver.remainingPx = 0f
                             }
+                            throw e
                         }
                     }
                 }

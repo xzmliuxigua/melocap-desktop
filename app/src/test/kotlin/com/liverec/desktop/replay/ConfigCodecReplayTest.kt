@@ -6,6 +6,7 @@ import com.liverec.desktop.data.ConfigTransfer
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
+import com.liverec.desktop.data.ReplayBufferStorageMode
 import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
@@ -71,7 +72,7 @@ class ConfigCodecReplayTest {
     fun `old global JSON supplies safe replay defaults`() {
         val decoded = ConfigCodec.decodeConfig(JSONObject())
         assertEquals(300, decoded.replayDurationSeconds)
-        assertEquals(2L * CleanupPolicy.GB, decoded.replayMaxBufferBytes)
+        assertEquals(0L, decoded.replayMaxBufferBytes)
         assertTrue(decoded.replayHotkeyEnabled)
         assertEquals("Alt+F10", decoded.replayHotkey)
         assertEquals(MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS, decoded.replayDurationSeconds)
@@ -412,11 +413,16 @@ class ConfigCodecReplayTest {
         val custom = MonitorConfig(
             replayAutoSaveOnDanmakuSurge = false,
             replaySurgeSensitivity = ReplaySurgeSensitivity.LOW,
+            replaySurgeWindowSeconds = 6,
+            replaySurgeMinBurstCount = 15,
+            replaySurgeMinMultiplier = 3.5,
+            replaySurgeBaselineFloor = 0.45,
             replaySurgeCooldownSeconds = 180,
         )
         val encoded = JSONObject(ConfigCodec.encodeConfig(custom).toString())
         assertFalse(encoded.getBoolean("replayAutoSaveOnDanmakuSurge"))
-        assertEquals("low", encoded.getString("replaySurgeSensitivity"))
+        assertEquals(6, encoded.getInt("replaySurgeWindowSeconds"))
+        assertEquals(15, encoded.getInt("replaySurgeMinBurstCount"))
         assertEquals(180, encoded.getInt("replaySurgeCooldownSeconds"))
         assertEquals(custom, ConfigCodec.decodeConfig(encoded))
 
@@ -435,16 +441,20 @@ class ConfigCodecReplayTest {
         assertEquals(ReplaySurgeSensitivity.BALANCED, ReplaySurgeSensitivity.fromId(null))
         assertEquals(ReplaySurgeSensitivity.BALANCED, ReplaySurgeSensitivity.fromId("unknown"))
 
-        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(Int.MIN_VALUE))
-        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(0))
-        assertEquals(30, sanitizeReplaySurgeCooldownSeconds(29))
+        assertEquals(10, sanitizeReplaySurgeCooldownSeconds(Int.MIN_VALUE))
+        assertEquals(10, sanitizeReplaySurgeCooldownSeconds(0))
+        assertEquals(10, sanitizeReplaySurgeCooldownSeconds(9))
+        assertEquals(10, sanitizeReplaySurgeCooldownSeconds(10))
+        assertEquals(29, sanitizeReplaySurgeCooldownSeconds(29))
         assertEquals(120, sanitizeReplaySurgeCooldownSeconds(120))
         assertEquals(600, sanitizeReplaySurgeCooldownSeconds(601))
         assertEquals(600, sanitizeReplaySurgeCooldownSeconds(Int.MAX_VALUE))
 
         assertEquals(listOf(30, 60, 120, 180, 300, 600), MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES)
+        assertEquals("10 秒", formatReplaySurgeCooldownLabel(10))
         assertEquals("30 秒", formatReplaySurgeCooldownLabel(30))
         assertEquals("1 分钟", formatReplaySurgeCooldownLabel(60))
+        assertEquals("1 分 30 秒", formatReplaySurgeCooldownLabel(90))
         assertEquals("2 分钟", formatReplaySurgeCooldownLabel(120))
         assertEquals("10 分钟", formatReplaySurgeCooldownLabel(600))
 
@@ -464,14 +474,27 @@ class ConfigCodecReplayTest {
         val source = MonitorConfig(
             replayAutoSaveOnDanmakuSurge = false,
             replaySurgeSensitivity = ReplaySurgeSensitivity.HIGH,
+            replaySurgeWindowSeconds = 4,
+            replaySurgeMinBurstCount = 6,
+            replaySurgeMinMultiplier = 2.0,
+            replaySurgeBaselineFloor = 0.25,
             replaySurgeCooldownSeconds = 300,
         )
         val exported = ConfigTransfer.export(source, emptyList(), 1L)
         val parsed = ConfigTransfer.parse(exported)!!
         val applied = ConfigTransfer.applyImportedConfig(MonitorConfig(), parsed)
         assertFalse(applied.replayAutoSaveOnDanmakuSurge)
-        assertEquals(ReplaySurgeSensitivity.HIGH, applied.replaySurgeSensitivity)
+        assertEquals(4, applied.replaySurgeWindowSeconds)
+        assertEquals(6, applied.replaySurgeMinBurstCount)
+        assertEquals(2.0, applied.replaySurgeMinMultiplier, 1e-9)
         assertEquals(300, applied.replaySurgeCooldownSeconds)
+
+        // 导入旧版仅有 replaySurgeSensitivity 的配置包时自动迁移为对应的 4 项阈值
+        val legacyApplied = ConfigTransfer.applyImportedConfig(
+            MonitorConfig(),
+            importedConfig(JSONObject().put("replaySurgeSensitivity", "high").put("replaySurgeCustomEnabled", false)),
+        )
+        assertEquals(ReplaySurgeSensitivity.HIGH.defaultParams, legacyApplied.effectiveReplaySurgeParams())
 
         // 旧配置不带激增字段时，不得覆盖本地已选设置
         val localCustom = MonitorConfig(
@@ -484,5 +507,35 @@ class ConfigCodecReplayTest {
             importedConfig(JSONObject().put("replayDurationSeconds", 120)),
         )
         assertEquals(localCustom.copy(replayDurationSeconds = 120), partialApplied)
+    }
+
+    @Test
+    fun `replayBufferStorageMode roundtrips through codec and stays machine-local across ConfigTransfer`() {
+        val ramConfig = MonitorConfig(
+            replayDurationSeconds = 180,
+            replayBufferStorageMode = ReplayBufferStorageMode.RAM,
+        )
+        val encoded = JSONObject(ConfigCodec.encodeConfig(ramConfig).toString())
+        assertEquals("ram", encoded.getString("replayBufferStorageMode"))
+        assertEquals(ramConfig, ConfigCodec.decodeConfig(encoded))
+        assertEquals(ReplayBufferStorageMode.DISK, ConfigCodec.decodeConfig(JSONObject()).replayBufferStorageMode)
+
+        val exported = ConfigTransfer.export(ramConfig, emptyList(), 1L)
+        val raw = JSONObject(exported).getJSONObject("config")
+        assertFalse(raw.has("replayBufferStorageMode"))
+
+        val parsed = ConfigTransfer.parse(exported)!!
+        val appliedOnDiskHost = ConfigTransfer.applyImportedConfig(
+            MonitorConfig(replayBufferStorageMode = ReplayBufferStorageMode.DISK),
+            parsed,
+        )
+        assertEquals(180, appliedOnDiskHost.replayDurationSeconds)
+        assertEquals(ReplayBufferStorageMode.DISK, appliedOnDiskHost.replayBufferStorageMode)
+
+        val explicitOverrideAttempt = ConfigTransfer.applyImportedConfig(
+            MonitorConfig(replayBufferStorageMode = ReplayBufferStorageMode.RAM),
+            importedConfig(JSONObject().put("replayBufferStorageMode", "disk")),
+        )
+        assertEquals(ReplayBufferStorageMode.RAM, explicitOverrideAttempt.replayBufferStorageMode)
     }
 }

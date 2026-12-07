@@ -504,8 +504,7 @@ fun SnifferMediaPreviewDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(controlShape)
-                            .background(Color(0xFF141720))
+                            .background(Color(0xFF141720), controlShape)
                             .border(0.8.dp, Color.White.copy(alpha = 0.10f), controlShape)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),

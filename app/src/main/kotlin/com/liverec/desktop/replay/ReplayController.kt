@@ -7,7 +7,9 @@ import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.effectivePriceCoin
 import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.PerRoomSurgePolicy
 import com.liverec.desktop.data.REPLAY_DURATION_INHERIT
+import com.liverec.desktop.data.ReplayBufferStorageMode
 import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.data.ReplaySurgeParams
 import com.liverec.desktop.data.ReplaySurgeSensitivity
@@ -15,7 +17,11 @@ import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
 import com.liverec.desktop.data.effectiveSwitch
+import com.liverec.desktop.data.sanitizeReplayManualForwardPostSeconds
+import com.liverec.desktop.data.sanitizeReplayManualForwardPreSeconds
+import com.liverec.desktop.data.sanitizeReplayManualIncrementalOverlapSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeBaselineFloor
+import com.liverec.desktop.data.sanitizeReplaySurgeBitrateLagMaxSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeCooldownSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeMaxPostSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeMinBurstCount
@@ -73,10 +79,9 @@ internal const val SURGE_POST_ROLL_POLL_MILLIS = 500L
 internal const val SURGE_QUIET_TAIL_MILLIS = 8_000L
 internal const val SURGE_WALL_FALLBACK_EXTRA_MILLIS = 15_000L
 internal const val HOTKEY_DEBOUNCE_MILLIS = 2_500L
-internal const val MANUAL_INCREMENTAL_OVERLAP_MILLIS = 5_000L
+internal const val MANUAL_INCREMENTAL_OVERLAP_MILLIS =
+    MonitorConfig.DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS * 1_000L
 internal const val MANUAL_INCREMENTAL_MIN_WINDOW_MILLIS = 10_000L
-internal const val MANUAL_FORWARD_DEFAULT_POST_MILLIS = 20_000L
-internal const val MANUAL_FORWARD_MIN_POST_MILLIS = 10_000L
 internal const val MANUAL_FORWARD_WALL_FALLBACK_EXTRA_MILLIS = SURGE_WALL_FALLBACK_EXTRA_MILLIS
 
 internal enum class SurgeSealReason {
@@ -122,11 +127,15 @@ internal fun resolveEffectiveSurgePreRollMillis(
     triggerMediaMillis: Long,
     bitrateMonitor: ReplayBitrateMonitor?,
     bitrateLagCompensationEnabled: Boolean,
+    maxLagCompensationMillis: Long = ReplayBitrateMonitor.DEFAULT_MAX_EXTRA_MILLIS,
 ): Pair<Long, Long> {
     val safeTarget = targetWindowMillis.coerceAtLeast(0L)
     val basePreRollMillis = policy.resolvePreRollMillis(safeTarget)
     val extraPre = if (bitrateLagCompensationEnabled && bitrateMonitor != null) {
-        bitrateMonitor.suggestLagCompensationMillis(triggerMediaMillis).coerceAtLeast(0L)
+        bitrateMonitor.suggestLagCompensationMillis(
+            triggerMediaMillis = triggerMediaMillis,
+            maxExtraMillis = maxLagCompensationMillis.coerceAtLeast(0L),
+        ).coerceAtLeast(0L)
     } else {
         0L
     }
@@ -135,14 +144,18 @@ internal fun resolveEffectiveSurgePreRollMillis(
     return effectivePreRollMillis to appliedExtra
 }
 
-internal fun resolveManualForwardPostMillis(rawPostSeconds: Int): Long {
-    val cleanPost = sanitizeReplaySurgePostSeconds(rawPostSeconds)
-    return if (cleanPost == 0) {
-        MANUAL_FORWARD_DEFAULT_POST_MILLIS
-    } else {
-        maxOf(MANUAL_FORWARD_MIN_POST_MILLIS, cleanPost * 1_000L)
-    }
+internal fun resolveManualForwardPreMillis(
+    rawPreSeconds: Int,
+    targetWindowMillis: Long,
+): Long {
+    val safeTarget = targetWindowMillis.coerceAtLeast(0L)
+    val cleanPre = sanitizeReplayManualForwardPreSeconds(rawPreSeconds)
+    return if (cleanPre == MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW) safeTarget
+    else minOf(cleanPre * 1_000L, safeTarget)
 }
+
+internal fun resolveManualForwardPostMillis(rawPostSeconds: Int): Long =
+    sanitizeReplayManualForwardPostSeconds(rawPostSeconds) * 1_000L
 
 internal data class ManualSaveWindowPlan(
     val windowMillis: Long,
@@ -154,14 +167,19 @@ internal fun resolveManualSaveWindowPlan(
     lastManualSaveEndOutTs: Long?,
     newestEndOutTs: Long,
     incrementalEnabled: Boolean,
+    overlapMillis: Long = MANUAL_INCREMENTAL_OVERLAP_MILLIS,
 ): ManualSaveWindowPlan {
     val safeTarget = targetWindowMillis.coerceAtLeast(0L)
     if (!incrementalEnabled || lastManualSaveEndOutTs == null) {
         return ManualSaveWindowPlan(windowMillis = safeTarget, incremental = false)
     }
+    val safeOverlap = overlapMillis.coerceIn(
+        MonitorConfig.MIN_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS * 1_000L,
+        MonitorConfig.MAX_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS * 1_000L,
+    )
     val delta = newestEndOutTs - lastManualSaveEndOutTs
     if (delta in 0L until safeTarget) {
-        val overlapStart = (lastManualSaveEndOutTs - MANUAL_INCREMENTAL_OVERLAP_MILLIS).coerceAtLeast(0L)
+        val overlapStart = (lastManualSaveEndOutTs - safeOverlap).coerceAtLeast(0L)
         val rawWindow = newestEndOutTs - overlapStart
         val minWindow = minOf(MANUAL_INCREMENTAL_MIN_WINDOW_MILLIS, safeTarget)
         val effectiveWindow = rawWindow.coerceIn(minWindow, safeTarget)
@@ -565,6 +583,8 @@ data class ReplaySession(
     val manualCapturing: Boolean = false,
     val manualCaptureElapsedSeconds: Int = 0,
     val manualCaptureTargetSeconds: Int = 0,
+    val storageMode: ReplayBufferStorageMode = ReplayBufferStorageMode.DEFAULT,
+    val ramSpilledToDisk: Boolean = false,
 ) {
     val label: String
         get() = displayName?.takeIf { it.isNotBlank() }
@@ -609,12 +629,13 @@ object ReplayController {
 
     private class Handle(
         val key: String,
-        val bufferDir: File,
+        val materializedBufferDir: AtomicReference<File?>,
         val buffer: ReplayChunkBuffer,
         val danmakuBuffer: ReplayDanmakuBuffer?,
         val surgeDetector: ReplayDanmakuSurgeDetector?,
         val recorder: FlvRecorder,
         val directoryKey: String,
+        val initialSurgePolicy: PerRoomSurgePolicy = PerRoomSurgePolicy(),
         val bitrateMonitor: ReplayBitrateMonitor = ReplayBitrateMonitor(),
         val lastTagAtMillis: AtomicLong = AtomicLong(0L),
         val latestOutTs: AtomicLong = AtomicLong(0L),
@@ -663,6 +684,9 @@ object ReplayController {
 
     @Volatile
     private var replayMaxBufferBytesProvider: () -> Long = { MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES }
+
+    @Volatile
+    private var replayBufferStorageModeProvider: () -> ReplayBufferStorageMode = { ReplayBufferStorageMode.DEFAULT }
 
     @Volatile
     private var recordDanmakuProvider: () -> Boolean = { true }
@@ -734,6 +758,21 @@ object ReplayController {
     private var replayHotkeyActionProvider: () -> ReplayHotkeyAction = { ReplayHotkeyAction.DEFAULT }
 
     @Volatile
+    private var replayManualForwardPreSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_PRE_SECONDS }
+
+    @Volatile
+    private var replayManualForwardPostSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS }
+
+    @Volatile
+    private var replayManualIncrementalOverlapSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS }
+
+    @Volatile
+    private var replaySurgeBitrateLagMaxSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS }
+
+    @Volatile
+    private var perRoomSurgePolicyByKeyProvider: () -> Map<String, PerRoomSurgePolicy> = { emptyMap() }
+
+    @Volatile
     private var onReplayExportedCallback: ((File) -> Unit)? = null
 
     @Volatile
@@ -756,9 +795,9 @@ object ReplayController {
 
     fun session(key: String): ReplaySession? = _sessions.value.firstOrNull { it.key == key }
 
-    /** 包含正在缓冲的目录以及仍被导出快照引用的已停止目录。 */
+    /** 包含正在缓冲的已落盘目录以及仍被导出快照引用的已停止目录。 */
     fun activeBufferDirs(): Set<File> = synchronized(lock) {
-        (handles.values + drainingHandles).mapTo(linkedSetOf()) { it.bufferDir }
+        (handles.values + drainingHandles).mapNotNullTo(linkedSetOf()) { it.materializedBufferDir.get() }
     }
 
     fun setSelectedTarget(key: String?) {
@@ -782,6 +821,7 @@ object ReplayController {
     fun configure(
         replayDurationSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS },
         replayMaxBufferBytes: () -> Long = { MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES },
+        replayBufferStorageMode: () -> ReplayBufferStorageMode = { ReplayBufferStorageMode.DEFAULT },
         recordDanmaku: () -> Boolean = { true },
         recordDanmakuGift: () -> Boolean = { false },
         minGiftPriceRmb: () -> Int = { 1 },
@@ -808,10 +848,16 @@ object ReplayController {
         replaySurgeAutoBookmarks: () -> Boolean = { true },
         replayManualIncrementalSave: () -> Boolean = { true },
         replayHotkeyAction: () -> ReplayHotkeyAction = { ReplayHotkeyAction.DEFAULT },
+        replayManualForwardPreSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_PRE_SECONDS },
+        replayManualForwardPostSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS },
+        replayManualIncrementalOverlapSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS },
+        replaySurgeBitrateLagMaxSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS },
+        perRoomSurgePolicyByKey: () -> Map<String, PerRoomSurgePolicy> = { emptyMap() },
         onReplayExported: ((File) -> Unit)? = null,
     ) {
         replayDurationSecondsProvider = replayDurationSeconds
         replayMaxBufferBytesProvider = replayMaxBufferBytes
+        replayBufferStorageModeProvider = replayBufferStorageMode
         recordDanmakuProvider = recordDanmaku
         recordDanmakuGiftProvider = recordDanmakuGift
         minGiftPriceRmbProvider = minGiftPriceRmb
@@ -836,8 +882,32 @@ object ReplayController {
         replaySurgeAutoBookmarksProvider = replaySurgeAutoBookmarks
         replayManualIncrementalSaveProvider = replayManualIncrementalSave
         replayHotkeyActionProvider = replayHotkeyAction
+        replayManualForwardPreSecondsProvider = replayManualForwardPreSeconds
+        replayManualForwardPostSecondsProvider = replayManualForwardPostSeconds
+        replayManualIncrementalOverlapSecondsProvider = replayManualIncrementalOverlapSeconds
+        replaySurgeBitrateLagMaxSecondsProvider = replaySurgeBitrateLagMaxSeconds
+        perRoomSurgePolicyByKeyProvider = perRoomSurgePolicyByKey
         onReplayExportedCallback = onReplayExported
     }
+
+    private fun resolveGlobalSurgeParams(
+        sensitivity: ReplaySurgeSensitivity,
+        customEnabled: Boolean,
+        windowSeconds: Int,
+        minBurstCount: Int,
+        minMultiplier: Double,
+        baselineFloor: Double,
+    ): ReplaySurgeParams =
+        if (customEnabled || sensitivity == ReplaySurgeSensitivity.DEFAULT) {
+            ReplaySurgeParams(
+                windowSeconds = windowSeconds,
+                minBurstCount = minBurstCount,
+                minMultiplier = minMultiplier,
+                baselineFloorRatePerSec = baselineFloor,
+            ).sanitized()
+        } else {
+            sensitivity.defaultParams
+        }
 
     /** 全局设置修改后立即调整现有缓冲区与激增检测策略，不必重启正在进行的回放。 */
     fun applyConfigUpdate(
@@ -862,22 +932,45 @@ object ReplayController {
         surgeAutoBookmarks: Boolean = replaySurgeAutoBookmarksProvider(),
         manualIncrementalSave: Boolean = replayManualIncrementalSaveProvider(),
         hotkeyAction: ReplayHotkeyAction = replayHotkeyActionProvider(),
+        manualForwardPreSeconds: Int = replayManualForwardPreSecondsProvider(),
+        manualForwardPostSeconds: Int = replayManualForwardPostSecondsProvider(),
+        manualIncrementalOverlapSeconds: Int = replayManualIncrementalOverlapSecondsProvider(),
+        surgeBitrateLagMaxSeconds: Int = replaySurgeBitrateLagMaxSecondsProvider(),
+        storageMode: ReplayBufferStorageMode = replayBufferStorageModeProvider(),
+        perRoomSurgeByKey: Map<String, PerRoomSurgePolicy>? = null,
     ) {
         val cleanCooldown = sanitizeReplaySurgeCooldownSeconds(surgeCooldownSeconds)
         val cleanWindowSeconds = sanitizeReplaySurgeWindowSeconds(surgeWindowSeconds)
         val cleanMinBurst = sanitizeReplaySurgeMinBurstCount(surgeMinBurstCount)
         val cleanMultiplier = sanitizeReplaySurgeMinMultiplier(surgeMinMultiplier)
         val cleanBaselineFloor = sanitizeReplaySurgeBaselineFloor(surgeBaselineFloor)
+        val globalSurgeParams = resolveGlobalSurgeParams(
+            sensitivity = surgeSensitivity,
+            customEnabled = surgeCustomEnabled,
+            windowSeconds = cleanWindowSeconds,
+            minBurstCount = cleanMinBurst,
+            minMultiplier = cleanMultiplier,
+            baselineFloor = cleanBaselineFloor,
+        )
         val cleanPreSeconds = sanitizeReplaySurgePreSeconds(surgePreSeconds)
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(surgePostSeconds)
         val cleanMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(surgeMaxPostSeconds, cleanPostSeconds)
         val cleanQuietTailSeconds = sanitizeReplaySurgeQuietTailSeconds(surgeQuietTailSeconds)
+        val cleanManualForwardPreSeconds = sanitizeReplayManualForwardPreSeconds(manualForwardPreSeconds)
+        val cleanManualForwardPostSeconds = sanitizeReplayManualForwardPostSeconds(manualForwardPostSeconds)
+        val cleanManualIncrementalOverlapSeconds = sanitizeReplayManualIncrementalOverlapSeconds(manualIncrementalOverlapSeconds)
+        val cleanSurgeBitrateLagMaxSeconds = sanitizeReplaySurgeBitrateLagMaxSeconds(surgeBitrateLagMaxSeconds)
         val cancelledJobs = mutableListOf<Job>()
         synchronized(lock) {
+            val resolvedPerRoomSurge = perRoomSurgeByKey ?: runCatching(perRoomSurgePolicyByKeyProvider)
+                .getOrDefault(emptyMap())
             val cancelledKeys = hashSetOf<String>()
             for ((key, handle) in handles) {
                 if (handle.stopped) continue
-                if (!autoSaveOnDanmakuSurge) {
+                val roomPolicy = (resolvedPerRoomSurge[key] ?: handle.initialSurgePolicy).sanitized()
+                val roomAutoSave = roomPolicy.effectiveAutoSave(autoSaveOnDanmakuSurge)
+                val roomSurgeParams = roomPolicy.effectiveParams(globalSurgeParams)
+                if (!roomAutoSave) {
                     val active = handle.activeSurgeCapture
                     if (active != null && active.sealedOnce.compareAndSet(false, true)) {
                         handle.activeSurgeCapture = null
@@ -896,17 +989,21 @@ object ReplayController {
                     perRoomDurationByKey[key] ?: REPLAY_DURATION_INHERIT,
                     globalDurationSeconds,
                 )
-                handle.buffer.updateLimits(seconds * 1_000L, maxBufferBytes.coerceAtLeast(0L))
+                handle.buffer.updateLimits(
+                    windowMillis = seconds * 1_000L,
+                    maxBufferBytes = maxBufferBytes.coerceAtLeast(0L),
+                    storageMode = storageMode,
+                )
                 handle.danmakuBuffer?.updateWindow(seconds * 1_000L)
                 handle.surgeDetector?.updateConfig(
-                    enabled = autoSaveOnDanmakuSurge,
+                    enabled = roomAutoSave,
                     sensitivity = surgeSensitivity,
                     cooldownSeconds = cleanCooldown,
-                    customEnabled = surgeCustomEnabled,
-                    windowSeconds = cleanWindowSeconds,
-                    minBurstCount = cleanMinBurst,
-                    minMultiplier = cleanMultiplier,
-                    baselineFloorRatePerSec = cleanBaselineFloor,
+                    customEnabled = true,
+                    windowSeconds = roomSurgeParams.windowSeconds,
+                    minBurstCount = roomSurgeParams.minBurstCount,
+                    minMultiplier = roomSurgeParams.minMultiplier,
+                    baselineFloorRatePerSec = roomSurgeParams.baselineFloorRatePerSec,
                     smartScoringEnabled = surgeSmartScoring,
                 )
             }
@@ -926,15 +1023,22 @@ object ReplayController {
                     } else {
                         val perRoom = perRoomDurationByKey[session.key] ?: REPLAY_DURATION_INHERIT
                         val seconds = effectiveReplayDurationSeconds(perRoom, globalDurationSeconds)
+                        val spilled = if (storageMode == ReplayBufferStorageMode.RAM) session.ramSpilledToDisk else false
                         if (cancelled) {
                             session.copy(
                                 targetWindowSeconds = seconds,
+                                storageMode = storageMode,
+                                ramSpilledToDisk = spilled,
                                 surgeCapturing = false,
                                 surgeCaptureElapsedSeconds = 0,
                                 surgeCaptureExtended = false,
                             )
                         } else {
-                            session.copy(targetWindowSeconds = seconds)
+                            session.copy(
+                                targetWindowSeconds = seconds,
+                                storageMode = storageMode,
+                                ramSpilledToDisk = spilled,
+                            )
                         }
                     }
                 }
@@ -942,6 +1046,7 @@ object ReplayController {
             // 新句柄在同一把锁内读取这些 provider 后发布；配置快照也必须在锁内一并替换。
             replayDurationSecondsProvider = { globalDurationSeconds }
             replayMaxBufferBytesProvider = { maxBufferBytes.coerceAtLeast(0L) }
+            replayBufferStorageModeProvider = { storageMode }
             replayAutoSaveOnDanmakuSurgeProvider = { autoSaveOnDanmakuSurge }
             replaySurgeSensitivityProvider = { surgeSensitivity }
             replaySurgeCooldownSecondsProvider = { cleanCooldown }
@@ -960,6 +1065,13 @@ object ReplayController {
             replaySurgeAutoBookmarksProvider = { surgeAutoBookmarks }
             replayManualIncrementalSaveProvider = { manualIncrementalSave }
             replayHotkeyActionProvider = { hotkeyAction }
+            replayManualForwardPreSecondsProvider = { cleanManualForwardPreSeconds }
+            replayManualForwardPostSecondsProvider = { cleanManualForwardPostSeconds }
+            replayManualIncrementalOverlapSecondsProvider = { cleanManualIncrementalOverlapSeconds }
+            replaySurgeBitrateLagMaxSecondsProvider = { cleanSurgeBitrateLagMaxSeconds }
+            if (perRoomSurgeByKey != null) {
+                perRoomSurgePolicyByKeyProvider = { perRoomSurgeByKey }
+            }
         }
         cancelledJobs.forEach { it.cancel() }
     }
@@ -987,6 +1099,11 @@ object ReplayController {
                 AppLog.w(TAG, "读取回放容量配置失败，使用默认值：${error.message}", error)
                 MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES
             }
+        val storageMode = runCatching { replayBufferStorageModeProvider() }
+            .getOrElse { error ->
+                AppLog.w(TAG, "读取回放存储方式配置失败，使用默认值：${error.message}", error)
+                ReplayBufferStorageMode.DEFAULT
+            }
         val initial = ReplaySession(
             key = key,
             platform = platform,
@@ -996,6 +1113,7 @@ object ReplayController {
             automatic = automatic,
             requestedQuality = quality,
             targetWindowSeconds = targetSeconds,
+            storageMode = storageMode,
             startedAtMillis = System.currentTimeMillis(),
             message = "正在解析房间号…",
         )
@@ -1026,6 +1144,7 @@ object ReplayController {
                     perRoomRecordDanmaku = perRoomRecordDanmaku,
                     overrides = overrides,
                     maxBufferBytes = maxBytes,
+                    initialStorageMode = storageMode,
                 )
             }.also { jobs[key] = it }
         }
@@ -1104,6 +1223,10 @@ object ReplayController {
                 }
                 return false
             }
+            if (autoTriggered && !resolveEffectiveRoomAutoSave(key, handle)) {
+                AppLog.i(TAG, "$key 弹幕激增自动保存跳过：当前直播间自动保存已关闭")
+                return false
+            }
             if (autoTriggered && sessionSnapshot.savingCount > 0) {
                 AppLog.i(TAG, "$key 弹幕激增自动保存跳过：已有 ${sessionSnapshot.savingCount} 个回放正在保存")
                 return false
@@ -1111,11 +1234,16 @@ object ReplayController {
             val targetWindowMillis = sessionSnapshot.targetWindowSeconds * 1_000L
             val manualWindowPlan = if (requestedWindowMillis == null && !autoTriggered) {
                 val incrementalEnabled = runCatching(replayManualIncrementalSaveProvider).getOrDefault(true)
+                val overlapSeconds = sanitizeReplayManualIncrementalOverlapSeconds(
+                    runCatching(replayManualIncrementalOverlapSecondsProvider)
+                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS),
+                )
                 resolveManualSaveWindowPlan(
                     targetWindowMillis = targetWindowMillis,
                     lastManualSaveEndOutTs = handle.lastManualSaveEndOutTs,
                     newestEndOutTs = handle.resolveNewestEndOutTs(),
                     incrementalEnabled = incrementalEnabled,
+                    overlapMillis = overlapSeconds * 1_000L,
                 )
             } else {
                 ManualSaveWindowPlan(
@@ -1358,6 +1486,16 @@ object ReplayController {
         )
     }
 
+    private fun resolveEffectiveRoomAutoSave(key: String, handle: Handle): Boolean {
+        val roomPolicy = (
+            runCatching(perRoomSurgePolicyByKeyProvider).getOrDefault(emptyMap())[key]
+                ?: handle.initialSurgePolicy
+            ).sanitized()
+        return roomPolicy.effectiveAutoSave(
+            runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+        )
+    }
+
     private fun startSurgePostRollCapture(
         key: String,
         trigger: ReplayDanmakuSurgeDetector.Decision.Triggered,
@@ -1374,8 +1512,8 @@ object ReplayController {
                 AppLog.i(TAG, "$key 弹幕激增续录跳过：缓冲区未就绪")
                 return false
             }
-            if (!runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true)) {
-                AppLog.i(TAG, "$key 弹幕激增续录跳过：自动保存已关闭")
+            if (!resolveEffectiveRoomAutoSave(key, handle)) {
+                AppLog.i(TAG, "$key 弹幕激增续录跳过：当前直播间自动保存已关闭")
                 return false
             }
             if (handle.activeSurgeCapture != null) {
@@ -1580,12 +1718,10 @@ object ReplayController {
                 return false
             }
             val targetWindowMillis = sessionSnapshot.targetWindowSeconds * 1_000L
-            val preSeconds = runCatching(replaySurgePreSecondsProvider)
-                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS)
-            val preRollMillis = SurgePostRollPolicy(preSeconds = preSeconds)
-                .resolvePreRollMillis(targetWindowMillis)
-            val rawPostSeconds = runCatching(replaySurgePostSecondsProvider)
-                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS)
+            // 前瞻抓拍直接完整保留该房间当前回溯缓存时长，再向后继续录完整反应。
+            val preRollMillis = targetWindowMillis.coerceAtLeast(0L)
+            val rawPostSeconds = runCatching(replayManualForwardPostSecondsProvider)
+                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_MANUAL_FORWARD_POST_SECONDS)
             val postMillis = resolveManualForwardPostMillis(rawPostSeconds)
             val videoCapture = try {
                 handle.buffer.beginPinnedCapture(preRollMillis)
@@ -1852,6 +1988,7 @@ object ReplayController {
         targetWindowSeconds: Int = MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS,
         latestOutTs: Long = 0L,
         activeSurgeCapture: SurgePostRollSession? = null,
+        initialSurgePolicy: PerRoomSurgePolicy = PerRoomSurgePolicy(),
     ) {
         val recorder = FlvRecorder(
             sessionDir = bufferDir,
@@ -1860,16 +1997,18 @@ object ReplayController {
         )
         val handle = Handle(
             key = key,
-            bufferDir = bufferDir,
+            materializedBufferDir = AtomicReference(bufferDir),
             buffer = buffer,
             danmakuBuffer = danmakuBuffer,
             surgeDetector = surgeDetector,
             recorder = recorder,
             directoryKey = key,
+            initialSurgePolicy = initialSurgePolicy.sanitized(),
             latestOutTs = AtomicLong(latestOutTs),
         ).apply {
             this.activeSurgeCapture = activeSurgeCapture
         }
+        val bufferStats = buffer.snapshotStats()
         val session = ReplaySession(
             key = key,
             platform = PlatformId.BILIBILI,
@@ -1879,6 +2018,8 @@ object ReplayController {
             surgeCapturing = activeSurgeCapture != null,
             surgeCaptureElapsedSeconds = if (activeSurgeCapture != null) 6 else 0,
             surgeCaptureExtended = activeSurgeCapture?.extended == true,
+            storageMode = bufferStats.storageMode,
+            ramSpilledToDisk = bufferStats.ramSpilledToDisk,
         )
         synchronized(lock) {
             handles[key] = handle
@@ -1920,7 +2061,7 @@ object ReplayController {
         )
         val handle = Handle(
             key = key,
-            bufferDir = bufferDir,
+            materializedBufferDir = AtomicReference(bufferDir),
             buffer = buffer,
             danmakuBuffer = danmakuBuffer,
             surgeDetector = surgeDetector,
@@ -1929,6 +2070,7 @@ object ReplayController {
         ).apply {
             activeSurgeCapture = capture
         }
+        val bufferStats = buffer.snapshotStats()
         val session = ReplaySession(
             key = key,
             platform = PlatformId.BILIBILI,
@@ -1937,11 +2079,31 @@ object ReplayController {
             surgeCapturing = true,
             surgeCaptureElapsedSeconds = 6,
             surgeCaptureExtended = true,
+            storageMode = bufferStats.storageMode,
+            ramSpilledToDisk = bufferStats.ramSpilledToDisk,
         )
         synchronized(lock) {
             handles[key] = handle
             _sessions.update { current -> current.filterNot { it.key == key } + session }
         }
+    }
+
+    internal fun startSurgePostRollCaptureForTest(
+        key: String,
+        trigger: ReplayDanmakuSurgeDetector.Decision.Triggered,
+        preRollMillis: Long,
+        policy: SurgePostRollPolicy,
+        lastTagAtMillis: AtomicLong = AtomicLong(System.currentTimeMillis()),
+    ): Boolean = startSurgePostRollCapture(
+        key = key,
+        trigger = trigger,
+        preRollMillis = preRollMillis,
+        policy = policy,
+        lastTagAtMillis = lastTagAtMillis,
+    )
+
+    internal fun activeSurgeCaptureForTest(key: String): SurgePostRollSession? = synchronized(lock) {
+        handles[key]?.activeSurgeCapture
     }
 
     internal fun removeTestHandle(key: String) {
@@ -1982,8 +2144,17 @@ object ReplayController {
         perRoomRecordDanmaku: Int,
         overrides: RoomOverrides,
         maxBufferBytes: Long,
+        initialStorageMode: ReplayBufferStorageMode,
     ) {
-        var bufferDir: File? = null
+        val materializedBufferDir = AtomicReference<File?>(null)
+        val bufferDirInitLock = Any()
+        val bufferDirProvider: () -> File = {
+            materializedBufferDir.get() ?: synchronized(bufferDirInitLock) {
+                materializedBufferDir.get() ?: ReplayStorage.newBufferDir(key).also { created ->
+                    materializedBufferDir.set(created)
+                }
+            }
+        }
         var buffer: ReplayChunkBuffer? = null
         var danmakuBuffer: ReplayDanmakuBuffer? = null
         var handle: Handle? = null
@@ -2029,12 +2200,17 @@ object ReplayController {
                 )
             }
 
-            val dir = ReplayStorage.newBufferDir(key)
-            bufferDir = dir
+            val activeStorageMode = runCatching(replayBufferStorageModeProvider).getOrDefault(initialStorageMode)
+            if (activeStorageMode == ReplayBufferStorageMode.DISK) {
+                bufferDirProvider()
+            }
             val chunkBuffer = ReplayChunkBuffer(
-                bufferDir = dir,
+                bufferDirProvider = bufferDirProvider,
                 windowMillis = targetSeconds * 1_000L,
                 maxBufferBytes = maxBufferBytes,
+                storageMode = activeStorageMode,
+                ramPool = ReplayRamPool.SHARED,
+                ramOwnerId = key,
             )
             buffer = chunkBuffer
             val enableDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
@@ -2045,24 +2221,32 @@ object ReplayController {
             val surgeDetector = if (enableDanmaku) {
                 val sensitivity = runCatching(replaySurgeSensitivityProvider).getOrDefault(ReplaySurgeSensitivity.DEFAULT)
                 val customEnabled = runCatching(replaySurgeCustomEnabledProvider).getOrDefault(false)
-                val customParams = ReplaySurgeParams(
+                val globalParams = resolveGlobalSurgeParams(
+                    sensitivity = sensitivity,
+                    customEnabled = customEnabled,
                     windowSeconds = runCatching(replaySurgeWindowSecondsProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_WINDOW_SECONDS),
                     minBurstCount = runCatching(replaySurgeMinBurstCountProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT),
                     minMultiplier = runCatching(replaySurgeMinMultiplierProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER),
-                    baselineFloorRatePerSec = runCatching(replaySurgeBaselineFloorProvider)
+                    baselineFloor = runCatching(replaySurgeBaselineFloorProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR),
-                ).sanitized()
+                )
+                val roomPolicy = (runCatching(perRoomSurgePolicyByKeyProvider).getOrDefault(emptyMap())[key]
+                    ?: overrides.replaySurgePolicy).sanitized()
+                val roomEnabled = roomPolicy.effectiveAutoSave(
+                    runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+                )
+                val roomParams = roomPolicy.effectiveParams(globalParams)
                 ReplayDanmakuSurgeDetector(
                     sessionPlatform = platform,
-                    enabled = runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+                    enabled = roomEnabled,
                     sensitivity = sensitivity,
                     cooldownSeconds = runCatching(replaySurgeCooldownSecondsProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
-                    customEnabled = customEnabled,
-                    customParams = customParams,
+                    customEnabled = true,
+                    customParams = roomParams,
                     smartScoringEnabled = runCatching(replaySurgeSmartScoringProvider).getOrDefault(true),
                 )
             } else null
@@ -2087,8 +2271,10 @@ object ReplayController {
 
                 override fun close(finalOutTs: Long) = chunkBuffer.close(finalOutTs)
             }
+            // tagSink != null 时 FlvRecorder 绝不读写 sessionDir；纯内存模式不预先创建目录。
+            val recorderSessionDir = materializedBufferDir.get() ?: File(ReplayStorage.root(), ".ram-placeholder")
             val recorder = FlvRecorder(
-                sessionDir = dir,
+                sessionDir = recorderSessionDir,
                 resolve = {
                     live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
                         .also(lastInfo::set)
@@ -2098,29 +2284,27 @@ object ReplayController {
             )
             val replayHandle = Handle(
                 key = key,
-                bufferDir = dir,
+                materializedBufferDir = materializedBufferDir,
                 buffer = chunkBuffer,
                 danmakuBuffer = replayDanmaku,
                 surgeDetector = surgeDetector,
                 recorder = recorder,
                 directoryKey = directoryKey,
+                initialSurgePolicy = overrides.replaySurgePolicy.sanitized(),
                 bitrateMonitor = bitrateMonitor,
                 lastTagAtMillis = lastTagAtMillis,
                 latestOutTs = latestOutTs,
             )
             handle = replayHandle
             synchronized(lock) {
-                // 配置可能在 PREPARING 阶段变更；发布句柄前再用最新窗口/容量/激增检测策略对齐一次。
+                // 配置可能在 PREPARING 阶段变更；发布句柄前再用最新窗口/容量/存储方式/单房间激增检测策略对齐一次。
                 val latestWindowSeconds = session(key)?.targetWindowSeconds ?: targetSeconds
                 val latestMaxBytes = runCatching { replayMaxBufferBytesProvider().coerceAtLeast(0L) }
                     .getOrDefault(maxBufferBytes)
-                chunkBuffer.updateLimits(latestWindowSeconds * 1_000L, latestMaxBytes)
-                replayDanmaku?.updateWindow(latestWindowSeconds * 1_000L)
-                surgeDetector?.updateConfig(
-                    enabled = runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
-                    sensitivity = runCatching(replaySurgeSensitivityProvider).getOrDefault(ReplaySurgeSensitivity.DEFAULT),
-                    cooldownSeconds = runCatching(replaySurgeCooldownSecondsProvider)
-                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
+                val latestStorageMode = runCatching(replayBufferStorageModeProvider).getOrDefault(activeStorageMode)
+                val latestSensitivity = runCatching(replaySurgeSensitivityProvider).getOrDefault(ReplaySurgeSensitivity.DEFAULT)
+                val latestGlobalParams = resolveGlobalSurgeParams(
+                    sensitivity = latestSensitivity,
                     customEnabled = runCatching(replaySurgeCustomEnabledProvider).getOrDefault(false),
                     windowSeconds = runCatching(replaySurgeWindowSecondsProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_WINDOW_SECONDS),
@@ -2128,8 +2312,31 @@ object ReplayController {
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT),
                     minMultiplier = runCatching(replaySurgeMinMultiplierProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER),
-                    baselineFloorRatePerSec = runCatching(replaySurgeBaselineFloorProvider)
+                    baselineFloor = runCatching(replaySurgeBaselineFloorProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR),
+                )
+                val latestRoomPolicy = (runCatching(perRoomSurgePolicyByKeyProvider).getOrDefault(emptyMap())[key]
+                    ?: replayHandle.initialSurgePolicy).sanitized()
+                val latestRoomAutoSave = latestRoomPolicy.effectiveAutoSave(
+                    runCatching(replayAutoSaveOnDanmakuSurgeProvider).getOrDefault(true),
+                )
+                val latestRoomParams = latestRoomPolicy.effectiveParams(latestGlobalParams)
+                chunkBuffer.updateLimits(
+                    windowMillis = latestWindowSeconds * 1_000L,
+                    maxBufferBytes = latestMaxBytes,
+                    storageMode = latestStorageMode,
+                )
+                replayDanmaku?.updateWindow(latestWindowSeconds * 1_000L)
+                surgeDetector?.updateConfig(
+                    enabled = latestRoomAutoSave,
+                    sensitivity = latestSensitivity,
+                    cooldownSeconds = runCatching(replaySurgeCooldownSecondsProvider)
+                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_COOLDOWN_SECONDS),
+                    customEnabled = true,
+                    windowSeconds = latestRoomParams.windowSeconds,
+                    minBurstCount = latestRoomParams.minBurstCount,
+                    minMultiplier = latestRoomParams.minMultiplier,
+                    baselineFloorRatePerSec = latestRoomParams.baselineFloorRatePerSec,
                     smartScoringEnabled = runCatching(replaySurgeSmartScoringProvider).getOrDefault(true),
                 )
                 handles[key] = replayHandle
@@ -2151,6 +2358,8 @@ object ReplayController {
                         it.copy(
                             bufferedMillis = snapshotStats.bufferedMillis,
                             bufferBytes = snapshotStats.bufferBytes,
+                            storageMode = snapshotStats.storageMode,
+                            ramSpilledToDisk = snapshotStats.ramSpilledToDisk,
                             kbps = stats.kbps,
                             danmakuBufferedCount = replayDanmaku?.bufferedCount() ?: 0,
                             title = stream?.roomTitle?.takeIf { value -> value.isNotBlank() } ?: it.title,
@@ -2213,7 +2422,7 @@ object ReplayController {
                     synchronized(lock) { stoppedHandle.bufferClosed = true }
                     cleanupStoppedHandle(stoppedHandle)
                 } else {
-                    bufferDir?.let(ReplayStorage::deleteQuietly)
+                    materializedBufferDir.getAndSet(null)?.let(ReplayStorage::deleteQuietly)
                 }
                 if (handle == null && cleanEnd) AppLog.i(TAG, "即时回放缓冲结束：$key")
             }
@@ -2233,7 +2442,7 @@ object ReplayController {
         overrides: RoomOverrides,
     ) {
         recorder.stats.first { it.firstTagAtMillis > 0L }
-        val position: () -> Long = { recorder.stats.value.outputDurationMillis }
+        val position: () -> Long = { recorder.currentOutputDurationMillis() }
         val client = DanmakuClients.create(platform, position) ?: run {
             AppLog.i(TAG, "${platform.displayName} 的弹幕还没实现，本场回放只缓存媒体")
             return
@@ -2291,12 +2500,17 @@ object ReplayController {
                     if (decision is ReplayDanmakuSurgeDetector.Decision.Triggered) {
                         val policy = currentSurgePostRollPolicy()
                         val lagCompEnabled = runCatching(replaySurgeBitrateLagCompensationProvider).getOrDefault(true)
+                        val lagMaxSeconds = sanitizeReplaySurgeBitrateLagMaxSeconds(
+                            runCatching(replaySurgeBitrateLagMaxSecondsProvider)
+                                .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS),
+                        )
                         val (preRollMillis, extraPreMillis) = resolveEffectiveSurgePreRollMillis(
                             policy = policy,
                             targetWindowMillis = targetWindowMillis,
                             triggerMediaMillis = decision.atMediaMillis,
                             bitrateMonitor = bitrateMonitor,
                             bitrateLagCompensationEnabled = lagCompEnabled,
+                            maxLagCompensationMillis = lagMaxSeconds * 1_000L,
                         )
                         val lagNote = if (extraPreMillis > 0L) "（含画面滞后补偿 +${extraPreMillis / 1_000L}s）" else ""
                         if (policy.cleanPostSeconds <= 0) {
@@ -2361,7 +2575,7 @@ object ReplayController {
 
     private fun cleanupHandle(handle: Handle) {
         handle.danmakuBuffer?.clear()
-        ReplayStorage.deleteQuietly(handle.bufferDir)
+        handle.materializedBufferDir.getAndSet(null)?.let(ReplayStorage::deleteQuietly)
     }
 
     private fun removeSessionIfFinished(key: String) {

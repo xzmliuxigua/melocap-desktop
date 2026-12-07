@@ -63,9 +63,34 @@ object ReplayExporter {
             try {
                 val dir = ReplayStorage.newExportWorkDir(workRoot)
                 workDir = dir
-                val inputs = snapshot.pinnedFiles + snapshot.memoryTailChunks.mapIndexed { index, chunk ->
-                    File(dir, "tail_${index.toString().padStart(3, '0')}.flv").also(chunk::writeFlvTo)
+                val entries: List<Pair<File, Long>> = if (snapshot.orderedChunks.isNotEmpty()) {
+                    snapshot.orderedChunks.mapIndexed { index, item ->
+                        val padded = index.toString().padStart(4, '0')
+                        when (item) {
+                            is ReplaySnapshotChunk.Disk -> item.file to item.durationMillis
+                            is ReplaySnapshotChunk.Ram -> {
+                                val target = File(dir, "chunk_$padded.flv")
+                                item.block.writeTo(target)
+                                target to item.durationMillis
+                            }
+                            is ReplaySnapshotChunk.MemoryTail -> {
+                                val target = File(dir, "tail_$padded.flv")
+                                item.chunk.writeFlvTo(target)
+                                target to item.durationMillis
+                            }
+                        }
+                    }
+                } else {
+                    val tailFiles = snapshot.memoryTailChunks.mapIndexed { index, chunk ->
+                        File(dir, "tail_${index.toString().padStart(3, '0')}.flv").also(chunk::writeFlvTo)
+                    }
+                    snapshot.pinnedFiles.mapIndexed { index, file ->
+                        file to snapshot.pinnedChunkDurationsMillis.getOrElse(index) { 0L }
+                    } + snapshot.memoryTailChunks.mapIndexed { index, chunk ->
+                        tailFiles[index] to (chunk.endOutTs - chunk.startOutTs)
+                    }
                 }
+                val inputs = entries.map { it.first }
                 check(inputs.isNotEmpty()) { "当前回放缓冲暂无可保存画面" }
 
                 val outTmp = File(dir, "${RecordingStorage.MP4_NAME}.tmp")
@@ -76,11 +101,6 @@ object ReplayExporter {
                         addAll(listOf("-i", inputs.single().absolutePath))
                     } else {
                         val concat = File(dir, "concat.txt")
-                        val entries = snapshot.pinnedFiles.mapIndexed { index, file ->
-                            file to snapshot.pinnedChunkDurationsMillis.getOrElse(index) { 0L }
-                        } + snapshot.memoryTailChunks.mapIndexed { index, chunk ->
-                            inputs[snapshot.pinnedFiles.size + index] to (chunk.endOutTs - chunk.startOutTs)
-                        }
                         concat.writeText(buildConcatManifest(entries), Charsets.UTF_8)
                         addAll(listOf("-f", "concat", "-safe", "0", "-i", concat.absolutePath))
                     }

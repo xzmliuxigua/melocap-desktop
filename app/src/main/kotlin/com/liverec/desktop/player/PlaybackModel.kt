@@ -96,6 +96,68 @@ enum class PlaybackNudgeStep(
     }
 }
 
+const val MIN_CUSTOM_NUDGE_SECONDS = 1
+const val MAX_CUSTOM_NUDGE_SECONDS = 120
+
+private fun normalizePlaybackAsciiDigits(raw: String): String = buildString(raw.length) {
+    for (ch in raw) {
+        append(
+            when (ch) {
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                '－' -> '-'
+                else -> ch
+            },
+        )
+    }
+}
+
+/** 清洗自定义快进/快退步长秒数到合法区间 `1..120`。 */
+fun sanitizeCustomNudgeSeconds(seconds: Int): Int =
+    seconds.coerceIn(MIN_CUSTOM_NUDGE_SECONDS, MAX_CUSTOM_NUDGE_SECONDS)
+
+/** 解析用户输入的快进/快退秒数；空白或非法文本返回 null，数值自动钳位至 `1..120`。 */
+fun parseCustomNudgeSeconds(raw: String): Int? =
+    normalizePlaybackAsciiDigits(raw).trim().toIntOrNull()?.let(::sanitizeCustomNudgeSeconds)
+
+/**
+ * 播放器快进/快退步长配置：在保持 [PlaybackNudgeStep] 预设完全兼容的基础上，
+ * 支持用户自定义任意 `1..120` 秒步长。
+ */
+data class PlaybackNudgeStepSpec(
+    val preset: PlaybackNudgeStep = PlaybackNudgeStep.DEFAULT,
+    val customSeconds: Int? = null,
+) {
+    val isCustom: Boolean get() = customSeconds != null
+
+    val effectiveCustomSeconds: Int?
+        get() = customSeconds?.let(::sanitizeCustomNudgeSeconds)
+
+    val millis: Long
+        get() = effectiveCustomSeconds?.let { it * 1_000L } ?: preset.millis
+
+    val minusText: String
+        get() = effectiveCustomSeconds?.let { "−${it} 秒" } ?: preset.minusText
+
+    val plusText: String
+        get() = effectiveCustomSeconds?.let { "+${it} 秒" } ?: preset.plusText
+
+    val buttonText: String
+        get() = effectiveCustomSeconds?.let { "${it}s" } ?: preset.buttonText
+
+    companion object {
+        val DEFAULT = PlaybackNudgeStepSpec(preset = PlaybackNudgeStep.DEFAULT, customSeconds = null)
+
+        fun preset(step: PlaybackNudgeStep): PlaybackNudgeStepSpec =
+            PlaybackNudgeStepSpec(preset = step, customSeconds = null)
+
+        fun custom(seconds: Int): PlaybackNudgeStepSpec =
+            PlaybackNudgeStepSpec(
+                preset = PlaybackNudgeStep.DEFAULT,
+                customSeconds = sanitizeCustomNudgeSeconds(seconds),
+            )
+    }
+}
+
 /** 水平镜像开关（对齐移动端 `PlaybackMirrorMode`）。 */
 enum class PlaybackMirrorMode(val label: String) {
     NORMAL("正常"),
@@ -274,6 +336,55 @@ enum class PlaybackSleepTimer(val durationMillis: Long, val label: String) {
     END_OF_SEGMENT(0L, "播完");
 
     val isActive: Boolean get() = this != OFF
+}
+
+const val MIN_CUSTOM_SLEEP_MINUTES = 1
+const val MAX_CUSTOM_SLEEP_MINUTES = 480
+
+/** 清洗自定义睡眠定时分钟数到合法区间 `1..480`。 */
+fun sanitizeCustomSleepMinutes(minutes: Int): Int =
+    minutes.coerceIn(MIN_CUSTOM_SLEEP_MINUTES, MAX_CUSTOM_SLEEP_MINUTES)
+
+/** 解析用户输入的睡眠定时分钟数；空白或非法文本返回 null，数值自动钳位至 `1..480`。 */
+fun parseCustomSleepMinutes(raw: String): Int? =
+    normalizePlaybackAsciiDigits(raw).trim().toIntOrNull()?.let(::sanitizeCustomSleepMinutes)
+
+/** 格式化自定义睡眠定时分钟数标签。 */
+fun formatCustomSleepMinutesLabel(minutes: Int): String = "${sanitizeCustomSleepMinutes(minutes)} 分"
+
+/**
+ * 播放器睡眠定时配置：在保持 [PlaybackSleepTimer] 预设完全兼容的基础上，
+ * 支持用户自定义任意 `1..480` 分钟定时暂停。
+ */
+data class PlaybackSleepTimerSpec(
+    val preset: PlaybackSleepTimer = PlaybackSleepTimer.OFF,
+    val customMinutes: Int? = null,
+) {
+    val isCustom: Boolean get() = customMinutes != null
+    val isEndOfSegment: Boolean get() = customMinutes == null && preset == PlaybackSleepTimer.END_OF_SEGMENT
+    val isActive: Boolean get() = customMinutes != null || preset.isActive
+
+    val effectiveCustomMinutes: Int?
+        get() = customMinutes?.let(::sanitizeCustomSleepMinutes)
+
+    val durationMillis: Long
+        get() = effectiveCustomMinutes?.let { it * 60_000L } ?: preset.durationMillis
+
+    val label: String
+        get() = effectiveCustomMinutes?.let(::formatCustomSleepMinutesLabel) ?: preset.label
+
+    companion object {
+        val OFF = PlaybackSleepTimerSpec(preset = PlaybackSleepTimer.OFF, customMinutes = null)
+
+        fun preset(timer: PlaybackSleepTimer): PlaybackSleepTimerSpec =
+            PlaybackSleepTimerSpec(preset = timer, customMinutes = null)
+
+        fun custom(minutes: Int): PlaybackSleepTimerSpec =
+            PlaybackSleepTimerSpec(
+                preset = PlaybackSleepTimer.OFF,
+                customMinutes = sanitizeCustomSleepMinutes(minutes),
+            )
+    }
 }
 
 /**

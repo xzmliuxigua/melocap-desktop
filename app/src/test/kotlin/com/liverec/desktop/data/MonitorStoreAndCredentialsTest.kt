@@ -148,4 +148,53 @@ class MonitorStoreAndCredentialsTest {
         assertEquals(180, merged.pollIntervalSeconds)
         assertFalse(merged.recordDanmaku)
     }
+
+    @Test
+    fun `MonitorStore skips identical updateConfig and coalesces high-frequency writes`() = runBlocking {
+        val dir = tempFolder.newFolder("monitor_coalesce")
+        val file = File(dir, "monitor.json")
+        val store = MonitorStore(file)
+
+        // 清洗后无变化的 updateConfig 直接 no-op，不触发落盘
+        store.updateConfig { it }
+        store.updateConfig(store.config.value)
+        kotlinx.coroutines.delay(50L)
+        assertEquals(0, store.diskWriteCount.get())
+        assertFalse(file.exists())
+
+        // 高频滑块式连续修改：领先一次 + 250ms 窗口折叠为单次尾随写盘
+        for (sec in 31..60) {
+            store.updateConfig { it.copy(pollIntervalSeconds = sec) }
+        }
+        // 等尾随窗口完成落盘
+        var waited = 0L
+        while (waited < 2_000L && (!file.exists() || MonitorStore(file).config.value.pollIntervalSeconds != 60)) {
+            kotlinx.coroutines.delay(40L)
+            waited += 40L
+        }
+        val writes = store.diskWriteCount.get()
+        assertTrue("30 次高频修改应合批为 1~2 次落盘，实际=$writes", writes in 1..2)
+        assertEquals(60, MonitorStore(file).config.value.pollIntervalSeconds)
+    }
+
+    @Test
+    fun `MonitorStore retries failed disk write on flush without advancing persistedGeneration`() = runBlocking {
+        val dir = tempFolder.newFolder("monitor_retry")
+        val targetAsDir = File(dir, "monitor.json").apply { mkdirs() }
+        // 写入目标被同名目录占住，AtomicFiles 写盘必然失败
+        val store = MonitorStore(targetAsDir)
+        // 构造时发现损坏/无法读取会尝试改名 .bad，这里重新制造占坑目录阻塞后续写盘
+        if (!targetAsDir.exists()) targetAsDir.mkdirs()
+        File(targetAsDir, "blocker").writeText("lock")
+
+        store.updateConfig { it.copy(pollIntervalSeconds = 77) }
+        kotlinx.coroutines.delay(100L)
+        assertEquals("写盘失败不应计数为已持久化", 0, store.diskWriteCount.get())
+
+        // 解除阻塞后调用 flush() 必须重试并真正落盘
+        assertTrue(targetAsDir.deleteRecursively())
+        store.flush()
+        assertEquals(1, store.diskWriteCount.get())
+        assertEquals(77, MonitorStore(targetAsDir).config.value.pollIntervalSeconds)
+    }
 }

@@ -1,16 +1,27 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -32,10 +43,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
@@ -53,6 +81,7 @@ import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.CancellationException
@@ -64,6 +93,53 @@ import java.util.Locale
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.roundToInt
+
+internal const val VAD_MIN_SILENCE_MIN_SEC = 0.10f
+internal const val VAD_MIN_SILENCE_MAX_SEC = 1.50f
+internal const val VAD_MAX_SPEECH_MIN_SEC = 1
+internal const val VAD_MAX_SPEECH_MAX_SEC = 15
+
+private fun normalizeVadNumericText(raw: String): String = buildString(raw.length) {
+    for (ch in raw) {
+        append(
+            when (ch) {
+                in '０'..'９' -> ('0'.code + (ch.code - '０'.code)).toChar()
+                '．', '。' -> '.'
+                '－' -> '-'
+                else -> ch
+            },
+        )
+    }
+}
+
+internal fun parseVadMinSilenceSec(raw: String): Float? {
+    val parsed = normalizeVadNumericText(raw).trim().toFloatOrNull() ?: return null
+    if (!parsed.isFinite()) return null
+    val rounded = (parsed * 100f).roundToInt() / 100f
+    return rounded.coerceIn(VAD_MIN_SILENCE_MIN_SEC, VAD_MIN_SILENCE_MAX_SEC)
+}
+
+internal fun parseVadMaxSpeechSec(raw: String): Int? {
+    val parsed = normalizeVadNumericText(raw).trim().toIntOrNull() ?: return null
+    return parsed.coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC)
+}
+
+private fun sanitizeVadNumericInput(raw: String, allowDecimal: Boolean): String {
+    val normalized = normalizeVadNumericText(raw)
+    val sb = StringBuilder(normalized.length)
+    var hasDot = false
+    for (ch in normalized) {
+        when {
+            ch in '0'..'9' -> sb.append(ch)
+            allowDecimal && ch == '.' && !hasDot -> {
+                if (sb.isEmpty()) sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    return sb.toString()
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -135,10 +211,17 @@ internal fun SubtitleAsrPicker(
     }
 
     var vadMinSilence by remember(modelConfig.vadMinSilenceSec) {
-        mutableFloatStateOf(modelConfig.vadMinSilenceSec.coerceIn(0.10f, 1.00f))
+        mutableFloatStateOf(
+            modelConfig.vadMinSilenceSec
+                .takeIf { it.isFinite() }
+                ?.coerceIn(VAD_MIN_SILENCE_MIN_SEC, VAD_MIN_SILENCE_MAX_SEC)
+                ?: 0.35f,
+        )
     }
     var vadMaxSpeech by remember(modelConfig.vadMaxSpeechSec) {
-        mutableIntStateOf(modelConfig.vadMaxSpeechSec.coerceIn(1, 10))
+        mutableIntStateOf(
+            modelConfig.vadMaxSpeechSec.coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC),
+        )
     }
 
     Column(
@@ -827,22 +910,31 @@ internal fun SubtitleAsrPicker(
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
                 )
-                Text(
-                    text = String.format(Locale.US, "%.2f 秒", vadMinSilence),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.Accent,
-                    style = TabularNumberStyle,
+                VadEditableReadout(
+                    displayText = String.format(Locale.US, "%.2f 秒", vadMinSilence),
+                    initialEditText = String.format(Locale.US, "%.2f", vadMinSilence),
+                    suffix = "秒",
+                    allowDecimal = true,
+                    readoutTag = "vad-min-silence-readout",
+                    inputTag = "vad-min-silence-input",
+                    onCommit = { raw ->
+                        val parsed = parseVadMinSilenceSec(raw) ?: return@VadEditableReadout
+                        if (parsed != vadMinSilence) {
+                            vadMinSilence = parsed
+                            onUpdateVad(parsed, vadMaxSpeech)
+                        }
+                    },
                 )
             }
             Slider(
-                value = vadMinSilence,
+                value = vadMinSilence.coerceIn(VAD_MIN_SILENCE_MIN_SEC, VAD_MIN_SILENCE_MAX_SEC),
                 onValueChange = { raw ->
-                    vadMinSilence = ((raw * 20f).roundToInt() / 20f).coerceIn(0.10f, 1.00f)
+                    vadMinSilence = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(VAD_MIN_SILENCE_MIN_SEC, VAD_MIN_SILENCE_MAX_SEC)
                 },
                 onValueChangeFinished = { onUpdateVad(vadMinSilence, vadMaxSpeech) },
-                valueRange = 0.10f..1.00f,
-                steps = 17,
+                valueRange = VAD_MIN_SILENCE_MIN_SEC..VAD_MIN_SILENCE_MAX_SEC,
+                steps = 27,
                 colors = SliderDefaults.colors(
                     thumbColor = AppleColors.Accent,
                     activeTrackColor = AppleColors.Accent,
@@ -850,7 +942,7 @@ internal fun SubtitleAsrPicker(
                 ),
             )
             Text(
-                text = "越小分句越碎实时性越强；越大句子更完整，避免半截断句",
+                text = "越小分句越碎实时性越强；越大句子更完整，避免半截断句（范围 0.10 ~ 1.50 秒，点右上角数值可直输）",
                 fontSize = 11.5.sp,
                 color = AppleColors.LabelSecondary,
             )
@@ -868,20 +960,30 @@ internal fun SubtitleAsrPicker(
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
                 )
-                Text(
-                    text = "$vadMaxSpeech 秒",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AppleColors.Accent,
-                    style = TabularNumberStyle,
+                VadEditableReadout(
+                    displayText = "$vadMaxSpeech 秒",
+                    initialEditText = vadMaxSpeech.toString(),
+                    suffix = "秒",
+                    allowDecimal = false,
+                    readoutTag = "vad-max-speech-readout",
+                    inputTag = "vad-max-speech-input",
+                    onCommit = { raw ->
+                        val parsed = parseVadMaxSpeechSec(raw) ?: return@VadEditableReadout
+                        if (parsed != vadMaxSpeech) {
+                            vadMaxSpeech = parsed
+                            onUpdateVad(vadMinSilence, parsed)
+                        }
+                    },
                 )
             }
             Slider(
-                value = vadMaxSpeech.toFloat(),
-                onValueChange = { vadMaxSpeech = it.roundToInt().coerceIn(1, 10) },
+                value = vadMaxSpeech.coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC).toFloat(),
+                onValueChange = {
+                    vadMaxSpeech = it.roundToInt().coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC)
+                },
                 onValueChangeFinished = { onUpdateVad(vadMinSilence, vadMaxSpeech) },
-                valueRange = 1f..10f,
-                steps = 8,
+                valueRange = VAD_MAX_SPEECH_MIN_SEC.toFloat()..VAD_MAX_SPEECH_MAX_SEC.toFloat(),
+                steps = 13,
                 colors = SliderDefaults.colors(
                     thumbColor = AppleColors.Accent,
                     activeTrackColor = AppleColors.Accent,
@@ -889,9 +991,158 @@ internal fun SubtitleAsrPicker(
                 ),
             )
             Text(
-                text = "主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰。",
+                text = "主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰（范围 1 ~ 15 秒，点右上角数值可直输）。",
                 fontSize = 11.5.sp,
                 color = AppleColors.LabelSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VadEditableReadout(
+    displayText: String,
+    initialEditText: String,
+    suffix: String,
+    allowDecimal: Boolean,
+    readoutTag: String,
+    inputTag: String,
+    onCommit: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var fieldValue by remember(initialEditText) {
+        mutableStateOf(TextFieldValue(initialEditText, TextRange(0, initialEditText.length)))
+    }
+    var wasFocused by remember { mutableStateOf(false) }
+    var cancelled by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(editing) {
+        if (editing) {
+            wasFocused = false
+            cancelled = false
+            fieldValue = TextFieldValue(initialEditText, TextRange(0, initialEditText.length))
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    fun finishCommit() {
+        if (!editing) return
+        val raw = fieldValue.text
+        editing = false
+        wasFocused = false
+        if (!cancelled) {
+            onCommit(raw)
+        }
+    }
+
+    fun cancelEdit() {
+        cancelled = true
+        wasFocused = false
+        editing = false
+    }
+
+    if (editing) {
+        val shape = RoundedCornerShape(7.dp)
+        Row(
+            modifier = Modifier
+                .height(26.dp)
+                .clip(shape)
+                .background(AppleColors.CardBackground)
+                .border(1.1.dp, AppleColors.Accent, shape)
+                .padding(horizontal = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            BasicTextField(
+                value = fieldValue,
+                onValueChange = { next ->
+                    val cleaned = sanitizeVadNumericInput(next.text, allowDecimal).take(5)
+                    val selEnd = next.selection.end.coerceIn(0, cleaned.length)
+                    val selStart = next.selection.start.coerceIn(0, cleaned.length)
+                    fieldValue = next.copy(text = cleaned, selection = TextRange(selStart, selEnd))
+                },
+                singleLine = true,
+                textStyle = TabularNumberStyle.copy(
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    textAlign = TextAlign.End,
+                ),
+                cursorBrush = SolidColor(AppleColors.Accent),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { finishCommit() }),
+                modifier = Modifier
+                    .width(46.dp)
+                    .focusRequester(focusRequester)
+                    .testTag(inputTag)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            wasFocused = true
+                        } else if (wasFocused && editing) {
+                            finishCommit()
+                        }
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.Enter, Key.NumPadEnter -> {
+                                finishCommit()
+                                true
+                            }
+                            Key.Escape -> {
+                                cancelEdit()
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+            )
+            Text(
+                text = suffix,
+                fontSize = 11.5.sp,
+                color = AppleColors.LabelSecondary,
+            )
+        }
+    } else {
+        val interaction = remember { MutableInteractionSource() }
+        val hovered by interaction.collectIsHoveredAsState()
+        val shape = RoundedCornerShape(7.dp)
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(if (hovered) AppleColors.AccentSoft else AppleColors.SurfaceElevated.copy(alpha = 0.55f))
+                .border(
+                    width = 0.7.dp,
+                    color = if (hovered) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                    shape = shape,
+                )
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        wasFocused = false
+                        cancelled = false
+                        editing = true
+                    },
+                )
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .testTag(readoutTag),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = displayText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = AppleColors.Accent,
+                style = TabularNumberStyle,
             )
         }
     }

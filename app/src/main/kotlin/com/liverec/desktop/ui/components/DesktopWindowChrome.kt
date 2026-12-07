@@ -19,9 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,13 +47,18 @@ import androidx.compose.ui.window.WindowScope
 import com.liverec.desktop.ui.theme.AppleColors
 import java.awt.Cursor
 import java.awt.MouseInfo
+import java.awt.Rectangle
 import java.awt.Window
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /**
  * 一体化无边框窗口控制动作契约。
  * 在无头单测或未传入 Window 时为 null，界面自动退化为普通容器，不占用标题栏按键空间。
  */
+@Stable
 data class WindowChromeActions(
     val isMaximized: Boolean,
     val onMinimize: () -> Unit,
@@ -58,7 +66,7 @@ data class WindowChromeActions(
     val onClose: () -> Unit,
 )
 
-val LocalWindowChromeActions = staticCompositionLocalOf<WindowChromeActions?> { null }
+val LocalWindowChromeActions = compositionLocalOf<WindowChromeActions?> { null }
 val LocalWindowDragScope = staticCompositionLocalOf<WindowScope?> { null }
 
 /**
@@ -333,46 +341,109 @@ private fun EdgeResizeStrip(
         modifier = modifier
             .pointerHoverIcon(pointerIcon)
             .pointerInput(window, edgeMask) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val down = awaitPointerEvent(PointerEventPass.Initial)
-                        if (down.type != PointerEventType.Press) continue
-                        val startPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
-                        val startBounds = window.bounds
-                        val minW = window.minimumSize.width.coerceAtLeast(980)
-                        val minH = window.minimumSize.height.coerceAtLeast(640)
+                coroutineScope {
+                    var pendingBounds: Rectangle? = null
+                    var lastAppliedBounds: Rectangle? = null
+                    var flushJob: Job? = null
 
-                        while (true) {
-                            val move = awaitPointerEvent(PointerEventPass.Initial)
-                            if (move.changes.none { it.pressed }) break
-                            move.changes.forEach { it.consume() }
-                            val currentPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
-                            val dx = currentPoint.x - startPoint.x
-                            val dy = currentPoint.y - startPoint.y
+                    fun boundsEqual(a: Rectangle?, nx: Int, ny: Int, nw: Int, nh: Int): Boolean =
+                        a != null && a.x == nx && a.y == ny && a.width == nw && a.height == nh
 
-                            var nx = startBounds.x
-                            var ny = startBounds.y
-                            var nw = startBounds.width
-                            var nh = startBounds.height
-
-                            if ((edgeMask and EDGE_LEFT) != 0) {
-                                val nextW = (startBounds.width - dx).coerceAtLeast(minW)
-                                nx = startBounds.x + (startBounds.width - nextW)
-                                nw = nextW
-                            }
-                            if ((edgeMask and EDGE_RIGHT) != 0) {
-                                nw = (startBounds.width + dx).coerceAtLeast(minW)
-                            }
-                            if ((edgeMask and EDGE_TOP) != 0) {
-                                val nextH = (startBounds.height - dy).coerceAtLeast(minH)
-                                ny = startBounds.y + (startBounds.height - nextH)
-                                nh = nextH
-                            }
-                            if ((edgeMask and EDGE_BOTTOM) != 0) {
-                                nh = (startBounds.height + dy).coerceAtLeast(minH)
-                            }
-                            window.setBounds(nx, ny, nw, nh)
+                    fun commitBounds(nx: Int, ny: Int, nw: Int, nh: Int) {
+                        if (boundsEqual(lastAppliedBounds, nx, ny, nw, nh)) return
+                        window.setBounds(nx, ny, nw, nh)
+                        val applied = lastAppliedBounds
+                        if (applied == null) {
+                            lastAppliedBounds = Rectangle(nx, ny, nw, nh)
+                        } else {
+                            applied.setBounds(nx, ny, nw, nh)
                         }
+                    }
+
+                    fun scheduleBoundsCommit(nx: Int, ny: Int, nw: Int, nh: Int) {
+                        if (boundsEqual(lastAppliedBounds, nx, ny, nw, nh)) {
+                            pendingBounds = null
+                            return
+                        }
+                        val target = pendingBounds
+                        if (target == null) {
+                            pendingBounds = Rectangle(nx, ny, nw, nh)
+                        } else {
+                            target.setBounds(nx, ny, nw, nh)
+                        }
+                        if (flushJob?.isActive != true) {
+                            flushJob = launch {
+                                while (true) {
+                                    withFrameNanos { }
+                                    val next = pendingBounds ?: break
+                                    pendingBounds = null
+                                    commitBounds(next.x, next.y, next.width, next.height)
+                                    if (pendingBounds == null) break
+                                }
+                            }
+                        }
+                    }
+
+                    fun flushRemainingAndStop() {
+                        flushJob?.cancel()
+                        flushJob = null
+                        val finalTarget = pendingBounds
+                        pendingBounds = null
+                        if (finalTarget != null) {
+                            commitBounds(finalTarget.x, finalTarget.y, finalTarget.width, finalTarget.height)
+                        }
+                    }
+
+                    try {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val down = awaitPointerEvent(PointerEventPass.Initial)
+                                if (down.type != PointerEventType.Press) continue
+                                val startPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
+                                val startBounds = window.bounds
+                                lastAppliedBounds = Rectangle(startBounds)
+                                val minW = window.minimumSize.width.coerceAtLeast(980)
+                                val minH = window.minimumSize.height.coerceAtLeast(640)
+
+                                try {
+                                    while (true) {
+                                        val move = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (move.changes.none { it.pressed }) break
+                                        move.changes.forEach { it.consume() }
+                                        val currentPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
+                                        val dx = currentPoint.x - startPoint.x
+                                        val dy = currentPoint.y - startPoint.y
+
+                                        var nx = startBounds.x
+                                        var ny = startBounds.y
+                                        var nw = startBounds.width
+                                        var nh = startBounds.height
+
+                                        if ((edgeMask and EDGE_LEFT) != 0) {
+                                            val nextW = (startBounds.width - dx).coerceAtLeast(minW)
+                                            nx = startBounds.x + (startBounds.width - nextW)
+                                            nw = nextW
+                                        }
+                                        if ((edgeMask and EDGE_RIGHT) != 0) {
+                                            nw = (startBounds.width + dx).coerceAtLeast(minW)
+                                        }
+                                        if ((edgeMask and EDGE_TOP) != 0) {
+                                            val nextH = (startBounds.height - dy).coerceAtLeast(minH)
+                                            ny = startBounds.y + (startBounds.height - nextH)
+                                            nh = nextH
+                                        }
+                                        if ((edgeMask and EDGE_BOTTOM) != 0) {
+                                            nh = (startBounds.height + dy).coerceAtLeast(minH)
+                                        }
+                                        scheduleBoundsCommit(nx, ny, nw, nh)
+                                    }
+                                } finally {
+                                    flushRemainingAndStop()
+                                }
+                            }
+                        }
+                    } finally {
+                        flushJob?.cancel()
                     }
                 }
             },

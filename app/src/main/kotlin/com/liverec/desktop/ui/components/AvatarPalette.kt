@@ -14,6 +14,9 @@ import com.liverec.desktop.data.AvatarCache
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.avatarChipOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -22,6 +25,7 @@ data class StreamerAvatarVisual(
     val bitmap: ImageBitmap?,
     val dominantColor: Color,
     val glyph: String,
+    val cacheKey: String = "",
 )
 
 /**
@@ -153,8 +157,21 @@ fun rememberStreamerAvatarVisual(
         if (!platformKey.isNullOrBlank() && !roomId.isNullOrBlank()) "$platformKey:$roomId" else null
     }
     val effectiveUrl = avatarUrl?.takeIf { it.isNotBlank() }
-    val revisions by AvatarCache.revisions.collectAsState()
-    val revision = sessionKey?.let { revisions[it] ?: 0 } ?: 0
+    val revisionPair by remember(sessionKey) {
+        if (sessionKey == null) {
+            flowOf(null to 0)
+        } else {
+            AvatarCache.revisions
+                .map { revisions -> sessionKey to (revisions[sessionKey] ?: 0) }
+                .distinctUntilChanged()
+        }
+    }.collectAsState(initial = sessionKey to (sessionKey?.let { AvatarCache.revisions.value[it] ?: 0 } ?: 0))
+    // 切换 sessionKey 首帧校验 key，避免残留上一个主播的 revision 污染 paletteKey。
+    val revision = when {
+        sessionKey == null -> 0
+        revisionPair.first == sessionKey -> revisionPair.second
+        else -> AvatarCache.revisions.value[sessionKey] ?: 0
+    }
     val paletteKey = remember(sessionKey, revision) {
         if (sessionKey != null) "$sessionKey#$revision" else ""
     }
@@ -221,5 +238,6 @@ fun rememberStreamerAvatarVisual(
         bitmap = bitmap,
         dominantColor = dominantColor,
         glyph = chip.glyph,
+        cacheKey = paletteKey,
     )
 }

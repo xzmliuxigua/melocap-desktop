@@ -249,6 +249,61 @@ class BundledFfmpegResolutionTest {
         }
     }
 
+    @Test
+    fun `cached ffmpeg and ffprobe paths invalidate automatically when executable disappears`() {
+        val customDir = tempFolder.newFolder("cache-custom")
+        val customFfmpeg = createTool(customDir, "ffmpeg.exe", executable = true)
+        val customProbe = createTool(customDir, "ffprobe.exe")
+        val bundledDir = tempFolder.newFolder("cache-bundled")
+        val bundledFfmpeg = createTool(bundledDir, "ffmpeg.exe")
+        val bundledProbe = createTool(bundledDir, "ffprobe.exe")
+
+        FFmpegEngine.clearPathCacheForTest()
+        withSystemProperties("jpackage.app-path" to File(bundledDir, "launcher.exe").absolutePath) {
+            assertEquals(customFfmpeg.absolutePath, FFmpegEngine.resolveFfmpegPath(customFfmpeg.absolutePath))
+            assertEquals(customFfmpeg.absolutePath, FFmpegEngine.resolveFfmpegPath(customFfmpeg.absolutePath))
+            assertEquals(customProbe.absolutePath, FFmpegEngine.resolveFfprobePath(customFfmpeg.absolutePath))
+
+            // 删除自定义路径后必须自动失效并回退到随包工具
+            assertTrue(customFfmpeg.delete())
+            assertTrue(customProbe.delete())
+            assertEquals(bundledFfmpeg.absolutePath, FFmpegEngine.resolveFfmpegPath(customFfmpeg.absolutePath))
+            assertEquals(bundledProbe.absolutePath, FFmpegEngine.resolveFfprobePath(customFfmpeg.absolutePath))
+
+            // 同目录新增更高优先级的 ffprobe / ffprobe.exe 时，缓存必须自动刷新
+            val restoredNoExt = createTool(customDir, "ffprobe")
+            assertEquals(restoredNoExt.absolutePath, FFmpegEngine.resolveFfprobePath(customFfmpeg.absolutePath))
+            val restoredExe = createTool(customDir, "ffprobe.exe")
+            assertEquals(restoredExe.absolutePath, FFmpegEngine.resolveFfprobePath(customFfmpeg.absolutePath))
+        }
+    }
+
+    @Test
+    fun `fallback ffprobe is never cached so newly installed bundled bin works without restart`() {
+        val installDir = tempFolder.newFolder("fresh-install")
+        FFmpegEngine.clearPathCacheForTest()
+        withSystemProperties("jpackage.app-path" to File(installDir, "launcher.exe").absolutePath) {
+            // 初始 bin 目录不存在，兜底返回裸命令 "ffprobe"（不缓存缺失目录或兜底结果）
+            val before = FFmpegEngine.resolveFfprobePath("ffmpeg")
+            val binDir = createDirectory(installDir, "bin")
+            val installedProbe = createTool(binDir, "ffprobe.exe")
+            assertTrue(before == "ffprobe" || File(before).isFile)
+            assertEquals(installedProbe.absolutePath, FFmpegEngine.resolveFfprobePath("ffmpeg"))
+        }
+    }
+
+    @Test
+    fun `extractCoverArgs scales covers down to max 640px width with even height`() {
+        val input = File(tempFolder.root, "video.mp4")
+        val output = File(tempFolder.root, "cover.jpg.tmp")
+        val args = FFmpegEngine.extractCoverArgs(input, output, offsetSeconds = 5, ffmpegBin = "ffmpeg")
+        val vfIndex = args.indexOf("-vf")
+        assertTrue("extractCoverArgs 应包含 -vf 缩放参数: $args", vfIndex >= 0 && vfIndex + 1 < args.size)
+        assertEquals("scale='min(640,iw)':-2", args[vfIndex + 1])
+        assertEquals("image2", args[args.indexOf("-f") + 1])
+        assertEquals(output.absolutePath, args.last())
+    }
+
     private fun createTool(directory: File, name: String, executable: Boolean = false): File =
         File(directory, name).apply {
             assertTrue("创建临时工具文件失败：$absolutePath", createNewFile())

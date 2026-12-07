@@ -2,14 +2,11 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -42,15 +39,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,7 +56,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -73,7 +67,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -87,7 +81,6 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
@@ -167,8 +160,12 @@ import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.FilterBlurMode
 import org.jetbrains.skia.MaskFilter
@@ -177,6 +174,9 @@ import org.jetbrains.skia.RRect
 import java.io.File
 import java.io.IOException
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+
+private val libraryMediaLoadSemaphore = Semaphore(3)
 
 /**
  * 录播媒体库。
@@ -227,10 +227,24 @@ fun LibraryScreen(
     var sessionToDelete by remember { mutableStateOf<SessionSummary?>(null) }
     var burnOptionsDialog by remember { mutableStateOf<BurnDanmakuDialogState?>(null) }
     var inspectingDanmakuSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var propertiesSession by remember { mutableStateOf<SessionSummary?>(null) }
-    var subtitleSession by remember { mutableStateOf<SessionSummary?>(null) }
+    var propertiesDialogTarget by remember { mutableStateOf<Pair<SessionSummary, List<File>>?>(null) }
+    var subtitleDialogTarget by remember { mutableStateOf<Pair<SessionSummary, List<File>>?>(null) }
     var detailPath by remember { mutableStateOf<String?>(null) }
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
+
+    fun openPropertiesAsync(summary: SessionSummary) {
+        coroutineScope.launch {
+            val files = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
+            propertiesDialogTarget = summary to files
+        }
+    }
+
+    fun openSubtitlesAsync(summary: SessionSummary) {
+        coroutineScope.launch {
+            val files = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
+            subtitleDialogTarget = summary to files
+        }
+    }
 
     fun deleteBlockReasonFor(dir: File): String? = sessionDeleteBlockReason(
         sessionDir = dir,
@@ -276,7 +290,12 @@ fun LibraryScreen(
     }
 
     val directory by RoomDirectory.entries.collectAsState()
-    val activeSessions by RecordingController.sessions.collectAsState()
+    // 派生活跃录制房间键集合并去重，避免后台录制字节/时长更新每秒触发整页媒体库重组
+    val activeSessionKeys by remember {
+        RecordingController.sessions
+            .map { list -> list.mapTo(HashSet(list.size)) { it.key } as Set<String> }
+            .distinctUntilChanged()
+    }.collectAsState(initial = emptySet())
     val markerRevision by SessionMarkerStore.revision.collectAsState()
     val config by MonitorHost.store.config.collectAsState()
     val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
@@ -334,8 +353,8 @@ fun LibraryScreen(
     LaunchedEffect(refreshTrigger, storageRevision) { reload(force = true) }
 
     // 仅在有活跃录制流时温和轮询（15秒一次），无录制时不频繁扫盘，彻底消除卡顿
-    LaunchedEffect(activeSessions.isNotEmpty()) {
-        if (activeSessions.isNotEmpty()) {
+    LaunchedEffect(activeSessionKeys.isNotEmpty()) {
+        if (activeSessionKeys.isNotEmpty()) {
             while (true) {
                 kotlinx.coroutines.delay(15_000)
                 reload()
@@ -344,7 +363,15 @@ fun LibraryScreen(
     }
 
     val totalOccupiedBytes = remember(sessions) { sessions.sumOf { it.occupiedBytes } }
-    val streamers by MonitorHost.streamers.collectAsState()
+    val keepForeverRoomKeys by remember {
+        MonitorHost.streamers
+            .map { list ->
+                list.asSequence()
+                    .filter { it.keepForever }
+                    .mapTo(HashSet()) { "${it.platform.key}:${it.roomId}" } as Set<String>
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = emptySet())
 
     // 平台标签。计数是**主播数**（= 第一级画出来的行数），不是场次数
     val tabs = remember(sessions) {
@@ -399,18 +426,9 @@ fun LibraryScreen(
         }
     }
 
-    val hasModalOverlay = detailPath != null
-    val backdropBlur by animateDpAsState(
-        targetValue = if (hasModalOverlay) 10.dp else 0.dp,
-        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
-        label = "library_backdrop_blur",
-    )
-
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(if (backdropBlur > 0.1.dp) Modifier.blur(backdropBlur, BlurredEdgeTreatment.Unbounded) else Modifier),
+        modifier = Modifier.fillMaxSize(),
     ) {
         // ---------------- 顶部操作栏 ----------------
         DesktopTopBar(
@@ -432,7 +450,7 @@ fun LibraryScreen(
                     Text("修复分段")
                 }
                 DesktopGhostButton(
-                    onClick = { DesktopUtils.openDirectory(RecordingStorage.root()) },
+                    onClick = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(RecordingStorage.root()) } },
                 ) {
                     Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                     Spacer(modifier = Modifier.width(5.dp))
@@ -515,11 +533,14 @@ fun LibraryScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
                         ) {
-                            items(groups, key = { it.key }) { g ->
-                                val isLive = activeSessions.any { it.key == g.key || it.key == "${g.platformKey}:${g.roomId}" }
-                                val isKeepForever = streamers.any { s ->
-                                    s.platform.key == g.platformKey && s.roomId == g.roomId && s.keepForever
-                                }
+                            items(
+                                items = groups,
+                                key = { it.key },
+                                contentType = { "room_group_card" },
+                            ) { g ->
+                                val roomPairKey = "${g.platformKey}:${g.roomId}"
+                                val isLive = g.key in activeSessionKeys || roomPairKey in activeSessionKeys
+                                val isKeepForever = roomPairKey in keepForeverRoomKeys
                                 Box(
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(AppMotion.PageEnterMs),
@@ -559,6 +580,7 @@ fun LibraryScreen(
                                 directory = directory,
                                 ffmpegPath = ffmpegPath,
                                 markerRevision = markerRevision,
+                                isKeepForever = "${group.platformKey}:${group.roomId}" in keepForeverRoomKeys,
                                 onPlay = { summary ->
                                     coroutineScope.launch {
                                         val req = withContext(Dispatchers.IO) { playbackRequestOf(summary) }
@@ -573,8 +595,8 @@ fun LibraryScreen(
                                 },
                                 onOpenDetail = { detailPath = it },
                                 onInspectDanmaku = { inspectingDanmakuSession = it },
-                                onOpenProperties = { propertiesSession = it },
-                                onOpenSubtitles = { subtitleSession = it },
+                                onOpenProperties = { openPropertiesAsync(it) },
+                                onOpenSubtitles = { openSubtitlesAsync(it) },
                                 onOpenExternal = { summary ->
                                     coroutineScope.launch {
                                         val launched = withContext(Dispatchers.IO) {
@@ -622,9 +644,7 @@ fun LibraryScreen(
     detailPath?.let { path ->
         val target = sessions.firstOrNull { it.dir.absolutePath == path }
         if (target != null) {
-            val isTargetKeepForever = streamers.any {
-                it.platform.key == target.platformKey && it.roomId == target.roomId && it.keepForever
-            }
+            val isTargetKeepForever = "${target.platformKey}:${target.roomId}" in keepForeverRoomKeys
             SessionDetailSheet(
                 summary = target,
                 directory = directory,
@@ -644,7 +664,7 @@ fun LibraryScreen(
                         onRequestPlay(req)
                     }
                 },
-                onOpenFolder = { DesktopUtils.openDirectory(target.dir) },
+                onOpenFolder = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(target.dir) } },
                 onInspectDanmaku = { inspectingDanmakuSession = target },
                 onOpenClipDialog = {
                     coroutineScope.launch {
@@ -662,7 +682,7 @@ fun LibraryScreen(
                     snackbarMessage = "已加入 MKV 软字幕封装队列"
                 },
                 onBurnDanmaku = { requestBurnOptions(target) },
-                onOpenProperties = { propertiesSession = target },
+                onOpenProperties = { openPropertiesAsync(target) },
                 onOpenExternal = {
                     coroutineScope.launch {
                         val launched = withContext(Dispatchers.IO) {
@@ -746,24 +766,22 @@ fun LibraryScreen(
         )
     }
 
-    propertiesSession?.let { session ->
-        val files = remember(session.dir.absolutePath) { playbackRequestOf(session).files }
+    propertiesDialogTarget?.let { (session, files) ->
         val labels = roomLabelsOf(session, directory)
         VideoPropertiesDialog(
             title = labels.main,
             files = files,
             sessionDir = session.dir,
             ffmpegPath = ffmpegPath,
-            onDismiss = { propertiesSession = null },
+            onDismiss = { propertiesDialogTarget = null },
         )
     }
 
-    subtitleSession?.let { session ->
-        val files = remember(session.dir.absolutePath) { playbackRequestOf(session).files }
+    subtitleDialogTarget?.let { (session, files) ->
         SubtitleDialog(
             files = files,
             sessionDir = session.dir,
-            onDismiss = { subtitleSession = null },
+            onDismiss = { subtitleDialogTarget = null },
             onChanged = { refreshTrigger++ },
         )
     }
@@ -1046,26 +1064,14 @@ internal fun RoomGroupRow(
     }
     val avatarColor = avatarVisual.dominantColor
 
-    var cardSize by remember { mutableStateOf(IntSize(1, 1)) }
+    // 指针悬停位置与过渡透明度完全下沉到绘制期/graphicsLayer 读取，鼠标移动 0 组合期重组
     var pointerHovered by remember { mutableStateOf(false) }
-    var targetPointer by remember { mutableStateOf(Offset.Zero) }
-
-    val targetGlow = if (pointerHovered && allowMotion) 1f else 0f
-    val targetNormX = if (pointerHovered && allowMotion && cardSize.width > 1) {
-        ((targetPointer.x / cardSize.width.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
-    } else 0f
-    val targetNormY = if (pointerHovered && allowMotion && cardSize.height > 1) {
-        ((targetPointer.y / cardSize.height.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
-    } else 0f
-    val targetPxX = if (pointerHovered && allowMotion) targetPointer.x else cardSize.width * 0.5f
-    val targetPxY = if (pointerHovered && allowMotion) targetPointer.y else cardSize.height * 0.5f
-
-    val pointerSpring = remember { spring<Float>(dampingRatio = 0.85f, stiffness = 280f) }
-    val glowAlpha by animateFloatAsState(targetGlow, pointerSpring, label = "lib_pass_glow")
-    val normX by animateFloatAsState(targetNormX, pointerSpring, label = "lib_pass_nx")
-    val normY by animateFloatAsState(targetNormY, pointerSpring, label = "lib_pass_ny")
-    val cursorX by animateFloatAsState(targetPxX, pointerSpring, label = "lib_pass_cx")
-    val cursorY by animateFloatAsState(targetPxY, pointerSpring, label = "lib_pass_cy")
+    val pointerPosState = remember { mutableStateOf(Offset.Zero) }
+    val hoverAlphaState = animateFloatAsState(
+        targetValue = if (pointerHovered && allowMotion) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = AppMotion.EaseOutFluid),
+        label = "lib_pass_hover",
+    )
 
     val rowInteraction = remember { MutableInteractionSource() }
 
@@ -1086,7 +1092,6 @@ internal fun RoomGroupRow(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { cardSize = it }
                     .pointerInput(allowMotion) {
                         if (!allowMotion) {
                             pointerHovered = false
@@ -1098,8 +1103,8 @@ internal fun RoomGroupRow(
                                 when (event.type) {
                                     PointerEventType.Enter, PointerEventType.Move -> {
                                         event.changes.firstOrNull()?.position?.let { pos ->
-                                            pointerHovered = true
-                                            targetPointer = pos
+                                            if (!pointerHovered) pointerHovered = true
+                                            pointerPosState.value = pos
                                         }
                                     }
                                     PointerEventType.Exit -> pointerHovered = false
@@ -1108,20 +1113,18 @@ internal fun RoomGroupRow(
                         }
                     }
                     .graphicsLayer {
-                        if (allowMotion && glowAlpha > 0.002f) {
-                            rotationX = -normY * 2.4f
-                            rotationY = normX * 2.8f
-                            translationY = -glowAlpha * 2.dp.toPx()
-                            cameraDistance = 14f * density
+                        val hover = hoverAlphaState.value
+                        if (allowMotion && hover > 0.002f) {
+                            translationY = -hover * 2.dp.toPx()
                         }
                     }
                     .let { mod ->
                         if (!isDark) {
                             mod.shadow(
-                                elevation = (1.6f + glowAlpha * 3.0f).dp,
+                                elevation = 2.dp,
                                 shape = LibraryRoomCardShape,
-                                ambientColor = avatarColor.copy(alpha = 0.08f + glowAlpha * 0.08f),
-                                spotColor = platformAccent.copy(alpha = 0.10f + glowAlpha * 0.12f),
+                                ambientColor = avatarColor.copy(alpha = 0.09f),
+                                spotColor = platformAccent.copy(alpha = 0.11f),
                             )
                         } else mod
                     }
@@ -1146,82 +1149,69 @@ internal fun RoomGroupRow(
                     .coerceIn(104.dp, 190.dp)
                     .coerceAtMost((maxWidth - 232.dp).coerceAtLeast(76.dp))
                 val avatarBleedWidth = (avatarWidth + 56.dp).coerceAtMost(maxWidth * 0.72f)
+                val endColor = platformSecondary ?: platformAccent
 
-                // 1. 融合背景层：五色标渐变 + 径向色桥 + 指针追光 + 左融合头像 + 右下角平台水印 + 追光流光边
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val endColor = platformSecondary ?: platformAccent
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            0.00f to avatarColor.copy(alpha = if (isDark) 0.30f else 0.17f),
-                            0.36f to avatarColor.copy(alpha = if (isDark) 0.26f else 0.15f),
-                            0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = if (isDark) 0.20f else 0.115f),
-                            0.78f to endColor.copy(alpha = if (isDark) 0.18f else 0.095f),
-                            1.00f to platformAccent.copy(alpha = if (isDark) 0.22f else 0.12f),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height * 0.32f),
-                        ),
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
-                            0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
-                            1.00f to Color.Transparent,
-                            center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
-                            radius = size.width * 0.46f,
-                        ),
-                    )
-                    if (glowAlpha > 0.01f) {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    endColor.copy(alpha = (if (isDark) 0.20f else 0.14f) * glowAlpha),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(cursorX, cursorY),
-                                radius = 230.dp.toPx(),
-                            ),
-                        )
-                    }
-                }
+                // 1. 静态融合背景层（drawWithCache 缓存渐变画笔，0 每帧分配）+ 绘制期指针追光
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val baseLinear = Brush.linearGradient(
+                                0.00f to avatarColor.copy(alpha = if (isDark) 0.30f else 0.17f),
+                                0.36f to avatarColor.copy(alpha = if (isDark) 0.26f else 0.15f),
+                                0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = if (isDark) 0.20f else 0.115f),
+                                0.78f to endColor.copy(alpha = if (isDark) 0.18f else 0.095f),
+                                1.00f to platformAccent.copy(alpha = if (isDark) 0.22f else 0.12f),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height * 0.32f),
+                            )
+                            val bridgeRadial = Brush.radialGradient(
+                                0.00f to avatarColor.copy(alpha = if (isDark) 0.18f else 0.11f),
+                                0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.05f),
+                                1.00f to Color.Transparent,
+                                center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
+                                radius = (size.width * 0.46f).coerceAtLeast(1f),
+                            )
+                            val spotRadius = 230.dp.toPx()
+                            onDrawBehind {
+                                drawRect(brush = baseLinear)
+                                drawRect(brush = bridgeRadial)
+                                val hover = hoverAlphaState.value
+                                if (hover > 0.01f) {
+                                    val cursor = pointerPosState.value
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                endColor.copy(alpha = (if (isDark) 0.20f else 0.14f) * hover),
+                                                Color.Transparent,
+                                            ),
+                                            center = cursor,
+                                            radius = spotRadius,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                )
 
                 PassAvatarBleed(
                     visual = avatarVisual,
                     isDark = isDark,
-                    glowAlpha = glowAlpha,
-                    normX = normX,
-                    normY = normY,
+                    glowAlpha = 0f,
+                    normX = 0f,
+                    normY = 0f,
                     splitMode = true,
                     focalWidth = avatarWidth,
-                    platformAccent = platformSecondary ?: platformAccent,
+                    platformAccent = endColor,
                     modifier = Modifier.align(Alignment.CenterStart).width(avatarBleedWidth).fillMaxHeight(),
                 )
-
-                if (glowAlpha > 0.01f) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val sheenColor = if (isDark) Color.White.copy(alpha = 0.11f * glowAlpha) else Color.White.copy(alpha = 0.38f * glowAlpha)
-                        val haloColor = platformAccent.copy(alpha = (if (isDark) 0.15f else 0.09f) * glowAlpha)
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                0.0f to sheenColor,
-                                0.42f to haloColor,
-                                1.0f to Color.Transparent,
-                                center = Offset(cursorX, cursorY),
-                                radius = 190.dp.toPx(),
-                            ),
-                        )
-                    }
-                }
 
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 14.dp, bottom = 34.dp)
                         .graphicsLayer {
-                            alpha = 0.76f + glowAlpha * 0.24f
-                            if (allowMotion && glowAlpha > 0.002f) {
-                                translationX = normX * 5.dp.toPx()
-                                translationY = normY * 2.5.dp.toPx()
-                            }
+                            alpha = 0.76f + hoverAlphaState.value * 0.24f
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1246,34 +1236,56 @@ internal fun RoomGroupRow(
                     )
                 }
 
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cornerPx = 18.dp.toPx()
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.72f),
-                            0.38f to Color.Transparent,
-                        ),
-                        cornerRadius = CornerRadius(cornerPx, cornerPx),
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                    if (glowAlpha > 0.01f) {
-                        val focusStop = Color.White.copy(alpha = (if (isDark) 0.80f else 0.90f) * glowAlpha)
-                        val leftStop = avatarColor.copy(alpha = 0.92f * glowAlpha)
-                        val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.88f * glowAlpha)
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                0.0f to focusStop,
-                                0.28f to leftStop,
-                                0.60f to rightStop,
-                                1.0f to Color.Transparent,
-                                center = Offset(cursorX, cursorY),
-                                radius = 190.dp.toPx(),
-                            ),
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = 1.5.dp.toPx()),
-                        )
-                    }
-                }
+                // 顶缘高光 + 绘制期悬停柔光面与流光描边
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val cornerPx = 18.dp.toPx()
+                            val corner = CornerRadius(cornerPx, cornerPx)
+                            val rimBrush = Brush.verticalGradient(
+                                0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.72f),
+                                0.38f to Color.Transparent,
+                            )
+                            val rimStroke = Stroke(width = 1.dp.toPx())
+                            val glowStroke = Stroke(width = 1.5.dp.toPx())
+                            val sheenRadius = 190.dp.toPx()
+                            onDrawBehind {
+                                drawRoundRect(
+                                    brush = rimBrush,
+                                    cornerRadius = corner,
+                                    style = rimStroke,
+                                )
+                                val hover = hoverAlphaState.value
+                                if (hover > 0.01f) {
+                                    val cursor = pointerPosState.value
+                                    val sheenColor = if (isDark) Color.White.copy(alpha = 0.11f * hover) else Color.White.copy(alpha = 0.38f * hover)
+                                    val haloColor = platformAccent.copy(alpha = (if (isDark) 0.15f else 0.09f) * hover)
+                                    drawRect(
+                                        brush = Brush.radialGradient(
+                                            0.0f to sheenColor,
+                                            0.42f to haloColor,
+                                            1.0f to Color.Transparent,
+                                            center = cursor,
+                                            radius = sheenRadius,
+                                        ),
+                                    )
+                                    drawRoundRect(
+                                        brush = Brush.radialGradient(
+                                            0.0f to Color.White.copy(alpha = (if (isDark) 0.80f else 0.90f) * hover),
+                                            0.28f to avatarColor.copy(alpha = 0.92f * hover),
+                                            0.60f to endColor.copy(alpha = 0.88f * hover),
+                                            1.0f to Color.Transparent,
+                                            center = cursor,
+                                            radius = sheenRadius,
+                                        ),
+                                        cornerRadius = corner,
+                                        style = glowStroke,
+                                    )
+                                }
+                            }
+                        },
+                )
 
                 // 2. 前景三段式内容区（左侧留给融合头像）
                 Column(
@@ -1492,6 +1504,7 @@ private fun RoomSessionsGrid(
     directory: Map<String, RoomDirectory.Entry>,
     ffmpegPath: String,
     markerRevision: Long,
+    isKeepForever: Boolean,
     onPlay: (SessionSummary) -> Unit,
     onPlayAt: (SessionSummary, SessionMarker) -> Unit,
     onOpenDetail: (String) -> Unit,
@@ -1507,12 +1520,8 @@ private fun RoomSessionsGrid(
     val days = remember(group.sessions) { groupSessionsByDay(group.sessions, zone) }
     // 「今天/昨天」是相对**现在**算的。它不该随重组跳：进这一级的时候取一次就够。
     val now = remember(group.key) { System.currentTimeMillis() }
-    // 预览图和时长按场次缓存在这一层：格子滚出屏幕之后 Compose 会丢掉它的状态，
-    // 没有这份缓存的话滚回来要重读一遍
-    val mediaCache = remember(group.key, ffmpegPath) { mutableStateMapOf<String, SessionMedia>() }
-    val thumbnailRetries = remember(group.key) { mutableStateMapOf<String, Int>() }
-    val streamers by MonitorHost.streamers.collectAsState()
-    val isKeepForever = streamers.any { it.platform.key == group.platformKey && it.roomId == group.roomId && it.keepForever }
+    // 非快照线程安全缓存：滚回屏幕时单卡独立命中，彻底消除 SnapshotStateMap 扇出 O(N²) 重组与先闪白一次
+    val mediaCache = remember(group.key, ffmpegPath) { ConcurrentHashMap<String, SessionMedia>() }
 
     LazyVerticalGrid(
         state = state,
@@ -1526,6 +1535,7 @@ private fun RoomSessionsGrid(
             item(
                 key = "day-${day.dayStartMillis}",
                 span = { GridItemSpan(maxLineSpan) },
+                contentType = "day_header",
             ) {
                 Text(
                     text = dayLabel(day.dayStartMillis, now, zone),
@@ -1535,21 +1545,12 @@ private fun RoomSessionsGrid(
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
-            items(day.sessions, key = { it.dir.absolutePath }) { summary ->
+            items(
+                items = day.sessions,
+                key = { it.dir.absolutePath },
+                contentType = { if (viewMode == MediaViewMode.List) "session_list_item" else "session_grid_card" },
+            ) { summary ->
                 val path = summary.dir.absolutePath
-                val retry = thumbnailRetries[path] ?: 0
-                val media by produceState<SessionMedia?>(
-                    initialValue = mediaCache[path], key1 = path, key2 = ffmpegPath, key3 = retry,
-                ) {
-                    value = null
-                    try {
-                        value = mediaCache[path] ?: loadSessionMedia(summary, ffmpegPath, retry > 0).also { mediaCache[path] = it }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        value = SessionMedia(null, summary.meta?.durationMillis ?: 0L)
-                    }
-                }
                 Box(
                     modifier = Modifier.animateItem(
                         fadeInSpec = tween(AppMotion.PageEnterMs),
@@ -1559,7 +1560,8 @@ private fun RoomSessionsGrid(
                 ) {
                     SessionGridCard(
                         summary = summary,
-                        media = media,
+                        ffmpegPath = ffmpegPath,
+                        mediaCache = mediaCache,
                         directory = directory,
                         markerRevision = markerRevision,
                         isKeepForever = isKeepForever,
@@ -1571,10 +1573,6 @@ private fun RoomSessionsGrid(
                         onOpenSubtitles = { onOpenSubtitles(summary) },
                         onOpenExternal = { onOpenExternal(summary) },
                         compact = viewMode == MediaViewMode.List,
-                        onRetryThumbnail = {
-                            mediaCache.remove(path)
-                            thumbnailRetries[path] = retry + 1
-                        },
                     )
                 }
             }
@@ -1582,34 +1580,43 @@ private fun RoomSessionsGrid(
     }
 }
 
-/** 一场录制的预览图与时长。读盘贵，所以按场次缓存。 */
-private data class SessionMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = thumbnail?.lastModified() ?: 0L)
+/** 一场录制的预览图与时长。读盘贵，所以按场次缓存；thumbnailVersion 在 IO 线程快照。 */
+private data class SessionMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = 0L)
 
-private suspend fun loadSessionMedia(summary: SessionSummary, ffmpegPath: String, forceThumbnail: Boolean = false): SessionMedia = withContext(Dispatchers.IO) {
-    val cover = RecordingStorage.coverJpgIn(summary.dir)
-    val thumbnail = when {
-        !forceThumbnail && cover.exists() && cover.length() > 0L -> cover
-        else -> {
-            val video = RecordingStorage.bestVideoIn(summary.dir)
-                ?: RecordingStorage.segments(summary.dir).firstOrNull()
-            if (video != null && FFmpegEngine.extractCover(video, cover, ffmpegBin = ffmpegPath)) cover else null
+private suspend fun loadSessionMedia(summary: SessionSummary, ffmpegPath: String, forceThumbnail: Boolean = false): SessionMedia =
+    libraryMediaLoadSemaphore.withPermit {
+        withContext(Dispatchers.IO) {
+            val cover = RecordingStorage.coverJpgIn(summary.dir)
+            val thumbnail = when {
+                !forceThumbnail && cover.exists() && cover.length() > 0L -> cover
+                else -> {
+                    // 无论手动重试还是封面缺失自动重抽，都先让内存缓存失效，避免旧封面被 peek 复用
+                    ThumbnailCache.invalidate(cover.absolutePath)
+                    val video = RecordingStorage.bestVideoIn(summary.dir)
+                        ?: RecordingStorage.segments(summary.dir).firstOrNull()
+                    if (video != null && FFmpegEngine.extractCover(video, cover, ffmpegBin = ffmpegPath)) cover else null
+                }
+            }
+
+            // 时长优先用 session.json 里的（录完时写的，不用读盘）；
+            // 没有就用 ffprobe 量一遍（直播 FLV 容器不带时长，靠数包反推）
+            var duration = summary.meta?.durationMillis ?: 0L
+            if (duration <= 0L) {
+                val video = RecordingStorage.bestVideoIn(summary.dir)
+                    ?: RecordingStorage.segments(summary.dir).firstOrNull()
+                if (video != null) {
+                    duration = runCatching {
+                        MediaProbe.probe(video, ffmpegPath).durationMillis
+                    }.getOrDefault(0L)
+                }
+            }
+            SessionMedia(
+                thumbnail = thumbnail,
+                durationMillis = duration,
+                thumbnailVersion = thumbnail?.lastModified() ?: 0L,
+            )
         }
     }
-
-    // 时长优先用 session.json 里的（录完时写的，不用读盘）；
-    // 没有就用 ffprobe 量一遍（直播 FLV 容器不带时长，靠数包反推）
-    var duration = summary.meta?.durationMillis ?: 0L
-    if (duration <= 0L) {
-        val video = RecordingStorage.bestVideoIn(summary.dir)
-            ?: RecordingStorage.segments(summary.dir).firstOrNull()
-        if (video != null) {
-            duration = runCatching {
-                MediaProbe.probe(video, ffmpegPath).durationMillis
-            }.getOrDefault(0L)
-        }
-    }
-    SessionMedia(thumbnail = thumbnail, durationMillis = duration)
-}
 
 /**
  * 第二级的一格：**预览图当主体**，一排两个。
@@ -1620,7 +1627,8 @@ private suspend fun loadSessionMedia(summary: SessionSummary, ffmpegPath: String
 @Composable
 private fun SessionGridCard(
     summary: SessionSummary,
-    media: SessionMedia?,
+    ffmpegPath: String,
+    mediaCache: MutableMap<String, SessionMedia>,
     directory: Map<String, RoomDirectory.Entry>,
     markerRevision: Long = 0L,
     isKeepForever: Boolean = false,
@@ -1632,19 +1640,78 @@ private fun SessionGridCard(
     onOpenSubtitles: () -> Unit,
     onOpenExternal: () -> Unit,
     compact: Boolean,
-    onRetryThumbnail: () -> Unit,
 ) {
+    val path = summary.dir.absolutePath
     val labels = roomLabelsOf(summary, directory)
     val zone = remember { TimeZone.getDefault() }
 
-    var coverBitmap by remember(media) { mutableStateOf<ImageBitmap?>(null) }
-    var coverLoading by remember(media) { mutableStateOf(media?.thumbnail != null) }
-    LaunchedEffect(media) {
+    var retry by remember(path) { mutableIntStateOf(0) }
+    val cachedMedia = mediaCache[path]
+    val onRetryThumbnail: () -> Unit = {
+        mediaCache.remove(path)?.thumbnail?.let { ThumbnailCache.invalidate(it.absolutePath) }
+        retry++
+    }
+    val media by produceState<SessionMedia?>(
+        initialValue = cachedMedia,
+        key1 = path,
+        key2 = ffmpegPath,
+        key3 = retry,
+    ) {
+        if (retry == 0 && cachedMedia != null) {
+            value = cachedMedia
+            return@produceState
+        }
+        if (ffmpegPath.isBlank()) return@produceState
+        if (retry > 0) value = null
+        try {
+            val loaded = loadSessionMedia(summary, ffmpegPath, retry > 0)
+            mediaCache[path] = loaded
+            value = loaded
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            value = SessionMedia(null, summary.meta?.durationMillis ?: 0L)
+        }
+    }
+
+    val thumbPath = media?.thumbnail?.absolutePath
+    val thumbVersion = media?.thumbnailVersion ?: 0L
+    val peekedCover = remember(thumbPath, thumbVersion) {
+        thumbPath?.let(ThumbnailCache::peek)
+    }
+    var loadedThumbKey by remember(path) { mutableStateOf<Pair<String, Long>?>(null) }
+    var loadedCoverBitmap by remember(path) { mutableStateOf<ImageBitmap?>(peekedCover) }
+    var coverLoading by remember(path, thumbPath, thumbVersion) {
+        mutableStateOf(thumbPath != null && peekedCover == null)
+    }
+    LaunchedEffect(thumbPath, thumbVersion) {
         val file = media?.thumbnail
-        coverBitmap = if (file != null) {
-            withContext(Dispatchers.IO) { com.liverec.desktop.ui.components.ThumbnailCache.load(file) }
-        } else null
+        if (file == null || thumbPath == null) {
+            loadedCoverBitmap = null
+            loadedThumbKey = null
+            coverLoading = false
+            return@LaunchedEffect
+        }
+        val key = thumbPath to thumbVersion
+        // peek 只作首帧占位防闪白；后台仍走 load 按 (路径, 长度, 修改时间) 校验新鲜度，
+        // 未变时直接命中内存 LRU，cover.jpg 被替换时自动刷新
+        val memHit = ThumbnailCache.peek(thumbPath)
+        if (memHit != null) {
+            loadedCoverBitmap = memHit
+            loadedThumbKey = key
+            coverLoading = false
+        } else {
+            coverLoading = true
+        }
+        val decoded = withContext(Dispatchers.IO) { ThumbnailCache.load(file) }
+        if (loadedCoverBitmap !== decoded) loadedCoverBitmap = decoded
+        loadedThumbKey = key
         coverLoading = false
+    }
+    val coverBitmap = when {
+        thumbPath == null -> null
+        loadedThumbKey == (thumbPath to thumbVersion) -> loadedCoverBitmap
+        else -> peekedCover ?: loadedCoverBitmap
     }
 
     val hasDanmaku by produceState(initialValue = false, key1 = summary.dir.absolutePath) {
@@ -1907,10 +1974,75 @@ private fun GridBadge(text: String, background: Color) {
 private fun durationBadge(durationMillis: Long): String =
     if (durationMillis > 0L) Format.formatClock(durationMillis) else "时长未知"
 
+private class SessionDetailShadowPaints private constructor(
+    val primaryPaint: SkiaPaint,
+    val primaryMask: MaskFilter,
+    val accentPaint: SkiaPaint,
+    val accentMask: MaskFilter,
+) : RememberObserver {
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    override fun onRemembered() = Unit
+
+    override fun onForgotten() {
+        close()
+    }
+
+    override fun onAbandoned() {
+        close()
+    }
+
+    fun close() {
+        if (isClosed) return
+        isClosed = true
+        runCatching { primaryPaint.close() }
+        runCatching { primaryMask.close() }
+        runCatching { accentPaint.close() }
+        runCatching { accentMask.close() }
+    }
+
+    companion object {
+        fun create(
+            primaryBlurPx: Float,
+            primaryColorArgb: Int,
+            accentBlurPx: Float,
+            accentColorArgb: Int,
+        ): SessionDetailShadowPaints {
+            var primaryMask: MaskFilter? = null
+            var primaryPaint: SkiaPaint? = null
+            var accentMask: MaskFilter? = null
+            var accentPaint: SkiaPaint? = null
+            try {
+                primaryMask = MaskFilter.makeBlur(FilterBlurMode.NORMAL, primaryBlurPx)
+                primaryPaint = SkiaPaint().apply {
+                    isAntiAlias = true
+                    color = primaryColorArgb
+                    maskFilter = primaryMask
+                }
+                accentMask = MaskFilter.makeBlur(FilterBlurMode.NORMAL, accentBlurPx)
+                accentPaint = SkiaPaint().apply {
+                    isAntiAlias = true
+                    color = accentColorArgb
+                    maskFilter = accentMask
+                }
+                return SessionDetailShadowPaints(primaryPaint, primaryMask, accentPaint, accentMask)
+            } catch (t: Throwable) {
+                runCatching { accentPaint?.close() }
+                runCatching { accentMask?.close() }
+                runCatching { primaryPaint?.close() }
+                runCatching { primaryMask?.close() }
+                throw t
+            }
+        }
+    }
+}
+
 /**
  * 点开一格之后的通透玻璃浮层详情卡。
  *
- * 配合父容器的 `Modifier.blur(...)` 与柔和遮罩呈现悬浮层次：
+ * 配合柔和半透明压暗遮罩与弥散阴影呈现悬浮层次（零全屏实时模糊）：
  * 顶部预览图 + 主播身份 + 4 栏紧凑元数据条 + 主动作区（播放 / 外部播放器 / 打开目录 / 删除）
  * + 「查看与剪辑」「转码与字幕」两组留白动作排布。
  */
@@ -1939,13 +2071,16 @@ internal fun SessionDetailSheet(
     onPlayAt: ((SessionMarker) -> Unit)? = null,
     markersOverride: List<SessionMarker>? = null,
 ) {
-    var subtitleOpen by remember { mutableStateOf(false) }
-    if (subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(
-        playbackRequestOf(summary).files, summary.dir, onDismiss = { subtitleOpen = false })
-    var highlightsOpen by remember { mutableStateOf(false) }
-    if (highlightsOpen) {
+    val detailCoroutineScope = rememberCoroutineScope()
+    var subtitleFiles by remember(summary.dir.absolutePath) { mutableStateOf<List<File>?>(null) }
+    subtitleFiles?.let { files ->
+        com.liverec.desktop.ui.components.SubtitleDialog(
+            files, summary.dir, onDismiss = { subtitleFiles = null })
+    }
+    var highlightsFiles by remember(summary.dir.absolutePath) { mutableStateOf<List<File>?>(null) }
+    highlightsFiles?.let { files ->
         com.liverec.desktop.ui.components.HighlightAnalysisDialog(
-            playbackRequestOf(summary).files, summary.dir, onDismiss = { highlightsOpen = false })
+            files, summary.dir, onDismiss = { highlightsFiles = null })
     }
 
     val isDark = AppleColors.isDark
@@ -1966,7 +2101,6 @@ internal fun SessionDetailSheet(
             RecordingStorage.clipsIn(summary.dir).size
         }
     }
-    val detailCoroutineScope = rememberCoroutineScope()
     var markerFeedback by remember(summary.dir) { mutableStateOf<FeedbackMessage?>(null) }
     fun persistMarker(action: String, success: String, block: () -> MarkerMutationResult) {
         val write = SessionMarkerStore.submit(summary.dir, block)
@@ -1991,36 +2125,61 @@ internal fun SessionDetailSheet(
             SessionMarkerStore.read(summary.dir)
         }
     }
+    val initialCoverBitmap = remember(summary.dir.absolutePath, coverThumbnail?.absolutePath, previewBitmap) {
+        previewBitmap ?: ThumbnailCache.peek((coverThumbnail ?: RecordingStorage.coverJpgIn(summary.dir)).absolutePath)
+    }
     val coverBitmap by produceState<ImageBitmap?>(
-        initialValue = previewBitmap,
+        initialValue = initialCoverBitmap,
         key1 = summary.dir.absolutePath,
         key2 = coverThumbnail?.absolutePath,
         key3 = previewBitmap,
     ) {
-        value = previewBitmap ?: withContext(Dispatchers.IO) {
-            val file = (coverThumbnail ?: RecordingStorage.coverJpgIn(summary.dir))
-                .takeIf { it.isFile && it.length() > 0L }
-            file?.let(ThumbnailCache::load)
+        if (previewBitmap != null) {
+            value = previewBitmap
+            return@produceState
+        }
+        val targetFile = coverThumbnail ?: RecordingStorage.coverJpgIn(summary.dir)
+        // peek 仅作首帧占位防闪白；后台仍调 load 按文件大小与修改时间校验新鲜度，封面被替换时自动刷新
+        val memHit = ThumbnailCache.peek(targetFile.absolutePath)
+        if (memHit != null) {
+            value = memHit
+        }
+        val fresh = withContext(Dispatchers.IO) {
+            targetFile.takeIf { it.isFile && it.length() > 0L }?.let(ThumbnailCache::load)
+        }
+        if (value !== fresh) {
+            value = fresh
         }
     }
 
     var entered by remember(allowMotion) { mutableStateOf(!allowMotion) }
     LaunchedEffect(allowMotion) { entered = true }
-    val enterScale by animateFloatAsState(
+    // 入场弹簧延后至 graphicsLayer 绘制阶段读取，避免入场每帧重组整张详情浮层
+    val enterScaleState = animateFloatAsState(
         targetValue = if (!allowMotion || entered) 1f else 0.965f,
         animationSpec = AppMotion.ModalScaleSpring,
         label = "detail_sheet_scale",
     )
-    val enterOffsetY by animateDpAsState(
+    val enterOffsetYState = animateDpAsState(
         targetValue = if (!allowMotion || entered) 0.dp else 12.dp,
         animationSpec = AppMotion.ModalOffsetSpring,
         label = "detail_sheet_offset_y",
     )
-    val enterAlpha by animateFloatAsState(
+    val enterAlphaState = animateFloatAsState(
         targetValue = if (!allowMotion || entered) 1f else 0f,
         animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
         label = "detail_sheet_alpha",
     )
+
+    val density = LocalDensity.current
+    val shadowPaints = remember(isDark, platformAccent, density) {
+        SessionDetailShadowPaints.create(
+            primaryBlurPx = with(density) { 14.dp.toPx() },
+            primaryColorArgb = Color.Black.copy(alpha = if (isDark) 0.56f else 0.20f).toArgb(),
+            accentBlurPx = with(density) { 10.dp.toPx() },
+            accentColorArgb = platformAccent.copy(alpha = if (isDark) 0.16f else 0.08f).toArgb(),
+        )
+    }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
@@ -2045,11 +2204,12 @@ internal fun SessionDetailSheet(
                 } else false
             },
     ) {
-        // 半透明遮罩层（点击空白即退出，配合底层微虚化）
+        // 优雅半透明压暗遮罩层（点击空白即退出，零全屏实时模糊开销）
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (isDark) 0.48f else 0.24f))
+                .graphicsLayer { alpha = enterAlphaState.value }
+                .background(Color.Black.copy(alpha = if (isDark) 0.54f else 0.28f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2066,42 +2226,44 @@ internal fun SessionDetailSheet(
                 .heightIn(max = 680.dp)
                 .fillMaxWidth()
                 .graphicsLayer {
-                    scaleX = enterScale
-                    scaleY = enterScale
-                    translationY = enterOffsetY.toPx()
-                    alpha = enterAlpha
+                    val s = enterScaleState.value
+                    scaleX = s
+                    scaleY = s
+                    translationY = enterOffsetYState.value.toPx()
+                    alpha = enterAlphaState.value
                 },
         ) {
-            // Skia 多层弥散悬空投影
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val rPx = 22.dp.toPx()
-                val rect = RRect.makeXYWH(0f, 0f, size.width, size.height, rPx)
-                drawIntoCanvas { canvas ->
-                    val skCanvas = canvas.nativeCanvas
-                    SkiaPaint().use { paint ->
-                        paint.isAntiAlias = true
-                        paint.color = Color.Black.copy(alpha = if (isDark) 0.56f else 0.20f).toArgb()
-                        MaskFilter.makeBlur(FilterBlurMode.NORMAL, 14.dp.toPx()).use { blur ->
-                            paint.maskFilter = blur
-                            skCanvas.save()
-                            skCanvas.translate(0f, 8.dp.toPx())
-                            skCanvas.drawRRect(rect, paint)
-                            skCanvas.restore()
+            // Skia 多层弥散悬空投影（drawWithCache 缓存几何 + 复用 JNI Paint/MaskFilter，零每帧 JNI 分配）
+            Spacer(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val rPx = 22.dp.toPx()
+                        val rect = RRect.makeXYWH(0f, 0f, size.width, size.height, rPx)
+                        val primaryOffsetY = 8.dp.toPx()
+                        val accentOffsetY = 4.dp.toPx()
+                        onDrawBehind {
+                            if (shadowPaints.isClosed ||
+                                shadowPaints.primaryPaint.isClosed ||
+                                shadowPaints.accentPaint.isClosed
+                            ) {
+                                return@onDrawBehind
+                            }
+                            drawIntoCanvas { canvas ->
+                                val skCanvas = canvas.nativeCanvas
+                                skCanvas.save()
+                                skCanvas.translate(0f, primaryOffsetY)
+                                skCanvas.drawRRect(rect, shadowPaints.primaryPaint)
+                                skCanvas.restore()
+
+                                skCanvas.save()
+                                skCanvas.translate(0f, accentOffsetY)
+                                skCanvas.drawRRect(rect, shadowPaints.accentPaint)
+                                skCanvas.restore()
+                            }
                         }
-                    }
-                    SkiaPaint().use { paint ->
-                        paint.isAntiAlias = true
-                        paint.color = platformAccent.copy(alpha = if (isDark) 0.16f else 0.08f).toArgb()
-                        MaskFilter.makeBlur(FilterBlurMode.NORMAL, 10.dp.toPx()).use { blur ->
-                            paint.maskFilter = blur
-                            skCanvas.save()
-                            skCanvas.translate(0f, 4.dp.toPx())
-                            skCanvas.drawRRect(rect, paint)
-                            skCanvas.restore()
-                        }
-                    }
-                }
-            }
+                    },
+            )
 
             Box(
                 modifier = Modifier
@@ -2118,29 +2280,33 @@ internal fun SessionDetailSheet(
                         shape = sheetShape,
                     ),
             ) {
-                // 顶部环境氛围微光（融合平台主色与西瓜皮绿）
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                platformAccent.copy(alpha = if (isDark) 0.14f else 0.08f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.12f, 0f),
-                            radius = size.width * 0.72f,
-                        ),
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF34C759).copy(alpha = if (isDark) 0.09f else 0.05f),
-                                Color.Transparent,
-                            ),
-                            center = Offset(size.width * 0.88f, size.height * 0.10f),
-                            radius = size.width * 0.60f,
-                        ),
-                    )
-                }
+                // 顶部环境氛围微光（drawWithCache 缓存渐变画笔）
+                Spacer(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawWithCache {
+                            val leftGlow = Brush.radialGradient(
+                                colors = listOf(
+                                    platformAccent.copy(alpha = if (isDark) 0.14f else 0.08f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.12f, 0f),
+                                radius = (size.width * 0.72f).coerceAtLeast(1f),
+                            )
+                            val rightGlow = Brush.radialGradient(
+                                colors = listOf(
+                                    AppleColors.SystemGreen.copy(alpha = if (isDark) 0.09f else 0.05f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width * 0.88f, size.height * 0.10f),
+                                radius = (size.width * 0.60f).coerceAtLeast(1f),
+                            )
+                            onDrawBehind {
+                                drawRect(brush = leftGlow)
+                                drawRect(brush = rightGlow)
+                            }
+                        },
+                )
 
                 Column(
                     modifier = Modifier
@@ -2442,7 +2608,11 @@ internal fun SessionDetailSheet(
                                 if (hasDanmaku) DetailAction("检视弹幕", Icons.Default.Timeline, onInspectDanmaku)
                                 DetailAction("高光切片", Icons.Default.ContentCut, onOpenClipDialog)
                                 DetailAction("视频属性", Icons.Default.Info, onOpenProperties)
-                                LibraryAiHighlightsAction { highlightsOpen = true }
+                                LibraryAiHighlightsAction {
+                                    detailCoroutineScope.launch {
+                                        highlightsFiles = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
+                                    }
+                                }
                             }
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -2461,7 +2631,11 @@ internal fun SessionDetailSheet(
                                 DetailAction("无损转 MP4", Icons.Default.Movie, onRemuxMp4, enabled = summary.segmentCount > 0)
                                 DetailAction("MKV 软字幕", Icons.Default.Subtitles, onRemuxMkv)
                                 DetailAction("弹幕硬压制", Icons.Default.LocalFireDepartment, onBurnDanmaku)
-                                DetailAction("语音字幕", Icons.Default.Subtitles, { subtitleOpen = true })
+                                DetailAction("语音字幕", Icons.Default.Subtitles, {
+                                    detailCoroutineScope.launch {
+                                        subtitleFiles = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
+                                    }
+                                })
                             }
                         }
                     }

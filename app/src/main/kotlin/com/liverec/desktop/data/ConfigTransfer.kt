@@ -36,9 +36,10 @@ internal object ConfigTransfer {
                 remove("recordingRootPath")
                 remove("ffmpegPath")
                 remove("customPlayerPath")
-                // 全局热键仅保存在本机，不随跨端配置传播。
+                // 全局热键与纯内存缓冲策略仅保存在本机，不随跨端配置传播。
                 remove("replayHotkeyEnabled")
                 remove("replayHotkey")
+                remove("replayBufferStorageMode")
                 remove("subtitleAsrApiKey")
                 remove("subtitleTranslateApiKey")
                 optJSONArray("aiProfiles")?.let { arr ->
@@ -97,6 +98,13 @@ internal object ConfigTransfer {
             else -> local.danmakuFilter.collapseDuplicates
         }
         val hasOverrideFields = SUBTITLE_OVERRIDE_FIELDS.any { raw.optString(it).isNotBlank() }
+        val rawMigratedLegacyPreset = raw.has("replaySurgeSensitivity") &&
+            ((raw.has("replaySurgeCustomEnabled") && !raw.optBoolean("replaySurgeCustomEnabled", false)) ||
+                (!raw.has("replaySurgeCustomEnabled") &&
+                    !raw.has("replaySurgeWindowSeconds") &&
+                    !raw.has("replaySurgeMinBurstCount") &&
+                    !raw.has("replaySurgeMinMultiplier") &&
+                    !raw.has("replaySurgeBaselineFloor")))
         return local.copy(
             pollIntervalSeconds = if (raw.has("pollIntervalSeconds")) decoded.pollIntervalSeconds else local.pollIntervalSeconds,
             maxConcurrentRecordings = if (raw.has("maxConcurrentRecordings")) decoded.maxConcurrentRecordings else local.maxConcurrentRecordings,
@@ -104,14 +112,16 @@ internal object ConfigTransfer {
             segmentMinutes = if (raw.has("segmentMinutes")) decoded.segmentMinutes else local.segmentMinutes,
             replayDurationSeconds = if (raw.has("replayDurationSeconds")) decoded.replayDurationSeconds else local.replayDurationSeconds,
             replayMaxBufferBytes = if (raw.has("replayMaxBufferBytes")) decoded.replayMaxBufferBytes else local.replayMaxBufferBytes,
+            // 本机硬件策略：导入外部配置绝不静默翻转本地纯内存/磁盘缓冲方式。
+            replayBufferStorageMode = local.replayBufferStorageMode,
             replayAutoSaveOnDanmakuSurge = if (raw.has("replayAutoSaveOnDanmakuSurge")) decoded.replayAutoSaveOnDanmakuSurge else local.replayAutoSaveOnDanmakuSurge,
             replaySurgeSensitivity = if (raw.has("replaySurgeSensitivity")) decoded.replaySurgeSensitivity else local.replaySurgeSensitivity,
             replaySurgeCooldownSeconds = if (raw.has("replaySurgeCooldownSeconds")) decoded.replaySurgeCooldownSeconds else local.replaySurgeCooldownSeconds,
-            replaySurgeCustomEnabled = if (raw.has("replaySurgeCustomEnabled")) decoded.replaySurgeCustomEnabled else local.replaySurgeCustomEnabled,
-            replaySurgeWindowSeconds = if (raw.has("replaySurgeWindowSeconds")) decoded.replaySurgeWindowSeconds else local.replaySurgeWindowSeconds,
-            replaySurgeMinBurstCount = if (raw.has("replaySurgeMinBurstCount")) decoded.replaySurgeMinBurstCount else local.replaySurgeMinBurstCount,
-            replaySurgeMinMultiplier = if (raw.has("replaySurgeMinMultiplier")) decoded.replaySurgeMinMultiplier else local.replaySurgeMinMultiplier,
-            replaySurgeBaselineFloor = if (raw.has("replaySurgeBaselineFloor")) decoded.replaySurgeBaselineFloor else local.replaySurgeBaselineFloor,
+            replaySurgeCustomEnabled = true,
+            replaySurgeWindowSeconds = if (raw.has("replaySurgeWindowSeconds") || rawMigratedLegacyPreset) decoded.replaySurgeWindowSeconds else local.replaySurgeWindowSeconds,
+            replaySurgeMinBurstCount = if (raw.has("replaySurgeMinBurstCount") || rawMigratedLegacyPreset) decoded.replaySurgeMinBurstCount else local.replaySurgeMinBurstCount,
+            replaySurgeMinMultiplier = if (raw.has("replaySurgeMinMultiplier") || rawMigratedLegacyPreset) decoded.replaySurgeMinMultiplier else local.replaySurgeMinMultiplier,
+            replaySurgeBaselineFloor = if (raw.has("replaySurgeBaselineFloor") || rawMigratedLegacyPreset) decoded.replaySurgeBaselineFloor else local.replaySurgeBaselineFloor,
             replaySurgePreSeconds = if (raw.has("replaySurgePreSeconds")) decoded.replaySurgePreSeconds else local.replaySurgePreSeconds,
             replaySurgePostSeconds = if (raw.has("replaySurgePostSeconds")) decoded.replaySurgePostSeconds else local.replaySurgePostSeconds,
             replaySurgeSmartExtend = if (raw.has("replaySurgeSmartExtend")) decoded.replaySurgeSmartExtend else local.replaySurgeSmartExtend,
@@ -122,6 +132,10 @@ internal object ConfigTransfer {
             replaySurgeAutoBookmarks = if (raw.has("replaySurgeAutoBookmarks")) decoded.replaySurgeAutoBookmarks else local.replaySurgeAutoBookmarks,
             replayManualIncrementalSave = if (raw.has("replayManualIncrementalSave")) decoded.replayManualIncrementalSave else local.replayManualIncrementalSave,
             replayHotkeyAction = if (raw.has("replayHotkeyAction")) decoded.replayHotkeyAction else local.replayHotkeyAction,
+            replayManualForwardPreSeconds = if (raw.has("replayManualForwardPreSeconds") && !raw.isNull("replayManualForwardPreSeconds")) decoded.replayManualForwardPreSeconds else local.replayManualForwardPreSeconds,
+            replayManualForwardPostSeconds = if (raw.has("replayManualForwardPostSeconds") && !raw.isNull("replayManualForwardPostSeconds")) decoded.replayManualForwardPostSeconds else local.replayManualForwardPostSeconds,
+            replayManualIncrementalOverlapSeconds = if (raw.has("replayManualIncrementalOverlapSeconds") && !raw.isNull("replayManualIncrementalOverlapSeconds")) decoded.replayManualIncrementalOverlapSeconds else local.replayManualIncrementalOverlapSeconds,
+            replaySurgeBitrateLagMaxSeconds = if (raw.has("replaySurgeBitrateLagMaxSeconds") && !raw.isNull("replaySurgeBitrateLagMaxSeconds")) decoded.replaySurgeBitrateLagMaxSeconds else local.replaySurgeBitrateLagMaxSeconds,
             recordDanmaku = if (raw.has("recordDanmaku")) decoded.recordDanmaku else local.recordDanmaku,
             autoConvertToMp4 = if (raw.has("autoConvertToMp4")) decoded.autoConvertToMp4 else local.autoConvertToMp4,
             // 安全护栏：绝不从外部配置文件静默开启自动删除源文件或自动清理开关

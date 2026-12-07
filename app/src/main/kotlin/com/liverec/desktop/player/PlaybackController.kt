@@ -33,6 +33,12 @@ import org.jetbrains.skia.ImageInfo
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.SwingUtilities
 
 /**
  * 播放器对外暴露的全部状态。UI 只读这个。
@@ -101,6 +107,10 @@ class PlaybackController private constructor(
     ))
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    /** 高频播放进度流（逐帧更新），供进度条、时间码、弹幕层、波形图播放头等局部订阅，避免每帧重组整个页面。 */
+    private val _positionMillisFlow = MutableStateFlow(0L)
+    val positionMillisFlow: StateFlow<Long> = _positionMillisFlow.asStateFlow()
+
     private val _frame = MutableStateFlow<ImageBitmap?>(null)
     val frame: StateFlow<ImageBitmap?> = _frame.asStateFlow()
 
@@ -109,9 +119,12 @@ class PlaybackController private constructor(
     private var openJob: Job? = null
     private var playJob: Job? = null
     private val commandMutex = Mutex()
-    // 不持有此锁等待视频连接/探测；close 和 seek 必须能从另一个线程打断它们。
+    // 不持有此锁等待视频连接/探测/Skia 拷帧；close 和 seek 必须能从另一个线程即时打断它们。
     private val pendingLock = Any()
+    private val cleanupLock = Any()
+    private val inFlightCleanups = LinkedHashSet<Future<*>>()
     private var playRequestedSinceOpen = false // 由 pendingLock 保护
+    @Volatile private var lastStateSyncNanos: Long = 0L
 
     @Volatile
     private var commandSeq: Int = 0
@@ -227,6 +240,10 @@ class PlaybackController private constructor(
     @Volatile
     private var playableFiles: List<File> = playlist
 
+    /** 与 [playableFiles] 一一对应的分段探测结果缓存，避免 seek/nudge/AB循环/切段重复触发 ffprobe。 */
+    @Volatile
+    private var playableInfos: List<MediaInfo> = emptyList()
+
     @Volatile
     private var markerCoverage = MarkerPlaybackCoverage(null, 0L)
 
@@ -248,10 +265,13 @@ class PlaybackController private constructor(
             paused = true
             playRequestedSinceOpen = false
             pendingSeekMillis = if (initialMarker == null && remoteInput?.isLive != true) startAtMillis.coerceAtLeast(0L) else 0L
+            val initialPos = if (remoteInput == null) pendingSeekMillis else 0L
+            _positionMillisFlow.value = initialPos
+            lastStateSyncNanos = System.nanoTime()
             _state.update {
                 it.copy(
                     phase = PlaybackPhase.PREPARING,
-                    positionMillis = if (remoteInput == null) pendingSeekMillis else 0L,
+                    positionMillis = initialPos,
                     canSeek = remoteInput == null,
                     error = null,
                 )
@@ -287,6 +307,7 @@ class PlaybackController private constructor(
                 return
             }
             playableFiles = playable.mapNotNull { (input) -> (input as? MediaInput.LocalFile)?.file }
+            playableInfos = playable.map { it.second }
             segmentStarts = starts
             segmentDurations = durations
             measuredDuration = total
@@ -309,6 +330,8 @@ class PlaybackController private constructor(
             }
             index = resolveSegment(target)
             local = (target - starts[index]).coerceAtLeast(0L)
+            _positionMillisFlow.value = target
+            lastStateSyncNanos = System.nanoTime()
             _state.update {
                 it.copy(
                     media = firstInfo,
@@ -389,7 +412,7 @@ class PlaybackController private constructor(
             if (remoteInput != null) {
                 // 不长期占着远程连接；点播从当前位置重开两路，直播回到直播边缘。
                 generation++
-                stopPlaybackLocked()
+                enqueueDetachedCleanup(detachPlaybackLocked())
                 resetClockAt(pos, keepPaused = true)
             } else {
                 scope.launch {
@@ -398,6 +421,8 @@ class PlaybackController private constructor(
                     }
                 }
             }
+            _positionMillisFlow.value = pos
+            lastStateSyncNanos = System.nanoTime()
             _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = pos) }
         }
     }
@@ -415,6 +440,8 @@ class PlaybackController private constructor(
             if (remoteInput == null && (s.phase == PlaybackPhase.PREPARING || segmentStarts.isEmpty())) {
                 val pending = globalMillis.coerceAtLeast(0L)
                 pendingSeekMillis = pending
+                _positionMillisFlow.value = pending
+                lastStateSyncNanos = System.nanoTime()
                 _state.update { it.copy(positionMillis = pending) }
                 return
             }
@@ -434,6 +461,8 @@ class PlaybackController private constructor(
         streamStartGlobalMillis = target
         segmentOffsetMillis = local
         resetClockAt(target, keepPaused = paused)
+        _positionMillisFlow.value = target
+        lastStateSyncNanos = System.nanoTime()
         _state.update {
             it.copy(
                 positionMillis = target,
@@ -737,39 +766,137 @@ class PlaybackController private constructor(
         _state.update { it.copy(hud = null) }
     }
 
+    private data class DetachedPlayback(
+        val source: FfmpegVideoSource?,
+        val audio: AudioOutput?,
+    ) {
+        val isEmpty: Boolean get() = source == null && audio == null
+    }
+
+    private data class BuiltFrame(
+        val image: Image,
+        val bitmap: ImageBitmap,
+    )
+
     override fun close() {
+        // 在 Swing EDT（UI 线程）调用时立即返回并由后台守护线程并行回收进程与声卡，杜绝关闭播放器卡死 UI；
+        // 在非 UI 线程（如单测或后台收尾）调用时并行终止并等待退出，保证返回瞬间零残留子进程。
+        closeInternal(awaitCompletion = !SwingUtilities.isEventDispatchThread())
+    }
+
+    /** 显式异步关闭：立即置关闭标志并摘除状态，将子进程与声卡回收卸载到后台守护线程。 */
+    fun closeAsync() {
+        closeInternal(awaitCompletion = false)
+    }
+
+    private fun closeInternal(awaitCompletion: Boolean) {
+        val submitted = ArrayList<Future<*>>(4)
         synchronized(pendingLock) {
-            if (closed) return
-            closed = true
-            commandSeq++
-            audioSpeedSeq++
-            generation++
-            scope.cancel()
-            openJob = null
-            probeProcess.close()
-            stopPlaybackLocked()
-            _frame.value = null
-            while (pendingClose.isNotEmpty()) {
-                runCatching { pendingClose.removeFirst().close() }
+            if (!closed) {
+                closed = true
+                commandSeq++
+                audioSpeedSeq++
+                generation++
+                openJob?.cancel()
+                openJob = null
+                val detached = detachPlaybackLocked()
+                val detachedProbe = probeProcess.detachActiveAndClose()
+                _frame.value = null
+                val imagesToClose = if (pendingClose.isEmpty()) {
+                    emptyList()
+                } else {
+                    pendingClose.toList().also { pendingClose.clear() }
+                }
+                scope.cancel()
+                // 在释放 pendingLock 前即登记所有清理任务，消除与并发 detach/close 之间的竞态窗口。
+                detachedProbe?.let { proc ->
+                    submitted += submitCleanupTask {
+                        if (proc.isAlive) runCatching { proc.terminatePlayerProcess() }
+                    }
+                }
+                submitted += enqueueDetachedCleanup(detached)
+                if (imagesToClose.isNotEmpty()) {
+                    submitted += submitCleanupTask {
+                        imagesToClose.forEach { img -> runCatching { img.close() } }
+                    }
+                }
             }
+        }
+
+        if (awaitCompletion) {
+            val allPending = synchronized(cleanupLock) {
+                (inFlightCleanups + submitted).toList()
+            }
+            awaitCleanupFutures(allPending)
         }
     }
 
     fun release() = close()
 
-    private fun interruptActivePlayback(seq: Int) {
-        synchronized(pendingLock) {
-            if (!closed && seq == commandSeq) stopPlaybackLocked()
+    private fun submitCleanupTask(block: () -> Unit): Future<*> {
+        val futureHolder = arrayOfNulls<Future<*>>(1)
+        val wrapper = Runnable {
+            try {
+                block()
+            } finally {
+                synchronized(GLOBAL_CLEANUP_LOCK) {
+                    val f = futureHolder[0]
+                    if (f != null) {
+                        GLOBAL_IN_FLIGHT_CLEANUPS.remove(f)
+                        synchronized(cleanupLock) {
+                            inFlightCleanups.remove(f)
+                        }
+                    }
+                }
+            }
+        }
+        return synchronized(GLOBAL_CLEANUP_LOCK) {
+            val future = CLEANUP_EXECUTOR.submit(wrapper)
+            futureHolder[0] = future
+            GLOBAL_IN_FLIGHT_CLEANUPS.add(future)
+            synchronized(cleanupLock) {
+                inFlightCleanups.add(future)
+            }
+            future
         }
     }
 
-    private fun stopPlaybackLocked() {
+    private fun enqueueDetachedCleanup(detached: DetachedPlayback): List<Future<*>> {
+        if (detached.isEmpty) return emptyList()
+        val tasks = ArrayList<Future<*>>(2)
+        detached.source?.let { src -> tasks += submitCleanupTask { runCatching { src.stop() } } }
+        detached.audio?.let { aud -> tasks += submitCleanupTask { runCatching { aud.release() } } }
+        return tasks
+    }
+
+    private fun awaitCleanupFutures(tasks: List<Future<*>>) {
+        for (future in tasks) {
+            try {
+                future.get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            } catch (_: Throwable) {
+                // 清理异常已在任务内部隔离
+            }
+        }
+    }
+
+    private fun interruptActivePlayback(seq: Int) {
+        val tasks = synchronized(pendingLock) {
+            if (!closed && seq == commandSeq) enqueueDetachedCleanup(detachPlaybackLocked()) else emptyList()
+        }
+        awaitCleanupFutures(tasks)
+    }
+
+    private fun detachPlaybackLocked(): DetachedPlayback {
         playJob?.cancel()
         playJob = null
-        source?.stop()
+        val src = source
         source = null
-        audio?.release()
+        val aud = audio
         audio = null
+        return DetachedPlayback(src, aud)
     }
 
     // ---------------------------------------------------------------- 内部
@@ -790,18 +917,37 @@ class PlaybackController private constructor(
     private fun MediaInfo.hasUsableVideo(input: MediaInput): Boolean =
         hasVideo && (!input.isRemote || width > 0 && height > 0)
 
+    private fun updatePlayableInfoLocked(index: Int, info: MediaInfo) {
+        if (index !in playableInfos.indices) return
+        val copy = playableInfos.toMutableList()
+        copy[index] = info
+        playableInfos = copy
+    }
+
     /** 启动第 [index] 段，从段内 [localMillis] 开始解码。需在 [commandMutex] 内调用。 */
     private suspend fun prepareSegmentLocked(index: Int, localMillis: Long, expectedSeq: Int) {
         if (closed || expectedSeq != commandSeq) return
         val input = remoteInput ?: playableFiles.getOrNull(index)?.let { MediaInput.LocalFile(it) } ?: return
-        // 远程 VOD seek 只重启两路解码，不重复下载探测数据。
-        val info = if (input.isRemote) _state.value.media else probe(input)
+        // 优先复用控制器内分段探测缓存；seek / nudge / AB 循环 / 切段不再重复拉起 ffprobe。
+        val info = if (input.isRemote) {
+            _state.value.media
+        } else {
+            playableInfos.getOrNull(index)?.takeIf { it != MediaInfo.EMPTY }
+                ?: probe(input).also { probed ->
+                    if (probed != MediaInfo.EMPTY) {
+                        synchronized(pendingLock) {
+                            updatePlayableInfoLocked(index, probed)
+                        }
+                    }
+                }
+        }
         val hasVideo = info.hasUsableVideo(input)
         val videoSource: FfmpegVideoSource?
         val output: AudioOutput?
+        val previousTasks: List<Future<*>>
         synchronized(pendingLock) {
             if (closed || expectedSeq != commandSeq) return
-            stopPlaybackLocked()
+            previousTasks = enqueueDetachedCleanup(detachPlaybackLocked())
             if (!hasVideo && !info.hasAudio) {
                 _state.update {
                     it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${input.playbackName}")
@@ -817,16 +963,26 @@ class PlaybackController private constructor(
             if (input.isRemote && (paused || atRemoteEnd)) {
                 // 远程准备/暂停定位只登记位置；开播时视频和音频从这一点一起拉流。
                 resetClock(keepPaused = true)
+                _positionMillisFlow.value = streamStartGlobalMillis
+                lastStateSyncNanos = System.nanoTime()
                 publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.ENDED)
                 return
             }
 
-            videoSource = if (hasVideo) FfmpegVideoSource(ffmpegPath, input, info) else null
+            videoSource = if (hasVideo) {
+                FfmpegVideoSource(ffmpegPath, input, info, poolSize = VIDEO_FRAME_POOL_SIZE)
+            } else {
+                null
+            }
             output = if (info.hasAudio) AudioOutput(ffmpegPath, input) else null
             // 在 start 之前登记，close/seek 可终止仍在等远程输入的视频进程。
             source = videoSource
             audio = output
         }
+
+        // 先回收上一段/上一次 seek 的解码进程与声卡，再启动新管道，避免双音轨争抢声卡且不持有 pendingLock。
+        awaitCleanupFutures(previousTasks)
+        if (closed || expectedSeq != commandSeq) return
 
         videoSource?.start(localMillis)
         synchronized(pendingLock) {
@@ -836,6 +992,8 @@ class PlaybackController private constructor(
             output?.start(localMillis, speed, startPaused = paused)
             audioClockUsable = true
             resetClock(keepPaused = paused)
+            _positionMillisFlow.value = streamStartGlobalMillis
+            lastStateSyncNanos = System.nanoTime()
             val token = ++generation
             publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING)
             if (!closed && generation == token) startLoop(videoSource, info, token)
@@ -843,7 +1001,16 @@ class PlaybackController private constructor(
     }
 
     private fun publishPreparedState(info: MediaInfo, index: Int, hasVideo: Boolean, phase: PlaybackPhase) {
-        _state.update { it.copy(media = info, segmentIndex = index, phase = phase, isAudioOnly = !hasVideo && info.hasAudio) }
+        val pos = streamStartGlobalMillis
+        _state.update {
+            it.copy(
+                media = info,
+                segmentIndex = index,
+                positionMillis = if (remoteInput == null) pos else cappedPosition(pos, it.durationMillis),
+                phase = phase,
+                isAudioOnly = !hasVideo && info.hasAudio,
+            )
+        }
     }
 
     private fun startLoop(videoSource: FfmpegVideoSource?, info: MediaInfo, myGeneration: Int) {
@@ -856,6 +1023,8 @@ class PlaybackController private constructor(
             var frameIndex = 0L
             val frameDurationMs = 1000.0 / fps
             val loopStreamStart = streamStartGlobalMillis
+            val frameImageInfo = ImageInfo(info.width, info.height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+            val rowBytes = info.width * 4
             AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$loopStreamStart")
 
             while (!closed && myGeneration == generation) {
@@ -891,21 +1060,55 @@ class PlaybackController private constructor(
                 }
 
                 frameIndex++
-                synchronized(pendingLock) {
-                    if (closed || myGeneration != generation) return@launch
-                    runCatching { publishFrame(bytes, info.width, info.height) }.onFailure {
+                // Skia 像素拷贝（数 MB 到数十 MB）在 pendingLock 外完成，不阻塞 UI 线程调用 pause/seek/close。
+                val builtFrame = runCatching { buildSkiaFrame(bytes, frameImageInfo, rowBytes) }
+                    .onFailure {
                         if (frameIndex == 1L) AppLog.w(TAG, "生成播放画面失败：${it.message}")
                     }
-                    if (closed || myGeneration != generation) return@launch
-                    decodedFrames = frameIndex
-                    val next = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
-                    _state.update {
-                        it.copy(
-                            positionMillis = if (remoteInput == null) next else cappedPosition(next, it.durationMillis),
-                            phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
-                        )
+                    .getOrNull()
+
+                var staleImage: Image? = null
+                var evictedImage: Image? = null
+                synchronized(pendingLock) {
+                    if (closed || myGeneration != generation) {
+                        staleImage = builtFrame?.image
+                    } else if (paused && frameIndex > 1L) {
+                        // 在无锁拷帧期间触发了 pause()：保留 pause() 记录的精确位置，丢弃过时帧避免位置/画面回跳。
+                        decodedFrames = frameIndex
+                        evictedImage = builtFrame?.image
+                    } else {
+                        if (builtFrame != null) {
+                            if (pendingClose.size >= 5) {
+                                evictedImage = pendingClose.removeFirst()
+                            }
+                            pendingClose.addLast(builtFrame.image)
+                            _frame.value = builtFrame.bitmap
+                        }
+                        decodedFrames = frameIndex
+                        val nextRaw = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
+                        val nextPos = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, _state.value.durationMillis)
+                        _positionMillisFlow.value = nextPos
+                        val targetPhase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
+                        val nowNanos = System.nanoTime()
+                        if (_state.value.phase != targetPhase ||
+                            frameIndex == 1L ||
+                            nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS
+                        ) {
+                            lastStateSyncNanos = nowNanos
+                            _state.update {
+                                it.copy(
+                                    positionMillis = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, it.durationMillis),
+                                    phase = targetPhase,
+                                )
+                            }
+                        }
                     }
                 }
+                if (staleImage != null) {
+                    runCatching { staleImage.close() }
+                    return@launch
+                }
+                evictedImage?.let { runCatching { it.close() } }
 
                 applyAbRepeatIfNeeded(myGeneration)
                 if (frameIndex == 1L && paused) {
@@ -930,7 +1133,13 @@ class PlaybackController private constructor(
                 if (paused) return@synchronized false
                 val pos = currentPositionMillis()
                 val segEnd = segmentStarts.getOrElse(segmentIndex) { 0L } + segmentDurations.getOrElse(segmentIndex) { 0L }
-                _state.update { it.copy(positionMillis = if (remoteInput == null) pos else cappedPosition(pos, segEnd)) }
+                val effectivePos = if (remoteInput == null) pos else cappedPosition(pos, segEnd)
+                _positionMillisFlow.value = effectivePos
+                val nowNanos = System.nanoTime()
+                if (nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS) {
+                    lastStateSyncNanos = nowNanos
+                    _state.update { it.copy(positionMillis = effectivePos) }
+                }
                 val audioDone = remoteInput != null && (audio?.isExhausted == true || audio?.failedBeforeSamples == true)
                 (segEnd > 0L && pos >= segEnd) || audioDone
             }
@@ -951,9 +1160,11 @@ class PlaybackController private constructor(
                 schedulePrepareLocked(0, 0L, 0L)
                 return
             }
-            stopPlaybackLocked()
-            val end = if (!failed && s.durationMillis > 0L) s.durationMillis else s.positionMillis
+            enqueueDetachedCleanup(detachPlaybackLocked())
+            val end = if (!failed && s.durationMillis > 0L) s.durationMillis else _positionMillisFlow.value
             resetClockAt(end, keepPaused = true)
+            _positionMillisFlow.value = end
+            lastStateSyncNanos = System.nanoTime()
             _state.update {
                 it.copy(
                     phase = if (failed) PlaybackPhase.FAILED else PlaybackPhase.ENDED,
@@ -985,6 +1196,9 @@ class PlaybackController private constructor(
                 // 直播 FLV 的容器时长常年偏短，以实际解出来的帧数为准
                 val delta = actualLocal - declaredLocal
                 segmentDurations[segmentIndex] = actualLocal
+                playableInfos.getOrNull(segmentIndex)?.let { cached ->
+                    updatePlayableInfoLocked(segmentIndex, cached.copy(durationMillis = actualLocal))
+                }
                 measuredDuration += delta
                 var acc = 0L
                 segmentStarts = LongArray(segmentDurations.size) { i -> acc.also { acc += segmentDurations[i] } }
@@ -1025,11 +1239,16 @@ class PlaybackController private constructor(
                 }
             }
 
-            else -> synchronized(pendingLock) {
-                if (closed || myGeneration != generation) return
-                stopPlaybackLocked()
-                resetClockAt(_state.value.durationMillis, keepPaused = true)
-                _state.update { it.copy(phase = PlaybackPhase.ENDED, positionMillis = it.durationMillis) }
+            else -> {
+                synchronized(pendingLock) {
+                    if (closed || myGeneration != generation) return
+                    enqueueDetachedCleanup(detachPlaybackLocked())
+                    val endPos = _state.value.durationMillis
+                    resetClockAt(endPos, keepPaused = true)
+                    _positionMillisFlow.value = endPos
+                    lastStateSyncNanos = System.nanoTime()
+                    _state.update { it.copy(phase = PlaybackPhase.ENDED, positionMillis = it.durationMillis) }
+                }
             }
         }
     }
@@ -1123,7 +1342,7 @@ class PlaybackController private constructor(
             return segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal
         }
         if (clockStartNanos == 0L) {
-            return _state.value.positionMillis
+            return _positionMillisFlow.value
         }
         val now = if (pausedAtNanos > 0L) pausedAtNanos else System.nanoTime()
         val elapsed = now - clockStartNanos - clockPausedNanos
@@ -1202,21 +1421,16 @@ class PlaybackController private constructor(
      */
     private val pendingClose = ArrayDeque<Image>()
 
-    /** 需持有 [pendingLock]，避免 close 后发布已经释放的帧。 */
-    private fun publishFrame(bytes: ByteArray, width: Int, height: Int) {
-        val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-        val image = Image.makeRaster(info, bytes, width * 4)
+    /** 在 [pendingLock] 之外将原始 BGRA 像素拷贝为 Skia Image 与 Compose ImageBitmap。 */
+    private fun buildSkiaFrame(bytes: ByteArray, imageInfo: ImageInfo, rowBytes: Int): BuiltFrame {
+        val image = Image.makeRaster(imageInfo, bytes, rowBytes)
         val bitmap = try {
             image.toComposeImageBitmap()
         } catch (e: Throwable) {
             image.close()
             throw e
         }
-        while (pendingClose.size >= 5) {
-            runCatching { pendingClose.removeFirst().close() }
-        }
-        pendingClose.addLast(image)
-        _frame.value = bitmap
+        return BuiltFrame(image, bitmap)
     }
 
     companion object {
@@ -1227,6 +1441,56 @@ class PlaybackController private constructor(
         }
 
         private const val TAG = "PlaybackController"
+
+        /**
+         * 视频帧池容量：Skia `Image.makeRaster` 会同步将字节拷贝进 native 内存，
+         * 读帧循环严格串行消费，2 份双缓冲即可安全无拷贝竞争，同时将每次 seek 的巨型数组分配量降低 75%。
+         */
+        private const val VIDEO_FRAME_POOL_SIZE = 2
+
+        /** 常规播放时向低频 [state] 同步 `positionMillis` 的节流间隔（兼容历史订阅方与测试，避免 60fps 全量重组）。 */
+        private const val STATE_POSITION_SYNC_INTERVAL_NANOS = 250_000_000L
+
+        private val CLEANUP_THREAD_SEQ = AtomicInteger(0)
+        private val CLEANUP_EXECUTOR = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "liverec-player-cleanup-${CLEANUP_THREAD_SEQ.incrementAndGet()}").apply {
+                isDaemon = true
+            }
+        }
+        private val GLOBAL_CLEANUP_LOCK = Any()
+        private val GLOBAL_IN_FLIGHT_CLEANUPS = LinkedHashSet<Future<*>>()
+
+        /**
+         * 等待所有播放器实例正在后台执行的子进程与声卡回收完成。
+         * 供应用退出收尾（如 `finishBackendShutdown`）调用，防止 EDT 异步关闭后进程退出前遗留孤儿 ffmpeg。
+         */
+        fun awaitPendingCleanups(timeoutMillis: Long = 2_000L) {
+            val deadlineNanos = System.nanoTime() + timeoutMillis.coerceAtLeast(0L) * 1_000_000L
+            while (true) {
+                val pending = synchronized(GLOBAL_CLEANUP_LOCK) { GLOBAL_IN_FLIGHT_CLEANUPS.toList() }
+                if (pending.isEmpty()) return
+                var timedOut = false
+                for (future in pending) {
+                    val remainingNanos = deadlineNanos - System.nanoTime()
+                    if (remainingNanos <= 0L) {
+                        timedOut = true
+                        break
+                    }
+                    try {
+                        future.get(remainingNanos, TimeUnit.NANOSECONDS)
+                    } catch (_: TimeoutException) {
+                        timedOut = true
+                        break
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    } catch (_: Throwable) {
+                        // 单个任务清理失败不影响继续等待其他任务
+                    }
+                }
+                if (timedOut) return
+            }
+        }
 
         /**
          * 音频时钟健康探测的窗口。

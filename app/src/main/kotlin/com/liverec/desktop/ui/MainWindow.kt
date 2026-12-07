@@ -4,9 +4,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
@@ -26,12 +28,15 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -42,8 +47,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -95,7 +98,6 @@ import com.liverec.desktop.ui.components.WindowEdgeResizeHandles
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.components.desktopPressScale
-import com.liverec.desktop.ui.components.isDrillForwardTransition
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.PlayerScreen
 import com.liverec.desktop.ui.screens.*
@@ -108,6 +110,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -173,46 +178,13 @@ fun MainWindow(
     val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
 
-    val config by MonitorHost.config.collectAsState()
-    val streamers by MonitorHost.streamers.collectAsState()
-    val statuses by MonitorHost.statuses.collectAsState()
-    val isMonitoring by MonitorHost.running.collectAsState()
-
-    val sessions by RecordingController.sessions.collectAsState()
-    val replaySessions by ReplayController.sessions.collectAsState()
-    val convertTasks by ConversionController.tasks.collectAsState()
-    val exportJobs by EditingExportController.jobs.collectAsState()
-    val subtitleJobs by SubtitleService.jobs.collectAsState()
-
-    val liveCount = remember(streamers, statuses) {
-        streamers.count {
-            when (statuses[it.id]?.phase) {
-                MonitorPhase.RECORDING, MonitorPhase.REPLAY_BUFFERING, MonitorPhase.WATCH_ONLY, MonitorPhase.QUEUED -> true
-                else -> false
-            }
-        }
-    }
-    val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
-    val replayCount = replaySessions.count { it.phase == ReplayPhase.BUFFERING }
-    val convertingCount = activeBackgroundTaskCount(convertTasks, exportJobs, subtitleJobs)
-
-    val totalKbps = sessions.sumOf { it.stats.kbps } + replaySessions.sumOf { it.kbps }
-    val rootDir = remember(config.recordingRootPath) { RecordingStorage.root() }
-    val diskSpace by produceState(initialValue = 0L to 0L, rootDir) {
-        while (true) {
-            value = withContext(Dispatchers.IO) {
-                rootDir.usableSpace to rootDir.totalSpace
-            }
-            delay(10_000L)
-        }
-    }
-    val diskFreeBytes = diskSpace.first
-    val diskTotalBytes = diskSpace.second
-    val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
-
-    val isDark = config.themeMode != "light"
+    // 根部只订阅主题模式；录制/回放/转码/主播状态全部下沉到侧栏角标、遥测卡与各页面内部。
+    val themeMode by remember {
+        MonitorHost.config.map { it.themeMode }.distinctUntilChanged()
+    }.collectAsState(initial = MonitorHost.config.value.themeMode)
+    val isDark = themeMode != "light"
     val modalBlurTracker = remember { ModalBlurTracker() }
-    val chromeActions = remember(windowState, windowState?.placement, onCloseWindow) {
+    val chromeActions = remember(windowScope, windowState, windowState?.placement, onCloseWindow) {
         if (windowScope == null || windowState == null) {
             null
         } else {
@@ -301,7 +273,7 @@ fun MainWindow(
             }
 
             ThemeTransitionHost(
-                currentThemeMode = config.themeMode,
+                currentThemeMode = themeMode,
                 onCommitTheme = { nextMode ->
                     MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                 },
@@ -327,40 +299,21 @@ fun MainWindow(
                     )
                 } else {
                     // 播放器是**叠在上面的一层**，不是整窗替换，保留底层页面状态。
-                    val backdropBlurred = modalBlurTracker.activeCount > 0 || isDraggingExternal
-                    val blurRadius by animateDpAsState(
-                        targetValue = if (backdropBlurred) 9.dp else 0.dp,
-                        animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
-                        label = "backdrop_blur_dp",
-                    )
+                    // 弹窗遮罩由 DesktopModalDialog 自带柔和半透明压暗层承担，不再对整窗施加实时 GPU Blur。
+                    val onSelectNav = remember {
+                        { nav: NavItem ->
+                            selectedNav = nav
+                            usageOpen = false
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(AppleColors.WindowBackground)
-                            .then(
-                                if (blurRadius > 0.dp) {
-                                    Modifier.blur(blurRadius, BlurredEdgeTreatment.Unbounded)
-                                } else {
-                                    Modifier
-                                },
-                            ),
+                            .background(AppleColors.WindowBackground),
                     ) {
-                        MacSidebar(
+                        LiveMacSidebar(
                             selected = selectedNav,
-                            onSelect = {
-                                selectedNav = it
-                                usageOpen = false
-                            },
-                            liveBadge = liveCount,
-                            recordingBadge = recordingCount,
-                            replayBadge = replayCount,
-                            convertingBadge = convertingCount,
-                            isMonitoring = isMonitoring,
-                            totalKbps = totalKbps,
-                            diskFreeBytes = diskFreeBytes,
-                            diskTotalBytes = diskTotalBytes,
-                            diskRootPath = rootDir.absolutePath,
-                            isLowDisk = isLowDisk,
+                            onSelect = onSelectNav,
                             isDark = isDark,
                             modifier = Modifier
                                 .width(204.dp)
@@ -384,15 +337,8 @@ fun MainWindow(
                             AnimatedContent(
                                 targetState = usageOpen to selectedNav,
                                 transitionSpec = {
-                                    if (initialState.first != targetState.first) {
-                                        AppMotion.drillTransitionSpec(
-                                            isForward = isDrillForwardTransition(initialState.first, targetState.first),
-                                        )
-                                    } else {
-                                        AppMotion.pageTransitionSpec(
-                                            direction = targetState.second.ordinal.compareTo(initialState.second.ordinal),
-                                        )
-                                    }
+                                    fadeIn(tween(durationMillis = 90, easing = AppMotion.EaseOutFluid)) togetherWith
+                                        fadeOut(tween(durationMillis = 70, easing = AppMotion.EaseOutFluid))
                                 },
                                 label = "main_nav_transition",
                             ) { (isUsage, nav) ->
@@ -578,6 +524,147 @@ internal fun formatReplaySavedToastMessage(event: ReplaySaveEvent.Saved): String
     }
 }
 
+private data class SidebarActivitySummary(
+    val isMonitoring: Boolean,
+    val recordingCount: Int,
+    val replayCount: Int,
+    val totalKbps: Int,
+)
+
+private fun countLiveStreamers(
+    streamers: List<com.liverec.desktop.data.Streamer>,
+    statuses: Map<String, com.liverec.desktop.monitor.RoomStatus>,
+): Int = streamers.count {
+    when (statuses[it.id]?.phase) {
+        MonitorPhase.RECORDING,
+        MonitorPhase.REPLAY_BUFFERING,
+        MonitorPhase.WATCH_ONLY,
+        MonitorPhase.QUEUED,
+        -> true
+        else -> false
+    }
+}
+
+@Composable
+private fun LiveMacSidebar(
+    selected: NavItem,
+    onSelect: (NavItem) -> Unit,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    MacSidebarShell(
+        selected = selected,
+        onSelect = onSelect,
+        isDark = isDark,
+        modifier = modifier,
+        navItemBadge = { item ->
+            when (item) {
+                NavItem.MONITOR -> {
+                    val liveCount by remember {
+                        combine(MonitorHost.streamers, MonitorHost.statuses, ::countLiveStreamers)
+                            .distinctUntilChanged()
+                    }.collectAsState(
+                        initial = countLiveStreamers(MonitorHost.streamers.value, MonitorHost.statuses.value),
+                    )
+                    if (liveCount > 0) "$liveCount" else null
+                }
+                NavItem.CONVERSION -> {
+                    val convertingCount by remember {
+                        combine(
+                            ConversionController.tasks,
+                            EditingExportController.jobs,
+                            SubtitleService.jobs,
+                            ::activeBackgroundTaskCount,
+                        ).distinctUntilChanged()
+                    }.collectAsState(
+                        initial = activeBackgroundTaskCount(
+                            ConversionController.tasks.value,
+                            EditingExportController.jobs.value,
+                            SubtitleService.jobs.value,
+                        ),
+                    )
+                    if (convertingCount > 0) "$convertingCount" else null
+                }
+                else -> null
+            }
+        },
+        telemetryCard = { LiveSidebarTelemetryCard() },
+    )
+}
+
+@Composable
+private fun LiveSidebarTelemetryCard() {
+    val recordingRootPath by remember {
+        MonitorHost.config.map { it.recordingRootPath }.distinctUntilChanged()
+    }.collectAsState(initial = MonitorHost.config.value.recordingRootPath)
+    val rootDir = remember(recordingRootPath) { RecordingStorage.root() }
+    val diskSpace by produceState(initialValue = 0L to 0L, rootDir) {
+        while (true) {
+            value = withContext(Dispatchers.IO) {
+                rootDir.usableSpace to rootDir.totalSpace
+            }
+            delay(10_000L)
+        }
+    }
+    val diskFreeBytes = diskSpace.first
+    val diskTotalBytes = diskSpace.second
+    val isLowDisk = diskFreeBytes in 1 until 10L * 1024 * 1024 * 1024
+
+    SidebarTelemetryCardShell(
+        diskFreeBytes = diskFreeBytes,
+        diskTotalBytes = diskTotalBytes,
+        diskRootPath = rootDir.absolutePath,
+        isLowDisk = isLowDisk,
+        activityPill = { LiveSidebarActivityPill() },
+    )
+}
+
+@Composable
+private fun LiveSidebarActivityPill() {
+    val summary by remember {
+        val recFlow = RecordingController.sessions
+            .map { list ->
+                val count = list.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
+                val kbps = list.sumOf { it.stats.kbps }
+                count to kbps
+            }
+            .distinctUntilChanged()
+        val replayFlow = ReplayController.sessions
+            .map { list ->
+                val count = list.count { it.phase == ReplayPhase.BUFFERING }
+                val kbps = list.sumOf { it.kbps }
+                count to kbps
+            }
+            .distinctUntilChanged()
+        combine(MonitorHost.running, recFlow, replayFlow) { isMonitoring, (recCount, recKbps), (replayCount, replayKbps) ->
+            SidebarActivitySummary(
+                isMonitoring = isMonitoring,
+                recordingCount = recCount,
+                replayCount = replayCount,
+                totalKbps = recKbps + replayKbps,
+            )
+        }.distinctUntilChanged()
+    }.collectAsState(
+        initial = remember {
+            val recList = RecordingController.sessions.value
+            val replayList = ReplayController.sessions.value
+            SidebarActivitySummary(
+                isMonitoring = MonitorHost.running.value,
+                recordingCount = recList.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING },
+                replayCount = replayList.count { it.phase == ReplayPhase.BUFFERING },
+                totalKbps = recList.sumOf { it.stats.kbps } + replayList.sumOf { it.kbps },
+            )
+        },
+    )
+
+    SidebarActivityPillContent(
+        recordingBadge = summary.recordingCount,
+        replayBadge = summary.replayCount,
+        isMonitoring = summary.isMonitoring,
+        totalKbps = summary.totalKbps,
+    )
+}
+
 @Composable
 internal fun MacSidebar(
     selected: NavItem,
@@ -594,6 +681,46 @@ internal fun MacSidebar(
     isDark: Boolean,
     modifier: Modifier = Modifier,
     replayBadge: Int = 0,
+) {
+    MacSidebarShell(
+        selected = selected,
+        onSelect = onSelect,
+        isDark = isDark,
+        modifier = modifier,
+        navItemBadge = { item ->
+            when (item) {
+                NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge" else null
+                NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge" else null
+                else -> null
+            }
+        },
+        telemetryCard = {
+            SidebarTelemetryCardShell(
+                diskFreeBytes = diskFreeBytes,
+                diskTotalBytes = diskTotalBytes,
+                diskRootPath = diskRootPath,
+                isLowDisk = isLowDisk,
+                activityPill = {
+                    SidebarActivityPillContent(
+                        recordingBadge = recordingBadge,
+                        replayBadge = replayBadge,
+                        isMonitoring = isMonitoring,
+                        totalKbps = totalKbps,
+                    )
+                },
+            )
+        },
+    )
+}
+
+@Composable
+private fun MacSidebarShell(
+    selected: NavItem,
+    onSelect: (NavItem) -> Unit,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    navItemBadge: @Composable (NavItem) -> String?,
+    telemetryCard: @Composable () -> Unit,
 ) {
     Surface(
         modifier = modifier,
@@ -645,310 +772,348 @@ internal fun MacSidebar(
                         }
                     }
 
-                // 侧边导航选项（共享滑动绿框胶囊：上下切换连续顺滑过渡，不闪烁跳变）
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    val itemBounds = remember { mutableStateMapOf<NavItem, Pair<Float, Float>>() }
-                    val indicatorY = remember { Animatable(0f) }
-                    val indicatorHeight = remember { Animatable(0f) }
-                    var lastSelected by remember { mutableStateOf<NavItem?>(null) }
-                    val targetBounds = itemBounds[selected]
-                    val density = LocalDensity.current
+                    // 侧边导航选项（共享滑动绿框胶囊：在绘制阶段读取 Animatable，滑行期间 0 重组导航项）
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        val itemBounds = remember { mutableStateMapOf<NavItem, Pair<Float, Float>>() }
+                        val indicatorY = remember { Animatable(0f) }
+                        val indicatorHeight = remember { Animatable(0f) }
+                        var lastSelected by remember { mutableStateOf<NavItem?>(null) }
+                        val targetBounds = itemBounds[selected]
 
-                    LaunchedEffect(selected, targetBounds) {
-                        val bounds = targetBounds ?: return@LaunchedEffect
-                        val (targetY, targetH) = bounds
-                        val prev = lastSelected
-                        lastSelected = selected
-                        if (prev == null || prev == selected || indicatorHeight.value <= 0.5f) {
-                            indicatorY.snapTo(targetY)
-                            indicatorHeight.snapTo(targetH)
-                        } else {
-                            coroutineScope {
-                                launch { indicatorY.animateTo(targetY, AppMotion.NavIndicatorSpring) }
-                                launch { indicatorHeight.animateTo(targetH, AppMotion.NavIndicatorSpring) }
+                        LaunchedEffect(selected, targetBounds) {
+                            val bounds = targetBounds ?: return@LaunchedEffect
+                            val (targetY, targetH) = bounds
+                            val prev = lastSelected
+                            lastSelected = selected
+                            if (prev == null || prev == selected || indicatorHeight.value <= 0.5f) {
+                                indicatorY.snapTo(targetY)
+                                indicatorHeight.snapTo(targetH)
+                            } else {
+                                coroutineScope {
+                                    launch { indicatorY.animateTo(targetY, AppMotion.NavIndicatorSpring) }
+                                    launch { indicatorHeight.animateTo(targetH, AppMotion.NavIndicatorSpring) }
+                                }
                             }
                         }
-                    }
 
-                    if (targetBounds != null && indicatorHeight.value > 0.5f) {
-                        val pillShape = RoundedCornerShape(9.dp)
-                        val borderColor = AppleColors.Accent.copy(alpha = if (isDark) 0.56f else 0.42f)
-                        val travelDeltaDp = with(density) {
-                            abs(targetBounds.first - indicatorY.value).toDp().value
+                        val accentSoft = AppleColors.AccentSoft
+                        val accent = AppleColors.Accent
+                        val borderColor = remember(accent, isDark) {
+                            accent.copy(alpha = if (isDark) 0.56f else 0.42f)
                         }
-                        val barHeight = 14.dp + (travelDeltaDp * 0.14f).coerceAtMost(8f).dp
-                        Box(
+                        Spacer(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(with(density) { indicatorHeight.value.toDp() })
-                                .graphicsLayer { translationY = indicatorY.value }
-                                .clip(pillShape)
-                                .background(AppleColors.AccentSoft)
-                                .border(1.dp, borderColor, pillShape),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 7.dp)
-                                    .width(3.dp)
-                                    .height(barHeight)
-                                    .clip(CircleShape)
-                                    .background(AppleColors.Accent),
-                            )
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        NavItem.entries.forEach { item ->
-                            if (item == NavItem.MONITOR || item == NavItem.SETTINGS) {
-                                Text(
-                                    if (item == NavItem.MONITOR) "工作空间" else "偏好设置",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = AppleColors.LabelTertiary,
-                                    modifier = Modifier.padding(
-                                        start = 10.dp,
-                                        top = if (item == NavItem.SETTINGS) 11.dp else 0.dp,
-                                        bottom = 4.dp,
-                                    ),
-                                )
-                            }
-                            val isSelected = selected == item
-                            val badge = when (item) {
-                                NavItem.MONITOR -> if (liveBadge > 0) "$liveBadge" else null
-                                NavItem.CONVERSION -> if (convertingBadge > 0) "$convertingBadge" else null
-                                else -> null
-                            }
-
-                            val badgeColor = when (item) {
-                                NavItem.MONITOR -> AppleColors.SystemRed
-                                NavItem.CONVERSION -> AppleColors.Accent
-                                else -> AppleColors.Accent
-                            }
-
-                            MacSidebarItem(
-                                item = item,
-                                selected = isSelected,
-                                badge = badge,
-                                badgeColor = badgeColor,
-                                onClick = { onSelect(item) },
-                                useSharedIndicator = true,
-                                modifier = Modifier.onPlaced { coords ->
-                                    val bounds = coords.positionInParent().y to coords.size.height.toFloat()
-                                    if (itemBounds[item] != bounds) {
-                                        itemBounds[item] = bounds
-                                    }
+                                .matchParentSize()
+                                .drawBehind {
+                                    val bounds = targetBounds ?: return@drawBehind
+                                    val h = indicatorHeight.value
+                                    if (h <= 0.5f) return@drawBehind
+                                    val y = indicatorY.value
+                                    val cornerPx = 9.dp.toPx()
+                                    drawRoundRect(
+                                        color = accentSoft,
+                                        topLeft = Offset(0f, y),
+                                        size = Size(size.width, h),
+                                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                    )
+                                    val strokePx = 1.dp.toPx()
+                                    val halfStroke = strokePx * 0.5f
+                                    drawRoundRect(
+                                        color = borderColor,
+                                        topLeft = Offset(halfStroke, y + halfStroke),
+                                        size = Size(
+                                            (size.width - strokePx).coerceAtLeast(0f),
+                                            (h - strokePx).coerceAtLeast(0f),
+                                        ),
+                                        cornerRadius = CornerRadius(
+                                            (cornerPx - halfStroke).coerceAtLeast(0f),
+                                            (cornerPx - halfStroke).coerceAtLeast(0f),
+                                        ),
+                                        style = Stroke(width = strokePx),
+                                    )
+                                    val travelDeltaDp = abs(bounds.first - y) / density
+                                    val barHeightPx = (14f + (travelDeltaDp * 0.14f).coerceAtMost(8f)).dp.toPx()
+                                    val barWidthPx = 3.dp.toPx()
+                                    val barCorner = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
+                                    drawRoundRect(
+                                        color = accent,
+                                        topLeft = Offset(7.dp.toPx(), y + (h - barHeightPx) * 0.5f),
+                                        size = Size(barWidthPx, barHeightPx),
+                                        cornerRadius = barCorner,
+                                    )
                                 },
-                            )
-                        }
-                    }
-                }
-            }
+                        )
 
-            Spacer(Modifier.height(10.dp))
-            // 底部一体化运行态与磁盘遥测仪表卡（顶光微立体材质）
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                val diskTooltip = if (diskTotalBytes > 0L) {
-                    "已用 ${Format.formatBytes(diskTotalBytes - diskFreeBytes)} / 共 ${Format.formatBytes(diskTotalBytes)} · $diskRootPath"
-                } else {
-                    diskRootPath
-                }
-                val usedFraction = if (diskTotalBytes > 0) {
-                    ((diskTotalBytes - diskFreeBytes).toFloat() / diskTotalBytes.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                val smoothUsedFraction by animateFloatAsState(
-                    targetValue = usedFraction,
-                    animationSpec = AppMotion.ProgressSpring,
-                    label = "disk_used_fraction",
-                )
-                val telemetryShape = RoundedCornerShape(14.dp)
-                AppTooltip(text = diskTooltip) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .appleCardSurface(telemetryShape)
-                            .let { mod ->
-                                if (isLowDisk) mod.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.55f), telemetryShape) else mod
-                            }
-                            .padding(horizontal = 11.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val pillBg = when {
-                            recordingBadge > 0 -> StatusColors.RecordingBg
-                            replayBadge > 0 -> StatusColors.InfoBg
-                            isMonitoring -> AppleColors.AccentSoft
-                            else -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(pillBg)
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            if (recordingBadge > 0 || replayBadge > 0) {
-                                val mixed = recordingBadge > 0 && replayBadge > 0
-                                val activityColor = if (recordingBadge > 0) StatusColors.Recording else StatusColors.Info
-                                val activityText = when {
-                                    mixed -> "录制 $recordingBadge 路 · 回放 $replayBadge 路"
-                                    recordingBadge > 0 -> "$recordingBadge 路录制中"
-                                    else -> "$replayBadge 路回放缓冲"
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            NavItem.entries.forEach { item ->
+                                if (item == NavItem.MONITOR || item == NavItem.SETTINGS) {
+                                    Text(
+                                        if (item == NavItem.MONITOR) "工作空间" else "偏好设置",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AppleColors.LabelTertiary,
+                                        modifier = Modifier.padding(
+                                            start = 10.dp,
+                                            top = if (item == NavItem.SETTINGS) 11.dp else 0.dp,
+                                            bottom = 4.dp,
+                                        ),
+                                    )
                                 }
-                                PulsingDot(color = activityColor, size = 6.dp, pulsing = true)
-                                val speedText = if (totalKbps > 0) "${Format.formatBytes((totalKbps * 1024L) / 8L)}/s" else ""
-                                val speedSuffix = when {
-                                    speedText.isEmpty() -> ""
-                                    mixed -> "\n总速率 · $speedText"
-                                    else -> " · $speedText"
+                                val isSelected = selected == item
+                                val badgeColor = when (item) {
+                                    NavItem.MONITOR -> AppleColors.SystemRed
+                                    NavItem.CONVERSION -> AppleColors.Accent
+                                    else -> AppleColors.Accent
                                 }
-                                Text(
-                                    text = activityText + speedSuffix,
-                                    fontSize = 11.sp,
-                                    style = TabularNumberStyle,
-                                    color = if (recordingBadge > 0) AppleColors.DangerText else activityColor,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            } else {
-                                PulsingDot(
-                                    color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
-                                    size = 6.dp,
-                                    pulsing = false,
-                                )
-                                Text(
-                                    text = if (isMonitoring) "监控调度中" else "监控已暂停",
-                                    fontSize = 11.sp,
-                                    color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
+                                val onItemClick = remember(onSelect, item) { { onSelect(item) } }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
-                                    fontSize = 11.sp,
-                                    color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelTertiary,
-                                    fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
-                                )
-                                Text(
-                                    text = Format.formatBytes(diskFreeBytes),
-                                    fontSize = 11.sp,
-                                    style = TabularNumberStyle,
-                                    color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            val gaugeBrush = if (isLowDisk) {
-                                Brush.horizontalGradient(listOf(AppleColors.SystemOrange, AppleColors.SystemRed))
-                            } else {
-                                Brush.horizontalGradient(listOf(AppleColors.Accent, AppleColors.SystemTeal))
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(CircleShape)
-                                    .background(AppleColors.SurfaceElevated),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(smoothUsedFraction)
-                                        .fillMaxHeight()
-                                        .clip(CircleShape)
-                                        .background(gaugeBrush),
+                                MacSidebarItem(
+                                    item = item,
+                                    selected = isSelected,
+                                    badge = navItemBadge(item),
+                                    badgeColor = badgeColor,
+                                    onClick = onItemClick,
+                                    useSharedIndicator = true,
+                                    modifier = Modifier.onPlaced { coords ->
+                                        val bounds = coords.positionInParent().y to coords.size.height.toFloat()
+                                        if (itemBounds[item] != bounds) {
+                                            itemBounds[item] = bounds
+                                        }
+                                    },
                                 )
                             }
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Spacer(Modifier.height(10.dp))
+                // 底部一体化运行态与磁盘遥测仪表卡（顶光微立体材质）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = AppVersion.display,
-                        style = TabularNumberStyle,
-                        fontSize = 11.sp,
-                        color = AppleColors.LabelTertiary,
-                    )
-                    com.liverec.desktop.ui.components.AppTooltip(
-                        text = if (isDark) "切换到浅色主题" else "切换到深色主题",
+                    telemetryCard()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val themeController = LocalThemeTransitionController.current
-                        var toggleCenterInRoot by remember { mutableStateOf<Offset?>(null) }
-                        val themeInteraction = remember { MutableInteractionSource() }
-                        val themeHovered by themeInteraction.collectIsHoveredAsState()
-                        val themeBg by animateColorAsState(
-                            targetValue = if (themeHovered) {
-                                if (isDark) Color(0xFF232530) else Color(0xFFF5F7FA)
-                            } else {
-                                AppleColors.CardBackground
-                            },
-                            animationSpec = tween(AppMotion.QuickDurationMs),
-                            label = "theme_toggle_bg",
+                        Text(
+                            text = AppVersion.display,
+                            style = TabularNumberStyle,
+                            fontSize = 11.sp,
+                            color = AppleColors.LabelTertiary,
                         )
-                        val iconRotation by animateFloatAsState(
-                            targetValue = if (isDark) 0f else 180f,
-                            animationSpec = AppMotion.NavIndicatorSpring,
-                            label = "theme_icon_spin",
-                        )
-                        Row(
-                            modifier = Modifier
-                                .onGloballyPositioned { coords ->
-                                    toggleCenterInRoot = coords.boundsInRoot().center
-                                }
-                                .desktopPressScale(themeInteraction, targetScale = 0.96f)
-                                .clip(CircleShape)
-                                .background(themeBg)
-                                .border(0.6.dp, AppleColors.HairlineBorder, CircleShape)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(interactionSource = themeInteraction, indication = null) {
-                                    val nextMode = if (isDark) "light" else "dark"
-                                    if (themeController != null) {
-                                        themeController.requestThemeChange(nextMode, toggleCenterInRoot)
-                                    } else {
-                                        MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        com.liverec.desktop.ui.components.AppTooltip(
+                            text = if (isDark) "切换到浅色主题" else "切换到深色主题",
                         ) {
-                            Icon(
-                                imageVector = if (isDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
-                                contentDescription = null,
-                                tint = if (isDark) AppleColors.LabelSecondary else AppleColors.SystemOrange,
+                            val themeController = LocalThemeTransitionController.current
+                            var toggleCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+                            val themeInteraction = remember { MutableInteractionSource() }
+                            val themeHovered by themeInteraction.collectIsHoveredAsState()
+                            val themeBg by animateColorAsState(
+                                targetValue = if (themeHovered) {
+                                    if (isDark) Color(0xFF232530) else Color(0xFFF5F7FA)
+                                } else {
+                                    AppleColors.CardBackground
+                                },
+                                animationSpec = tween(AppMotion.QuickDurationMs),
+                                label = "theme_toggle_bg",
+                            )
+                            val iconRotation by animateFloatAsState(
+                                targetValue = if (isDark) 0f else 180f,
+                                animationSpec = AppMotion.NavIndicatorSpring,
+                                label = "theme_icon_spin",
+                            )
+                            Row(
                                 modifier = Modifier
-                                    .size(12.dp)
-                                    .graphicsLayer { rotationZ = iconRotation },
-                            )
-                            Text(
-                                text = if (isDark) "深色" else "浅色",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleColors.LabelPrimary,
-                            )
+                                    .onGloballyPositioned { coords ->
+                                        toggleCenterInRoot = coords.boundsInRoot().center
+                                    }
+                                    .desktopPressScale(themeInteraction, targetScale = 0.96f)
+                                    .clip(CircleShape)
+                                    .background(themeBg)
+                                    .border(0.6.dp, AppleColors.HairlineBorder, CircleShape)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(interactionSource = themeInteraction, indication = null) {
+                                        val nextMode = if (isDark) "light" else "dark"
+                                        if (themeController != null) {
+                                            themeController.requestThemeChange(nextMode, toggleCenterInRoot)
+                                        } else {
+                                            MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isDark) Icons.Outlined.DarkMode else Icons.Outlined.LightMode,
+                                    contentDescription = null,
+                                    tint = if (isDark) AppleColors.LabelSecondary else AppleColors.SystemOrange,
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .graphicsLayer { rotationZ = iconRotation },
+                                )
+                                Text(
+                                    text = if (isDark) "深色" else "浅色",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppleColors.LabelPrimary,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SidebarTelemetryCardShell(
+    diskFreeBytes: Long,
+    diskTotalBytes: Long,
+    diskRootPath: String,
+    isLowDisk: Boolean,
+    activityPill: @Composable () -> Unit,
+) {
+    val diskTooltip = if (diskTotalBytes > 0L) {
+        "已用 ${Format.formatBytes(diskTotalBytes - diskFreeBytes)} / 共 ${Format.formatBytes(diskTotalBytes)} · $diskRootPath"
+    } else {
+        diskRootPath
+    }
+    val usedFraction = if (diskTotalBytes > 0) {
+        ((diskTotalBytes - diskFreeBytes).toFloat() / diskTotalBytes.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val smoothUsedFraction by animateFloatAsState(
+        targetValue = usedFraction,
+        animationSpec = AppMotion.ProgressSpring,
+        label = "disk_used_fraction",
+    )
+    val telemetryShape = remember { RoundedCornerShape(14.dp) }
+    val accent = AppleColors.Accent
+    val gaugeBrush = remember(isLowDisk, accent) {
+        if (isLowDisk) {
+            Brush.horizontalGradient(listOf(AppleColors.SystemOrange, AppleColors.SystemRed))
+        } else {
+            Brush.horizontalGradient(listOf(accent, AppleColors.SystemTeal))
+        }
+    }
+    AppTooltip(text = diskTooltip) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleCardSurface(telemetryShape)
+                .let { mod ->
+                    if (isLowDisk) mod.border(1.dp, AppleColors.SystemRed.copy(alpha = 0.55f), telemetryShape) else mod
+                }
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            activityPill()
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isLowDisk) "空间严重不足" else "录制盘剩余",
+                        fontSize = 11.sp,
+                        color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelTertiary,
+                        fontWeight = if (isLowDisk) FontWeight.Bold else FontWeight.Normal,
+                    )
+                    Text(
+                        text = Format.formatBytes(diskFreeBytes),
+                        fontSize = 11.sp,
+                        style = TabularNumberStyle,
+                        color = if (isLowDisk) AppleColors.DangerText else AppleColors.LabelPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(AppleColors.SurfaceElevated),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(smoothUsedFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(gaugeBrush),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarActivityPillContent(
+    recordingBadge: Int,
+    replayBadge: Int,
+    isMonitoring: Boolean,
+    totalKbps: Int,
+) {
+    val pillBg = when {
+        recordingBadge > 0 -> StatusColors.RecordingBg
+        replayBadge > 0 -> StatusColors.InfoBg
+        isMonitoring -> AppleColors.AccentSoft
+        else -> AppleColors.SurfaceElevated.copy(alpha = 0.65f)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(pillBg)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+    ) {
+        if (recordingBadge > 0 || replayBadge > 0) {
+            val mixed = recordingBadge > 0 && replayBadge > 0
+            val activityColor = if (recordingBadge > 0) StatusColors.Recording else StatusColors.Info
+            val activityText = when {
+                mixed -> "录制 $recordingBadge 路 · 回放 $replayBadge 路"
+                recordingBadge > 0 -> "$recordingBadge 路录制中"
+                else -> "$replayBadge 路回放缓冲"
+            }
+            PulsingDot(color = activityColor, size = 6.dp, pulsing = true)
+            val speedText = if (totalKbps > 0) "${Format.formatBytes((totalKbps * 1024L) / 8L)}/s" else ""
+            val speedSuffix = when {
+                speedText.isEmpty() -> ""
+                mixed -> "\n总速率 · $speedText"
+                else -> " · $speedText"
+            }
+            Text(
+                text = activityText + speedSuffix,
+                fontSize = 11.sp,
+                style = TabularNumberStyle,
+                color = if (recordingBadge > 0) AppleColors.DangerText else activityColor,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            PulsingDot(
+                color = if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary,
+                size = 6.dp,
+                pulsing = false,
+            )
+            Text(
+                text = if (isMonitoring) "监控调度中" else "监控已暂停",
+                fontSize = 11.sp,
+                color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }

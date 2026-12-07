@@ -34,6 +34,7 @@ import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -46,6 +47,20 @@ import javax.swing.SwingUtilities
 
 private const val TAG = "Main"
 private const val IPC_PORT = 29876
+
+private data class TrayReplaySummary(
+    val targets: List<Pair<String, String>>,
+    val isForwardCapture: Boolean,
+    val targetCapturing: Boolean,
+)
+
+private data class TraySnapshot(
+    val recordingCount: Int,
+    val replay: TrayReplaySummary,
+    val hotkeyStatus: HotkeyStatus,
+    val isMonitoring: Boolean,
+    val isDark: Boolean,
+)
 private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
 private var ipcServerSocket: java.net.ServerSocket? = null
@@ -122,10 +137,13 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     runCatching {
         SwingUtilities.invokeLater { LiveAlertPopupManager.dismissAll() }
     }
+    runCatching { com.liverec.desktop.player.PlaybackController.awaitPendingCleanups(2_000L) }
+        .onFailure { AppLog.w(TAG, "等待播放器子进程清理超时或失败：${it.message}", it) }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }
     runCatching { ipcServerSocket?.close() }
     runCatching { instanceLock?.release() }
     runCatching { lockFileChannel?.close() }
+    runCatching { AppLog.flush() }
 }
 
 /**
@@ -278,7 +296,7 @@ fun main(args: Array<String>) {
             height = androidx.compose.ui.unit.Dp(720f),
             position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
         )
-        val activateMainWindow: () -> Unit = {
+        val latestActivateMainWindow by rememberUpdatedState<() -> Unit>({
             if (!isExiting) {
                 isOpen = true
                 windowState.isMinimized = false
@@ -286,28 +304,20 @@ fun main(args: Array<String>) {
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                 mainWindowRef?.let(::bringFrameToFront)
             }
-        }
+        })
+        val activateMainWindow = remember { { latestActivateMainWindow() } }
 
-        val config by MonitorHost.config.collectAsState()
-        val isMonitoring by MonitorHost.running.collectAsState()
-        val sessions by RecordingController.sessions.collectAsState()
-        val replaySessions by ReplayController.sessions.collectAsState()
-        val pinnedReplayTargetKey by ReplayController.pinnedTargetKey.collectAsState()
-        val selectedReplayTargetKey by ReplayController.selectedTargetKey.collectAsState()
-        val hotkeyStatus by hotkeyManager.status.collectAsState()
-        val recordingCount = sessions.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
-        // 只按可保存会话的键和名称更新菜单，缓冲时长和码率刷新不触发重绘。
-        val replayTargets = replaySessions.filter { it.phase == ReplayPhase.BUFFERING }.map { it.key to it.label }
-        val isForwardCapture = config.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE
-        val targetCapturing = isForwardCapture &&
-            selectHotkeyTarget(replaySessions, pinnedReplayTargetKey, selectedReplayTargetKey)?.manualCapturing == true
+        // 应用顶层只订阅主题模式，避免录制/回放高频状态发射触发根部重组。
+        val themeMode by remember {
+            MonitorHost.config.map { it.themeMode }.distinctUntilChanged()
+        }.collectAsState(initial = MonitorHost.config.value.themeMode)
 
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
         val awtTray = remember {
             AwtTray(AwtTray.watermelonMultiResolutionIcon(), "西瓜录制 MeloCap", onActivate = activateMainWindow)
         }
-        val requestExit: () -> Unit = {
+        val latestRequestExit by rememberUpdatedState<() -> Unit>({
             if (!isExiting) {
                 isExiting = true
                 isOpen = false
@@ -317,7 +327,8 @@ fun main(args: Array<String>) {
                     exitApplication()
                 }
             }
-        }
+        })
+        val requestExit = remember { { latestRequestExit() } }
         var pendingUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
@@ -377,67 +388,109 @@ fun main(args: Array<String>) {
             }
         }
 
-        LaunchedEffect(
-            recordingCount,
-            replayTargets,
-            hotkeyStatus,
-            isMonitoring,
-            config.themeMode,
-            config.replayHotkeyAction,
-            targetCapturing,
-        ) {
-            if (isExiting || shutdownExecuted.get()) return@LaunchedEffect
-            val replayCount = replayTargets.size
-            val trayStatusText = when {
-                recordingCount > 0 && replayCount > 0 -> "录制 $recordingCount 路 · 回放 $replayCount 路"
-                recordingCount > 0 -> "正在录制 · $recordingCount 路"
-                replayCount > 0 -> "回放缓冲 · $replayCount 路"
-                isMonitoring -> "自动调度中 · 待机"
-                else -> "调度已暂停"
-            }
-            val trayStatusColor = when {
-                recordingCount > 0 -> java.awt.Color(StatusColors.Recording.toArgb(), true)
-                replayCount > 0 -> java.awt.Color(StatusColors.Info.toArgb(), true)
-                isMonitoring -> java.awt.Color(0x24, 0x8A, 0x3D)
-                else -> java.awt.Color(StatusColors.Offline.toArgb(), true)
-            }
-            val hotkeyLabel = (hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
-            awtTray.update(
-                tooltip = "西瓜录制 MeloCap · $trayStatusText",
-                statusText = trayStatusText,
-                statusColor = trayStatusColor,
-                isDark = config.themeMode != "light",
-                items = buildList {
-                    add(TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow))
-                    add(TrayMenuEntry.Action(if (isMonitoring) "暂停监控" else "启动监控") {
-                        if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
-                    })
-                    if (replayCount > 0) {
-                        add(TrayMenuEntry.Separator)
-                        val actionTitle = when {
-                            targetCapturing -> "前瞻抓拍中..."
-                            isForwardCapture -> "前瞻抓拍即时回放"
-                            else -> "保存即时回放"
-                        }
-                        val saveLabel = hotkeyLabel?.let { "$actionTitle ($it)" } ?: actionTitle
-                        add(TrayMenuEntry.Action(saveLabel) {
-                            ReplayController.saveActiveTargetReplay(viaHotkey = false)
+        // 托盘状态在后台流里派生去重后直接更新，不在 application {} 顶层收集高频会话流。
+        LaunchedEffect(awtTray, hotkeyManager) {
+            val recordingCountFlow = RecordingController.sessions
+                .map { list -> list.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING } }
+                .distinctUntilChanged()
+            val forwardCaptureFlow = MonitorHost.config
+                .map { it.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE }
+                .distinctUntilChanged()
+            val replaySummaryFlow = combine(
+                ReplayController.sessions,
+                ReplayController.pinnedTargetKey,
+                ReplayController.selectedTargetKey,
+                forwardCaptureFlow,
+            ) { replaySessions, pinnedKey, selectedKey, isForwardCapture ->
+                // 只按可保存会话的键和名称更新菜单，缓冲时长和码率刷新不触发重绘。
+                val targets = replaySessions
+                    .filter { it.phase == ReplayPhase.BUFFERING }
+                    .map { it.key to it.label }
+                val targetCapturing = isForwardCapture &&
+                    selectHotkeyTarget(replaySessions, pinnedKey, selectedKey)?.manualCapturing == true
+                TrayReplaySummary(
+                    targets = targets,
+                    isForwardCapture = isForwardCapture,
+                    targetCapturing = targetCapturing,
+                )
+            }.distinctUntilChanged()
+            val isDarkFlow = MonitorHost.config
+                .map { it.themeMode != "light" }
+                .distinctUntilChanged()
+
+            combine(
+                recordingCountFlow,
+                replaySummaryFlow,
+                hotkeyManager.status,
+                MonitorHost.running,
+                isDarkFlow,
+            ) { recordingCount, replay, hotkeyStatus, isMonitoring, isDark ->
+                TraySnapshot(
+                    recordingCount = recordingCount,
+                    replay = replay,
+                    hotkeyStatus = hotkeyStatus,
+                    isMonitoring = isMonitoring,
+                    isDark = isDark,
+                )
+            }.distinctUntilChanged().collect { snapshot ->
+                if (isExiting || shutdownExecuted.get()) return@collect
+                val recordingCount = snapshot.recordingCount
+                val replayTargets = snapshot.replay.targets
+                val replayCount = replayTargets.size
+                val isMonitoring = snapshot.isMonitoring
+                val isForwardCapture = snapshot.replay.isForwardCapture
+                val targetCapturing = snapshot.replay.targetCapturing
+                val trayStatusText = when {
+                    recordingCount > 0 && replayCount > 0 -> "录制 $recordingCount 路 · 回放 $replayCount 路"
+                    recordingCount > 0 -> "正在录制 · $recordingCount 路"
+                    replayCount > 0 -> "回放缓冲 · $replayCount 路"
+                    isMonitoring -> "自动调度中 · 待机"
+                    else -> "调度已暂停"
+                }
+                val trayStatusColor = when {
+                    recordingCount > 0 -> java.awt.Color(StatusColors.Recording.toArgb(), true)
+                    replayCount > 0 -> java.awt.Color(StatusColors.Info.toArgb(), true)
+                    isMonitoring -> java.awt.Color(0x24, 0x8A, 0x3D)
+                    else -> java.awt.Color(StatusColors.Offline.toArgb(), true)
+                }
+                val hotkeyLabel = (snapshot.hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
+                awtTray.update(
+                    tooltip = "西瓜录制 MeloCap · $trayStatusText",
+                    statusText = trayStatusText,
+                    statusColor = trayStatusColor,
+                    isDark = snapshot.isDark,
+                    items = buildList {
+                        add(TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow))
+                        add(TrayMenuEntry.Action(if (isMonitoring) "暂停监控" else "启动监控") {
+                            if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
                         })
-                        if (replayCount >= 2) {
-                            replayTargets.forEach { (key, label) ->
-                                add(TrayMenuEntry.Action("保存回放：$label") {
-                                    ReplayController.saveReplay(key, viaHotkey = false)
+                        if (replayCount > 0) {
+                            add(TrayMenuEntry.Separator)
+                            val actionTitle = when {
+                                targetCapturing -> "前瞻抓拍中..."
+                                isForwardCapture -> "前瞻抓拍即时回放"
+                                else -> "保存即时回放"
+                            }
+                            val saveLabel = hotkeyLabel?.let { "$actionTitle ($it)" } ?: actionTitle
+                            add(TrayMenuEntry.Action(saveLabel) {
+                                ReplayController.saveActiveTargetReplay(viaHotkey = false)
+                            })
+                            if (replayCount >= 2) {
+                                replayTargets.forEach { (key, label) ->
+                                    add(TrayMenuEntry.Action("保存回放：$label") {
+                                        ReplayController.saveReplay(key, viaHotkey = false)
+                                    })
+                                }
+                                add(TrayMenuEntry.Action("保存全部回放") {
+                                    ReplayController.saveAllReplays(viaHotkey = false)
                                 })
                             }
-                            add(TrayMenuEntry.Action("保存全部回放") {
-                                ReplayController.saveAllReplays(viaHotkey = false)
-                            })
                         }
-                    }
-                    add(TrayMenuEntry.Separator)
-                    add(TrayMenuEntry.Action("退出程序", danger = true, onClick = requestExit))
-                },
-            )
+                        add(TrayMenuEntry.Separator)
+                        add(TrayMenuEntry.Action("退出程序", danger = true, onClick = requestExit))
+                    },
+                )
+            }
         }
 
         LaunchedEffect(awtTray, windowState) {
@@ -488,15 +541,17 @@ fun main(args: Array<String>) {
             onDispose { awtTray.remove() }
         }
 
-        val closeWindowAction: () -> Unit = {
-            AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=${config.minimizeToTrayOnClose}）")
-            if (config.minimizeToTrayOnClose) {
+        val latestCloseWindowAction by rememberUpdatedState<() -> Unit>({
+            val minimize = MonitorHost.config.value.minimizeToTrayOnClose
+            AppLog.i(TAG, "收到窗口关闭请求（minimizeToTrayOnClose=$minimize）")
+            if (minimize) {
                 com.liverec.desktop.sniffer.ChannelsSnifferService.stopListening()
                 isOpen = false
             } else {
                 requestExit()
             }
-        }
+        })
+        val closeWindowAction = remember { { latestCloseWindowAction() } }
 
         Window(
             visible = isOpen,
@@ -524,7 +579,7 @@ fun main(args: Array<String>) {
             LaunchedEffect(Unit) {
                 window.minimumSize = java.awt.Dimension(980, 640)
             }
-            val isDarkTheme = config.themeMode != "light"
+            val isDarkTheme = themeMode != "light"
             var appliedWindowThemeOnce by remember { mutableStateOf(false) }
             LaunchedEffect(isOpen, isDarkTheme) {
                 if (isOpen) {
@@ -557,7 +612,7 @@ fun main(args: Array<String>) {
             if (isOpen) {
                 StartupUpdateDialog(
                     updateInfo = pendingUpdateInfo,
-                    themeMode = config.themeMode,
+                    themeMode = themeMode,
                     onDismiss = { pendingUpdateInfo = null },
                 )
             }

@@ -47,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -81,7 +82,9 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.GiftBannerEntry
 import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
@@ -109,14 +112,17 @@ import com.liverec.desktop.player.PlaybackMarkerTarget
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
 import com.liverec.desktop.player.PlaybackNudgeStep
+import com.liverec.desktop.player.PlaybackNudgeStepSpec
 import com.liverec.desktop.player.PlaybackPhase
 import com.liverec.desktop.player.PlaybackRepeatMode
 import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackSleepTimer
+import com.liverec.desktop.player.PlaybackSleepTimerSpec
 import com.liverec.desktop.player.PlaybackTimeDisplayMode
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.player.PlayerState
 import com.liverec.desktop.player.formatAbRepeatButtonLabel
 import com.liverec.desktop.player.formatBookmarkChapters
 import com.liverec.desktop.player.formatPlayerClock
@@ -131,24 +137,50 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.translate.BuiltInSubtitleRuntime
 import com.liverec.desktop.translate.BuiltInSubtitleState
 import com.liverec.desktop.translate.BuiltInSubtitleStatus
+import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.translate.SubtitleStorageUsage
+import com.liverec.desktop.translate.SubtitleTrack
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun cancelQuickClipExports() {
     EditingExportController.cancelQuickClips()
 }
+
+internal fun shouldIgnorePlayerShortcutKey(
+    settingsOpen: Boolean,
+    settingsTextEditing: Boolean,
+    key: Key,
+): Boolean = settingsOpen && settingsTextEditing && key != Key.Escape
+
+private data class ResolvedSessionPlatform(
+    val loaded: Boolean,
+    val platform: PlatformId?,
+)
+
+private data class DanmakuDerivedMeta(
+    val giftBanners: List<GiftBannerEntry> = emptyList(),
+    val hasSuperChat: Boolean = false,
+    val hasNormalDanmaku: Boolean = false,
+    val timestamps: List<Long> = emptyList(),
+)
 
 /**
  * 内嵌播放器整屏。
@@ -189,17 +221,49 @@ fun PlayerScreen(
     val playbackSourceAlreadyBurned = remember(files, sourceAlreadyBurned) {
         sourceAlreadyBurned || files.any { RecordingStorage.isBurnedVideo(it) }
     }
-    val sessionPlatform = remember(sessionDir) {
-        sessionDir?.let { dir -> runCatching { SessionMetaStore.read(dir)?.platform }.getOrNull() }
+    // 组合阶段禁止同步磁盘 I/O：场次元数据与 FFmpeg 路径解析全部移至 Dispatchers.IO 异步完成。
+    val resolvedPlatform by produceState(
+        initialValue = ResolvedSessionPlatform(loaded = sessionDir == null, platform = null),
+        key1 = sessionDir,
+    ) {
+        if (sessionDir == null) {
+            value = ResolvedSessionPlatform(loaded = true, platform = null)
+        } else {
+            value = ResolvedSessionPlatform(loaded = false, platform = null)
+            val platform = withContext(Dispatchers.IO) {
+                runCatching { SessionMetaStore.read(sessionDir)?.platform }.getOrNull()
+            }
+            value = ResolvedSessionPlatform(loaded = true, platform = platform)
+        }
     }
-    val ffmpegPath = remember(config.ffmpegPath) {
-        FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+    val sessionPlatform = resolvedPlatform.platform
+
+    val resolvedFfmpegPath by produceState<String?>(
+        initialValue = null,
+        key1 = config.ffmpegPath,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+        }
     }
 
-    val controller = remember(ffmpegPath, files, sessionDir, startAtMillis, initialMarker) {
-        PlaybackController(ffmpegPath, files, sessionDir = sessionDir)
+    val controller = remember(resolvedFfmpegPath, files, sessionDir, startAtMillis, initialMarker) {
+        resolvedFfmpegPath?.let { path -> PlaybackController(path, files, sessionDir = sessionDir) }
     }
-    val state by controller.state.collectAsState()
+    // 页面根部仅订阅去除高频 positionMillis 的低频控制状态，常规播放期间根部零重组；
+    // 实时进度由 positionMillisFlow 下沉至进度条/时间码/弹幕/波形图/字幕/SC/礼物横幅叶子组件。
+    val lowFreqStateFlow = remember(controller) {
+        controller?.state?.map { it.copy(positionMillis = 0L) }?.distinctUntilChanged()
+    }
+    val state = if (lowFreqStateFlow != null && controller != null) {
+        lowFreqStateFlow.collectAsState(initial = controller.state.value.copy(positionMillis = 0L)).value
+    } else {
+        PlayerState(phase = PlaybackPhase.PREPARING)
+    }
+    val fallbackPositionFlow = remember(startAtMillis) { MutableStateFlow(startAtMillis.coerceAtLeast(0L)) }
+    val fallbackFrameFlow = remember { MutableStateFlow<ImageBitmap?>(null) }
+    val positionMillisFlow = controller?.positionMillisFlow ?: fallbackPositionFlow
+    val frameFlow = controller?.frame ?: fallbackFrameFlow
 
     // ---- 本地播放偏好（不落盘，一次会话内有效）----
     var mirror by remember { mutableStateOf(PlaybackMirrorMode.NORMAL) }
@@ -236,8 +300,9 @@ fun PlayerScreen(
     val liveGiftBannersEnabled = liveDanmakuEnabled && giftBannersOn
     val liveSuperChatEnabled = liveDanmakuEnabled && superChatOn && danmakuStyle.showSuperChat
     var timeDisplay by remember { mutableStateOf(PlaybackTimeDisplayMode.TOTAL) }
-    var nudgeStep by remember { mutableStateOf(PlaybackNudgeStep.DEFAULT) }
-    var sleepTimer by remember { mutableStateOf(PlaybackSleepTimer.OFF) }
+    var nudgeStepSpec by remember { mutableStateOf(PlaybackNudgeStepSpec.DEFAULT) }
+    var sleepTimerSpec by remember { mutableStateOf(PlaybackSleepTimerSpec.OFF) }
+    var sleepTimerNonce by remember { mutableStateOf(0) }
     var boostSpeed by remember { mutableStateOf(PlaybackBoostSpeed.BOOST_2X) }
     var boostActive by remember { mutableStateOf(false) }
     var preBoostSpeed by remember { mutableStateOf(1.0f) }
@@ -250,13 +315,14 @@ fun PlayerScreen(
     var subtitleCues by remember(files, sessionDir) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
     val subtitleJobs by com.liverec.desktop.translate.SubtitleService.jobs.collectAsState()
     val subtitleCompletion = subtitleJobs.filterValues { !it.busy }
-    LaunchedEffect(files, sessionDir, subtitleRevision, subtitleCompletion, ffmpegPath) {
+    LaunchedEffect(files, sessionDir, subtitleRevision, subtitleCompletion, resolvedFfmpegPath) {
+        val ffmpeg = resolvedFfmpegPath ?: return@LaunchedEffect
         subtitleCues = withContext(Dispatchers.IO) {
             try {
                 if (sessionDir == null) {
-                    com.liverec.desktop.translate.loadStandalonePlaylistCues(files, ffmpegPath)
+                    com.liverec.desktop.translate.loadStandalonePlaylistCues(files, ffmpeg)
                 } else {
-                    com.liverec.desktop.translate.loadPlaylistCues(files, ffmpegPath)
+                    com.liverec.desktop.translate.loadPlaylistCues(files, ffmpeg)
                 }
             }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -264,7 +330,11 @@ fun PlayerScreen(
         }
     }
     var settingsOpen by remember { mutableStateOf(false) }
+    var settingsTextEditing by remember { mutableStateOf(false) }
     var settingsInitialTab by remember { mutableStateOf(PlayerSettingsTab.DANMAKU) }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) settingsTextEditing = false
+    }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
     var giftHighlightsMenuOpen by remember { mutableStateOf(false) }
@@ -337,9 +407,11 @@ fun PlayerScreen(
     var initialClipConsumed by remember(controller, initialClipStartMs, initialClipEndMs) { mutableStateOf(false) }
 
     val clipPickerKey = remember(sessionDir, files) {
-        val dirKey = sessionDir?.let { d -> runCatching { d.canonicalPath }.getOrElse { d.absolutePath } }.orEmpty()
+        val dirKey = sessionDir?.let { d ->
+            runCatching { d.toPath().toAbsolutePath().normalize().toString() }.getOrElse { d.absolutePath }
+        }.orEmpty()
         val filesKey = files.joinToString(";") { f ->
-            runCatching { f.canonicalPath }.getOrElse { f.absolutePath }
+            runCatching { f.toPath().toAbsolutePath().normalize().toString() }.getOrElse { f.absolutePath }
         }
         "$dirKey|$filesKey"
     }
@@ -358,7 +430,7 @@ fun PlayerScreen(
     }
     var emoteBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var giftIconBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(controller, sessionDir, sessionPlatform, ffmpegPath) {
+    LaunchedEffect(controller, sessionDir, resolvedPlatform, resolvedFfmpegPath) {
         val dir = sessionDir
         if (dir == null) {
             danmakuOn = false
@@ -366,21 +438,24 @@ fun PlayerScreen(
             superChatOn = false
             return@LaunchedEffect
         }
+        val activeController = controller ?: return@LaunchedEffect
+        val ffmpeg = resolvedFfmpegPath ?: return@LaunchedEffect
+        if (!resolvedPlatform.loaded) return@LaunchedEffect
         val loaded = try {
             withContext(Dispatchers.IO) {
                 val source = if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
                 if (source.isEmpty()) return@withContext source
 
                 // 与 QuickClip 一样使用播放器探测后实际接受的文件顺序。
-                val playback = controller.state.first { it.segmentCount > 0 || it.phase == PlaybackPhase.FAILED }
+                val playback = activeController.state.first { it.segmentCount > 0 || it.phase == PlaybackPhase.FAILED }
                 if (playback.segmentCount == 0) return@withContext emptyList()
-                val playable = controller.files
+                val playable = activeController.files
                 val mergedTimeline = playable.singleOrNull()?.let(SessionMediaTimeline::read)
                 if (mergedTimeline != null) return@withContext mergedTimeline.mapDanmakuToMedia(source)
 
                 val meta = SessionMetaStore.read(dir) ?: return@withContext source
                 remapSegmentDanmakuForPlayback(source, playable, meta) { file ->
-                    MediaProbe.probeCancellable(file, ffmpegPath).durationMillis
+                    MediaProbe.probeCancellable(file, ffmpeg).durationMillis
                 }
             }
         } catch (e: CancellationException) {
@@ -420,15 +495,52 @@ fun PlayerScreen(
         }
     }
 
-    val hasGiftBanners = remember(danmaku, sessionPlatform) {
-        GiftBannerLogic.buildBanners(danmaku, sessionPlatform).isNotEmpty()
-    }
-    val hasSuperChat = remember(danmaku) { danmaku.any { it.kind == DanmakuKind.SUPER_CHAT } }
-    val giftMarkers = remember(danmaku, state.durationMillis, sessionPlatform) {
-        if (state.durationMillis > 0L) {
-            GiftMarkers.extractMarkers(danmaku, state.durationMillis, sessionPlatform)
+    // 在 Dispatchers.Default 异步一次性计算礼物横幅、弹幕时间戳与特征标志，供叠层与切片确认复用，彻底消除 UI 线程重复全量扫描。
+    val danmakuMeta by produceState(
+        initialValue = DanmakuDerivedMeta(),
+        key1 = danmaku,
+        key2 = sessionPlatform,
+    ) {
+        value = if (danmaku.isEmpty()) {
+            DanmakuDerivedMeta()
         } else {
+            withContext(Dispatchers.Default) {
+                val banners = GiftBannerLogic.buildBanners(danmaku, sessionPlatform)
+                var hasSc = false
+                var hasNormal = false
+                val ts = ArrayList<Long>(danmaku.size)
+                for (item in danmaku) {
+                    ts.add(item.atMillis)
+                    if (!hasSc && item.kind == DanmakuKind.SUPER_CHAT) hasSc = true
+                    if (!hasNormal && item.isScrollingDanmaku(sessionPlatform)) hasNormal = true
+                }
+                DanmakuDerivedMeta(
+                    giftBanners = banners,
+                    hasSuperChat = hasSc,
+                    hasNormalDanmaku = hasNormal,
+                    timestamps = ts,
+                )
+            }
+        }
+    }
+    val giftBanners = danmakuMeta.giftBanners
+    val hasGiftBanners = giftBanners.isNotEmpty()
+    val hasSuperChat = danmakuMeta.hasSuperChat
+    val hasNormalDanmaku = danmakuMeta.hasNormalDanmaku
+    val danmakuTimestamps = danmakuMeta.timestamps
+
+    val giftMarkers by produceState(
+        initialValue = emptyList<GiftHighlightMarker>(),
+        key1 = danmaku,
+        key2 = state.durationMillis,
+        key3 = sessionPlatform,
+    ) {
+        value = if (danmaku.isEmpty() || state.durationMillis <= 0L) {
             emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                GiftMarkers.extractMarkers(danmaku, state.durationMillis, sessionPlatform)
+            }
         }
     }
     LaunchedEffect(hasGiftBanners, clipBurnGiftTouched, playbackSourceAlreadyBurned) {
@@ -441,7 +553,7 @@ fun PlayerScreen(
         }
     }
 
-    val seekTo: (Long) -> Unit = { controller.seekTo(it) }
+    val seekTo: (Long) -> Unit = { controller?.seekTo(it) }
     val triggerPresetGiftClip: (Long, Long, Long) -> Unit = { startMs, endMs, focusMs ->
         val duration = state.durationMillis
         if (duration > 0L) {
@@ -453,7 +565,7 @@ fun PlayerScreen(
                 postRollMs = 0L,
             )
             if (end > start) {
-                controller.pause()
+                controller?.pause()
                 seekTo(focusMs.coerceIn(0L, duration))
                 clipPicker.onInjectRange(com.liverec.desktop.editing.ClipRange(start, end))
                 clipBurnGiftBanners = !playbackSourceAlreadyBurned
@@ -499,7 +611,8 @@ fun PlayerScreen(
 
     // ---- 打开 / 关闭 ----
     DisposableEffect(controller) {
-        controller.open(startAtMillis, initialMarker)
+        val activeController = controller
+        activeController?.open(startAtMillis, initialMarker)
         onDispose {
             if (fullscreen) {
                 windowState?.let {
@@ -508,36 +621,42 @@ fun PlayerScreen(
                     }
                 }
             }
-            val s = controller.state.value
-            if (sessionDir != null && s.positionMillis > 5_000L) {
-                PlaybackHistoryStore.record(sessionDir, s.positionMillis, s.durationMillis)
+            if (activeController != null) {
+                val pos = activeController.positionMillisFlow.value
+                val dur = activeController.state.value.durationMillis
+                if (sessionDir != null && pos > 5_000L) {
+                    PlaybackHistoryStore.record(sessionDir, pos, dur)
+                }
+                activeController.closeAsync()
             }
-            controller.close()
         }
     }
 
-    // ---- 播放进度定期落盘（每 5 秒一次，直接收集 controller.state，不依赖 Compose 快照）----
+    // ---- 播放进度定期落盘（每 5 秒一次，直接收集高频进度流，不依赖 Compose 快照）----
     LaunchedEffect(sessionDir, controller) {
         val dir = sessionDir ?: return@LaunchedEffect
+        val activeController = controller ?: return@LaunchedEffect
         var last = 0L
-        controller.state.collect { s ->
+        activeController.positionMillisFlow.collect { pos ->
             val now = System.currentTimeMillis()
-            if (now - last >= 5_000L && s.durationMillis > 0L && s.positionMillis > 0L) {
+            val dur = activeController.state.value.durationMillis
+            if (now - last >= 5_000L && dur > 0L && pos > 0L) {
                 last = now
                 withContext(Dispatchers.IO) {
-                    PlaybackHistoryStore.record(dir, s.positionMillis, s.durationMillis)
+                    PlaybackHistoryStore.record(dir, pos, dur)
                 }
             }
         }
     }
 
     // ---- 睡眠定时 ----
-    LaunchedEffect(sleepTimer, controller) {
-        when (val t = sleepTimer) {
-            PlaybackSleepTimer.OFF -> Unit
-            PlaybackSleepTimer.END_OF_SEGMENT -> {
+    LaunchedEffect(sleepTimerSpec, sleepTimerNonce, controller) {
+        val activeController = controller ?: return@LaunchedEffect
+        when {
+            !sleepTimerSpec.isActive -> Unit
+            sleepTimerSpec.isEndOfSegment -> {
                 var baselineSeg: Int? = null
-                controller.state.first { s ->
+                activeController.state.first { s ->
                     if (baselineSeg == null) {
                         if (s.isPlaying || s.phase == PlaybackPhase.PAUSED) {
                             baselineSeg = s.segmentIndex
@@ -547,14 +666,14 @@ fun PlayerScreen(
                         s.segmentIndex != baselineSeg || s.phase == PlaybackPhase.ENDED
                     }
                 }
-                controller.pause()
-                sleepTimer = PlaybackSleepTimer.OFF
+                activeController.pause()
+                sleepTimerSpec = PlaybackSleepTimerSpec.OFF
                 showHud("本段播完，睡眠定时已暂停", false)
             }
             else -> {
-                delay(t.durationMillis)
-                controller.pause()
-                sleepTimer = PlaybackSleepTimer.OFF
+                delay(sleepTimerSpec.durationMillis)
+                activeController.pause()
+                sleepTimerSpec = PlaybackSleepTimerSpec.OFF
                 showHud("睡眠定时到，已暂停", false)
             }
         }
@@ -564,7 +683,7 @@ fun PlayerScreen(
     LaunchedEffect(state.hud) {
         val h = state.hud ?: return@LaunchedEffect
         showHud(h, false)
-        controller.consumeHud()
+        controller?.consumeHud()
     }
     LaunchedEffect(hudText, hudNonce, hudPersistent) {
         if (hudText != null && !hudPersistent) {
@@ -573,29 +692,40 @@ fun PlayerScreen(
         }
     }
 
-    // ---- 控制栏自动隐藏 ----
-    var pointerActivityTick by remember { mutableStateOf(0L) }
-    LaunchedEffect(
-        controlsVisible,
-        state.isPlaying,
-        settingsOpen,
-        speedMenuOpen,
-        bookmarkMenuOpen,
-        giftHighlightsMenuOpen,
-        densityOpen,
-        isClipping,
-        mediaInfoOpen,
-        subtitleAdjusting,
-        clipConfirm,
-        boostActive,
-        pointerActivityTick,
-    ) {
-        if (controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
-            !bookmarkMenuOpen && !giftHighlightsMenuOpen && !densityOpen && !isClipping && !mediaInfoOpen &&
-            !subtitleAdjusting && !clipConfirm && !boostActive
-        ) {
-            delay(2_500)
-            controlsVisible = false
+    // ---- 控制栏自动隐藏（非响应式 AtomicLong + Channel(CONFLATED)，鼠标移动零重组）----
+    val pointerActivityChannel = remember { Channel<Unit>(Channel.CONFLATED) }
+    val lastPointerActivityNanos = remember { AtomicLong(System.nanoTime()) }
+    val notifyPointerActivity: () -> Unit = remember {
+        {
+            lastPointerActivityNanos.set(System.nanoTime())
+            if (!controlsVisible) {
+                controlsVisible = true
+            }
+            pointerActivityChannel.trySend(Unit)
+        }
+    }
+    val canAutoHideControls = controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
+        !bookmarkMenuOpen && !giftHighlightsMenuOpen && !densityOpen && !isClipping && !mediaInfoOpen &&
+        !subtitleAdjusting && !clipConfirm && !boostActive
+    LaunchedEffect(canAutoHideControls) {
+        if (!canAutoHideControls) return@LaunchedEffect
+        while (pointerActivityChannel.tryReceive().isSuccess) {
+            // 清空进入自动隐藏计时前的历史信号
+        }
+        var deadlineNanos = System.nanoTime() + 2_500_000_000L
+        while (true) {
+            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+            val activity = withTimeoutOrNull(remainingMs) { pointerActivityChannel.receive() }
+            if (activity == null) {
+                val idleMs = (System.nanoTime() - lastPointerActivityNanos.get()) / 1_000_000L
+                if (idleMs >= 2_450L) {
+                    controlsVisible = false
+                    break
+                }
+                deadlineNanos = lastPointerActivityNanos.get() + 2_500_000_000L
+            } else {
+                deadlineNanos = lastPointerActivityNanos.get() + 2_500_000_000L
+            }
         }
     }
 
@@ -615,34 +745,36 @@ fun PlayerScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onPointerEvent(PointerEventType.Move) {
-                controlsVisible = true
-                pointerActivityTick++
+                notifyPointerActivity()
             }
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                if (shouldIgnorePlayerShortcutKey(settingsOpen, settingsTextEditing, event.key)) {
+                    return@onKeyEvent false
+                }
                 when (event.key) {
                     Key.Spacebar -> {
-                        controller.togglePlay(); true
+                        controller?.togglePlay(); true
                     }
 
                     Key.DirectionRight -> {
-                        controller.nudge(nudgeStep.millis); true
+                        controller?.nudge(nudgeStepSpec.millis); true
                     }
 
                     Key.DirectionLeft -> {
-                        controller.nudge(-nudgeStep.millis); true
+                        controller?.nudge(-nudgeStepSpec.millis); true
                     }
 
                     Key.DirectionUp -> {
-                        controller.setVolume(state.volume + 0.05f); true
+                        controller?.setVolume(state.volume + 0.05f); true
                     }
 
                     Key.DirectionDown -> {
-                        controller.setVolume(state.volume - 0.05f); true
+                        controller?.setVolume(state.volume - 0.05f); true
                     }
 
                     Key.M -> {
-                        controller.toggleMute(); true
+                        controller?.toggleMute(); true
                     }
 
                     Key.F -> {
@@ -650,11 +782,11 @@ fun PlayerScreen(
                     }
 
                     Key.B -> {
-                        controller.addBookmarkHere(); true
+                        controller?.addBookmarkHere(); true
                     }
 
                     Key.A -> {
-                        controller.markAbRepeatStep(); true
+                        controller?.markAbRepeatStep(); true
                     }
 
                     Key.I -> {
@@ -662,11 +794,11 @@ fun PlayerScreen(
                     }
 
                     Key.LeftBracket -> {
-                        controller.jumpToBookmark(forward = false); true
+                        controller?.jumpToBookmark(forward = false); true
                     }
 
                     Key.RightBracket -> {
-                        controller.jumpToBookmark(forward = true); true
+                        controller?.jumpToBookmark(forward = true); true
                     }
 
                     Key.Escape -> {
@@ -701,14 +833,14 @@ fun PlayerScreen(
             // PlayerViewportLayout 已为控制栏预留独立空间，浮层无需再额外避让控制栏。
             val overlayExtraBottom = 0f
             PlayerVideoLayer(
-                frameFlow = controller.frame,
+                frameFlow = frameFlow,
+                positionMillisFlow = positionMillisFlow,
                 media = state.media,
-                positionMillis = state.positionMillis,
                 danmaku = danmaku,
                 emoteBitmaps = emoteBitmaps,
                 sessionPlatform = sessionPlatform,
                 danmakuEnabled = liveDanmakuEnabled,
-                superChatEnabled = liveSuperChatEnabled,
+                superChatEnabled = liveSuperChatEnabled && hasSuperChat,
                 danmakuStyle = danmakuStyle,
                 mirror = mirror,
                 rotation = rotation,
@@ -735,11 +867,12 @@ fun PlayerScreen(
                 }
             }
             if (liveGiftBannersEnabled && hasGiftBanners) {
-                GiftBannerOverlay(
+                PlayerGiftBannerLayer(
                     items = danmaku,
+                    precomputedBanners = giftBanners,
                     videoWidth = state.media.width,
                     videoHeight = state.media.height,
-                    positionMillis = state.positionMillis,
+                    positionMillisFlow = positionMillisFlow,
                     giftIconBitmaps = giftIconBitmaps,
                     modifier = Modifier.fillMaxSize(),
                     sessionPlatform = sessionPlatform,
@@ -749,9 +882,9 @@ fun PlayerScreen(
 
             val showStaticSubtitle = config.subtitleEnabled && !(allowSubtitleTools && subtitleAdjusting) && subtitleCues.isNotEmpty()
             if (showStaticSubtitle) {
-                com.liverec.desktop.ui.components.SubtitleOverlay(
+                PlayerSubtitleLayer(
                     cues = subtitleCues,
-                    positionMillis = state.positionMillis,
+                    positionMillisFlow = positionMillisFlow,
                     bottomInset = 16,
                     style = activeSubtitleStyle,
                     videoWidth = state.media.width,
@@ -781,13 +914,12 @@ fun PlayerScreen(
                                 false
                             }
                             if (releasedFast == true) {
-                                controller.togglePlay()
-                                controlsVisible = true
-                                pointerActivityTick++
+                                controller?.togglePlay()
+                                notifyPointerActivity()
                             } else if (latestIsPlaying) {
                                 preBoostSpeed = latestSpeed
                                 boostActive = true
-                                controller.setSpeed(latestBoost.multiplier)
+                                controller?.setSpeed(latestBoost.multiplier)
                                 try {
                                     while (true) {
                                         val ev = awaitPointerEvent()
@@ -796,7 +928,7 @@ fun PlayerScreen(
                                 } finally {
                                     if (boostActive) {
                                         boostActive = false
-                                        controller.setSpeed(preBoostSpeed)
+                                        controller?.setSpeed(preBoostSpeed)
                                     }
                                 }
                             }
@@ -805,9 +937,9 @@ fun PlayerScreen(
             )
 
             if (allowSubtitleTools && subtitleAdjusting) {
-                com.liverec.desktop.ui.components.SubtitleOverlay(
+                PlayerSubtitleLayer(
                     cues = subtitleCues,
-                    positionMillis = state.positionMillis,
+                    positionMillisFlow = positionMillisFlow,
                     bottomInset = 0,
                     style = activeSubtitleStyle,
                     videoWidth = state.media.width,
@@ -850,7 +982,7 @@ fun PlayerScreen(
                             .size(64.dp)
                             .clip(RoundedCornerShape(32.dp))
                             .background(Color.Black.copy(alpha = 0.45f))
-                            .clickable { controller.togglePlay() },
+                            .clickable { controller?.togglePlay() },
                         contentAlignment = Alignment.Center,
                     ) {
                         androidx.compose.material3.Icon(
@@ -959,7 +1091,7 @@ fun PlayerScreen(
                             if (allowSubtitleTools || subtitleCues.isNotEmpty()) {
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
-                            PlayerAiHighlightsAction { controller.pause(); highlightsOpen = true }
+                            PlayerAiHighlightsAction { controller?.pause(); highlightsOpen = true }
                             if (rawDanmaku.isNotEmpty()) {
                                 PlayerDanmakuQuickControls(
                                     enabled = liveDanmakuEnabled,
@@ -1029,25 +1161,28 @@ fun PlayerScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
+                    // 不对胶囊外框施加 clip()，确保 PlayerSeekBar 轻量内联悬停气泡可自然向上浮出胶囊上沿而不被裁切。
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(bottomCapsuleShape)
-                            .background(Color(0xD612141C))
+                            .background(Color(0xD612141C), bottomCapsuleShape)
                             .border(0.8.dp, Color.White.copy(alpha = 0.14f), bottomCapsuleShape)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent()
+                                    }
+                                }
+                            }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                     ) {
                     // 密度条与进度条共用播放坐标，礼物标记只预填切片确认框。
-                    if (densityOpen && (danmaku.isNotEmpty() || giftMarkers.isNotEmpty())) {
-                        DanmakuDensityStrip(
-                            timestamps = remember(danmaku) { danmaku.map { it.atMillis } },
+                    if (densityOpen && (danmakuTimestamps.isNotEmpty() || giftMarkers.isNotEmpty())) {
+                        PlayerDensityStripSlot(
+                            timestamps = danmakuTimestamps,
                             totalMillis = state.durationMillis,
-                            height = 40.dp,
-                            playheadMillis = state.positionMillis,
+                            positionMillisFlow = positionMillisFlow,
                             onSeek = seekTo,
-                            onDarkSurface = true,
-                            viewportStartFraction = 0f,
-                            viewportEndFraction = 1f,
                             giftMarkers = giftMarkers,
                             onGiftMarkerClick = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
                             onGiftMarkerClip = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
@@ -1055,8 +1190,8 @@ fun PlayerScreen(
                         )
                     }
 
-                    PlayerSeekBar(
-                        positionMillis = state.positionMillis,
+                    PlayerSeekBarSlot(
+                        positionMillisFlow = positionMillisFlow,
                         durationMillis = state.durationMillis,
                         abRepeat = state.abRepeat,
                         bookmarks = state.bookmarks,
@@ -1067,9 +1202,9 @@ fun PlayerScreen(
                     )
 
                     if (isClipping && !(allowSubtitleTools && subtitleAdjusting)) {
-                        ClipMarkBar(
+                        PlayerClipMarkBarSlot(
                             picker = clipPicker,
-                            positionMillis = state.positionMillis,
+                            positionMillisFlow = positionMillisFlow,
                             totalMillis = state.durationMillis,
                             onSeek = seekTo,
                         )
@@ -1082,22 +1217,22 @@ fun PlayerScreen(
                     ) {
                         PlayerIconButton(
                             icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            onClick = { controller.togglePlay() },
+                            onClick = { controller?.togglePlay() },
                             contentDescription = "播放/暂停",
                         )
                         PlayerIconButton(
                             icon = Icons.Default.FastRewind,
-                            onClick = { controller.nudge(-nudgeStep.millis) },
-                            contentDescription = nudgeStep.minusText,
+                            onClick = { controller?.nudge(-nudgeStepSpec.millis) },
+                            contentDescription = nudgeStepSpec.minusText,
                         )
                         PlayerIconButton(
                             icon = Icons.Default.FastForward,
-                            onClick = { controller.nudge(nudgeStep.millis) },
-                            contentDescription = nudgeStep.plusText,
+                            onClick = { controller?.nudge(nudgeStepSpec.millis) },
+                            contentDescription = nudgeStepSpec.plusText,
                         )
 
-                        PlayerClock(
-                            positionMillis = state.positionMillis,
+                        PlayerClockSlot(
+                            positionMillisFlow = positionMillisFlow,
                             durationMillis = state.durationMillis,
                             remaining = timeDisplay == PlaybackTimeDisplayMode.REMAINING,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -1174,7 +1309,7 @@ fun PlayerScreen(
                                             )
                                         },
                                         onClick = {
-                                            controller.setSpeed(rate)
+                                            controller?.setSpeed(rate)
                                             speedMenuOpen = false
                                         },
                                     )
@@ -1185,7 +1320,7 @@ fun PlayerScreen(
                         // A-B 循环
                         PlayerPillButton(
                             text = formatAbRepeatButtonLabel(state.abRepeat),
-                            onClick = { controller.markAbRepeatStep() },
+                            onClick = { controller?.markAbRepeatStep() },
                             active = state.abRepeat.isActive || state.abRepeat.isSettingEnd,
                         )
 
@@ -1204,12 +1339,12 @@ fun PlayerScreen(
                                 tonalElevation = 0.dp,
                                 border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                             ) {
-                                PlayerBookmarkMenuContent(
+                                PlayerBookmarkMenuSlot(
                                     bookmarks = state.bookmarks,
-                                    positionMillis = state.positionMillis,
-                                    onAddHere = { controller.addBookmarkHere() },
-                                    onJumpPrevious = { controller.jumpToBookmark(forward = false) },
-                                    onJumpNext = { controller.jumpToBookmark(forward = true) },
+                                    positionMillisFlow = positionMillisFlow,
+                                    onAddHere = { controller?.addBookmarkHere() },
+                                    onJumpPrevious = { controller?.jumpToBookmark(forward = false) },
+                                    onJumpNext = { controller?.jumpToBookmark(forward = true) },
                                     onExportChapters = {
                                         val chapters = formatBookmarkChapters(state.bookmarks)
                                         runCatching {
@@ -1219,9 +1354,9 @@ fun PlayerScreen(
                                             showHud("复制剪贴板失败：${it.message}", false)
                                         }
                                     },
-                                    onSeek = { controller.seekTo(it) },
-                                    onRename = { id, newLabel -> controller.renameBookmark(id, newLabel) },
-                                    onRemove = { id -> controller.removeBookmarkAt(id) },
+                                    onSeek = { controller?.seekTo(it) },
+                                    onRename = { id, newLabel -> controller?.renameBookmark(id, newLabel) },
+                                    onRemove = { id -> controller?.removeBookmarkAt(id) },
                                     onCloseMenu = { bookmarkMenuOpen = false },
                                 )
                             }
@@ -1236,7 +1371,7 @@ fun PlayerScreen(
                                     PlaybackRepeatMode.ALL -> PlaybackRepeatMode.ONE
                                     PlaybackRepeatMode.ONE -> PlaybackRepeatMode.OFF
                                 }
-                                controller.setRepeatMode(next)
+                                controller?.setRepeatMode(next)
                                 showHud("循环：${next.label}", false)
                             },
                             active = state.repeatMode != PlaybackRepeatMode.OFF,
@@ -1246,7 +1381,7 @@ fun PlayerScreen(
                         // 音量
                         PlayerIconButton(
                             icon = if (state.muted || state.volume <= 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            onClick = { controller.toggleMute() },
+                            onClick = { controller?.toggleMute() },
                             contentDescription = "静音",
                         )
 
@@ -1277,13 +1412,9 @@ fun PlayerScreen(
 
         // ---- 切片确认导出弹窗 ----
         if (clipConfirm) {
-            val hasNormalDanmaku = remember(danmaku, sessionPlatform) {
-                danmaku.any { it.isScrollingDanmaku(sessionPlatform) }
-            }
-            val hasGiftBannersInRanges = remember(danmaku, sessionPlatform, clipPicker.ranges) {
-                val banners = GiftBannerLogic.buildBanners(danmaku, sessionPlatform)
+            val hasGiftBannersInRanges = remember(giftBanners, clipPicker.ranges) {
                 clipPicker.ranges.any { range ->
-                    banners.any { it.startMillis < range.endMillis && it.endMillis > range.startMillis }
+                    giftBanners.any { it.startMillis < range.endMillis && it.endMillis > range.startMillis }
                 }
             }
             val hasSubtitles = remember(subtitleCues, clipPicker.ranges) {
@@ -1314,7 +1445,7 @@ fun PlayerScreen(
                 allowSubtitleTools = allowSubtitleTools,
                 onAdjustSubtitleStyle = if (allowSubtitleTools) {
                     {
-                        controller.pause()
+                        controller?.pause()
                         clipConfirm = false
                         reopenClipConfirmAfterStyle = true
                         draftSubtitleStyle = config.subtitleStyle
@@ -1332,7 +1463,8 @@ fun PlayerScreen(
                 onDismiss = { clipConfirm = false },
                 onStart = {
                     clipConfirm = false
-                    if (sessionDir == null && files.isEmpty()) {
+                    val ffmpeg = resolvedFfmpegPath
+                    if ((sessionDir == null && files.isEmpty()) || ffmpeg == null) {
                         showHud("未找到可供截取的视频文件", false)
                     } else {
                         val rangesSnapshot = clipPicker.ranges.toList()
@@ -1347,7 +1479,7 @@ fun PlayerScreen(
                             QuickClipExportRequest(
                                 title = title,
                                 sessionDir = sessionDir,
-                                files = controller.files.toList(),
+                                files = controller?.files?.toList() ?: files,
                                 ranges = rangesSnapshot,
                                 danmaku = rawDanmaku,
                                 existingSubtitles = subtitleCues,
@@ -1363,7 +1495,7 @@ fun PlayerScreen(
                                 videoWidth = state.media.width.takeIf { it > 0 } ?: 1920,
                                 videoHeight = state.media.height.takeIf { it > 0 } ?: 1080,
                                 configSnapshot = config,
-                                ffmpegPath = ffmpegPath,
+                                ffmpegPath = ffmpeg,
                             ),
                         )
                         activeQuickClipJobId = jobId
@@ -1463,43 +1595,25 @@ fun PlayerScreen(
         }
 
         if (mediaInfoOpen) {
-            MediaInfoDialog(
-                info = PlaybackMediaInfo(
-                    title = title,
-                    width = state.media.width,
-                    height = state.media.height,
-                    fps = state.media.fps,
-                    videoCodec = state.media.videoCodec,
-                    videoBitrate = state.media.videoBitrate,
-                    audioCodec = state.media.audioCodec,
-                    audioSampleRate = state.media.audioSampleRate,
-                    audioChannels = state.media.audioChannels,
-                    fileSizeBytes = state.media.fileSizeBytes,
-                    currentPositionMs = state.positionMillis,
-                    durationMs = state.durationMillis,
-                    speed = state.speed,
-                    repeatMode = state.repeatMode,
-                    resizeMode = resizeMode,
-                    mirrorMode = mirror,
-                    rotation = rotation,
-                    sleepTimer = sleepTimer,
-                    nightFilter = night,
-                    warmFilter = warm,
-                    boostSpeed = boostSpeed,
-                    zoomLevel = zoom,
-                    timeDisplayMode = timeDisplay,
-                    bookmarkCount = state.bookmarks.size,
-                    volume = state.volume,
-                    muted = state.muted,
-                    currentSegmentIndex = state.segmentIndex,
-                    totalSegments = state.segmentCount.coerceAtLeast(1),
-                    danmakuTotal = danmaku.size,
-                    danmakuEnabled = liveDanmakuEnabled,
-                    danmakuOpacity = DanmakuOpacity.nearestFor(danmakuStyle.opacity),
-                    danmakuArea = DanmakuArea.nearestFor(danmakuStyle.areaRatio),
-                    subtitleTotal = subtitleCues.size,
-                    subtitleEnabled = config.subtitleEnabled,
-                ),
+            PlayerMediaInfoDialogSlot(
+                title = title,
+                state = state,
+                positionMillisFlow = positionMillisFlow,
+                resizeMode = resizeMode,
+                mirror = mirror,
+                rotation = rotation,
+                sleepTimer = sleepTimerSpec.preset,
+                sleepTimerLabel = sleepTimerSpec.takeIf { it.isActive }?.label,
+                night = night,
+                warm = warm,
+                boostSpeed = boostSpeed,
+                zoom = zoom,
+                timeDisplay = timeDisplay,
+                danmakuTotal = danmaku.size,
+                danmakuEnabled = liveDanmakuEnabled,
+                danmakuStyle = danmakuStyle,
+                subtitleTotal = subtitleCues.size,
+                subtitleEnabled = config.subtitleEnabled,
                 onDismiss = { mediaInfoOpen = false },
             )
         }
@@ -1523,8 +1637,10 @@ fun PlayerScreen(
                 onSuperChatOn = { superChatOn = it && !playbackSourceAlreadyBurned },
                 hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
                 timeDisplay = timeDisplay,
-                nudgeStep = nudgeStep,
-                sleepTimer = sleepTimer,
+                nudgeStep = nudgeStepSpec.preset,
+                sleepTimer = sleepTimerSpec.preset,
+                customNudgeSeconds = nudgeStepSpec.effectiveCustomSeconds,
+                customSleepMinutes = sleepTimerSpec.effectiveCustomMinutes,
                 abRepeatActive = state.abRepeat.isActive,
                 onResizeMode = { resizeMode = it },
                 onRotation = { rotation = it },
@@ -1536,10 +1652,37 @@ fun PlayerScreen(
                 onDanmakuStyleChange = updateDanmakuStyle,
                 onDanmakuFilterChange = updateDanmakuFilter,
                 onTimeDisplay = { timeDisplay = it },
-                onNudgeStep = { nudgeStep = it },
-                onSleepTimer = { sleepTimer = it },
-                onClearAbRepeat = { controller.clearAbRepeat() },
-                onDismiss = { settingsOpen = false },
+                onNudgeStep = {
+                    nudgeStepSpec = PlaybackNudgeStepSpec.preset(it)
+                    showHud("快进步长：${it.buttonText}", false)
+                },
+                onCustomNudgeSeconds = { sec ->
+                    val next = PlaybackNudgeStepSpec.custom(sec)
+                    nudgeStepSpec = next
+                    showHud("快进步长：${next.buttonText}", false)
+                },
+                onSleepTimer = {
+                    sleepTimerSpec = PlaybackSleepTimerSpec.preset(it)
+                    sleepTimerNonce++
+                    val msg = when (it) {
+                        PlaybackSleepTimer.OFF -> "已关闭睡眠定时"
+                        PlaybackSleepTimer.END_OF_SEGMENT -> "睡眠定时：本段播完后暂停"
+                        else -> "睡眠定时：${it.label}后自动暂停"
+                    }
+                    showHud(msg, false)
+                },
+                onCustomSleepMinutes = { min ->
+                    val next = PlaybackSleepTimerSpec.custom(min)
+                    sleepTimerSpec = next
+                    sleepTimerNonce++
+                    showHud("睡眠定时：${next.label}后自动暂停", false)
+                },
+                onClearAbRepeat = { controller?.clearAbRepeat() },
+                onDismiss = {
+                    settingsTextEditing = false
+                    settingsOpen = false
+                },
+                onTextEditingChange = { settingsTextEditing = it },
                 boostSpeed = boostSpeed,
                 onBoostSpeed = { boostSpeed = it },
                 onOpenSubtitleStyle = if (allowSubtitleTools) {
@@ -1558,7 +1701,7 @@ fun PlayerScreen(
     if (highlightsOpen) {
         com.liverec.desktop.ui.components.HighlightAnalysisDialog(files, sessionDir,
             onDismiss = { highlightsOpen = false },
-            onPreview = { controller.seekTo(it.startMillis) },
+            onPreview = { controller?.seekTo(it.startMillis) },
             docked = true, modifier = Modifier.width(310.dp).fillMaxHeight())
     }
     }
@@ -1608,9 +1751,9 @@ internal fun PlayerViewportLayout(
 
 @Composable
 private fun PlayerVideoLayer(
-    frameFlow: kotlinx.coroutines.flow.StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ImageBitmap?>,
+    positionMillisFlow: StateFlow<Long>,
     media: MediaInfo,
-    positionMillis: Long,
     danmaku: List<DanmakuItem>,
     emoteBitmaps: Map<String, ImageBitmap>,
     sessionPlatform: PlatformId?,
@@ -1626,11 +1769,16 @@ private fun PlayerVideoLayer(
     extraBottomInsetPx: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
-    val frame by frameFlow.collectAsState()
+    // 仅持有 State 引用、不在组合阶段解包 .value，将高频读取隔离到视频/弹幕叶子 Canvas 绘制期。
+    val frameState = frameFlow.collectAsState()
+    val positionState = positionMillisFlow.collectAsState()
+    val frameProvider = remember(frameState) { { frameState.value } }
+    val positionProvider = remember(positionState) { { positionState.value } }
+
     PlayerSurface(
-        frame = frame,
+        frame = null,
         media = media,
-        positionMillis = positionMillis,
+        positionMillis = 0L,
         danmaku = danmaku,
         emoteBitmaps = emoteBitmaps,
         sessionPlatform = sessionPlatform,
@@ -1642,24 +1790,326 @@ private fun PlayerVideoLayer(
         nightFilter = nightFilter,
         warmFilter = warmFilter,
         resizeMode = resizeMode,
+        frameProvider = frameProvider,
+        positionMillisProvider = positionProvider,
         modifier = modifier,
     )
     if (danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {
-        // 分段切换时媒体信息可能先于新帧到达，SC 与视频必须使用同一帧的宽高。
-        SuperChatOverlay(
+        PlayerSuperChatLayer(
             items = danmaku,
-            videoWidth = frame?.width ?: media.width,
-            videoHeight = frame?.height ?: media.height,
-            positionMillis = positionMillis,
+            frameProvider = frameProvider,
+            media = media,
+            positionMillisFlow = positionMillisFlow,
             resizeMode = resizeMode,
             rotation = rotation,
             zoom = zoom,
             extraBottomInsetPx = extraBottomInsetPx,
             style = danmakuStyle,
-            modifier = modifier,
             mirror = mirror,
+            modifier = modifier,
         )
     }
+}
+
+@Composable
+private fun PlayerSuperChatLayer(
+    items: List<DanmakuItem>,
+    frameProvider: () -> ImageBitmap?,
+    media: MediaInfo,
+    positionMillisFlow: StateFlow<Long>,
+    resizeMode: PlaybackResizeMode,
+    rotation: PlaybackRotation,
+    zoom: PlaybackZoomLevel,
+    extraBottomInsetPx: Float,
+    style: DanmakuStyleConfig,
+    mirror: PlaybackMirrorMode,
+    modifier: Modifier = Modifier,
+) {
+    val videoDims by remember(frameProvider, media.width, media.height) {
+        derivedStateOf {
+            val f = frameProvider()
+            androidx.compose.ui.unit.IntSize(f?.width ?: media.width, f?.height ?: media.height)
+        }
+    }
+    val quantizedPosition by remember(positionMillisFlow) {
+        positionMillisFlow.map { (it / 250L) * 250L }.distinctUntilChanged()
+    }.collectAsState(initial = (positionMillisFlow.value / 250L) * 250L)
+
+    SuperChatOverlay(
+        items = items,
+        videoWidth = videoDims.width,
+        videoHeight = videoDims.height,
+        positionMillis = quantizedPosition,
+        resizeMode = resizeMode,
+        rotation = rotation,
+        zoom = zoom,
+        extraBottomInsetPx = extraBottomInsetPx,
+        style = style,
+        modifier = modifier,
+        mirror = mirror,
+    )
+}
+
+@Composable
+private fun PlayerGiftBannerLayer(
+    items: List<DanmakuItem>,
+    precomputedBanners: List<GiftBannerEntry>,
+    videoWidth: Int,
+    videoHeight: Int,
+    positionMillisFlow: StateFlow<Long>,
+    giftIconBitmaps: Map<String, ImageBitmap>,
+    sessionPlatform: PlatformId?,
+    extraBottomInsetPx: Float,
+    modifier: Modifier = Modifier,
+) {
+    val quantizedPosition by remember(positionMillisFlow) {
+        positionMillisFlow.map { (it / 250L) * 250L }.distinctUntilChanged()
+    }.collectAsState(initial = (positionMillisFlow.value / 250L) * 250L)
+
+    GiftBannerOverlay(
+        items = items,
+        videoWidth = videoWidth,
+        videoHeight = videoHeight,
+        positionMillis = quantizedPosition,
+        giftIconBitmaps = giftIconBitmaps,
+        modifier = modifier,
+        sessionPlatform = sessionPlatform,
+        extraBottomInsetPx = extraBottomInsetPx,
+        precomputedBanners = precomputedBanners,
+    )
+}
+
+@Composable
+private fun PlayerSubtitleLayer(
+    cues: List<SubtitleCue>,
+    positionMillisFlow: StateFlow<Long>,
+    bottomInset: Int,
+    style: SubtitleStyleConfig,
+    videoWidth: Int,
+    videoHeight: Int,
+    resizeMode: PlaybackResizeMode,
+    rotation: PlaybackRotation,
+    zoom: PlaybackZoomLevel,
+    adjusting: Boolean = false,
+    onPositionChange: ((Float, Int) -> Unit)? = null,
+) {
+    // 仅在命中字幕句真正切换时才触发 SubtitleOverlay 重组，彻底消除 60fps 字幕重组。
+    val subtitlePosition by remember(cues, positionMillisFlow) {
+        val track = SubtitleTrack(cues)
+        positionMillisFlow
+            .map { pos -> pos to track.at(pos) }
+            .distinctUntilChanged { old, new -> old.second == new.second }
+            .map { it.first }
+    }.collectAsState(initial = positionMillisFlow.value)
+
+    com.liverec.desktop.ui.components.SubtitleOverlay(
+        cues = cues,
+        positionMillis = subtitlePosition,
+        bottomInset = bottomInset,
+        style = style,
+        videoWidth = videoWidth,
+        videoHeight = videoHeight,
+        resizeMode = resizeMode,
+        rotation = rotation,
+        zoom = zoom,
+        adjusting = adjusting,
+        onPositionChange = onPositionChange,
+    )
+}
+
+@Composable
+private fun PlayerDensityStripSlot(
+    timestamps: List<Long>,
+    totalMillis: Long,
+    positionMillisFlow: StateFlow<Long>,
+    onSeek: (Long) -> Unit,
+    giftMarkers: List<GiftHighlightMarker>,
+    onGiftMarkerClick: (GiftHighlightMarker) -> Unit,
+    onGiftMarkerClip: (GiftHighlightMarker) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val positionState = positionMillisFlow.collectAsState()
+    val playheadProvider = remember(positionState) { { positionState.value } }
+    DanmakuDensityStrip(
+        timestamps = timestamps,
+        totalMillis = totalMillis,
+        height = 40.dp,
+        playheadMillis = null,
+        playheadMillisProvider = playheadProvider,
+        onSeek = onSeek,
+        onDarkSurface = true,
+        viewportStartFraction = 0f,
+        viewportEndFraction = 1f,
+        giftMarkers = giftMarkers,
+        onGiftMarkerClick = onGiftMarkerClick,
+        onGiftMarkerClip = onGiftMarkerClip,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun PlayerSeekBarSlot(
+    positionMillisFlow: StateFlow<Long>,
+    durationMillis: Long,
+    abRepeat: com.liverec.desktop.player.PlaybackAbRepeat,
+    bookmarks: List<com.liverec.desktop.player.PlaybackBookmark>,
+    onSeek: (Long) -> Unit,
+    giftMarkers: List<GiftHighlightMarker>,
+    onGiftMarkerClick: (GiftHighlightMarker) -> Unit,
+    onGiftMarkerClip: (GiftHighlightMarker) -> Unit,
+) {
+    val positionState = positionMillisFlow.collectAsState()
+    val positionProvider = remember(positionState) { { positionState.value } }
+    PlayerSeekBar(
+        positionMillis = 0L,
+        durationMillis = durationMillis,
+        abRepeat = abRepeat,
+        bookmarks = bookmarks,
+        onSeek = onSeek,
+        giftMarkers = giftMarkers,
+        onGiftMarkerClick = onGiftMarkerClick,
+        onGiftMarkerClip = onGiftMarkerClip,
+        positionMillisProvider = positionProvider,
+    )
+}
+
+@Composable
+private fun PlayerClipMarkBarSlot(
+    picker: ClipPicker,
+    positionMillisFlow: StateFlow<Long>,
+    totalMillis: Long,
+    onSeek: (Long) -> Unit,
+) {
+    val position by positionMillisFlow.collectAsState()
+    ClipMarkBar(
+        picker = picker,
+        positionMillis = position,
+        totalMillis = totalMillis,
+        onSeek = onSeek,
+    )
+}
+
+@Composable
+private fun PlayerClockSlot(
+    positionMillisFlow: StateFlow<Long>,
+    durationMillis: Long,
+    remaining: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // 时间码按秒显示，仅在展示秒数跳变时重组（60fps -> 1fps），同时精确对齐剩余时长边界。
+    val displayPosition by remember(positionMillisFlow, durationMillis, remaining) {
+        positionMillisFlow.distinctUntilChanged { old, new ->
+            if (remaining) {
+                ((durationMillis - old).coerceAtLeast(0L) / 1_000L) ==
+                    ((durationMillis - new).coerceAtLeast(0L) / 1_000L)
+            } else {
+                (old / 1_000L) == (new / 1_000L)
+            }
+        }
+    }.collectAsState(initial = positionMillisFlow.value)
+    PlayerClock(
+        positionMillis = displayPosition,
+        durationMillis = durationMillis,
+        remaining = remaining,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun PlayerBookmarkMenuSlot(
+    bookmarks: List<com.liverec.desktop.player.PlaybackBookmark>,
+    positionMillisFlow: StateFlow<Long>,
+    onAddHere: () -> Unit,
+    onJumpPrevious: () -> Unit,
+    onJumpNext: () -> Unit,
+    onExportChapters: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onRename: (id: String, newLabel: String) -> Unit,
+    onRemove: (id: String) -> Unit,
+    onCloseMenu: () -> Unit,
+) {
+    val secondAlignedPosition by remember(positionMillisFlow) {
+        positionMillisFlow.map { (it / 1_000L) * 1_000L }.distinctUntilChanged()
+    }.collectAsState(initial = (positionMillisFlow.value / 1_000L) * 1_000L)
+    PlayerBookmarkMenuContent(
+        bookmarks = bookmarks,
+        positionMillis = secondAlignedPosition,
+        onAddHere = onAddHere,
+        onJumpPrevious = onJumpPrevious,
+        onJumpNext = onJumpNext,
+        onExportChapters = onExportChapters,
+        onSeek = onSeek,
+        onRename = onRename,
+        onRemove = onRemove,
+        onCloseMenu = onCloseMenu,
+    )
+}
+
+@Composable
+private fun PlayerMediaInfoDialogSlot(
+    title: String,
+    state: PlayerState,
+    positionMillisFlow: StateFlow<Long>,
+    resizeMode: PlaybackResizeMode,
+    mirror: PlaybackMirrorMode,
+    rotation: PlaybackRotation,
+    sleepTimer: PlaybackSleepTimer,
+    sleepTimerLabel: String? = null,
+    night: PlaybackNightFilter,
+    warm: PlaybackWarmFilter,
+    boostSpeed: PlaybackBoostSpeed,
+    zoom: PlaybackZoomLevel,
+    timeDisplay: PlaybackTimeDisplayMode,
+    danmakuTotal: Int,
+    danmakuEnabled: Boolean,
+    danmakuStyle: DanmakuStyleConfig,
+    subtitleTotal: Int,
+    subtitleEnabled: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val secondAlignedPosition by remember(positionMillisFlow) {
+        positionMillisFlow.map { (it / 1_000L) * 1_000L }.distinctUntilChanged()
+    }.collectAsState(initial = (positionMillisFlow.value / 1_000L) * 1_000L)
+    MediaInfoDialog(
+        info = PlaybackMediaInfo(
+            title = title,
+            width = state.media.width,
+            height = state.media.height,
+            fps = state.media.fps,
+            videoCodec = state.media.videoCodec,
+            videoBitrate = state.media.videoBitrate,
+            audioCodec = state.media.audioCodec,
+            audioSampleRate = state.media.audioSampleRate,
+            audioChannels = state.media.audioChannels,
+            fileSizeBytes = state.media.fileSizeBytes,
+            currentPositionMs = secondAlignedPosition,
+            durationMs = state.durationMillis,
+            speed = state.speed,
+            repeatMode = state.repeatMode,
+            resizeMode = resizeMode,
+            mirrorMode = mirror,
+            rotation = rotation,
+            sleepTimer = sleepTimer,
+            sleepTimerLabel = sleepTimerLabel,
+            nightFilter = night,
+            warmFilter = warm,
+            boostSpeed = boostSpeed,
+            zoomLevel = zoom,
+            timeDisplayMode = timeDisplay,
+            bookmarkCount = state.bookmarks.size,
+            volume = state.volume,
+            muted = state.muted,
+            currentSegmentIndex = state.segmentIndex,
+            totalSegments = state.segmentCount.coerceAtLeast(1),
+            danmakuTotal = danmakuTotal,
+            danmakuEnabled = danmakuEnabled,
+            danmakuOpacity = DanmakuOpacity.nearestFor(danmakuStyle.opacity),
+            danmakuArea = DanmakuArea.nearestFor(danmakuStyle.areaRatio),
+            subtitleTotal = subtitleTotal,
+            subtitleEnabled = subtitleEnabled,
+        ),
+        onDismiss = onDismiss,
+    )
 }
 
 @Composable

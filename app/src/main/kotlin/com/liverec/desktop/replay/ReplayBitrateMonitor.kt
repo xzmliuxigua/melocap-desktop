@@ -51,13 +51,24 @@ class ReplayBitrateMonitor {
     fun suggestLagCompensationMillis(
         triggerMediaMillis: Long,
         lookbackStartSec: Int = DEFAULT_LOOKBACK_START_SEC,
-        lookbackEndSec: Int = DEFAULT_LOOKBACK_END_SEC,
+        lookbackEndSec: Int? = null,
         maxExtraMillis: Long = DEFAULT_MAX_EXTRA_MILLIS,
     ): Long {
         if (triggerMediaMillis <= 0L || maxExtraMillis <= 0L) return 0L
         val cleanStartSec = lookbackStartSec.coerceAtLeast(0)
-        val cleanEndSec = lookbackEndSec.coerceAtLeast(cleanStartSec)
         val triggerSec = triggerMediaMillis / 1_000L
+        val cleanEndSec = if (lookbackEndSec != null) {
+            lookbackEndSec.coerceAtLeast(cleanStartSec)
+        } else {
+            val maxExtraSec = (maxExtraMillis / 1_000L) + if (maxExtraMillis % 1_000L > 0L) 1L else 0L
+            val desiredEndSec = maxOf(
+                DEFAULT_LOOKBACK_END_SEC.toLong(),
+                maxExtraSec.coerceAtMost(MAX_AUTO_LOOKBACK_END_SEC.toLong()) + AUTO_LOOKBACK_BUFFER_SEC.toLong(),
+            ).coerceAtMost(MAX_AUTO_LOOKBACK_END_SEC.toLong()).toInt()
+            val availableForLookback = (triggerSec - MIN_BASELINE_SECONDS).coerceAtLeast(0L).toInt()
+            desiredEndSec.coerceAtMost(maxOf(DEFAULT_LOOKBACK_END_SEC, availableForLookback))
+                .coerceAtLeast(cleanStartSec)
+        }
         val scanEndSec = triggerSec - cleanStartSec.toLong()
         if (scanEndSec < 0L) return 0L
         val scanStartSec = (triggerSec - cleanEndSec.toLong()).coerceAtLeast(0L)
@@ -185,7 +196,9 @@ class ReplayBitrateMonitor {
         const val DEFAULT_LOOKBACK_END_SEC = 10
         const val DEFAULT_MAX_EXTRA_MILLIS = 8_000L
 
-        private const val BUCKET_CAPACITY = 80
+        private const val AUTO_LOOKBACK_BUFFER_SEC = 2
+        private const val MAX_AUTO_LOOKBACK_END_SEC = 24
+        private const val BUCKET_CAPACITY = 96
         private const val UNUSED_SEC = Long.MIN_VALUE
         private const val MAX_REORDER_SEC = 5L
         private const val MAX_BASELINE_SECONDS = 60

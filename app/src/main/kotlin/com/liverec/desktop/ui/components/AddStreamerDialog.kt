@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,8 +80,8 @@ internal fun StreamerReplayDurationControl(
     globalDurationSeconds: Int,
     onSelect: (Int) -> Unit,
 ) {
-    val choices = remember(selected) {
-        (listOf(REPLAY_DURATION_INHERIT) + MonitorConfig.REPLAY_DURATION_CHOICES + selected).distinct()
+    val presets = remember {
+        listOf(REPLAY_DURATION_INHERIT) + MonitorConfig.REPLAY_DURATION_CHOICES
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
@@ -88,17 +90,66 @@ internal fun StreamerReplayDurationControl(
             fontWeight = FontWeight.Medium,
             color = AppleColors.LabelSecondary,
         )
-        ProvideTextStyle(LocalTextStyle.current.merge(TabularNumberStyle)) {
-            DesktopDropdown(
-                options = choices,
-                selected = selected,
-                labelFor = {
-                    formatReplayDurationLabel(it, inheritLabel = "跟随全局默认（${formatReplayDurationLabel(globalDurationSeconds)}）")
-                },
-                onSelect = onSelect,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        DesktopDurationPicker(
+            selected = selected,
+            presets = presets,
+            minValue = MonitorConfig.MIN_REPLAY_DURATION_SECONDS,
+            maxValue = MonitorConfig.MAX_REPLAY_DURATION_SECONDS,
+            unit = DurationUnit.SECONDS,
+            step = 10,
+            largeStep = 60,
+            customSeedValue = effectiveReplayDurationSeconds(selected, globalDurationSeconds),
+            labelFor = {
+                formatReplayDurationLabel(
+                    it,
+                    inheritLabel = "跟随全局默认（${formatReplayDurationLabel(globalDurationSeconds)}）",
+                )
+            },
+            onSelect = onSelect,
+            modifier = Modifier.fillMaxWidth().testTag("streamer-replay-duration-picker"),
+        )
+    }
+}
+
+@Composable
+internal fun StreamerSegmentDurationControl(
+    selected: Int,
+    globalSegmentMinutes: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val presets = remember {
+        listOf(SEGMENT_INHERIT) + MonitorConfig.SEGMENT_MINUTE_CHOICES
+    }
+    val seed = remember(selected, globalSegmentMinutes) {
+        effectiveSegmentMinutes(selected, globalSegmentMinutes)
+            .takeIf { it in MonitorConfig.MIN_SEGMENT_MINUTES..MonitorConfig.MAX_SEGMENT_MINUTES }
+            ?: MonitorConfig.DEFAULT_SEGMENT_MINUTES
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "录制分段时长",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = AppleColors.LabelSecondary,
+        )
+        DesktopDurationPicker(
+            selected = selected,
+            presets = presets,
+            minValue = MonitorConfig.MIN_SEGMENT_MINUTES,
+            maxValue = MonitorConfig.MAX_SEGMENT_MINUTES,
+            unit = DurationUnit.MINUTES,
+            step = 5,
+            largeStep = 30,
+            customSeedValue = seed,
+            labelFor = { mins ->
+                formatSegmentMinutesLabel(
+                    mins,
+                    inheritLabel = "跟随全局默认（${formatSegmentMinutesLabel(globalSegmentMinutes)}）",
+                )
+            },
+            onSelect = onSelect,
+            modifier = Modifier.fillMaxWidth().testTag("streamer-segment-duration-picker"),
+        )
     }
 }
 
@@ -125,24 +176,24 @@ fun AddStreamerDialog(
     var roomInput by remember(initialRoomInput) { mutableStateOf(initialRoomInput) }
     var displayName by remember { mutableStateOf("") }
     var liveMode by remember { mutableStateOf(LiveTriggerMode.FULL_RECORD) }
-    var segmentMinutes by remember { mutableStateOf(sanitizeSegmentMinutes(initialGlobal.segmentMinutes)) }
-    var segmentTouched by remember { mutableStateOf(false) }
+    var segmentMinutes by remember { mutableIntStateOf(SEGMENT_INHERIT) }
     var replayDurationSeconds by remember { mutableIntStateOf(REPLAY_DURATION_INHERIT) }
+    val initialGlobalSurge = remember(initialGlobal) { initialGlobal.effectiveReplaySurgeParams() }
+    var replayAutoSaveOnSurge by remember { mutableIntStateOf(INHERIT_SWITCH) }
+    var replaySurgeCustomEnabled by remember { mutableStateOf(false) }
+    var replaySurgeParams by remember { mutableStateOf(initialGlobalSurge) }
     var recordDanmaku by remember { mutableStateOf(initialGlobal.recordDanmaku) }
     var danmakuTouched by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isAdding by remember { mutableStateOf(false) }
 
     val scrollState = rememberScrollState()
-    val segmentChoices = remember(segmentMinutes) {
-        (MonitorConfig.SEGMENT_MINUTE_CHOICES + segmentMinutes).distinct()
-    }
 
     DesktopModalDialog(
         onDismissRequest = { if (!isAdding) onDismissRequest() },
         title = "添加监控主播",
         subtitle = "填入房间号或分享链接，开播自动监测与抓取",
-        width = 480.dp,
+        width = 500.dp,
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
@@ -162,6 +213,7 @@ fun AddStreamerDialog(
                                 return@launch
                             }
 
+                            val cleanSurge = replaySurgeParams.sanitized()
                             val streamer = Streamer(
                                 id = UUID.randomUUID().toString(),
                                 platform = selectedPlatform,
@@ -171,7 +223,13 @@ fun AddStreamerDialog(
                                 liveMode = liveMode,
                                 autoRecord = liveMode == LiveTriggerMode.FULL_RECORD,
                                 replayDurationSeconds = replayDurationSeconds,
-                                segmentMinutes = if (segmentTouched) segmentMinutes else SEGMENT_INHERIT,
+                                replayAutoSaveOnSurge = replayAutoSaveOnSurge,
+                                replaySurgeCustomEnabled = replaySurgeCustomEnabled,
+                                replaySurgeWindowSeconds = cleanSurge.windowSeconds,
+                                replaySurgeMinBurstCount = cleanSurge.minBurstCount,
+                                replaySurgeMinMultiplier = cleanSurge.minMultiplier,
+                                replaySurgeBaselineFloor = cleanSurge.baselineFloorRatePerSec,
+                                segmentMinutes = segmentMinutes,
                                 recordDanmaku = if (danmakuTouched) {
                                     if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
                                 } else {
@@ -222,6 +280,7 @@ fun AddStreamerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(scrollState)
+                    .desktopSmoothWheelScroll(scrollState, pass = PointerEventPass.Main)
                     .padding(end = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -285,29 +344,29 @@ fun AddStreamerDialog(
                 )
 
                 when (liveMode) {
-                    LiveTriggerMode.FULL_RECORD -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "录制分段时长",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelSecondary,
+                    LiveTriggerMode.FULL_RECORD -> StreamerSegmentDurationControl(
+                        selected = segmentMinutes,
+                        globalSegmentMinutes = initialGlobal.segmentMinutes,
+                        onSelect = { segmentMinutes = it },
+                    )
+                    LiveTriggerMode.INSTANT_REPLAY -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StreamerReplayDurationControl(
+                            selected = replayDurationSeconds,
+                            globalDurationSeconds = initialGlobal.replayDurationSeconds,
+                            onSelect = { replayDurationSeconds = it },
                         )
-                        DesktopDropdown(
-                            options = segmentChoices,
-                            selected = segmentMinutes,
-                            labelFor = { mins -> formatSegmentMinutesLabel(mins) },
-                            onSelect = {
-                                segmentMinutes = it
-                                segmentTouched = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                        StreamerReplaySurgeSection(
+                            autoSave = replayAutoSaveOnSurge,
+                            onAutoSaveChange = { replayAutoSaveOnSurge = it },
+                            customEnabled = replaySurgeCustomEnabled,
+                            onCustomEnabledChange = { replaySurgeCustomEnabled = it },
+                            params = replaySurgeParams,
+                            onParamsChange = { replaySurgeParams = it },
+                            globalAutoSave = initialGlobal.replayAutoSaveOnDanmakuSurge,
+                            globalParams = initialGlobalSurge,
+                            recordDanmakuEnabled = recordDanmaku,
                         )
                     }
-                    LiveTriggerMode.INSTANT_REPLAY -> StreamerReplayDurationControl(
-                        selected = replayDurationSeconds,
-                        globalDurationSeconds = initialGlobal.replayDurationSeconds,
-                        onSelect = { replayDurationSeconds = it },
-                    )
                     LiveTriggerMode.WATCH_ONLY -> Unit
                 }
 

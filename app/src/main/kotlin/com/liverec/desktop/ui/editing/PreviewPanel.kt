@@ -3,7 +3,6 @@ package com.liverec.desktop.ui.editing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,7 +33,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,12 +48,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -61,7 +61,6 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -92,6 +91,7 @@ import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.SuperChatMetrics
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.translate.SubtitleTrack
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.player.WebSuperChatStack
@@ -99,7 +99,10 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -246,9 +249,9 @@ fun PreviewPanel(
         onDanmakuPopoverExpandedChange = onDanmakuPopoverExpandedChange,
         modifier = modifier,
     ) {
-        val frame by frameFlow.collectAsState()
+        val frameState = frameFlow.collectAsState()
         PreviewVideoViewport(
-            frame = frame,
+            frameState = frameState,
             hasContent = hasContent,
             subtitleCues = subtitleCues,
             playheadMsProvider = readPlayhead,
@@ -298,6 +301,7 @@ fun PreviewPanel(
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
+    val frameState = rememberUpdatedState(frame)
     PreviewPanelShell(
         playing = playing,
         label = label,
@@ -317,7 +321,7 @@ fun PreviewPanel(
         modifier = modifier,
     ) {
         PreviewVideoViewport(
-            frame = frame,
+            frameState = frameState,
             hasContent = hasContent,
             subtitleCues = subtitleCues,
             playheadMsProvider = readPlayhead,
@@ -337,7 +341,7 @@ fun PreviewPanel(
 
 @Composable
 private fun PreviewVideoViewport(
-    frame: ImageBitmap?,
+    frameState: State<ImageBitmap?>,
     hasContent: Boolean,
     subtitleCues: List<com.liverec.desktop.translate.SubtitleCue>,
     playheadMsProvider: () -> Long,
@@ -352,8 +356,18 @@ private fun PreviewVideoViewport(
     canvasWidth: Int,
     canvasHeight: Int,
 ) {
-    val contentW = frame?.width?.takeIf { it > 0 } ?: canvasWidth
-    val contentH = frame?.height?.takeIf { it > 0 } ?: canvasHeight
+    // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
+    val contentSize by remember(frameState, canvasWidth, canvasHeight) {
+        derivedStateOf {
+            val f = frameState.value
+            val w = f?.width?.takeIf { it > 0 } ?: canvasWidth
+            val h = f?.height?.takeIf { it > 0 } ?: canvasHeight
+            IntSize(w, h)
+        }
+    }
+    val hasFrame by remember(frameState) {
+        derivedStateOf { frameState.value != null }
+    }
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
     Box(
@@ -363,12 +377,20 @@ private fun PreviewVideoViewport(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            frame != null -> Image(
-                bitmap = frame,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
+            hasFrame -> Canvas(modifier = Modifier.fillMaxSize()) {
+                val bmp = frameState.value ?: return@Canvas
+                if (bmp.width <= 0 || bmp.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
+                val rect = computePreviewVideoContentRect(size.width, size.height, bmp.width, bmp.height)
+                drawImage(
+                    image = bmp,
+                    dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+                    dstSize = IntSize(
+                        rect.width.roundToInt().coerceAtLeast(1),
+                        rect.height.roundToInt().coerceAtLeast(1),
+                    ),
+                    filterQuality = FilterQuality.Medium,
+                )
+            }
             hasContent -> Text(
                 text = "解码中…",
                 color = onVideoInk,
@@ -386,8 +408,8 @@ private fun PreviewVideoViewport(
                 items = danmakuItems,
                 playheadMsProvider = playheadMsProvider,
                 style = danmakuStyle,
-                contentWidth = contentW,
-                contentHeight = contentH,
+                contentWidth = contentSize.width,
+                contentHeight = contentSize.height,
                 emoteBitmaps = danmakuEmoteBitmaps,
                 modifier = Modifier.testTag("preview_danmaku_overlay"),
             )
@@ -398,8 +420,8 @@ private fun PreviewVideoViewport(
                 subtitleCues = subtitleCues,
                 playheadMsProvider = playheadMsProvider,
                 subtitleStyle = subtitleStyle,
-                frameWidth = contentW,
-                frameHeight = contentH,
+                frameWidth = contentSize.width,
+                frameHeight = contentSize.height,
                 subtitleAdjusting = subtitleAdjusting,
                 onSubtitlePositionChange = onSubtitlePositionChange,
                 modifier = Modifier.testTag("preview_subtitle_overlay"),
@@ -463,16 +485,48 @@ private fun PreviewDanmakuOverlay(
     }
 }
 
-private class PreviewMeasuredDanmaku(
-    val layoutsByText: MutableMap<String, TextLayoutResult>,
-    val measureExact: (String) -> Float,
-    val lineHeightPx: Float,
-)
+/** 后台线程快速估算弹幕排轨宽度（不触碰主线程 TextMeasurer / AWT 字体锁），区分宽/窄拉丁字符与代理对表情并留余量防止重叠或左缘提前截断。 */
+private fun estimatePreviewDanmakuWidth(text: String, fontSizePx: Float): Float {
+    if (text.isEmpty() || !fontSizePx.isFinite() || fontSizePx <= 0f) return 0f
+    var units = 0f
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val ch = text[i]
+        units += when {
+            Character.isHighSurrogate(ch) -> {
+                if (i + 1 < len && Character.isLowSurrogate(text[i + 1])) i++
+                1.20f
+            }
+            ch == ' ' || ch == '.' || ch == ',' || ch == ':' || ch == ';' || ch == '!' ||
+                ch == '|' || ch == '\'' || ch == '`' -> 0.34f
+            ch == 'i' || ch == 'j' || ch == 'l' || ch == 'f' || ch == 't' || ch == 'r' ||
+                ch == 'I' || ch == 'J' -> 0.36f
+            ch == 'W' || ch == 'M' -> 0.98f
+            ch == '@' || ch == '%' -> 0.92f
+            ch == 'w' || ch == 'm' -> 0.82f
+            ch == 'D' || ch == 'G' || ch == 'H' || ch == 'N' || ch == 'O' || ch == 'Q' || ch == 'U' -> 0.78f
+            ch == 'F' || ch == 'L' || ch == 'T' -> 0.58f
+            ch in 'A'..'Z' -> 0.70f
+            ch in 'a'..'z' || ch in '0'..'9' -> 0.58f
+            ch == '&' || ch == '#' || ch == '$' || ch == '+' || ch == '=' || ch == '~' ||
+                ch == '^' || ch == '<' || ch == '>' || ch == '_' -> 0.72f
+            ch.code in 0x21..0x7E -> 0.58f
+            ch.code >= 0x2E80 -> 1.02f
+            ch.code in 0x2000..0x27BF -> 0.95f
+            else -> 0.78f
+        }
+        i++
+    }
+    return (units * fontSizePx * 1.04f).coerceAtLeast(fontSizePx * 0.5f)
+}
 
-private class PreviewPreparedDanmaku(
+private const val MAX_VISIBLE_LAYOUT_CACHE = 512
+
+private data class PreparedPreviewTrack(
     val track: DanmakuTrack,
-    val layoutsByText: Map<String, TextLayoutResult>,
-    val lineHeightPx: Float,
+    val source: List<DanmakuItem>,
+    val travelMillis: Long,
 )
 
 @Composable
@@ -488,135 +542,156 @@ private fun PreviewScrollingDanmakuLayer(
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val fontSp = with(density) { metrics.fontSizePx.toSp() }
-
-    val measuredText = remember(scrolling, metrics.fontSizePx) {
-        val textStyle = TextStyle(
+    val textStyle = remember(fontSp) {
+        TextStyle(
             color = Color.White,
             fontFamily = DesktopFontFamily,
             fontSize = fontSp,
             fontWeight = FontWeight.Medium,
         )
-        val layouts = HashMap<String, TextLayoutResult>()
-        val measureExact: (String) -> Float = { text ->
-            layouts.getOrPut(text) { textMeasurer.measure(text, textStyle) }.size.width.toFloat()
+    }
+    val sampleLineHeight = remember(textStyle, textMeasurer, metrics.fontSizePx) {
+        textMeasurer.measure("汉", textStyle).size.height.toFloat().coerceAtLeast(metrics.fontSizePx)
+    }
+    val layoutCache = remember(textStyle, density) {
+        object : LinkedHashMap<String, TextLayoutResult>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>?): Boolean =
+                size > MAX_VISIBLE_LAYOUT_CACHE
         }
-        val sampleLineHeight = layouts.getOrPut("汉") { textMeasurer.measure("汉", textStyle) }
-            .size.height.toFloat().coerceAtLeast(metrics.fontSizePx)
-        scrolling.forEach { item ->
-            if (item.text.isNotEmpty()) measureExact(item.text)
-        }
-        PreviewMeasuredDanmaku(layouts, measureExact, sampleLineHeight)
+    }
+    val outlineStroke = remember(metrics.outlineWidthPx) {
+        Stroke(width = metrics.outlineWidthPx * 2f)
     }
 
-    val prepared = remember(
-        measuredText,
+    var prepared by remember { mutableStateOf<PreparedPreviewTrack?>(null) }
+    val widthBucket = metrics.rect.width.roundToInt()
+    val fontBucket = metrics.fontSizePx.roundToInt()
+    val laneHeightBucket = metrics.laneHeightPx.roundToInt()
+    LaunchedEffect(
+        scrolling,
         metrics.laneCount,
-        metrics.rect.width,
-        metrics.fontSizePx,
-        metrics.laneHeightPx,
+        widthBucket,
+        fontBucket,
+        laneHeightBucket,
         metrics.travelMillis,
         emoteBitmaps,
     ) {
-        val track = DanmakuTrack.build(
+        if (metrics.laneCount <= 0 || metrics.rect.width <= 1f) {
+            prepared = null
+            return@LaunchedEffect
+        }
+        // 首次构建或弹幕列表变化（切换过滤条件/编辑时间线）时立即重建，期间沿用旧轨道避免清屏 1–2 帧；
+        // 仅窗口缩放或拖动样式滑块时防抖 80ms，避免后台频繁重建轨道。
+        val existing = prepared
+        if (existing != null && existing.source === scrolling) {
+            delay(80L)
+        }
+        val fontPx = metrics.fontSizePx
+        val laneCount = metrics.laneCount
+        val viewWidthPx = metrics.rect.width
+        val laneHeightPx = metrics.laneHeightPx
+        val travelMillis = metrics.travelMillis
+        val emotesSnapshot = emoteBitmaps
+        val built = withContext(Dispatchers.Default) {
+            DanmakuTrack.build(
+                source = scrolling,
+                laneCount = laneCount,
+                viewWidthPx = viewWidthPx,
+                textSizePx = fontPx,
+                measure = { text -> estimatePreviewDanmakuWidth(text, fontPx) },
+                emoteAspects = EmoteImages.aspectsOfBitmaps(emotesSnapshot),
+                laneHeightPx = laneHeightPx,
+                travelMillis = travelMillis,
+            )
+        }
+        prepared = PreparedPreviewTrack(
+            track = built,
             source = scrolling,
-            laneCount = metrics.laneCount,
-            viewWidthPx = metrics.rect.width,
-            textSizePx = metrics.fontSizePx,
-            measure = measuredText.measureExact,
-            emoteAspects = EmoteImages.aspectsOfBitmaps(emoteBitmaps),
-            laneHeightPx = metrics.laneHeightPx,
-            travelMillis = metrics.travelMillis,
+            travelMillis = travelMillis,
         )
-        PreviewPreparedDanmaku(track, measuredText.layoutsByText, measuredText.lineHeightPx)
     }
 
-    val layerPaint = remember { Paint() }
     Canvas(modifier = Modifier.fillMaxSize()) {
+        val snapshot = prepared ?: return@Canvas
+        val track = snapshot.track
         val nowMillis = playheadMsProvider()
         val rect = metrics.rect
-        val track = prepared.track
-        val travel = metrics.travelMillis
+        val travel = snapshot.travelMillis
         val fromMillis = nowMillis - travel
-        val stroke = Stroke(width = metrics.outlineWidthPx * 2f)
-        val outlineColor = Color.Black.copy(alpha = DanmakuLayout.OUTLINE_ALPHA_FACTOR)
+        val fillAlpha = metrics.fillAlpha.coerceIn(0f, 1f)
+        val outlineColor = Color.Black.copy(alpha = metrics.outlineAlpha.coerceIn(0f, 1f))
+        val maxLanes = metrics.laneCount
 
         clipRect(rect.left, rect.top, rect.right, rect.bottom) {
             track.forEachVisible(fromMillis, nowMillis) { i ->
                 val lane = track.laneAt(i)
                 val laneSpan = track.laneSpanAt(i)
+                if (lane < 0 || lane + laneSpan > maxLanes) return@forEachVisible
                 val x = track.xAt(i, nowMillis, rect.left, rect.width)
                 val y = rect.top + metrics.topMarginPx + lane * metrics.laneHeightPx
                 val bandHeight = laneSpan * metrics.laneHeightPx
-                val itemWidth = track.widthAt(i).coerceAtLeast(1f)
                 val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24))
-                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, prepared.lineHeightPx)
-                val layerPad = metrics.outlineWidthPx + 2f
-                val layerBounds = Rect(
-                    left = x - layerPad,
-                    top = y - layerPad,
-                    right = x + itemWidth + layerPad,
-                    bottom = y + maxOf(bandHeight, prepared.lineHeightPx) + layerPad,
-                )
-                layerPaint.alpha = metrics.fillAlpha
-                drawContext.canvas.saveLayer(layerBounds, layerPaint)
-                try {
-                    for (s in 0 until track.segmentCountAt(i)) {
-                        val segX = track.segmentXAt(i, s, x)
-                        when (val seg = track.segmentAt(i, s)) {
-                            is Segment.Text -> {
-                                val layout = prepared.layoutsByText[seg.text]
-                                if (layout != null) {
-                                    drawText(
-                                        textLayoutResult = layout,
-                                        topLeft = Offset(segX, textY),
-                                        color = outlineColor,
-                                        drawStyle = stroke,
-                                    )
-                                    drawText(
-                                        textLayoutResult = layout,
-                                        topLeft = Offset(segX, textY),
-                                        color = itemColor,
-                                    )
-                                }
+                    .copy(alpha = fillAlpha)
+                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, sampleLineHeight)
+                var segX = x
+                val segCount = track.segmentCountAt(i)
+                for (s in 0 until segCount) {
+                    when (val seg = track.segmentAt(i, s)) {
+                        is Segment.Text -> {
+                            val layout = layoutCache.getOrPut(seg.text) {
+                                textMeasurer.measure(seg.text, textStyle)
                             }
-                            is Segment.Emote -> {
-                                val bmp = emoteBitmaps[seg.url]
-                                if (bmp != null) {
-                                    val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
-                                    val w = seg.width.roundToInt().coerceAtLeast(1)
-                                    val h = seg.height.roundToInt().coerceAtLeast(1)
-                                    val quality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
-                                        FilterQuality.Medium
-                                    } else {
-                                        FilterQuality.High
-                                    }
-                                    drawImage(
-                                        image = bmp,
-                                        dstOffset = IntOffset(segX.roundToInt(), emoteTopF.roundToInt()),
-                                        dstSize = IntSize(w, h),
-                                        filterQuality = quality,
-                                    )
+                            drawText(
+                                textLayoutResult = layout,
+                                topLeft = Offset(segX, textY),
+                                color = outlineColor,
+                                drawStyle = outlineStroke,
+                            )
+                            drawText(
+                                textLayoutResult = layout,
+                                topLeft = Offset(segX, textY),
+                                color = itemColor,
+                            )
+                            segX += layout.size.width.toFloat()
+                        }
+                        is Segment.Emote -> {
+                            val bmp = emoteBitmaps[seg.url]
+                            if (bmp != null) {
+                                val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                                val w = seg.width.roundToInt().coerceAtLeast(1)
+                                val h = seg.height.roundToInt().coerceAtLeast(1)
+                                val quality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
+                                    FilterQuality.Medium
                                 } else {
-                                    val fallbackLayout = prepared.layoutsByText[seg.fallbackText]
-                                    if (fallbackLayout != null) {
-                                        drawText(
-                                            textLayoutResult = fallbackLayout,
-                                            topLeft = Offset(segX, textY),
-                                            color = outlineColor,
-                                            drawStyle = stroke,
-                                        )
-                                        drawText(
-                                            textLayoutResult = fallbackLayout,
-                                            topLeft = Offset(segX, textY),
-                                            color = itemColor,
-                                        )
-                                    }
+                                    FilterQuality.High
                                 }
+                                drawImage(
+                                    image = bmp,
+                                    dstOffset = IntOffset(segX.roundToInt(), emoteTopF.roundToInt()),
+                                    dstSize = IntSize(w, h),
+                                    alpha = fillAlpha,
+                                    filterQuality = quality,
+                                )
+                                segX += seg.width
+                            } else {
+                                val fallbackLayout = layoutCache.getOrPut(seg.fallbackText) {
+                                    textMeasurer.measure(seg.fallbackText, textStyle)
+                                }
+                                drawText(
+                                    textLayoutResult = fallbackLayout,
+                                    topLeft = Offset(segX, textY),
+                                    color = outlineColor,
+                                    drawStyle = outlineStroke,
+                                )
+                                drawText(
+                                    textLayoutResult = fallbackLayout,
+                                    topLeft = Offset(segX, textY),
+                                    color = itemColor,
+                                )
+                                segX += fallbackLayout.size.width.toFloat()
                             }
                         }
                     }
-                } finally {
-                    drawContext.canvas.restore()
                 }
             }
         }
@@ -634,9 +709,9 @@ private fun PreviewSuperChatLayer(
     }
     if (scItems.isEmpty()) return
 
-    val nowMillis = playheadMsProvider()
-    val activeSCs = remember(scItems, nowMillis) {
-        SuperChatLogic.activeSuperChats(scItems, nowMillis, maxCount = 3)
+    val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
+    val activeSCs by remember(scItems) {
+        derivedStateOf { SuperChatLogic.activeSuperChats(scItems, currentPlayheadProvider(), maxCount = 3) }
     }
     if (activeSCs.isEmpty()) return
 
@@ -676,9 +751,15 @@ private fun PreviewSubtitleLayer(
     onSubtitlePositionChange: ((Float, Int) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val track = remember(subtitleCues) { SubtitleTrack(subtitleCues) }
+    val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
+    val activeCue by remember(track) {
+        derivedStateOf { track.at(currentPlayheadProvider()) }
+    }
+    val activeCueList = remember(activeCue) { activeCue?.let(::listOf).orEmpty() }
     com.liverec.desktop.ui.components.SubtitleOverlay(
-        cues = subtitleCues,
-        positionMillis = playheadMsProvider(),
+        cues = activeCueList,
+        positionMillis = activeCue?.startMillis ?: 0L,
         modifier = modifier,
         bottomInset = 12,
         style = subtitleStyle,
@@ -917,26 +998,22 @@ internal fun PreviewProgressBar(
     val latestEnabled by rememberUpdatedState(enabled)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val latestPlayheadProvider by rememberUpdatedState(playheadMsProvider)
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
     val active = enabled && (hovered || dragging)
-    val trackHeightDp by animateDpAsState(
+    val trackHeightDpState = animateDpAsState(
         targetValue = if (active) 5.dp else 3.5.dp,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "preview_seek_track",
     )
-    val thumbRadiusDp by animateDpAsState(
+    val thumbRadiusDpState = animateDpAsState(
         targetValue = if (active) 6.dp else 4.5.dp,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "preview_seek_thumb",
     )
 
-    val progressFraction = if (totalMs > 0L) {
-        (playheadMsProvider().toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
     val activeTrackColor = if (enabled) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.45f)
     val inactiveTrackColor = EditorColors.Raised
     val thumbHaloColor = EditorColors.Accent.copy(alpha = 0.24f)
@@ -949,17 +1026,23 @@ internal fun PreviewProgressBar(
             .hoverable(interactionSource, enabled = enabled)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .semantics {
-                progressBarRangeInfo = ProgressBarRangeInfo(progressFraction, 0f..1f)
+                val dur = latestTotalMs
+                val frac = if (dur > 0L) {
+                    (latestPlayheadProvider().toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                progressBarRangeInfo = ProgressBarRangeInfo(frac, 0f..1f)
                 if (!enabled) {
                     disabled()
                 } else {
                     setProgress { targetFrac ->
-                        val dur = latestTotalMs
-                        if (!latestEnabled || dur <= 0L) {
+                        val targetDur = latestTotalMs
+                        if (!latestEnabled || targetDur <= 0L) {
                             false
                         } else {
                             val clamped = targetFrac.coerceIn(0f, 1f)
-                            latestOnSeek((clamped * dur).toLong().coerceIn(0L, dur))
+                            latestOnSeek((clamped * targetDur).toLong().coerceIn(0L, targetDur))
                             latestOnSeekFinished()
                             true
                         }
@@ -1040,7 +1123,13 @@ internal fun PreviewProgressBar(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (size.width <= 0f || size.height <= 0f) return@Canvas
-            val trackH = trackHeightDp.toPx()
+            val dur = latestTotalMs
+            val progressFraction = if (dur > 0L) {
+                (latestPlayheadProvider().toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val trackH = trackHeightDpState.value.toPx()
             val cy = size.height / 2f
             val corner = CornerRadius(trackH / 2f, trackH / 2f)
 
@@ -1061,7 +1150,7 @@ internal fun PreviewProgressBar(
                 )
             }
 
-            val thumbR = thumbRadiusDp.toPx()
+            val thumbR = thumbRadiusDpState.value.toPx()
             val thumbX = activeW.coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR))
             if (active) {
                 drawCircle(
@@ -1081,8 +1170,12 @@ internal fun PreviewProgressBar(
 
 @Composable
 private fun PreviewCurrentTimecode(playheadMsProvider: () -> Long) {
+    val currentProvider by rememberUpdatedState(playheadMsProvider)
+    val wholeSeconds by remember {
+        derivedStateOf { currentProvider().coerceAtLeast(0L) / 1000L }
+    }
     Text(
-        text = timecode(playheadMsProvider()),
+        text = timecode(wholeSeconds * 1000L),
         color = EditorColors.TextPrimary,
         fontSize = 12.5.sp,
         style = TabularNumberStyle,

@@ -5,8 +5,12 @@ import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.GiftMeta
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.PerRoomSurgePolicy
 import com.liverec.desktop.data.ReplayHotkeyAction
+import com.liverec.desktop.data.ReplaySurgeParams
 import com.liverec.desktop.data.ReplaySurgeSensitivity
+import com.liverec.desktop.data.SWITCH_OFF
+import com.liverec.desktop.data.SWITCH_ON
 import com.liverec.desktop.data.SessionMarkerStore
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
@@ -41,6 +45,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 class ReplaySurgePostRollTest {
@@ -847,6 +852,40 @@ class ReplaySurgePostRollTest {
         assertEquals(33_000L, clampedPre)
         assertEquals(3_000L, clampedExtra)
 
+        // 自定义滞后补偿上限（如 4s）正确收紧本次前置补偿。
+        val (customCapPre, customCapExtra) = resolveEffectiveSurgePreRollMillis(
+            policy = policy,
+            targetWindowMillis = 120_000L,
+            triggerMediaMillis = 30_000L,
+            bitrateMonitor = monitor,
+            bitrateLagCompensationEnabled = true,
+            maxLagCompensationMillis = 4_000L,
+        )
+        assertEquals(4_000L, customCapExtra)
+        assertEquals(34_000L, customCapPre)
+
+        // 放宽上限到 18s 可捕捉 15s 前的画面动作起手。
+        val longMonitor = ReplayBitrateMonitor()
+        for (sec in 0..84) {
+            longMonitor.onTag(videoTag(100 * 1024), sec * 1_000L)
+        }
+        for (sec in 85..89) {
+            longMonitor.onTag(videoTag(240 * 1024), sec * 1_000L)
+        }
+        for (sec in 90..100) {
+            longMonitor.onTag(videoTag(100 * 1024), sec * 1_000L)
+        }
+        val (widePre, wideExtra) = resolveEffectiveSurgePreRollMillis(
+            policy = policy,
+            targetWindowMillis = 120_000L,
+            triggerMediaMillis = 100_000L,
+            bitrateMonitor = longMonitor,
+            bitrateLagCompensationEnabled = true,
+            maxLagCompensationMillis = 18_000L,
+        )
+        assertEquals(15_000L, wideExtra)
+        assertEquals(45_000L, widePre)
+
         // 流重置后清空历史码率基线，不再误补偿。
         monitor.onStreamReset()
         val (afterResetPre, afterResetExtra) = resolveEffectiveSurgePreRollMillis(
@@ -971,6 +1010,44 @@ class ReplaySurgePostRollTest {
         val planExpired = resolveManualSaveWindowPlan(300_000L, 300_000L, 620_000L, true)
         assertFalse(planExpired.incremental)
         assertEquals(300_000L, planExpired.windowMillis)
+
+        // 自定义重叠秒数：0s 完全不重叠（保留 10s 最小窗口保护）；15s 重叠截取 55s；30s 不超过目标窗口。
+        val planZeroOverlap = resolveManualSaveWindowPlan(
+            targetWindowMillis = 300_000L,
+            lastManualSaveEndOutTs = 300_000L,
+            newestEndOutTs = 340_000L,
+            incrementalEnabled = true,
+            overlapMillis = 0L,
+        )
+        assertTrue(planZeroOverlap.incremental)
+        assertEquals(40_000L, planZeroOverlap.windowMillis)
+        val planZeroOverlapTiny = resolveManualSaveWindowPlan(
+            targetWindowMillis = 300_000L,
+            lastManualSaveEndOutTs = 300_000L,
+            newestEndOutTs = 302_000L,
+            incrementalEnabled = true,
+            overlapMillis = 0L,
+        )
+        assertTrue(planZeroOverlapTiny.incremental)
+        assertEquals(10_000L, planZeroOverlapTiny.windowMillis)
+        val planWideOverlap = resolveManualSaveWindowPlan(
+            targetWindowMillis = 300_000L,
+            lastManualSaveEndOutTs = 300_000L,
+            newestEndOutTs = 340_000L,
+            incrementalEnabled = true,
+            overlapMillis = 15_000L,
+        )
+        assertTrue(planWideOverlap.incremental)
+        assertEquals(55_000L, planWideOverlap.windowMillis)
+        val planCappedOverlap = resolveManualSaveWindowPlan(
+            targetWindowMillis = 300_000L,
+            lastManualSaveEndOutTs = 300_000L,
+            newestEndOutTs = 585_000L,
+            incrementalEnabled = true,
+            overlapMillis = 30_000L,
+        )
+        assertTrue(planCappedOverlap.incremental)
+        assertEquals(300_000L, planCappedOverlap.windowMillis)
 
         // 结合 ReplayChunkBuffer 验证实际截取边界为 295s..340s（约 45s 而非完整 300s）。
         val dir = temp.newFolder()
@@ -1162,10 +1239,17 @@ class ReplaySurgePostRollTest {
 
     @Test
     fun `manual forward capture seals cleanly on target post, rescues on session end, and coexists with surge capture`() {
-        // postSeconds == 0 时手动前瞻仍默认后录 20s；小于 10s 提升至 10s。
-        assertEquals(20_000L, resolveManualForwardPostMillis(0))
-        assertEquals(10_000L, resolveManualForwardPostMillis(5))
+        // 手动前瞻前留与后录已彻底独立：0 秒前留跟随回溯窗口，后录允许 5..300s 且不再有 0->20s 或 10s 硬锁。
+        assertEquals(180_000L, resolveManualForwardPreMillis(0, 180_000L))
+        assertEquals(12_000L, resolveManualForwardPreMillis(12, 180_000L))
+        assertEquals(60_000L, resolveManualForwardPreMillis(120, 60_000L))
+        assertEquals(5_000L, resolveManualForwardPreMillis(-1, 60_000L))
+
+        assertEquals(5_000L, resolveManualForwardPostMillis(0))
+        assertEquals(5_000L, resolveManualForwardPostMillis(5))
         assertEquals(30_000L, resolveManualForwardPostMillis(30))
+        assertEquals(300_000L, resolveManualForwardPostMillis(300))
+        assertEquals(300_000L, resolveManualForwardPostMillis(999))
 
         // 场景一：正常到达 postMillis 封口，验证前+后视频与弹幕保留及冷却锚定。
         val dir1 = temp.newFolder()
@@ -1439,6 +1523,10 @@ class ReplaySurgePostRollTest {
                 replaySurgeAutoBookmarks = { false },
                 replayManualIncrementalSave = { false },
                 replayHotkeyAction = { ReplayHotkeyAction.FORWARD_CAPTURE },
+                replayManualForwardPreSeconds = { 12 },
+                replayManualForwardPostSeconds = { 7 },
+                replayManualIncrementalOverlapSeconds = { 0 },
+                replaySurgeBitrateLagMaxSeconds = { 18 },
             )
             assertFalse(provider<Boolean>("replaySurgeSmartScoringProvider")())
             assertFalse(provider<Boolean>("replaySurgeBitrateLagCompensationProvider")())
@@ -1446,16 +1534,24 @@ class ReplaySurgePostRollTest {
             assertFalse(provider<Boolean>("replaySurgeAutoBookmarksProvider")())
             assertFalse(provider<Boolean>("replayManualIncrementalSaveProvider")())
             assertEquals(ReplayHotkeyAction.FORWARD_CAPTURE, provider<ReplayHotkeyAction>("replayHotkeyActionProvider")())
+            assertEquals(12, provider<Int>("replayManualForwardPreSecondsProvider")())
+            assertEquals(7, provider<Int>("replayManualForwardPostSecondsProvider")())
+            assertEquals(0, provider<Int>("replayManualIncrementalOverlapSecondsProvider")())
+            assertEquals(18, provider<Int>("replaySurgeBitrateLagMaxSecondsProvider")())
 
             ReplayController.applyConfigUpdate(
                 globalDurationSeconds = MonitorConfig.DEFAULT_REPLAY_DURATION_SECONDS,
                 maxBufferBytes = MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES,
                 surgeSmartScoring = true,
                 surgeBitrateLagCompensation = true,
-                surgeQuietTailSeconds = 99, // 超出上限，应清洗为 30
+                surgeQuietTailSeconds = 99, // 超出上限，应清洗为 60
                 surgeAutoBookmarks = true,
                 manualIncrementalSave = true,
                 hotkeyAction = ReplayHotkeyAction.INSTANT_BACKTRACK,
+                manualForwardPreSeconds = 0, // 0 = 跟随回溯时长
+                manualForwardPostSeconds = 999, // 超出上限，应清洗为 300
+                manualIncrementalOverlapSeconds = 99, // 超出上限，应清洗为 30
+                surgeBitrateLagMaxSeconds = 1, // 低于下限，应清洗为 2
             )
             assertTrue(provider<Boolean>("replaySurgeSmartScoringProvider")())
             assertTrue(provider<Boolean>("replaySurgeBitrateLagCompensationProvider")())
@@ -1463,6 +1559,10 @@ class ReplaySurgePostRollTest {
             assertTrue(provider<Boolean>("replaySurgeAutoBookmarksProvider")())
             assertTrue(provider<Boolean>("replayManualIncrementalSaveProvider")())
             assertEquals(ReplayHotkeyAction.INSTANT_BACKTRACK, provider<ReplayHotkeyAction>("replayHotkeyActionProvider")())
+            assertEquals(0, provider<Int>("replayManualForwardPreSecondsProvider")())
+            assertEquals(MonitorConfig.MAX_REPLAY_MANUAL_FORWARD_POST_SECONDS, provider<Int>("replayManualForwardPostSecondsProvider")())
+            assertEquals(MonitorConfig.MAX_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS, provider<Int>("replayManualIncrementalOverlapSecondsProvider")())
+            assertEquals(MonitorConfig.MIN_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS, provider<Int>("replaySurgeBitrateLagMaxSecondsProvider")())
 
             val session = ReplaySession(key = "bilibili:2", platform = PlatformId.BILIBILI, roomInput = "2")
             assertFalse(session.manualCapturing)
@@ -1501,6 +1601,341 @@ class ReplaySurgePostRollTest {
             assertTrue("即使不录礼物进弹幕文件，高价值付费礼物仍应被智能检测器识别", detector.isSurgeEligible(paidGift))
         } finally {
             ReplayController.configure()
+        }
+    }
+
+    @Test
+    fun `startManualForwardCapture uses independent manual forward pre and post durations decoupled from surge config`() {
+        val dir = temp.newFolder()
+        val videoBuffer = ReplayChunkBuffer(dir, windowMillis = 90_000L, targetChunkMillis = 1_000L)
+        videoBuffer.onTag(avcConfig(), 0L, 100_000L)
+        feedVideoRange(videoBuffer, 0L, 90_000L)
+
+        val key = "bilibili:test-manual-forward-independent"
+        try {
+            // 前瞻抓拍始终完整沿用房间回溯缓存时长 (90s)，不再被旧的独立前留字段截断；后录按独立设置 5s 生效
+            ReplayController.configure(
+                replaySurgePreSeconds = { 15 },
+                replaySurgePostSeconds = { 0 },
+                replayManualForwardPreSeconds = { 12 },
+                replayManualForwardPostSeconds = { 5 },
+            )
+            ReplayController.installBufferingHandleForTest(
+                key = key,
+                bufferDir = dir,
+                buffer = videoBuffer,
+                targetWindowSeconds = 90,
+                latestOutTs = 90_000L,
+            )
+
+            assertTrue(ReplayController.startManualForwardCapture(key, viaHotkey = false))
+            val capture1 = checkNotNull(ReplayController.activeManualCaptureForTest(key))
+            assertEquals(90_000L, capture1.preRollMillis)
+            assertEquals(5_000L, capture1.postMillis)
+            assertEquals(5, ReplayController.session(key)?.manualCaptureTargetSeconds)
+            ReplayController.removeTestHandle(key)
+
+            // 热更新：后录改为 45s；前瞻前留仍完整保持 90s 回溯缓存时长
+            ReplayController.applyConfigUpdate(
+                globalDurationSeconds = 90,
+                maxBufferBytes = MonitorConfig.DEFAULT_REPLAY_MAX_BUFFER_BYTES,
+                surgePreSeconds = 15,
+                surgePostSeconds = 10,
+                manualForwardPreSeconds = 0,
+                manualForwardPostSeconds = 45,
+            )
+            ReplayController.installBufferingHandleForTest(
+                key = key,
+                bufferDir = dir,
+                buffer = videoBuffer,
+                targetWindowSeconds = 90,
+                latestOutTs = 90_000L,
+            )
+
+            assertTrue(ReplayController.startManualForwardCapture(key, viaHotkey = true))
+            val capture2 = checkNotNull(ReplayController.activeManualCaptureForTest(key))
+            assertEquals(90_000L, capture2.preRollMillis)
+            assertEquals(45_000L, capture2.postMillis)
+            assertEquals(45, ReplayController.session(key)?.manualCaptureTargetSeconds)
+        } finally {
+            ReplayController.removeTestHandle(key)
+            ReplayController.configure()
+            videoBuffer.close(90_000L)
+        }
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `per-room surge overrides isolate hot config updates across concurrent buffering rooms`() {
+        val dirA = temp.newFolder()
+        val dirB = temp.newFolder()
+        val videoA = ReplayChunkBuffer(dirA, windowMillis = 60_000L, targetChunkMillis = 1_000L)
+        val videoB = ReplayChunkBuffer(dirB, windowMillis = 60_000L, targetChunkMillis = 1_000L)
+        val dmA = ReplayDanmakuBuffer(60_000L)
+        val dmB = ReplayDanmakuBuffer(60_000L)
+        videoA.onTag(avcConfig(), 0L, 100_000L)
+        videoB.onTag(avcConfig(), 0L, 100_000L)
+        feedVideoRange(videoA, 0L, 6_000L)
+        feedVideoRange(videoB, 0L, 6_000L)
+
+        val detectorA = ReplayDanmakuSurgeDetector(
+            enabled = true,
+            cooldownSeconds = 10,
+            warmupMillis = 0L,
+            minBufferedMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+        )
+        val detectorB = ReplayDanmakuSurgeDetector(
+            enabled = true,
+            cooldownSeconds = 10,
+            warmupMillis = 0L,
+            minBufferedMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+        )
+        dmA.append(chat(2_500L, text = "a-pre"))
+        dmB.append(chat(2_500L, text = "b-pre"))
+        val trigA = triggerSurge(detectorA, dmA, atStartMs = 4_000L, bufferedMillis = 5_000L)
+        val trigB = triggerSurge(detectorB, dmB, atStartMs = 4_000L, bufferedMillis = 5_000L)
+        val capA = checkNotNull(videoA.beginPinnedCapture(3_000L))
+        val capB = checkNotNull(videoB.beginPinnedCapture(3_000L))
+        val jobA = Job()
+        val jobB = Job()
+        val surgeA = SurgePostRollSession(
+            videoCapture = capA,
+            danmakuCapture = dmA.beginPinnedCapture(capA.startOutTs),
+            trigger = trigA,
+            preRollMillis = 3_000L,
+            postMillis = 20_000L,
+            smartExtend = true,
+            maxPostMillis = 60_000L,
+            startedWallMillis = 100_000L,
+        ).apply { job = jobA }
+        val surgeB = SurgePostRollSession(
+            videoCapture = capB,
+            danmakuCapture = dmB.beginPinnedCapture(capB.startOutTs),
+            trigger = trigB,
+            preRollMillis = 3_000L,
+            postMillis = 20_000L,
+            smartExtend = true,
+            maxPostMillis = 60_000L,
+            startedWallMillis = 100_000L,
+        ).apply { job = jobB }
+
+        val keyA = "bilibili:room-surge-a"
+        val keyB = "bilibili:room-surge-b"
+        try {
+            ReplayController.installBufferingHandleForTest(
+                key = keyA,
+                bufferDir = dirA,
+                buffer = videoA,
+                danmakuBuffer = dmA,
+                surgeDetector = detectorA,
+                latestOutTs = 6_000L,
+                activeSurgeCapture = surgeA,
+            )
+            ReplayController.installBufferingHandleForTest(
+                key = keyB,
+                bufferDir = dirB,
+                buffer = videoB,
+                danmakuBuffer = dmB,
+                surgeDetector = detectorB,
+                latestOutTs = 6_000L,
+                activeSurgeCapture = surgeB,
+            )
+
+            // 热更新：仅房间 A 单独关闭自动抓拍，仅房间 B 使用较低门槛（3s >= 4条, 1.5倍, 0.20）
+            val policyMap = mapOf(
+                keyA to PerRoomSurgePolicy(autoSave = SWITCH_OFF),
+                keyB to PerRoomSurgePolicy(
+                    autoSave = SWITCH_ON,
+                    customEnabled = true,
+                    params = ReplaySurgeParams(windowSeconds = 3, minBurstCount = 4, minMultiplier = 1.5, baselineFloorRatePerSec = 0.20),
+                ),
+            )
+            ReplayController.applyConfigUpdate(
+                globalDurationSeconds = 60,
+                maxBufferBytes = 0L,
+                autoSaveOnDanmakuSurge = true,
+                surgeCustomEnabled = true,
+                surgeWindowSeconds = 8,
+                surgeMinBurstCount = 20,
+                surgeMinMultiplier = 4.0,
+                surgeBaselineFloor = 0.80,
+                surgeCooldownSeconds = 10,
+                perRoomSurgeByKey = policyMap,
+            )
+
+            // 房间 A 在途抓拍已取消且不再触发；房间 B 保持在途抓拍不受影响且立刻按 4 条门槛生效
+            assertTrue("Room A active surge capture must cancel on per-room off", surgeA.sealedOnce.get())
+            assertTrue("Room A monitor job must be cancelled", jobA.isCancelled)
+            assertFalse("Room A session surgeCapturing must reset", ReplayController.session(keyA)?.surgeCapturing == true)
+            assertFalse("Room B active surge capture must stay running", surgeB.sealedOnce.get())
+            assertTrue("Room B monitor job must stay active", jobB.isActive)
+            assertTrue("Room B session surgeCapturing must remain true", ReplayController.session(keyB)?.surgeCapturing == true)
+
+            val disabledDecision = detectorA.onDanmaku(
+                item = chat(30_000L, text = "burst", uid = 10L),
+                bufferedMillis = 30_000L,
+                isBuffering = true,
+                savingCount = 0,
+                targetWindowMillis = 60_000L,
+            )
+            assertEquals(Decision.Ignored(IgnoreReason.DISABLED, 30_000L), disabledDecision)
+
+            // 推进房间 B 至冷却期外（10s+）喂 4 条 3 秒内弹幕 -> 立即触发，证明每间房独立门槛热生效
+            var roomBTriggered = false
+            for (i in 0 until 4) {
+                val res = detectorB.onDanmaku(
+                    item = chat(20_000L + i * 300L, text = "b-$i", uid = 20L + i),
+                    bufferedMillis = 25_000L,
+                    isBuffering = true,
+                    savingCount = 0,
+                    targetWindowMillis = 60_000L,
+                )
+                if (res is Decision.Triggered) roomBTriggered = true
+            }
+            assertTrue("Room B must hot-reload its custom 4-message threshold", roomBTriggered)
+        } finally {
+            ReplayController.removeTestHandle(keyA)
+            ReplayController.removeTestHandle(keyB)
+            ReplayController.configure()
+            videoA.close(6_000L)
+            videoB.close(6_000L)
+        }
+    }
+
+    @Test
+    fun `per-room autoSave override governs startSurgePostRollCapture and auto saveReplay regardless of global switch`(): Unit = runBlocking {
+        val dirOn = temp.newFolder()
+        val dirOff = temp.newFolder()
+        val recordingsRoot = RecordingStorage.root()
+        val videoOn = ReplayChunkBuffer(dirOn, windowMillis = 60_000L, targetChunkMillis = 1_000L)
+        val videoOff = ReplayChunkBuffer(dirOff, windowMillis = 60_000L, targetChunkMillis = 1_000L)
+        val dmOn = ReplayDanmakuBuffer(windowMillis = 60_000L, sessionPlatform = PlatformId.BILIBILI)
+        val dmOff = ReplayDanmakuBuffer(windowMillis = 60_000L, sessionPlatform = PlatformId.BILIBILI)
+        videoOn.onTag(avcConfig(), 0L, 100_000L)
+        videoOff.onTag(avcConfig(), 0L, 100_000L)
+        feedVideoRange(videoOn, 0L, 40_000L)
+        feedVideoRange(videoOff, 0L, 40_000L)
+        dmOn.append(chat(35_000L, text = "pre-on"))
+        dmOff.append(chat(35_000L, text = "pre-off"))
+
+        val detectorOn = ReplayDanmakuSurgeDetector(
+            enabled = true,
+            cooldownSeconds = 10,
+            warmupMillis = 0L,
+            minBufferedMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+        )
+        val detectorOff = ReplayDanmakuSurgeDetector(
+            enabled = true,
+            cooldownSeconds = 10,
+            warmupMillis = 0L,
+            minBufferedMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+        )
+        val trigOn = triggerSurge(detectorOn, dmOn, atStartMs = 38_000L, count = 8, stepMs = 150L, bufferedMillis = 40_000L)
+        val trigOff = triggerSurge(detectorOff, dmOff, atStartMs = 38_000L, count = 8, stepMs = 150L, bufferedMillis = 40_000L)
+        val policy = SurgePostRollPolicy(preSeconds = 10, postSeconds = 15, smartExtend = false, maxPostSeconds = 30)
+        val keyOn = "bilibili:room-force-on"
+        val keyOff = "bilibili:room-force-off"
+        val missingFfmpeg = File(temp.root, "missing-ffmpeg").absolutePath
+
+        try {
+            RecordingStorage.setRootDirectory(temp.newFolder("recordings"))
+
+            // 场景 1：全局自动保存关闭，单间热更新策略显式 SWITCH_ON（覆盖初始 SWITCH_OFF）-> 立即自动保存与激增续录均必须放行
+            ReplayController.configure(
+                ffmpegPath = { missingFfmpeg },
+                replayAutoSaveOnDanmakuSurge = { false },
+                perRoomSurgePolicyByKey = { mapOf(keyOn to PerRoomSurgePolicy(autoSave = SWITCH_ON)) },
+            )
+            ReplayController.installBufferingHandleForTest(
+                key = keyOn,
+                bufferDir = dirOn,
+                buffer = videoOn,
+                danmakuBuffer = dmOn,
+                surgeDetector = null, // 避免测试占位无真实推流时 500ms 监测 tick 抢先触发断流封口
+                targetWindowSeconds = 60,
+                latestOutTs = 40_000L,
+                initialSurgePolicy = PerRoomSurgePolicy(autoSave = SWITCH_OFF),
+            )
+
+            assertTrue(
+                "Room with SWITCH_ON overriding initial SWITCH_OFF must allow autoTriggered saveReplay when global auto-save is off",
+                ReplayController.saveReplay(keyOn, autoTriggered = true),
+            )
+            withTimeout(10_000L) {
+                while (ReplayController.activeExportCount > 0 || (ReplayController.session(keyOn)?.savingCount ?: 0) > 0) {
+                    delay(20L)
+                }
+            }
+
+            assertTrue(
+                "Room with SWITCH_ON must start surge post-roll capture even when global auto-save is off",
+                ReplayController.startSurgePostRollCaptureForTest(
+                    key = keyOn,
+                    trigger = trigOn,
+                    preRollMillis = 10_000L,
+                    policy = policy,
+                    lastTagAtMillis = AtomicLong(System.currentTimeMillis()),
+                ),
+            )
+            assertNotNull("Forced-on room must have activeSurgeCapture", ReplayController.activeSurgeCaptureForTest(keyOn))
+            assertTrue("Forced-on room session must mark surgeCapturing", ReplayController.session(keyOn)?.surgeCapturing == true)
+
+            // 场景 2：全局自动保存开启，单间热更新策略显式 SWITCH_OFF（覆盖初始 SWITCH_ON）-> 必须拒绝续录与自动触发保存
+            ReplayController.configure(
+                ffmpegPath = { missingFfmpeg },
+                replayAutoSaveOnDanmakuSurge = { true },
+                perRoomSurgePolicyByKey = { mapOf(keyOff to PerRoomSurgePolicy(autoSave = SWITCH_OFF)) },
+            )
+            ReplayController.installBufferingHandleForTest(
+                key = keyOff,
+                bufferDir = dirOff,
+                buffer = videoOff,
+                danmakuBuffer = dmOff,
+                surgeDetector = null,
+                targetWindowSeconds = 60,
+                latestOutTs = 40_000L,
+                initialSurgePolicy = PerRoomSurgePolicy(autoSave = SWITCH_ON),
+            )
+
+            assertFalse(
+                "Room with SWITCH_OFF must reject surge post-roll capture even when global auto-save is on",
+                ReplayController.startSurgePostRollCaptureForTest(
+                    key = keyOff,
+                    trigger = trigOff,
+                    preRollMillis = 10_000L,
+                    policy = policy,
+                    lastTagAtMillis = AtomicLong(System.currentTimeMillis()),
+                ),
+            )
+            assertNull("Forced-off room must keep activeSurgeCapture null", ReplayController.activeSurgeCaptureForTest(keyOff))
+            assertFalse("Forced-off room must reject autoTriggered saveReplay", ReplayController.saveReplay(keyOff, autoTriggered = true))
+            assertEquals("Rejected room must not enqueue background exports", 0, ReplayController.activeExportCount)
+            assertFalse("Forced-off room session must keep surgeCapturing false", ReplayController.session(keyOff)?.surgeCapturing == true)
+        } finally {
+            try {
+                withTimeout(10_000L) {
+                    while (ReplayController.activeExportCount > 0) delay(20L)
+                }
+            } finally {
+                ReplayController.removeTestHandle(keyOn)
+                ReplayController.removeTestHandle(keyOff)
+                ReplayController.configure()
+                RecordingStorage.setRootDirectory(recordingsRoot)
+                videoOn.close(40_000L)
+                videoOff.close(40_000L)
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package com.liverec.desktop.recorder
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -140,5 +141,72 @@ class EnhancedFlvAndRecorderTest {
         assertEquals(0, rescued)
         assertTrue("活跃会话目录里的 .part 不得被误抢救", stalePart.exists())
         assertFalse(File(activeDir, "seg_000.flv").exists())
+    }
+
+    @Test
+    fun `FlvRecorder throttles high-frequency tag stats while keeping final snapshot and timeline exact`() = runBlocking {
+        val avcSeq = byteArrayOf(0x17, 0x00, 0x00, 0x00, 0x00)
+        val avcKey = byteArrayOf(0x17, 0x01, 0x00, 0x00, 0x00, 0x65)
+        val avcInter = byteArrayOf(0x27, 0x01, 0x00, 0x00, 0x00, 0x41)
+        val tagCount = 240
+        val flvBytes = ByteArrayOutputStream().apply {
+            Flv.writeFileHeader(this)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 0L, avcSeq), 0L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 0L, avcKey), 0L)
+            for (i in 1..tagCount) {
+                Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, i * 40L, avcInter), i * 40L)
+            }
+        }.toByteArray()
+
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    val out = sock.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nContent-Length: ${flvBytes.size}\r\nConnection: close\r\n\r\n")
+                            .toByteArray(Charsets.US_ASCII),
+                    )
+                    out.write(flvBytes)
+                    out.flush()
+                }
+            }
+        }
+
+        try {
+            val sessionDir = tempFolder.newFolder("rec_throttle")
+            val calls = AtomicInteger(0)
+            val recorder = FlvRecorder(
+                sessionDir = sessionDir,
+                resolve = {
+                    if (calls.getAndIncrement() == 0) {
+                        StreamInfo("http://127.0.0.1:$port/live.flv", StreamFormat.FLV)
+                    } else {
+                        throw StreamNotAvailableException("end")
+                    }
+                },
+            )
+            val emittedCount = AtomicInteger(0)
+            val collector = launch {
+                recorder.stats.collect { emittedCount.incrementAndGet() }
+            }
+            recorder.run()
+            collector.cancel()
+            serverThread.join(3_000)
+
+            val expectedTs = tagCount * 40L
+            assertEquals(expectedTs, recorder.currentTimelineMillis())
+            assertEquals(expectedTs, recorder.currentOutputDurationMillis())
+            assertEquals(expectedTs, recorder.stats.value.outputDurationMillis)
+            assertEquals(expectedTs, recorder.stats.value.markerPositionMillis)
+            assertFalse(recorder.stats.value.running)
+            assertEquals(1, recorder.stats.value.segmentsFinished)
+            assertTrue("240 条高频 tag 不应逐条推送 stats，实际推送=${emittedCount.get()}", emittedCount.get() < 40)
+        } finally {
+            runCatching { server.close() }
+        }
     }
 }

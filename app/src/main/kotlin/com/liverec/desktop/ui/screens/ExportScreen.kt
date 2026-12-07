@@ -33,7 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
@@ -73,6 +72,7 @@ import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
@@ -85,10 +85,14 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.Image as SkiaImage
 import java.io.File
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+
+private val exportMediaLoadSemaphore = Semaphore(3)
 
 /**
  * 导出作品。
@@ -103,8 +107,8 @@ import java.util.TimeZone
 @Composable
 fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val config by MonitorHost.config.collectAsState()
-    val ffmpegPath = remember(config.ffmpegPath) {
-        FFmpegEngine.resolveFfmpegPath(config.ffmpegPath)
+    val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
+        value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
     }
     val coroutineScope = rememberCoroutineScope()
     val subtitleJobs by SubtitleService.jobs.collectAsState()
@@ -125,8 +129,13 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     val zone = remember { TimeZone.getDefault() }
-    // 手动刷新、作品库修订和回放归档通知都使列表与预览缓存失效。
-    val mediaCache = remember(refreshTrigger, exportRevision) { mutableStateMapOf<String, ExportMedia>() }
+    // 非快照线程安全缓存：删除或刷新时保留未变动作品的探测结果，避免删 1 条清空全页缓存及 SnapshotStateMap 扇出重组。
+    val mediaCache = remember(ffmpegPath) { ConcurrentHashMap<String, ExportMedia>() }
+
+    LaunchedEffect(items) {
+        val livePaths = items.mapTo(HashSet(items.size)) { it.file.absolutePath }
+        mediaCache.keys.retainAll(livePaths)
+    }
 
     LaunchedEffect(Unit) {
         ExportLibrary.updates.collect { refreshTrigger++ }
@@ -174,7 +183,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     if (searchQuery.isNotBlank()) " · 匹配 ${visibleItems.size} 个" else "",
                 actions = {
                     DesktopGhostButton(
-                        onClick = { DesktopUtils.openDirectory(ExportLibrary.root()) },
+                        onClick = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(ExportLibrary.root()) } },
                     ) {
                         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                         Spacer(Modifier.width(5.dp))
@@ -286,6 +295,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                             item(
                                 key = "day-${day.dayStartMillis}",
                                 span = { GridItemSpan(maxLineSpan) },
+                                contentType = "day_header",
                             ) {
                                 Text(
                                     text = exportDayLabel(day.dayStartMillis, now, zone),
@@ -295,15 +305,18 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.padding(top = 6.dp),
                                 )
                             }
-                            items(day.items, key = { it.file.absolutePath }) { item ->
-                                val itemKey = remember(item.file.absolutePath) {
-                                    runCatching { item.file.canonicalPath }.getOrElse { item.file.absolutePath }
-                                }
+                            items(
+                                items = day.items,
+                                key = { it.file.absolutePath },
+                                contentType = { if (viewMode == MediaViewMode.List) "export_list_item" else "export_grid_card" },
+                            ) { item ->
+                                val itemKey = item.canonicalPath
                                 val subJob = subtitleJobs[itemKey]
+                                val fileStamp = "${item.lastModifiedMillis}:${item.sizeBytes}"
                                 val hasSub by produceState(
                                     initialValue = false,
                                     key1 = itemKey,
-                                    key2 = exportRevision,
+                                    key2 = fileStamp,
                                     key3 = subJob?.busy to refreshTrigger,
                                 ) {
                                     value = withContext(Dispatchers.IO) { ExportLibrary.hasSubtitle(item) }
@@ -319,7 +332,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         item = item,
                                         zone = zone,
                                         ffmpegPath = ffmpegPath,
-                                        refreshKey = "$refreshTrigger:$exportRevision:${item.file.lastModified()}:${item.sizeBytes}",
+                                        refreshKey = fileStamp,
                                         mediaCache = mediaCache,
                                         compact = viewMode == MediaViewMode.List,
                                         hasSubtitle = hasSub,
@@ -376,8 +389,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                         val outcome = withContext(Dispatchers.IO) { ExportLibrary.deleteItem(target) }
                         deleteTarget = null
                         if (outcome.deleted) {
-                            mediaCache.remove(target.file.absolutePath)
-                            refreshTrigger++
+                            mediaCache.remove(target.file.absolutePath)?.thumbnail?.let {
+                                ThumbnailCache.invalidate(it.absolutePath)
+                            }
                             snackbarMessage = "已删除 ${target.file.name}（释放 ${Format.formatBytes(outcome.freedBytes)}）"
                         } else {
                             snackbarMessage = outcome.reason
@@ -395,28 +409,46 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     }
 }
 
-/** 一条作品的预览图与时长。读盘贵，按文件缓存。 */
-internal data class ExportMedia(val thumbnail: File?, val durationMillis: Long, val thumbnailVersion: Long = thumbnail?.lastModified() ?: 0L)
+/** 一条作品的预览图与时长。读盘贵，按文件缓存；所有文件属性均在 IO 线程快照。 */
+internal data class ExportMedia(
+    val thumbnail: File?,
+    val durationMillis: Long,
+    val thumbnailVersion: Long = 0L,
+    val sourceSizeBytes: Long = -1L,
+    val sourceLastModifiedMillis: Long = -1L,
+)
 
 private suspend fun loadExportMedia(
     item: ExportLibrary.Item,
     ffmpegPath: String,
     forceThumbnail: Boolean = false,
-): ExportMedia = withContext(Dispatchers.IO) {
-    // 缩略图落在系统临时目录，不污染导出目录：那一页只该有 .mp4
-    val cacheDir = File(System.getProperty("java.io.tmpdir") ?: ".", "liverec-export-thumbs").apply { mkdirs() }
-    val thumb = File(cacheDir, item.file.nameWithoutExtension + ".jpg")
+): ExportMedia = exportMediaLoadSemaphore.withPermit {
+    withContext(Dispatchers.IO) {
+        // 缩略图落在系统临时目录，不污染导出目录：那一页只该有 .mp4
+        val cacheDir = File(System.getProperty("java.io.tmpdir") ?: ".", "liverec-export-thumbs").apply { mkdirs() }
+        val thumb = File(cacheDir, item.file.nameWithoutExtension + ".jpg")
 
-    val thumbnail = when {
-        !forceThumbnail && thumb.exists() && thumb.length() > 0L && thumb.lastModified() >= item.file.lastModified() -> thumb
-        else -> if (FFmpegEngine.extractCover(item.file, thumb, ffmpegBin = ffmpegPath)) thumb else null
+        val thumbnail = when {
+            !forceThumbnail && thumb.exists() && thumb.length() > 0L && thumb.lastModified() >= item.lastModifiedMillis -> thumb
+            else -> {
+                // 无论是手动重试还是导出视频被覆盖后自动重抽，都先让内存缓存失效，避免旧封面被 peek 复用
+                ThumbnailCache.invalidate(thumb.absolutePath)
+                if (FFmpegEngine.extractCover(item.file, thumb, ffmpegBin = ffmpegPath)) thumb else null
+            }
+        }
+
+        val duration = runCatching {
+            MediaProbe.probe(item.file, ffmpegPath).durationMillis
+        }.getOrDefault(0L)
+
+        ExportMedia(
+            thumbnail = thumbnail,
+            durationMillis = duration,
+            thumbnailVersion = thumbnail?.lastModified() ?: 0L,
+            sourceSizeBytes = item.sizeBytes,
+            sourceLastModifiedMillis = item.lastModifiedMillis,
+        )
     }
-
-    val duration = runCatching {
-        MediaProbe.probe(item.file, ffmpegPath).durationMillis
-    }.getOrDefault(0L)
-
-    ExportMedia(thumbnail, duration)
 }
 
 internal fun playbackRequestOf(item: ExportLibrary.Item, zone: TimeZone = TimeZone.getDefault()): PlaybackRequest {
@@ -448,6 +480,7 @@ internal fun ExportGridCard(
     onDelete: () -> Unit,
 ) {
     val path = item.file.absolutePath
+    val cardScope = rememberCoroutineScope()
     val isReplay = ExportLibrary.isReplayItem(item)
     val displayLabel = if (isReplay) {
         if (item.label == "回放") "未知主播" else item.label.removeSuffix("_回放").ifBlank { "未知主播" }
@@ -460,28 +493,79 @@ internal fun ExportGridCard(
         if (hasDanmaku) add("含弹幕")
     }
     var retry by remember(path) { mutableIntStateOf(0) }
-    val onRetryThumbnail: () -> Unit = { mediaCache.remove(path); retry++ }
+    val cachedMedia = mediaCache[path]?.takeIf { cached ->
+        (cached.sourceSizeBytes < 0L || cached.sourceSizeBytes == item.sizeBytes) &&
+            (cached.sourceLastModifiedMillis < 0L || cached.sourceLastModifiedMillis == item.lastModifiedMillis)
+    }
+    val onRetryThumbnail: () -> Unit = {
+        mediaCache.remove(path)?.thumbnail?.let { ThumbnailCache.invalidate(it.absolutePath) }
+        retry++
+    }
     val media by produceState<ExportMedia?>(
-        initialValue = mediaCache[path], key1 = path, key2 = refreshKey, key3 = ffmpegPath to retry,
+        initialValue = cachedMedia,
+        key1 = path,
+        key2 = refreshKey,
+        key3 = ffmpegPath to retry,
     ) {
-        value = null
+        if (retry == 0 && cachedMedia != null) {
+            value = cachedMedia
+            return@produceState
+        }
+        if (ffmpegPath.isBlank()) return@produceState
+        if (retry > 0) value = null
         try {
-            value = mediaCache[path] ?: loadExportMedia(item, ffmpegPath, retry > 0).also { mediaCache[path] = it }
+            val loaded = loadExportMedia(item, ffmpegPath, retry > 0)
+            mediaCache[path] = loaded
+            value = loaded
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            value = ExportMedia(null, 0L)
+            value = ExportMedia(null, 0L, 0L, item.sizeBytes, item.lastModifiedMillis)
         }
     }
 
-    var coverBitmap by remember(media) { mutableStateOf<ImageBitmap?>(null) }
-    var coverLoading by remember(media) { mutableStateOf(media?.thumbnail != null) }
-    LaunchedEffect(media) {
+    val thumbPath = media?.thumbnail?.absolutePath
+    val thumbVersion = media?.thumbnailVersion ?: 0L
+    val peekedCover = remember(thumbPath, thumbVersion) {
+        thumbPath?.let(ThumbnailCache::peek)
+    }
+    var loadedThumbKey by remember(path) { mutableStateOf<Pair<String, Long>?>(null) }
+    var loadedCoverBitmap by remember(path) { mutableStateOf<ImageBitmap?>(peekedCover) }
+    var coverLoading by remember(path, thumbPath, thumbVersion) {
+        mutableStateOf(thumbPath != null && peekedCover == null)
+    }
+    LaunchedEffect(thumbPath, thumbVersion) {
         val file = media?.thumbnail
-        coverBitmap = if (file != null) {
-            withContext(Dispatchers.IO) { com.liverec.desktop.ui.components.ThumbnailCache.load(file) }
-        } else null
+        if (file == null || thumbPath == null) {
+            loadedCoverBitmap = null
+            loadedThumbKey = null
+            coverLoading = false
+            return@LaunchedEffect
+        }
+        val key = thumbPath to thumbVersion
+        // peek 只作首帧占位防闪白；后台仍走 load 按 (路径, 长度, 修改时间) 校验新鲜度，
+        // 未变时直接命中内存 LRU，封面被替换时自动刷新
+        val memHit = ThumbnailCache.peek(thumbPath)
+        if (memHit != null) {
+            loadedCoverBitmap = memHit
+            loadedThumbKey = key
+            coverLoading = false
+        } else {
+            coverLoading = true
+        }
+        val decoded = withContext(Dispatchers.IO) { ThumbnailCache.load(file) }
+        if (loadedCoverBitmap !== decoded) loadedCoverBitmap = decoded
+        loadedThumbKey = key
         coverLoading = false
+    }
+    val coverBitmap = when {
+        thumbPath == null -> null
+        loadedThumbKey == (thumbPath to thumbVersion) -> loadedCoverBitmap
+        else -> peekedCover ?: loadedCoverBitmap
+    }
+
+    val openFolderAsync: () -> Unit = {
+        cardScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(item.file.parentFile) }
     }
 
     val cardInteraction = remember { MutableInteractionSource() }
@@ -499,13 +583,12 @@ internal fun ExportGridCard(
                 if (item.isPlayable) ContextMenuItem("快速切片") { onQuickClip() } else null,
                 if (item.isPlayable) ContextMenuItem("用外部播放器打开") { onOpenExternal() } else null,
                 ContextMenuItem("视频属性") { onProperties() },
-                ContextMenuItem("在文件夹中显示") { DesktopUtils.openDirectory(item.file.parentFile) },
+                ContextMenuItem("在文件夹中显示") { openFolderAsync() },
                 ContextMenuItem("删除作品") { onDelete() },
             )
         },
     ) {
         if (compact) {
-            val openFolder: () -> Unit = { DesktopUtils.openDirectory(item.file.parentFile) }
             MediaListItem(displayLabel.ifBlank { item.file.nameWithoutExtension }, item.file.name,
                 buildList {
                     addAll(itemDetails)
@@ -514,8 +597,8 @@ internal fun ExportGridCard(
                     add(Format.formatBytes(item.sizeBytes))
                     if (hasSubtitle) add("CC")
                 }.joinToString(" · "),
-                coverBitmap, media == null || coverLoading, onPlay, openFolder, onRetryThumbnail,
-                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolder() })
+                coverBitmap, media == null || coverLoading, onPlay, openFolderAsync, onRetryThumbnail,
+                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolderAsync() })
         } else Box(
             modifier = Modifier
                 .fillMaxWidth()

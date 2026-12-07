@@ -7,6 +7,7 @@ import kotlinx.coroutines.runInterruptible
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.FutureTask
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.imageio.ImageIO
@@ -53,6 +54,33 @@ object MediaProbe {
 
     private const val TAG = "MediaProbe"
     private const val DEFAULT_TIMEOUT_MILLIS = 10_000L
+    private const val MAX_CACHE_ENTRIES = 256
+    private const val MAX_CONCURRENT_PROBES = 4
+
+    private data class LocalProbeCacheKey(
+        val canonicalPath: String,
+        val length: Long,
+        val lastModified: Long,
+        val ffmpegPath: String,
+        val countPackets: Boolean,
+    )
+
+    private val probeSemaphore = Semaphore(MAX_CONCURRENT_PROBES, true)
+    private val cacheLock = Any()
+    private val localProbeCache = object : LinkedHashMap<LocalProbeCacheKey, MediaInfo>(
+        MAX_CACHE_ENTRIES + 1,
+        0.75f,
+        true,
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LocalProbeCacheKey, MediaInfo>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    internal fun clearCacheForTest() {
+        synchronized(cacheLock) {
+            localProbeCache.clear()
+        }
+    }
 
     fun probe(file: File, ffmpegPath: String): MediaInfo =
         probeLocal(file, ffmpegPath, countPacketsIfUnknown = true, ProbeProcess())
@@ -135,10 +163,48 @@ object MediaProbe {
         process: ProbeProcess,
     ): MediaInfo {
         if (!file.exists()) return MediaInfo.EMPTY
-        return probeLocation(
+        val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val length = file.length()
+        val lastModified = file.lastModified()
+        val fullKey = LocalProbeCacheKey(canonicalPath, length, lastModified, ffmpegPath, countPackets = true)
+        val streamsKey = LocalProbeCacheKey(canonicalPath, length, lastModified, ffmpegPath, countPackets = false)
+        synchronized(cacheLock) {
+            localProbeCache[fullKey]?.let { return it }
+            if (!countPacketsIfUnknown) {
+                localProbeCache[streamsKey]?.let { return it }
+            } else {
+                // 若此前仅测流信息时已拿到可靠时长或不含视频流，无需重跑 -count_packets
+                localProbeCache[streamsKey]?.takeIf { !it.hasVideo || it.durationMillis > 0L }?.let { return it }
+            }
+        }
+        val probed = probeLocation(
             resolveFfprobe(ffmpegPath), file.absolutePath, file.name, DEFAULT_TIMEOUT_MILLIS, process,
             file = file, countPacketsIfUnknown = countPacketsIfUnknown,
         )
+        // 探测中途被关闭/中断时结果不可信（-count_packets 可能被静默跳过），绝不写入进程级缓存。
+        val interrupted = process.isClosed() || Thread.currentThread().isInterrupted
+        val storeKey = when {
+            probed == MediaInfo.EMPTY || interrupted -> null
+            // 有视频流但时长仍未知：完整探测时说明 -count_packets 失败/超时/等槽位超时，不缓存以便下次重试；
+            // 仅测流信息时按「流信息」键缓存，不会被完整探测误命中。
+            probed.hasVideo && probed.durationMillis <= 0L -> if (countPacketsIfUnknown) null else streamsKey
+            else -> fullKey
+        }
+        if (storeKey != null) {
+            synchronized(cacheLock) {
+                localProbeCache[storeKey] = probed
+            }
+        }
+        return probed
+    }
+
+    /** 显式失效指定文件的全部探测缓存（转封装/修复原地覆写、保留 mtime 的替换等场景调用）。 */
+    fun invalidate(file: File) {
+        val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+        val absolutePath = file.absolutePath
+        synchronized(cacheLock) {
+            localProbeCache.keys.removeIf { it.canonicalPath == canonicalPath || it.canonicalPath == absolutePath }
+        }
     }
 
     private fun probeLocation(
@@ -288,37 +354,53 @@ object MediaProbe {
     }
 
     private fun readProbeOutput(args: List<String>, timeoutMillis: Long, name: String, process: ProbeProcess): String? {
+        if (timeoutMillis <= 0L || process.isClosed()) return null
         val start = System.nanoTime()
         val budget = TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        val p = try {
-            process.start(args) ?: return null
-        } catch (e: InterruptedException) {
-            throw e // runInterruptible 会将阻塞等待中的中断转为协程取消
-        } catch (e: Exception) {
-            AppLog.w(TAG, "ffprobe 启动失败：${e.message}")
-            return null
-        }
-        val drain = FutureTask { p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }
-        try {
-            Thread(drain, "liverec-ffprobe-stdout").apply { isDaemon = true; start() }
-            // 不能先 readText()：远端不发数据时，必须先让调用线程的等待到期。
-            val remaining = budget - (System.nanoTime() - start)
-            if (!p.waitFor(TimeUnit.NANOSECONDS.toMillis(remaining.coerceAtLeast(0L)), TimeUnit.MILLISECONDS)) {
-                throw TimeoutException()
-            }
-            val text = drain.get((budget - (System.nanoTime() - start)).coerceAtLeast(0L), TimeUnit.NANOSECONDS)
-            return text.takeIf { p.exitValue() == 0 || it.isNotBlank() }
-        } catch (e: TimeoutException) {
-            AppLog.w(TAG, "ffprobe 探测超时（${timeoutMillis}ms）：$name")
-            return null
+        val acquired = try {
+            probeSemaphore.tryAcquire(budget, TimeUnit.NANOSECONDS)
         } catch (e: InterruptedException) {
             throw e
-        } catch (e: Exception) {
-            AppLog.w(TAG, "ffprobe 输出读取失败：${e.message}")
+        }
+        if (!acquired) {
+            AppLog.w(TAG, "ffprobe 等待并发槽位超时（${timeoutMillis}ms）：$name")
             return null
+        }
+        try {
+            val remainingBeforeStart = budget - (System.nanoTime() - start)
+            if (remainingBeforeStart <= 0L || process.isClosed()) return null
+            val p = try {
+                process.start(args) ?: return null
+            } catch (e: InterruptedException) {
+                throw e // runInterruptible 会将阻塞等待中的中断转为协程取消
+            } catch (e: Exception) {
+                AppLog.w(TAG, "ffprobe 启动失败：${e.message}")
+                return null
+            }
+            val drain = FutureTask { p.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }
+            try {
+                Thread(drain, "liverec-ffprobe-stdout").apply { isDaemon = true; start() }
+                // 不能先 readText()：远端不发数据时，必须先让调用线程的等待到期。
+                val remaining = budget - (System.nanoTime() - start)
+                if (!p.waitFor(TimeUnit.NANOSECONDS.toMillis(remaining.coerceAtLeast(0L)), TimeUnit.MILLISECONDS)) {
+                    throw TimeoutException()
+                }
+                val text = drain.get((budget - (System.nanoTime() - start)).coerceAtLeast(0L), TimeUnit.NANOSECONDS)
+                return text.takeIf { p.exitValue() == 0 || it.isNotBlank() }
+            } catch (e: TimeoutException) {
+                AppLog.w(TAG, "ffprobe 探测超时（${timeoutMillis}ms）：$name")
+                return null
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w(TAG, "ffprobe 输出读取失败：${e.message}")
+                return null
+            } finally {
+                process.finish(p)
+                drain.cancel(true)
+            }
         } finally {
-            process.finish(p)
-            drain.cancel(true)
+            probeSemaphore.release()
         }
     }
 
@@ -326,6 +408,9 @@ object MediaProbe {
     internal class ProbeProcess : AutoCloseable {
         private var active: Process? = null
         private var closed = false
+
+        @Synchronized
+        fun isClosed(): Boolean = closed
 
         @Synchronized
         fun start(args: List<String>): Process? {
@@ -336,18 +421,29 @@ object MediaProbe {
             return builder.start().also { active = it }
         }
 
-        @Synchronized
         fun finish(process: Process) {
-            if (active === process) {
-                if (process.isAlive) process.terminatePlayerProcess()
-                active = null
+            synchronized(this) {
+                if (active === process) {
+                    active = null
+                }
             }
+            if (process.isAlive) process.terminatePlayerProcess()
         }
 
+        /** 原子标记关闭并摘除当前活跃子进程，供调用方在后台线程安全销毁而不阻塞 UI。 */
         @Synchronized
-        override fun close() {
+        fun detachActiveAndClose(): Process? {
             closed = true
-            active?.let(::finish)
+            val current = active
+            active = null
+            return current
+        }
+
+        override fun close() {
+            val current = detachActiveAndClose()
+            if (current != null && current.isAlive) {
+                current.terminatePlayerProcess()
+            }
         }
     }
 

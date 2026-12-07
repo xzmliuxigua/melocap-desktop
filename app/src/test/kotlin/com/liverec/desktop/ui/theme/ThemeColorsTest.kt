@@ -120,11 +120,11 @@ class ThemeColorsTest {
     @Test
     fun `windows dwm caption colorref uses little endian bgr byte order`() {
         assertEquals(
-            0x001C1514,
+            0x001B1413,
             com.liverec.desktop.ui.WindowsWindowTheme.toColorRef(DarkAppColors.sidebarBackground),
         )
         assertEquals(
-            0x00F4EFEC,
+            0x00F4EEEA,
             com.liverec.desktop.ui.WindowsWindowTheme.toColorRef(LightAppColors.sidebarBackground),
         )
     }

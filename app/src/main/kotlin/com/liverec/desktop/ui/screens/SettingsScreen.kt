@@ -22,26 +22,39 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
@@ -74,6 +87,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopDropdown
+import com.liverec.desktop.ui.components.DesktopDurationPicker
 import com.liverec.desktop.ui.components.DesktopFilterPill
 import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
@@ -82,7 +96,10 @@ import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.DurationUnit
+import com.liverec.desktop.ui.components.EditableNumericReadout
 import com.liverec.desktop.ui.components.LocalThemeTransitionController
+import com.liverec.desktop.ui.components.ReplaySurgeParamsEditor
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
@@ -93,6 +110,7 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.postprocess.GpuEncoder
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.replay.ReplayRamPool
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.BilibiliQrDialog
 import com.liverec.desktop.ui.theme.AppleColors
@@ -101,6 +119,8 @@ import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Toolkit
@@ -147,6 +167,7 @@ fun SettingsScreen(
     streamersFlow: StateFlow<List<Streamer>>? = null,
     initialTab: SettingsTab = SettingsTab.RECORDING,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
+    onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val config by (configFlow ?: MonitorHost.config).collectAsState()
@@ -155,6 +176,7 @@ fun SettingsScreen(
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
     var showBilibiliQrDialog by remember { mutableStateOf(false) }
+    var showReplayGuideDialog by remember { mutableStateOf(false) }
     var showManualCookieDialog by remember { mutableStateOf<PlatformId?>(null) }
     var manualCookieText by remember { mutableStateOf("") }
 
@@ -173,8 +195,11 @@ fun SettingsScreen(
     var manualUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
     val rightScrollState = rememberScrollState()
+    var pendingScrollToReplayCleanup by remember { mutableStateOf(false) }
     LaunchedEffect(selectedTab) {
-        rightScrollState.scrollTo(0)
+        if (!(selectedTab == SettingsTab.STORAGE && pendingScrollToReplayCleanup)) {
+            rightScrollState.scrollTo(0)
+        }
     }
 
     Box(
@@ -211,7 +236,14 @@ fun SettingsScreen(
                 ) {
                     Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
                         if (compactSettings) {
-                            SettingsCategoryPicker(selectedTab, { selectedTab = it }, Modifier.fillMaxWidth())
+                            SettingsCategoryPicker(
+                                selected = selectedTab,
+                                onSelect = {
+                                    pendingScrollToReplayCleanup = false
+                                    selectedTab = it
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         } else {
                             val trackShape = RoundedCornerShape(11.dp)
                             val pillShape = RoundedCornerShape(8.dp)
@@ -268,7 +300,10 @@ fun SettingsScreen(
                                                 .clickable(
                                                     interactionSource = interaction,
                                                     indication = null,
-                                                    onClick = { selectedTab = tab },
+                                                    onClick = {
+                                                        pendingScrollToReplayCleanup = false
+                                                        selectedTab = tab
+                                                    },
                                                 )
                                                 .padding(horizontal = 11.dp, vertical = 6.dp),
                                             contentAlignment = Alignment.Center,
@@ -321,8 +356,13 @@ fun SettingsScreen(
                                         InstantReplaySettings(
                                             config = config,
                                             hotkeyStatusFlow = hotkeyStatusFlow,
-                                            onSnackbar = { failureMessage = null; snackbarMessage = it },
-                                            onError = ::showFailure,
+                                            streamersFlow = streamersFlow,
+                                            onOpenGuide = { showReplayGuideDialog = true },
+                                            onOpenStorageTab = {
+                                                pendingScrollToReplayCleanup = true
+                                                selectedTab = SettingsTab.STORAGE
+                                            },
+                                            onUpdateConfig = onUpdateConfig,
                                         )
                                     }
                                     SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
@@ -351,6 +391,9 @@ fun SettingsScreen(
                                 },
                                 onSnackbar = { failureMessage = null; snackbarMessage = it },
                                 onError = ::showFailure,
+                                scrollState = rightScrollState,
+                                scrollToReplayCleanup = pendingScrollToReplayCleanup,
+                                onConsumedScrollToReplayCleanup = { pendingScrollToReplayCleanup = false },
                             )
                             SettingsTab.PLATFORMS -> PlatformsSettingsTab(
                                 config = config,
@@ -442,6 +485,16 @@ fun SettingsScreen(
             Text("请直接粘贴完整 Cookie 字符串：", fontSize = 12.sp, color = AppleColors.LabelSecondary)
             SettingsCredentialInput(manualCookieText, { manualCookieText = it })
         }
+    }
+
+    if (showReplayGuideDialog) {
+        InstantReplayGuideDialog(
+            onDismiss = { showReplayGuideDialog = false },
+            onOpenFullUsage = {
+                showReplayGuideDialog = false
+                onOpenUsage()
+            },
+        )
     }
 
     manualUpdateInfo?.let { info ->
@@ -546,7 +599,11 @@ private fun RecordingSettingsTab(
     val customSegmentCount = remember(streamers) {
         streamers.count { it.segmentMinutes != SEGMENT_INHERIT }
     }
-    SettingsSection(title = "监控调度与分段策略", icon = Icons.Default.Tune) {
+    SettingsSection(
+        title = "监控调度与分段策略",
+        subtitle = "管理房间开播轮询间隔、自动录制切片时长与并发任务上限",
+        icon = Icons.Default.Tune,
+    ) {
         // 轮询周期
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -562,15 +619,23 @@ private fun RecordingSettingsTab(
                 )
             }
 
-            val pollChoices = remember { listOf(30, 60, 120, 300, 600) }
-            DesktopDropdown(
-                options = pollChoices,
+            val pollChoices = remember { listOf(15, 30, 60, 120, 300, 600) }
+            DesktopDurationPicker(
                 selected = config.pollIntervalSeconds,
-                labelFor = { "$it 秒" },
+                presets = pollChoices,
+                minValue = MonitorConfig.MIN_POLL_SECONDS,
+                maxValue = MonitorConfig.MAX_POLL_SECONDS,
+                unit = DurationUnit.SECONDS,
+                step = 5,
+                largeStep = 30,
+                labelFor = { formatCompactSecondsLabel(it) },
+                hintFor = { sec ->
+                    if (sec < 20) "轮询间隔低于 20 秒可能增加平台限流或风控风险" else null
+                },
                 onSelect = { sec ->
                     MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = sec) }
                 },
-                modifier = Modifier.width(144.dp),
+                modifier = Modifier.width(144.dp).testTag("settings-poll-interval-picker"),
             )
         }
 
@@ -598,14 +663,20 @@ private fun RecordingSettingsTab(
                 }
             }
 
-            DesktopDropdown(
-                options = MonitorConfig.SEGMENT_MINUTE_CHOICES,
+            DesktopDurationPicker(
                 selected = config.segmentMinutes,
+                presets = MonitorConfig.SEGMENT_MINUTE_CHOICES,
+                minValue = MonitorConfig.MIN_SEGMENT_MINUTES,
+                maxValue = MonitorConfig.MAX_SEGMENT_MINUTES,
+                unit = DurationUnit.MINUTES,
+                step = 5,
+                largeStep = 30,
+                customSeedValue = MonitorConfig.DEFAULT_SEGMENT_MINUTES,
                 labelFor = { formatSegmentMinutesLabel(it) },
                 onSelect = { min ->
                     MonitorHost.store.updateConfig { it.copy(segmentMinutes = min) }
                 },
-                modifier = Modifier.width(144.dp),
+                modifier = Modifier.width(144.dp).testTag("settings-segment-minutes-picker"),
             )
         }
 
@@ -674,672 +745,1118 @@ private fun RecordingSettingsTab(
 private fun InstantReplaySettings(
     config: MonitorConfig,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>?,
-    onSnackbar: (String) -> Unit = {},
-    onError: (String) -> Unit = {},
+    streamersFlow: StateFlow<List<Streamer>>? = null,
+    onOpenGuide: () -> Unit = {},
+    onOpenStorageTab: () -> Unit = {},
+    onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
-    val coroutineScope = rememberCoroutineScope()
-    var isCleaningReplayNow by remember { mutableStateOf(false) }
-    var replayCleanupFeedback by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(config.replayCleanup) {
-        replayCleanupFeedback = null
+    val applyConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = onUpdateConfig ?: { transform ->
+        MonitorHost.store.updateConfig(transform)
     }
+    val streamers by (streamersFlow ?: MonitorHost.streamers).collectAsState()
+    val forcedOnSurgeRoomCount = remember(streamers) {
+        streamers.count { it.isInstantReplay && it.effectiveReplayAutoSaveOnSurge(globalEnabled = false) }
+    }
+    val showSharedSurgeSettings = config.replayAutoSaveOnDanmakuSurge || forcedOnSurgeRoomCount > 0
+    val safeRamCeiling = remember { ReplayRamPool.detectSafeDirectMemoryCeilingBytes() }
     val hotkeyStatus = hotkeyStatusFlow?.collectAsState()?.value
         ?: if (config.replayHotkeyEnabled) null else HotkeyStatus.Disabled
+    val formattedHotkey = remember(config.replayHotkey) {
+        HotkeyParser.parse(config.replayHotkey)?.displayText ?: config.replayHotkey
+    }
+    var showReplayAdvanced by remember { mutableStateOf(false) }
+    var showSurgeDefaultTune by remember { mutableStateOf(false) }
+    val hotkeyShowsForwardDuration = config.replayHotkeyEnabled &&
+        config.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE
 
-    SettingsSection(title = "即时回放（ShadowPlay 模式）", icon = Icons.Default.Replay) {
-        ReplaySettingRow(
-            label = "默认回溯时长",
-            description = "没有单独设置缓冲时长的主播使用此值",
+    val effectiveParams = remember(
+        config.replaySurgeWindowSeconds,
+        config.replaySurgeMinBurstCount,
+        config.replaySurgeMinMultiplier,
+        config.replaySurgeBaselineFloor,
+    ) {
+        config.effectiveReplaySurgeParams()
+    }
+    val standardDefaults = remember { ReplaySurgeParams() }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // ---- 分区 1：即时回放 · 基础缓冲 ----
+        SettingsSection(
+            title = "即时回放 · 基础缓冲",
+            subtitle = "像行车记录仪一样循环暂存最近画面，需要时再保存成正式视频",
+            icon = Icons.Default.Replay,
+            trailing = {
+                ReplayGuideButton(
+                    onClick = onOpenGuide,
+                    modifier = Modifier.testTag("settings-replay-guide-button"),
+                )
+            },
         ) {
-            DesktopDropdown(
-                options = MonitorConfig.REPLAY_DURATION_CHOICES,
-                selected = config.replayDurationSeconds,
-                labelFor = { formatReplayDurationLabel(it) },
-                onSelect = { seconds ->
-                    MonitorHost.store.updateConfig { it.copy(replayDurationSeconds = seconds) }
-                },
-                modifier = Modifier.width(144.dp),
-            )
-        }
-
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-        ReplaySettingRow(
-            label = "单路缓冲占用上限",
-            description = "每路直播单独计算，达到上限时优先清理最早的缓存片段",
-        ) {
-            DesktopDropdown(
-                options = MonitorConfig.REPLAY_BUFFER_SIZE_CHOICES,
-                selected = config.replayMaxBufferBytes,
-                labelFor = { if (it == 0L) "不限制" else Format.formatBytes(it) },
-                onSelect = { bytes ->
-                    MonitorHost.store.updateConfig { it.copy(replayMaxBufferBytes = bytes) }
-                },
-                modifier = Modifier.width(144.dp),
-            )
-        }
-
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-        ReplaySettingRow(
-            label = "弹幕激增自动保存",
-            description = "缓冲期间，聊天与醒目留言突发刷屏时自动抓拍激增前后的高能片段（自动排除礼物横幅与开播预热期）",
-        ) {
-            DesktopSwitch(
-                checked = config.replayAutoSaveOnDanmakuSurge,
-                onCheckedChange = { enabled ->
-                    MonitorHost.store.updateConfig { it.copy(replayAutoSaveOnDanmakuSurge = enabled) }
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = config.replayAutoSaveOnDanmakuSurge,
-            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
-        ) {
-            var showSurgeFineTune by remember { mutableStateOf(config.replaySurgeCustomEnabled) }
-            LaunchedEffect(config.replaySurgeCustomEnabled) {
-                if (config.replaySurgeCustomEnabled) showSurgeFineTune = true
-            }
-            val effectiveParams = remember(
-                config.replaySurgeCustomEnabled,
-                config.replaySurgeSensitivity,
-                config.replaySurgeWindowSeconds,
-                config.replaySurgeMinBurstCount,
-                config.replaySurgeMinMultiplier,
-                config.replaySurgeBaselineFloor,
+            ReplaySettingRow(
+                label = "回溯缓存时长",
+                description = "后台持续保留最近几分钟画面，手动保存或前瞻抓拍都会完整带走这段前置画面（单主播可单独覆盖）",
             ) {
-                config.effectiveReplaySurgeParams()
+                DesktopDurationPicker(
+                    selected = config.replayDurationSeconds,
+                    presets = MonitorConfig.REPLAY_DURATION_CHOICES,
+                    minValue = MonitorConfig.MIN_REPLAY_DURATION_SECONDS,
+                    maxValue = MonitorConfig.MAX_REPLAY_DURATION_SECONDS,
+                    unit = DurationUnit.SECONDS,
+                    step = 10,
+                    largeStep = 60,
+                    labelFor = { formatReplayDurationLabel(it) },
+                    onSelect = { seconds ->
+                        applyConfig { it.copy(replayDurationSeconds = seconds) }
+                    },
+                    modifier = Modifier.width(144.dp).testTag("settings-replay-duration-picker"),
+                )
             }
-            val updateCustomParams: ((ReplaySurgeParams) -> ReplaySurgeParams) -> Unit = lambda@{ transform ->
-                val base = config.effectiveReplaySurgeParams()
-                val next = transform(base).sanitized()
-                if (next == base) return@lambda
-                MonitorHost.store.updateConfig { current ->
-                    val currentBase = current.effectiveReplaySurgeParams()
-                    val currentNext = transform(currentBase).sanitized()
-                    if (currentNext == currentBase) {
-                        current
-                    } else {
-                        current.copy(
-                            replaySurgeCustomEnabled = true,
-                            replaySurgeWindowSeconds = currentNext.windowSeconds,
-                            replaySurgeMinBurstCount = currentNext.minBurstCount,
-                            replaySurgeMinMultiplier = currentNext.minMultiplier,
-                            replaySurgeBaselineFloor = currentNext.baselineFloorRatePerSec,
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            ReplaySettingRow(
+                label = "缓冲存储方式",
+                description = when (config.replayBufferStorageMode) {
+                    ReplayBufferStorageMode.DISK ->
+                        "每约 5 秒写入临时目录循环覆盖，几乎不占内存，适合长时间多路挂机"
+                    ReplayBufferStorageMode.RAM ->
+                        "挂机全程 0 写盘，按上方回溯缓存时长保留画面；已内置自动防爆内存保护（本机安全上限约 ${Format.formatBytes(safeRamCeiling)}）"
+                },
+            ) {
+                DesktopSegmentedControl(
+                    options = ReplayBufferStorageMode.entries,
+                    selected = config.replayBufferStorageMode,
+                    labelFor = { it.displayName },
+                    onSelect = { mode ->
+                        applyConfig { it.copy(replayBufferStorageMode = mode) }
+                    },
+                    slotWidth = 132.dp,
+                    modifier = Modifier.testTag("settings-replay-storage-mode"),
+                )
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = when (config.replayBufferStorageMode) {
+                        ReplayBufferStorageMode.DISK ->
+                            "临时缓存放在录制目录同级的 LiveRecReplayBuffer，退出即清空；已保存回放归档在「录播媒体库」。"
+                        ReplayBufferStorageMode.RAM ->
+                            "当前为纯内存零写盘模式：挂机不读写硬盘，退出即自动释放内存；仅保存回放时临时封装 MP4 并归档在「录播媒体库」。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                DesktopSecondaryButton(
+                    onClick = onOpenStorageTab,
+                    modifier = Modifier.testTag("settings-replay-goto-storage"),
+                ) {
+                    Text("前往清理设置")
+                }
+            }
+        }
+
+        // ---- 分区 2：手动抓拍与全局热键 ----
+        SettingsSection(
+            title = "手动抓拍与全局热键",
+            subtitle = "通过后台快捷键或右键菜单，一键回溯过去画面或前瞻续录反应",
+            icon = Icons.Default.Save,
+        ) {
+            ReplaySettingRow(
+                label = "Windows 全局快捷键",
+                description = if (config.replayHotkeyEnabled) {
+                    "软件不在前台时也能一键保存回放（已内置 2.5 秒防手抖）"
+                } else {
+                    "已关闭（当前按键：$formattedHotkey）；开启后后台也能一键保存"
+                },
+            ) {
+                DesktopSwitch(
+                    checked = config.replayHotkeyEnabled,
+                    onCheckedChange = { enabled ->
+                        applyConfig { it.copy(replayHotkeyEnabled = enabled) }
+                    },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = config.replayHotkeyEnabled,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                SettingsSubPanel {
+                    ReplaySettingRow(
+                        label = "按下热键时",
+                        description = "即时回溯：立刻存刚过去的回溯缓存；前瞻抓拍：存下回溯缓存并继续往后录一段反应",
+                    ) {
+                        DesktopSegmentedControl(
+                            options = ReplayHotkeyAction.entries,
+                            selected = config.replayHotkeyAction,
+                            labelFor = { it.displayName },
+                            onSelect = { action ->
+                                applyConfig { it.copy(replayHotkeyAction = action) }
+                            },
+                            slotWidth = 132.dp,
+                            modifier = Modifier.testTag("settings-replay-hotkey-action"),
                         )
+                    }
+
+                    AnimatedVisibility(
+                        visible = config.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE,
+                        enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                        exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+                            ManualForwardPostDurationRow(
+                                config = config,
+                                label = "前瞻抓拍往后续录",
+                                description = "按下热键或右键「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久",
+                                onUpdateConfig = applyConfig,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ReplayHotkeyRecorder(config.replayHotkey, onUpdateConfig = applyConfig)
+                        ReplayHotkeyStatusBadge(hotkeyStatus)
                     }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!hotkeyShowsForwardDuration) {
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                ManualForwardPostDurationRow(
+                    config = config,
+                    label = "右键前瞻抓拍往后续录",
+                    description = "右键主播卡片点「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久",
+                    onUpdateConfig = applyConfig,
+                )
+            }
+        }
 
-                val sensitivityDesc = if (config.replaySurgeCustomEnabled) {
-                    "已启用精细微调（${effectiveParams.windowSeconds} 秒 ≥ ${effectiveParams.minBurstCount} 条 · " +
-                        "${String.format(Locale.ROOT, "%.1f", effectiveParams.minMultiplier)} 倍 · 保底 " +
-                        "${String.format(Locale.ROOT, "%.2f", effectiveParams.baselineFloorRatePerSec)} 条/秒）"
-                } else {
-                    "${config.replaySurgeSensitivity.description}；需同时达到短窗条数与相对平时倍率"
-                }
-                ReplaySettingRow(
-                    label = "激增灵敏度",
-                    description = sensitivityDesc,
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+        // ---- 分区 3：弹幕刷屏自动抓拍 ----
+        SettingsSection(
+            title = "弹幕刷屏自动抓拍",
+            subtitle = "弹幕突然暴涨时自动存下前后完整片段；每个直播间可在主播设置中单独调灵敏度",
+            icon = Icons.Default.LocalFireDepartment,
+        ) {
+            ReplaySettingRow(
+                label = "弹幕刷屏自动抓拍",
+                description = "开启后人不在电脑前也能自动抓高能名场面，可随时为单个直播间单独开关",
+            ) {
+                DesktopSwitch(
+                    checked = config.replayAutoSaveOnDanmakuSurge,
+                    onCheckedChange = { enabled ->
+                        applyConfig { it.copy(replayAutoSaveOnDanmakuSurge = enabled) }
+                    },
+                    modifier = Modifier.testTag("settings-replay-auto-surge-switch"),
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showSharedSurgeSettings,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                SettingsSubPanel {
+                    if (!config.replayAutoSaveOnDanmakuSurge && forcedOnSurgeRoomCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AppleColors.AccentSoft)
+                                .border(
+                                    0.7.dp,
+                                    AppleColors.Accent.copy(alpha = 0.28f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("settings-replay-surge-per-room-note"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = null,
+                                tint = AppleColors.Accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "全局默认已关闭，以下共享参数当前仅对 $forcedOnSurgeRoomCount 个单独开启自动抓拍的直播间生效",
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                                color = AppleColors.LabelPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+                    }
+                    val tuneInteraction = remember { MutableInteractionSource() }
+                    val tuneHovered by tuneInteraction.collectIsHoveredAsState()
+                    val tunePillBg by animateColorAsState(
+                        targetValue = when {
+                            showSurgeDefaultTune -> AppleColors.AccentSoft
+                            tuneHovered -> AppleColors.SurfaceHover
+                            else -> AppleColors.SurfaceElevated
+                        },
+                        animationSpec = tween(AppMotion.QuickDurationMs),
+                        label = "replay_default_surge_tune_bg",
+                    )
+                    val tunePillBorder by animateColorAsState(
+                        targetValue = if (showSurgeDefaultTune) {
+                            AppleColors.Accent.copy(alpha = 0.42f)
+                        } else {
+                            AppleColors.HairlineBorderLight
+                        },
+                        animationSpec = tween(AppMotion.QuickDurationMs),
+                        label = "replay_default_surge_tune_border",
+                    )
+                    ReplaySettingRow(
+                        label = "全局默认触发条件",
+                        description = "${formatReplaySurgeParamsSummary(effectiveParams)} · 未单独设置的直播间均沿用此条件，可在编辑主播时逐房间调整",
                     ) {
-                        DesktopSegmentedControl(
-                            options = ReplaySurgeSensitivity.entries,
-                            selected = config.replaySurgeSensitivity,
-                            labelFor = { it.displayName },
-                            onSelect = { sensitivity ->
-                                val preset = sensitivity.defaultParams
-                                MonitorHost.store.updateConfig {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(tunePillBg)
+                                .border(0.8.dp, tunePillBorder, RoundedCornerShape(9.dp))
+                                .hoverable(tuneInteraction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = tuneInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { showSurgeDefaultTune = !showSurgeDefaultTune },
+                                )
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                .testTag("settings-replay-surge-default-toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                tint = if (showSurgeDefaultTune) AppleColors.Accent else AppleColors.LabelPrimary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (showSurgeDefaultTune) "收起参数" else "调整默认参数",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (showSurgeDefaultTune) AppleColors.Accent else AppleColors.LabelPrimary,
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showSurgeDefaultTune,
+                        enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                        exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                    ) {
+                        ReplaySurgeParamsEditor(
+                            params = effectiveParams,
+                            onChange = { next ->
+                                val clean = next.sanitized()
+                                applyConfig {
                                     it.copy(
-                                        replaySurgeSensitivity = sensitivity,
-                                        replaySurgeCustomEnabled = false,
-                                        replaySurgeWindowSeconds = preset.windowSeconds,
-                                        replaySurgeMinBurstCount = preset.minBurstCount,
-                                        replaySurgeMinMultiplier = preset.minMultiplier,
-                                        replaySurgeBaselineFloor = preset.baselineFloorRatePerSec,
+                                        replaySurgeCustomEnabled = true,
+                                        replaySurgeWindowSeconds = clean.windowSeconds,
+                                        replaySurgeMinBurstCount = clean.minBurstCount,
+                                        replaySurgeMinMultiplier = clean.minMultiplier,
+                                        replaySurgeBaselineFloor = clean.baselineFloorRatePerSec,
                                     )
                                 }
                             },
-                            slotWidth = 66.dp,
-                        )
-                        DesktopFilterPill(
-                            selected = showSurgeFineTune || config.replaySurgeCustomEnabled,
-                            onClick = { showSurgeFineTune = !showSurgeFineTune },
-                            label = if (config.replaySurgeCustomEnabled) "已自定义" else "精细微调",
-                            leadingIcon = Icons.Default.Tune,
-                            modifier = Modifier.testTag("settings-replay-surge-finetune-toggle"),
+                            onReset = {
+                                applyConfig {
+                                    it.copy(
+                                        replaySurgeCustomEnabled = true,
+                                        replaySurgeWindowSeconds = standardDefaults.windowSeconds,
+                                        replaySurgeMinBurstCount = standardDefaults.minBurstCount,
+                                        replaySurgeMinMultiplier = standardDefaults.minMultiplier,
+                                        replaySurgeBaselineFloor = standardDefaults.baselineFloorRatePerSec,
+                                    )
+                                }
+                            },
+                            canReset = effectiveParams != standardDefaults,
+                            tagPrefix = "settings-replay-surge",
+                            headerTitle = "全局默认灵敏度参数",
+                            headerSubtitle = "仅作用于未单独调整灵敏度的直播间；推荐直接在对应主播的设置弹窗里微调",
+                            resetLabel = "恢复默认",
+                            framed = false,
                         )
                     }
-                }
 
-                AnimatedVisibility(
-                    visible = showSurgeFineTune,
-                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
-                ) {
-                    val panelShape = RoundedCornerShape(12.dp)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(panelShape)
-                            .background(AppleColors.SurfaceElevated.copy(alpha = 0.45f))
-                            .border(0.7.dp, AppleColors.HairlineBorder, panelShape)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+
+                    ReplaySettingRow(
+                        label = "自动抓拍前后时长",
+                        description = "检测到刷屏瞬间时，往前截取铺垫、往后继续接住观众完整反应",
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f).padding(end = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "精细灵敏度微调",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AppleColors.LabelPrimary,
-                                )
-                                Text(
-                                    text = if (config.replaySurgeCustomEnabled) {
-                                        "当前自定义参数已生效，覆盖「${config.replaySurgeSensitivity.displayName}」预设"
-                                    } else {
-                                        "当前与「${config.replaySurgeSensitivity.displayName}」预设一致，拖动任意滑块即自动生效"
-                                    },
+                                    text = "前",
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
                                     color = AppleColors.LabelSecondary,
                                 )
-                            }
-                            DesktopSecondaryButton(
-                                enabled = config.replaySurgeCustomEnabled,
-                                onClick = {
-                                    val preset = config.replaySurgeSensitivity.defaultParams
-                                    MonitorHost.store.updateConfig {
-                                        it.copy(
-                                            replaySurgeCustomEnabled = false,
-                                            replaySurgeWindowSeconds = preset.windowSeconds,
-                                            replaySurgeMinBurstCount = preset.minBurstCount,
-                                            replaySurgeMinMultiplier = preset.minMultiplier,
-                                            replaySurgeBaselineFloor = preset.baselineFloorRatePerSec,
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings-replay-surge-reset-preset"),
-                            ) {
-                                Text("恢复当前预设")
-                            }
-                        }
-
-                        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
-
-                        ReplaySurgeFineTuneSlider(
-                            label = "统计时间窗",
-                            readout = "${effectiveParams.windowSeconds} 秒",
-                            helper = "统计几秒内突然刷屏",
-                            value = effectiveParams.windowSeconds.toFloat(),
-                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_WINDOW_SECONDS.toFloat()..
-                                MonitorConfig.MAX_REPLAY_SURGE_WINDOW_SECONDS.toFloat(),
-                            onValueChange = { raw ->
-                                updateCustomParams { it.copy(windowSeconds = raw.roundToInt()) }
-                            },
-                            sliderTag = "settings-replay-surge-window-slider",
-                        )
-
-                        ReplaySurgeFineTuneSlider(
-                            label = "最少弹幕条数",
-                            readout = "${effectiveParams.minBurstCount} 条",
-                            helper = "短窗内至少达到多少条才算激增",
-                            value = effectiveParams.minBurstCount.toFloat(),
-                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_BURST_COUNT.toFloat()..
-                                MonitorConfig.MAX_REPLAY_SURGE_MIN_BURST_COUNT.toFloat(),
-                            onValueChange = { raw ->
-                                updateCustomParams { it.copy(minBurstCount = raw.roundToInt()) }
-                            },
-                            sliderTag = "settings-replay-surge-burst-slider",
-                        )
-
-                        ReplaySurgeFineTuneSlider(
-                            label = "相对平时倍率",
-                            readout = "${String.format(Locale.ROOT, "%.1f", effectiveParams.minMultiplier)} 倍",
-                            helper = "比近 1 分钟平时弹幕快几倍才触发",
-                            value = effectiveParams.minMultiplier.toFloat(),
-                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_MULTIPLIER.toFloat()..
-                                MonitorConfig.MAX_REPLAY_SURGE_MIN_MULTIPLIER.toFloat(),
-                            onValueChange = { raw ->
-                                val stepped = (raw * 10f).roundToInt() / 10.0
-                                updateCustomParams { it.copy(minMultiplier = stepped) }
-                            },
-                            sliderTag = "settings-replay-surge-multiplier-slider",
-                        )
-
-                        ReplaySurgeFineTuneSlider(
-                            label = "低活跃保底基线",
-                            readout = "${String.format(Locale.ROOT, "%.2f", effectiveParams.baselineFloorRatePerSec)} 条/秒",
-                            helper = "冷清直播间的保底平时语速，越高越不容易误触发",
-                            value = effectiveParams.baselineFloorRatePerSec.toFloat(),
-                            valueRange = MonitorConfig.MIN_REPLAY_SURGE_BASELINE_FLOOR.toFloat()..
-                                MonitorConfig.MAX_REPLAY_SURGE_BASELINE_FLOOR.toFloat(),
-                            onValueChange = { raw ->
-                                val stepped = (raw * 20f).roundToInt() / 20.0
-                                updateCustomParams { it.copy(baselineFloorRatePerSec = stepped) }
-                            },
-                            sliderTag = "settings-replay-surge-floor-slider",
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "智能防误触打分",
-                    description = "按独立观众去重、自动跳过抽奖口令刷屏，并给高能情绪词与付费醒目留言/礼物加权",
-                ) {
-                    DesktopSwitch(
-                        checked = config.replaySurgeSmartScoring,
-                        onCheckedChange = { enabled ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgeSmartScoring = enabled) }
-                        },
-                        modifier = Modifier.testTag("settings-replay-surge-smart-scoring"),
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "画面波动滞后补偿",
-                    description = "检测视频码率突增并自动往前多留几秒起手画面，补偿观众打字反应延迟",
-                ) {
-                    DesktopSwitch(
-                        checked = config.replaySurgeBitrateLagCompensation,
-                        onCheckedChange = { enabled ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgeBitrateLagCompensation = enabled) }
-                        },
-                        modifier = Modifier.testTag("settings-replay-surge-bitrate-lag"),
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "激增前保留时长",
-                    description = "触发激增前往前多留多少秒铺垫画面（不超过当前回溯缓冲上限）",
-                ) {
-                    DesktopDropdown(
-                        options = MonitorConfig.REPLAY_SURGE_PRE_CHOICES,
-                        selected = config.replaySurgePreSeconds,
-                        labelFor = { formatReplaySurgePreLabel(it) },
-                        onSelect = { seconds ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgePreSeconds = seconds) }
-                        },
-                        modifier = Modifier.width(144.dp),
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "激增后继续录制",
-                    description = "发现弹幕刷屏后，继续往后录多久，把完整反应和高潮接住",
-                ) {
-                    DesktopDropdown(
-                        options = MonitorConfig.REPLAY_SURGE_POST_CHOICES,
-                        selected = config.replaySurgePostSeconds,
-                        labelFor = { formatReplaySurgePostLabel(it) },
-                        onSelect = { seconds ->
-                            MonitorHost.store.updateConfig {
-                                it.copy(
-                                    replaySurgePostSeconds = seconds,
-                                    replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(
-                                        it.replaySurgeMaxPostSeconds,
-                                        seconds,
-                                    ),
+                                DesktopDurationPicker(
+                                    selected = config.replaySurgePreSeconds,
+                                    presets = MonitorConfig.REPLAY_SURGE_PRE_CHOICES,
+                                    minValue = MonitorConfig.MIN_REPLAY_SURGE_PRE_SECONDS,
+                                    maxValue = MonitorConfig.MAX_REPLAY_SURGE_PRE_SECONDS,
+                                    unit = DurationUnit.SECONDS,
+                                    step = 5,
+                                    largeStep = 30,
+                                    customSeedValue = MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
+                                    labelFor = { formatReplaySurgePreLabel(it) },
+                                    hintFor = { sec ->
+                                        if (sec > config.replayDurationSeconds) {
+                                            "超过全局回溯缓存（${formatReplayDurationLabel(config.replayDurationSeconds)}），实际不超过该房间缓存上限"
+                                        } else null
+                                    },
+                                    onSelect = { seconds ->
+                                        applyConfig { it.copy(replaySurgePreSeconds = seconds) }
+                                    },
+                                    modifier = Modifier.width(136.dp).testTag("settings-replay-surge-pre-dropdown"),
                                 )
                             }
-                        },
-                        modifier = Modifier.width(144.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "后",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppleColors.LabelSecondary,
+                                )
+                                DesktopDurationPicker(
+                                    selected = config.replaySurgePostSeconds,
+                                    presets = MonitorConfig.REPLAY_SURGE_POST_CHOICES,
+                                    minValue = 1,
+                                    maxValue = MonitorConfig.MAX_REPLAY_SURGE_POST_SECONDS,
+                                    unit = DurationUnit.SECONDS,
+                                    step = 5,
+                                    largeStep = 15,
+                                    customSeedValue = MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
+                                    labelFor = { formatReplaySurgePostLabel(it) },
+                                    onSelect = { seconds ->
+                                        applyConfig {
+                                            it.copy(
+                                                replaySurgePostSeconds = seconds,
+                                                replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(
+                                                    it.replaySurgeMaxPostSeconds,
+                                                    seconds,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.width(120.dp).testTag("settings-replay-surge-post-dropdown"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 分区 4：即时回放高级微调（默认折叠，已移除单路缓存上限） ----
+        val advancedSummary = if (showSharedSurgeSettings) {
+            val flags = buildList {
+                add(config.replaySurgeSmartScoring)
+                add(config.replaySurgeBitrateLagCompensation)
+                if (config.replaySurgePostSeconds > 0) add(config.replaySurgeSmartExtend)
+                add(config.replaySurgeAutoBookmarks)
+                add(config.replayManualIncrementalSave)
+            }
+            val onCount = flags.count { it }
+            val totalCount = flags.size
+            "智能辅助 $onCount/$totalCount 项开启 · 防重复间隔 ${formatReplaySurgeCooldownLabel(config.replaySurgeCooldownSeconds)} · 连存接续${if (config.replayManualIncrementalSave) "已开启" else "已关闭"}"
+        } else {
+            "手动连存自动接续${if (config.replayManualIncrementalSave) "已开启" else "已关闭"}"
+        }
+        val advancedToggleInteraction = remember { MutableInteractionSource() }
+        val advancedToggleHovered by advancedToggleInteraction.collectIsHoveredAsState()
+        val advancedPillBg by animateColorAsState(
+            targetValue = when {
+                showReplayAdvanced -> AppleColors.AccentSoft
+                advancedToggleHovered -> AppleColors.SurfaceHover
+                else -> AppleColors.SurfaceElevated
+            },
+            animationSpec = tween(AppMotion.QuickDurationMs),
+            label = "replay_advanced_pill_bg",
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleCardSurface(AppDimens.RadiusCard)
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .semantics {
+                        stateDescription = if (showReplayAdvanced) "已展开" else "已收起"
+                    }
+                    .clickable(
+                        interactionSource = advancedToggleInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { showReplayAdvanced = !showReplayAdvanced },
+                    )
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .padding(vertical = 2.dp)
+                    .testTag("settings-replay-advanced-toggle"),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppleColors.AccentSoft)
+                        .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.28f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = AppleColors.Accent,
+                        modifier = Modifier.size(15.dp),
                     )
                 }
-
-                AnimatedVisibility(
-                    visible = config.replaySurgePostSeconds > 0,
-                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "即时回放高级微调",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleColors.LabelPrimary,
+                    )
+                    Text(
+                        text = advancedSummary,
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(advancedPillBg)
+                        .border(
+                            0.7.dp,
+                            if (showReplayAdvanced) AppleColors.Accent.copy(alpha = 0.35f) else AppleColors.HairlineBorder,
+                            CircleShape,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                    Text(
+                        text = if (showReplayAdvanced) "收起" else "展开",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (showReplayAdvanced) AppleColors.Accent else AppleColors.LabelPrimary,
+                    )
+                    Icon(
+                        imageVector = if (showReplayAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = if (showReplayAdvanced) AppleColors.Accent else AppleColors.LabelSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
 
+            AnimatedVisibility(
+                visible = showReplayAdvanced,
+                enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.85.dp)
+
+                    if (showSharedSurgeSettings) {
                         ReplaySettingRow(
-                            label = "火爆持续智能延展",
-                            description = "弹幕一直在刷屏时自动顺延录完，等弹幕安静回落再收尾",
+                            label = "防刷屏误触发",
+                            description = "同一个人连发最多算 2 次、自动跳过抽奖口令，优先认准情绪词、SC 与大额礼物",
                         ) {
                             DesktopSwitch(
-                                checked = config.replaySurgeSmartExtend,
+                                checked = config.replaySurgeSmartScoring,
                                 onCheckedChange = { enabled ->
-                                    MonitorHost.store.updateConfig { it.copy(replaySurgeSmartExtend = enabled) }
+                                    applyConfig { it.copy(replaySurgeSmartScoring = enabled) }
                                 },
+                                modifier = Modifier.testTag("settings-replay-surge-smart-scoring"),
+                            )
+                        }
+
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+
+                        ReplaySettingRow(
+                            label = "高能防切头（画面波动补偿）",
+                            description = "观众打字慢几秒时，结合画面突然激烈变化的时刻往前多留几秒起手",
+                        ) {
+                            DesktopSwitch(
+                                checked = config.replaySurgeBitrateLagCompensation,
+                                onCheckedChange = { enabled ->
+                                    applyConfig { it.copy(replaySurgeBitrateLagCompensation = enabled) }
+                                },
+                                modifier = Modifier.testTag("settings-replay-surge-bitrate-lag"),
                             )
                         }
 
                         AnimatedVisibility(
-                            visible = config.replaySurgeSmartExtend,
+                            visible = config.replaySurgeBitrateLagCompensation,
+                            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                        ) {
+                            ReplayIndentedSubRow(
+                                label = "最大往前补偿",
+                                description = "画面剧烈变化时最多再往前多留几秒起手",
+                            ) {
+                                DesktopDurationPicker(
+                                    selected = config.replaySurgeBitrateLagMaxSeconds,
+                                    presets = MonitorConfig.REPLAY_SURGE_BITRATE_LAG_MAX_CHOICES,
+                                    minValue = MonitorConfig.MIN_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
+                                    maxValue = MonitorConfig.MAX_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
+                                    unit = DurationUnit.SECONDS,
+                                    step = 1,
+                                    largeStep = 5,
+                                    labelFor = { formatCompactSecondsLabel(sanitizeReplaySurgeBitrateLagMaxSeconds(it)) },
+                                    onSelect = { seconds ->
+                                        applyConfig { it.copy(replaySurgeBitrateLagMaxSeconds = seconds) }
+                                    },
+                                    modifier = Modifier.width(144.dp).testTag("settings-replay-surge-bitrate-lag-max"),
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = config.replaySurgePostSeconds > 0,
                             enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
                             exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
-                                val maxPostChoices = remember(config.replaySurgePostSeconds, config.replaySurgeMaxPostSeconds) {
-                                    MonitorConfig.REPLAY_SURGE_MAX_POST_CHOICES
-                                        .filter { it >= config.replaySurgePostSeconds }
-                                        .ifEmpty { listOf(config.replaySurgeMaxPostSeconds) }
-                                }
                                 ReplaySettingRow(
-                                    label = "激增后最长续录",
-                                    description = "弹幕持续刷屏时最多往后录多久，避免超长高潮一直不封口",
+                                    label = "高潮未停自动顺延",
+                                    description = "往后录时如果弹幕还在狂刷，继续顺延录完，等弹幕安静再收尾",
                                 ) {
-                                    DesktopDropdown(
-                                        options = maxPostChoices,
-                                        selected = config.replaySurgeMaxPostSeconds,
-                                        labelFor = { formatReplaySurgeMaxPostLabel(it) },
-                                        onSelect = { seconds ->
-                                            MonitorHost.store.updateConfig { it.copy(replaySurgeMaxPostSeconds = seconds) }
+                                    DesktopSwitch(
+                                        checked = config.replaySurgeSmartExtend,
+                                        onCheckedChange = { enabled ->
+                                            applyConfig { it.copy(replaySurgeSmartExtend = enabled) }
                                         },
-                                        modifier = Modifier.width(144.dp),
                                     )
                                 }
 
-                                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                                ReplaySettingRow(
-                                    label = "回落静默等待",
-                                    description = "弹幕安静回落持续多久才收尾，调大可防止连续两波高潮被拆成两段",
+                                AnimatedVisibility(
+                                    visible = config.replaySurgeSmartExtend,
+                                    enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                                    exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
                                 ) {
-                                    DesktopDropdown(
-                                        options = MonitorConfig.REPLAY_SURGE_QUIET_TAIL_CHOICES,
-                                        selected = config.replaySurgeQuietTailSeconds,
-                                        labelFor = { formatReplaySurgeQuietTailLabel(it) },
-                                        onSelect = { seconds ->
-                                            MonitorHost.store.updateConfig { it.copy(replaySurgeQuietTailSeconds = seconds) }
-                                        },
-                                        modifier = Modifier.width(144.dp).testTag("settings-replay-surge-quiet-tail"),
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        val maxPostMin = maxOf(
+                                            MonitorConfig.MIN_REPLAY_SURGE_MAX_POST_SECONDS,
+                                            config.replaySurgePostSeconds,
+                                        )
+                                        val maxPostChoices = remember(config.replaySurgePostSeconds, config.replaySurgeMaxPostSeconds) {
+                                            MonitorConfig.REPLAY_SURGE_MAX_POST_CHOICES
+                                                .filter { it >= maxPostMin }
+                                                .ifEmpty { listOf(config.replaySurgeMaxPostSeconds) }
+                                        }
+                                        ReplayIndentedSubRow(
+                                            label = "顺延最长封顶",
+                                            description = "弹幕一直没停时最多往后录多久就强制收尾，防止单段拖太长",
+                                        ) {
+                                            DesktopDurationPicker(
+                                                selected = config.replaySurgeMaxPostSeconds,
+                                                presets = maxPostChoices,
+                                                minValue = maxPostMin,
+                                                maxValue = MonitorConfig.MAX_REPLAY_SURGE_MAX_POST_SECONDS,
+                                                unit = DurationUnit.SECONDS,
+                                                step = 5,
+                                                largeStep = 30,
+                                                labelFor = { formatReplaySurgeMaxPostLabel(it) },
+                                                onSelect = { seconds ->
+                                                    applyConfig { it.copy(replaySurgeMaxPostSeconds = seconds) }
+                                                },
+                                                modifier = Modifier.width(144.dp).testTag("settings-replay-surge-max-post"),
+                                            )
+                                        }
+
+                                        ReplayIndentedSubRow(
+                                            label = "安静多久算结束",
+                                            description = "弹幕安静满设定秒数才收尾，调大可避免同一波高潮被拆成两段",
+                                        ) {
+                                            DesktopDurationPicker(
+                                                selected = config.replaySurgeQuietTailSeconds,
+                                                presets = MonitorConfig.REPLAY_SURGE_QUIET_TAIL_CHOICES,
+                                                minValue = MonitorConfig.MIN_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+                                                maxValue = MonitorConfig.MAX_REPLAY_SURGE_QUIET_TAIL_SECONDS,
+                                                unit = DurationUnit.SECONDS,
+                                                step = 1,
+                                                largeStep = 5,
+                                                labelFor = { formatReplaySurgeQuietTailLabel(it) },
+                                                onSelect = { seconds ->
+                                                    applyConfig { it.copy(replaySurgeQuietTailSeconds = seconds) }
+                                                },
+                                                modifier = Modifier.width(144.dp).testTag("settings-replay-surge-quiet-tail"),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+
+                        ReplaySettingRow(
+                            label = "自动标出高能时间点",
+                            description = "自动回放存完后在进度条标出最炸的 1–3 个位置，回看时一键跳过去",
+                        ) {
+                            DesktopSwitch(
+                                checked = config.replaySurgeAutoBookmarks,
+                                onCheckedChange = { enabled ->
+                                    applyConfig { it.copy(replaySurgeAutoBookmarks = enabled) }
+                                },
+                                modifier = Modifier.testTag("settings-replay-surge-auto-bookmarks"),
+                            )
+                        }
+
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+
+                        ReplaySettingRow(
+                            label = "防重复连存间隔",
+                            description = "一段自动回放封口后，这段时间内不再重复自动抓拍，避免同一笑点连存多份",
+                        ) {
+                            DesktopDurationPicker(
+                                selected = config.replaySurgeCooldownSeconds,
+                                presets = MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES,
+                                minValue = MonitorConfig.MIN_REPLAY_SURGE_COOLDOWN_SECONDS,
+                                maxValue = MonitorConfig.MAX_REPLAY_SURGE_COOLDOWN_SECONDS,
+                                unit = DurationUnit.SECONDS,
+                                step = 5,
+                                largeStep = 30,
+                                labelFor = { formatReplaySurgeCooldownLabel(it) },
+                                onSelect = { seconds ->
+                                    applyConfig { it.copy(replaySurgeCooldownSeconds = seconds) }
+                                },
+                                modifier = Modifier.width(144.dp).testTag("settings-replay-surge-cooldown"),
+                            )
+                        }
+
+                        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
+                    }
+
+                    val overlapSeconds = sanitizeReplayManualIncrementalOverlapSeconds(
+                        config.replayManualIncrementalOverlapSeconds,
+                    )
+                    ReplaySettingRow(
+                        label = "手动连存自动接续",
+                        description = if (overlapSeconds <= 0) {
+                            "短时间连续手动保存时，自动从上次结尾无缝接着存，不重复存旧画面"
+                        } else {
+                            "短时间连续手动保存时，自动从上次结尾前 ${overlapSeconds} 秒接着存，不重复存旧画面"
+                        },
+                    ) {
+                        DesktopSwitch(
+                            checked = config.replayManualIncrementalSave,
+                            onCheckedChange = { enabled ->
+                                applyConfig { it.copy(replayManualIncrementalSave = enabled) }
+                            },
+                            modifier = Modifier.testTag("settings-replay-manual-incremental"),
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = config.replayManualIncrementalSave,
+                        enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+                        exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+                    ) {
+                        ReplayIndentedSubRow(
+                            label = "接续重叠时长",
+                            description = "连按保存时与上一段保留几秒衔接画面，设为 0 秒则无缝不重叠",
+                        ) {
+                            DesktopDurationPicker(
+                                selected = config.replayManualIncrementalOverlapSeconds,
+                                presets = MonitorConfig.REPLAY_MANUAL_INCREMENTAL_OVERLAP_CHOICES,
+                                minValue = MonitorConfig.MIN_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+                                maxValue = MonitorConfig.MAX_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
+                                unit = DurationUnit.SECONDS,
+                                step = 1,
+                                largeStep = 5,
+                                labelFor = { seconds ->
+                                    val clean = sanitizeReplayManualIncrementalOverlapSeconds(seconds)
+                                    if (clean == 0) "不重叠" else "$clean 秒"
+                                },
+                                onSelect = { seconds ->
+                                    applyConfig { it.copy(replayManualIncrementalOverlapSeconds = seconds) }
+                                },
+                                modifier = Modifier.width(144.dp).testTag("settings-replay-manual-incremental-overlap"),
+                            )
+                        }
                     }
                 }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "自动写入高能峰值书签",
-                    description = "导出回放时自动标出最炸裂的 1–3 个弹幕高峰，播放时一键跳到重点",
-                ) {
-                    DesktopSwitch(
-                        checked = config.replaySurgeAutoBookmarks,
-                        onCheckedChange = { enabled ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgeAutoBookmarks = enabled) }
-                        },
-                        modifier = Modifier.testTag("settings-replay-surge-auto-bookmarks"),
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "防连存冷却时间",
-                    description = "每段自动回放录完封口后，冷却时间内不再重复触发，避免同一波高能连存多份重叠录像",
-                ) {
-                    DesktopDropdown(
-                        options = MonitorConfig.REPLAY_SURGE_COOLDOWN_CHOICES,
-                        selected = config.replaySurgeCooldownSeconds,
-                        labelFor = { formatReplaySurgeCooldownLabel(it) },
-                        onSelect = { seconds ->
-                            MonitorHost.store.updateConfig { it.copy(replaySurgeCooldownSeconds = seconds) }
-                        },
-                        modifier = Modifier.width(144.dp),
-                    )
-                }
             }
         }
+    }
+}
 
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+@Composable
+private fun ReplayGuideButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = if (hovered) {
+            if (AppleColors.isDark) AppleColors.SurfaceElevated else AppleColors.WindowBackground
+        } else {
+            AppleColors.CardBackground
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "replay_guide_button_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (hovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "replay_guide_button_border",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "replay_guide_button_ink",
+    )
 
-        ReplaySettingRow(
-            label = "手动连存增量接续",
-            description = "短时间连续手动保存时，自动从上次结尾前 5 秒接续，不再重复存旧画面",
-        ) {
-            DesktopSwitch(
-                checked = config.replayManualIncrementalSave,
-                onCheckedChange = { enabled ->
-                    MonitorHost.store.updateConfig { it.copy(replayManualIncrementalSave = enabled) }
-                },
-                modifier = Modifier.testTag("settings-replay-manual-incremental"),
+    Row(
+        modifier = modifier
+            .height(30.dp)
+            .desktopPressScale(interaction, targetScale = 0.96f)
+            .clip(CircleShape)
+            .background(bg)
+            .border(0.6.dp, border, CircleShape)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
             )
-        }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(13.dp),
+        )
+        Text(
+            text = "使用说明",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+        )
+    }
+}
 
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+@Composable
+private fun SettingsSubPanel(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val panelShape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(panelShape)
+            .background(AppleColors.SubPanelBackground)
+            .border(0.85.dp, AppleColors.HairlineBorderLight, panelShape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content,
+    )
+}
 
-        ReplaySettingRow(
-            label = "Windows 全局快捷键",
-            description = "开启后，西瓜录制不在前台时也能按快捷键保存回放",
-        ) {
-            DesktopSwitch(
-                checked = config.replayHotkeyEnabled,
-                onCheckedChange = { enabled ->
-                    MonitorHost.store.updateConfig { it.copy(replayHotkeyEnabled = enabled) }
-                },
-            )
-        }
-
-        AnimatedVisibility(
-            visible = config.replayHotkeyEnabled,
-            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "热键触发方式",
-                    description = "${config.replayHotkeyAction.description}（已内置 2.5 秒防手抖）",
-                ) {
-                    DesktopSegmentedControl(
-                        options = ReplayHotkeyAction.entries,
-                        selected = config.replayHotkeyAction,
-                        labelFor = { it.displayName },
-                        onSelect = { action ->
-                            MonitorHost.store.updateConfig { it.copy(replayHotkeyAction = action) }
-                        },
-                        slotWidth = 132.dp,
-                        modifier = Modifier.testTag("settings-replay-hotkey-action"),
-                    )
-                }
+@Composable
+private fun InstantReplayGuideDialog(
+    onDismiss: () -> Unit,
+    onOpenFullUsage: () -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    DesktopModalDialog(
+        onDismissRequest = onDismiss,
+        title = "即时回放使用说明",
+        subtitle = "一分钟看懂原理、三种抓拍方式与推荐配置",
+        width = 580.dp,
+        maxHeight = 620.dp,
+        modifier = Modifier.testTag("settings-replay-guide-dialog"),
+        extraFooterStart = {
+            DesktopSecondaryButton(onClick = onOpenFullUsage) {
+                Text("查看完整使用方法")
             }
-        }
-
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReplayHotkeyRecorder(config.replayHotkey)
-            ReplayHotkeyStatusBadge(hotkeyStatus)
-        }
-
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.DeleteSweep,
-                contentDescription = null,
-                tint = AppleColors.Accent,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = "即时回放独立空间管理",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = AppleColors.LabelPrimary,
-            )
-        }
-
-        ReplaySettingRow(
-            label = "独立配额与自动清理",
-            description = "给即时回放单独定空间上限，每次回放存完自动轻量自查，不挤占完整录播空间",
-        ) {
-            DesktopSwitch(
-                checked = config.replayCleanup.enabled,
-                onCheckedChange = { enabled ->
-                    MonitorHost.store.updateConfig { it.copy(replayCleanup = it.replayCleanup.copy(enabled = enabled)) }
-                },
-                modifier = Modifier.testTag("settings-replay-cleanup-enabled"),
-            )
-        }
-
-        AnimatedVisibility(
-            visible = config.replayCleanup.enabled,
-            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
-            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "回放容量上限",
-                    description = "超出后按策略自动腾空间；设为「不限制」则仅按保留天数清理",
-                ) {
-                    DesktopDropdown(
-                        options = ReplayCleanupPolicy.MAX_BYTES_CHOICES,
-                        selected = config.replayCleanup.maxTotalBytes,
-                        labelFor = { formatReplayCleanupMaxBytesLabel(it) },
-                        onSelect = { bytes ->
-                            MonitorHost.store.updateConfig {
-                                it.copy(replayCleanup = it.replayCleanup.copy(maxTotalBytes = bytes))
-                            }
-                        },
-                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-bytes"),
-                    )
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                ReplaySettingRow(
-                    label = "回放保留天数",
-                    description = "早于设定天数的旧回放会自动清理；设为「不限制」则仅按容量上限清理",
-                ) {
-                    DesktopDropdown(
-                        options = ReplayCleanupPolicy.MAX_AGE_DAYS_CHOICES,
-                        selected = config.replayCleanup.maxAgeDays,
-                        labelFor = { formatReplayCleanupMaxAgeLabel(it) },
-                        onSelect = { days ->
-                            MonitorHost.store.updateConfig {
-                                it.copy(replayCleanup = it.replayCleanup.copy(maxAgeDays = days))
-                            }
-                        },
-                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-age"),
-                    )
-                }
-
-                if (config.replayCleanup.enabled && !config.replayCleanup.effective) {
+        },
+        confirmButton = {
+            DesktopPrimaryButton(onClick = onDismiss) {
+                Text("我知道了")
+            }
+        },
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .desktopSmoothWheelScroll(scrollState, pass = PointerEventPass.Main)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                // 1. 它是怎么工作的？
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReplayGuideSectionTitle("它是怎么工作的？")
                     Text(
-                        "容量上限与保留天数均为『不限制』，独立回放清理暂未生效",
+                        text = "像行车记录仪：给主播切到「即时回放」模式后，软件只在后台循环暂存最近几分钟，旧画面自动顶掉不占长期硬盘；遇到精彩瞬间才会正式存进「录播媒体库」。默认用磁盘临时目录循环缓存，内存充裕且想挂机完全不写硬盘可切到「纯内存（零写盘）」。",
                         style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
                         color = AppleColors.LabelSecondary,
                     )
                 }
 
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
 
-                ReplaySettingRow(
-                    label = "优先保留高能精品",
-                    description = "空间紧张时先删低热度自动回放，永久保护带手动书签和已进剪辑草稿的片段",
-                ) {
-                    DesktopSwitch(
-                        checked = config.replayCleanup.preferKeepHighValue,
-                        onCheckedChange = { prefer ->
-                            MonitorHost.store.updateConfig {
-                                it.copy(replayCleanup = it.replayCleanup.copy(preferKeepHighValue = prefer))
-                            }
-                        },
-                        modifier = Modifier.testTag("settings-replay-cleanup-prefer-high-value"),
+                // 2. 三种抓拍方式怎么选？
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReplayGuideSectionTitle("三种抓拍方式怎么选？")
+                    ReplayGuideBullet(
+                        lead = "手动即时回溯",
+                        body = "刚发生名场面，点卡片按钮或按快捷键立刻存下刚过去的几分钟（短时间连按会自动从上次结尾按接续重叠时长衔接，默认 5 秒、可在高级微调中自定义 0～30 秒）。",
+                    )
+                    ReplayGuideBullet(
+                        lead = "手动前瞻抓拍",
+                        body = "感觉马上要开团/整活，右键主播卡片或把热键切到前瞻模式按一下，自动留住当前回溯缓存里的前置铺垫并继续往后录完整反应。",
+                    )
+                    ReplayGuideBullet(
+                        lead = "弹幕刷屏自动抓拍",
+                        body = "人不在电脑前也能抓，发现全场突然刷屏时自动录前后完整一段。",
                     )
                 }
 
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
 
-                ReplaySettingRow(
-                    label = "立即清理回放",
-                    description = replayCleanupFeedback
-                        ?: "按上方独立配额立即检查并清理旧回放，自动跳过手动书签、剪辑草稿引用和永久保留片段",
-                ) {
-                    DesktopSecondaryButton(
-                        enabled = !isCleaningReplayNow && config.replayCleanup.effective,
-                        onClick = {
-                            isCleaningReplayNow = true
-                            coroutineScope.launch {
-                                try {
-                                    val report = MonitorHost.runReplayCleanupNow()
-                                    if (report.failures.isNotEmpty()) {
-                                        val msg = "回放清理完成 ${report.deletedCount} 条，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。"
-                                        replayCleanupFeedback = msg
-                                        onError(msg)
-                                    } else if (report.deletedCount > 0) {
-                                        val msg = "已清理 ${report.deletedCount} 条回放，释放 ${Format.formatBytes(report.deletedBytes)}"
-                                        replayCleanupFeedback = msg
-                                        onSnackbar(msg)
-                                    } else {
-                                        val msg = if (report.plan.protectedBytes > 0L && !report.plan.reachedTarget) {
-                                            "无可清理回放（其余 ${Format.formatBytes(report.plan.protectedBytes)} 受书签、草稿或永久保留保护）"
-                                        } else {
-                                            "当前没有超出上限的旧回放"
-                                        }
-                                        replayCleanupFeedback = msg
-                                        onSnackbar(msg)
-                                    }
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    val msg = "回放清理失败：${error.message ?: "请查看系统运行日志"}"
-                                    replayCleanupFeedback = msg
-                                    onError(msg)
-                                } finally {
-                                    isCleaningReplayNow = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("settings-replay-cleanup-run-now"),
+                // 3. 自动抓拍时间线（以默认参数为例）
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReplayGuideSectionTitle("自动抓拍时间线（以默认参数为例）")
+                    val timelineShape = RoundedCornerShape(10.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(timelineShape)
+                            .background(AppleColors.SurfaceElevated.copy(alpha = 0.55f))
+                            .border(0.7.dp, AppleColors.HairlineBorder, timelineShape)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (isCleaningReplayNow) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("清理中…")
-                        } else {
-                            Text("立即清理回放")
+                        val steps = listOf(
+                            "① 前留 30 秒铺垫" to "（画面剧变时自动再往前多留几秒，防止起手被切）",
+                            "② 突然刷屏触发" to "（自动过滤单人刷屏与抽奖口令，认准情绪词、SC 与大额礼物）",
+                            "③ 至少往后录 20 秒" to "（把主播与观众完整反应接住）",
+                            "④ 还在狂刷就自动顺延" to "（最多顺延到 60 秒封顶）",
+                            "⑤ 安静满 12 秒封口" to "（并自动在进度条标出 1～3 个橙黄高能书签）",
+                            "⑥ 冷却 1 分钟防重复" to "（避免同一波高能连存多份重叠视频）",
+                        )
+                        steps.forEach { (stepHead, stepDetail) ->
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = AppleColors.LabelPrimary)) {
+                                        append(stepHead)
+                                    }
+                                    withStyle(SpanStyle(color = AppleColors.LabelSecondary)) {
+                                        append(stepDetail)
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                                lineHeight = 19.sp,
+                            )
                         }
                     }
                 }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
+
+                // 4. 推荐怎么配？（直接抄作业）
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReplayGuideSectionTitle("推荐怎么配？（直接抄作业）")
+                    ReplayGuideBullet(
+                        lead = "大多数直播间",
+                        body = "全部保持默认就行；所有时间下拉点开都支持自定义输入精确到秒或分钟。",
+                    )
+                    ReplayGuideBullet(
+                        lead = "冷清小房间",
+                        body = "在主播设置弹窗中给该房间单独开启灵敏度调整，适当降低「最少弹幕条数」和「保底语速」。",
+                    )
+                    ReplayGuideBullet(
+                        lead = "热门大主播",
+                        body = "在主播设置弹窗中适当提高该房间的「最少弹幕条数」与「相对平时倍率」，避免持续刷屏反复误触发。",
+                    )
+                    ReplayGuideBullet(
+                        lead = "怕占硬盘",
+                        body = "点「前往清理设置」打开回放独立配额（如 15 GB / 14 天）。",
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
+
+                // 5. 常见小疑问
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ReplayGuideSectionTitle("常见小疑问")
+                    ReplayGuideBullet(
+                        lead = "自动高能书签在哪？",
+                        body = "进「录播媒体库」播放该回放，进度条上的橙黄色小点就是，一点直达；重命名后会升级为你的手动书签并永久免删。",
+                        separator = " ",
+                    )
+                    ReplayGuideBullet(
+                        lead = "开了自动清理会误删重要片段吗？",
+                        body = "打过手动书签（或重命名过自动书签）、已拉进剪辑草稿，或主播标了「永久保留」的回放会永久跳过、绝不自动删除。开启「空间满时优先留精彩片段」后，手动保存的回放会排在所有自动回放之后尽量靠后清理（超过保留天数或空间仍不够时仍会被清理，想永久留存请打个手动书签或设为永久保留）。",
+                        separator = " ",
+                    )
+                    ReplayGuideBullet(
+                        lead = "退出软件缓存会残留吗？",
+                        body = "不会，未保存的临时缓存在软件退出时会自动清空。",
+                        separator = " ",
+                    )
+                }
             }
+            AppVerticalScrollbar(
+                scrollState = scrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
         }
+    }
+}
 
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+@Composable
+private fun ReplayGuideSectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = AppleColors.LabelPrimary,
+    )
+}
 
-        Text(
-            text = "缓存独立存放在录制目录同级的 LiveRecReplayBuffer，退出时自动清理。保存的回放会自动归档至「录播媒体库」对应主播目录下。",
-            style = MaterialTheme.typography.bodySmall,
-            color = AppleColors.LabelSecondary,
+@Composable
+private fun ReplayGuideBullet(
+    lead: String,
+    body: String,
+    separator: String = "：",
+) {
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = AppleColors.Accent, fontWeight = FontWeight.SemiBold)) {
+                append("• ")
+            }
+            withStyle(SpanStyle(color = AppleColors.LabelPrimary, fontWeight = FontWeight.SemiBold)) {
+                append(lead)
+                append(separator)
+            }
+            withStyle(SpanStyle(color = AppleColors.LabelSecondary)) {
+                append(body)
+            }
+        },
+        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+        lineHeight = 19.sp,
+    )
+}
+
+@Composable
+private fun ManualForwardPostDurationRow(
+    config: MonitorConfig,
+    label: String,
+    description: String,
+    onUpdateConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = { MonitorHost.store.updateConfig(it) },
+) {
+    ReplaySettingRow(
+        label = label,
+        description = description,
+    ) {
+        DesktopDurationPicker(
+            selected = config.replayManualForwardPostSeconds,
+            presets = MonitorConfig.REPLAY_MANUAL_FORWARD_POST_CHOICES,
+            minValue = MonitorConfig.MIN_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+            maxValue = MonitorConfig.MAX_REPLAY_MANUAL_FORWARD_POST_SECONDS,
+            unit = DurationUnit.SECONDS,
+            step = 5,
+            largeStep = 30,
+            labelFor = { formatReplayManualForwardPostLabel(it) },
+            onSelect = { seconds ->
+                onUpdateConfig { it.copy(replayManualForwardPostSeconds = seconds) }
+            },
+            modifier = Modifier.width(144.dp).testTag("settings-replay-forward-post-picker"),
         )
+    }
+}
+
+@Composable
+private fun ReplayIndentedSubRow(
+    label: String,
+    description: String,
+    control: @Composable () -> Unit,
+) {
+    val guideColor = AppleColors.Accent.copy(alpha = 0.45f)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val barWidth = 2.dp.toPx()
+                val inset = 2.dp.toPx()
+                drawRoundRect(
+                    color = guideColor,
+                    topLeft = Offset(4.dp.toPx(), inset),
+                    size = Size(barWidth, (size.height - inset * 2f).coerceAtLeast(0f)),
+                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                )
+            }
+            .padding(start = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = AppleColors.LabelPrimary,
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                color = AppleColors.LabelSecondary,
+            )
+        }
+        ProvideTextStyle(LocalTextStyle.current.merge(TabularNumberStyle), content = control)
     }
 }
 
@@ -1366,52 +1883,12 @@ private fun ReplaySettingRow(
     }
 }
 
-@Composable
-private fun ReplaySurgeFineTuneSlider(
-    label: String,
-    readout: String,
-    helper: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-    sliderTag: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = AppleColors.LabelPrimary,
-            )
-            Text(
-                text = readout,
-                style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
-                fontWeight = FontWeight.SemiBold,
-                color = AppleColors.Accent,
-            )
-        }
-        SettingsDanmakuSlider(
-            value = value,
-            valueRange = valueRange,
-            onValueChange = onValueChange,
-            modifier = Modifier.testTag(sliderTag),
-        )
-        Text(
-            text = helper,
-            style = MaterialTheme.typography.bodySmall,
-            color = AppleColors.LabelSecondary,
-        )
-    }
-}
-
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun ReplayHotkeyRecorder(hotkey: String) {
+private fun ReplayHotkeyRecorder(
+    hotkey: String,
+    onUpdateConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = { MonitorHost.store.updateConfig(it) },
+) {
     val focusRequester = remember { FocusRequester() }
     val displayText = remember(hotkey) { HotkeyParser.parse(hotkey)?.displayText ?: hotkey }
     var capturing by remember { mutableStateOf(false) }
@@ -1466,7 +1943,7 @@ private fun ReplayHotkeyRecorder(hotkey: String) {
                                     invalidInput = true
                                 } else {
                                     stopCapture()
-                                    MonitorHost.store.updateConfig { it.copy(replayHotkey = spec.displayText) }
+                                    onUpdateConfig { it.copy(replayHotkey = spec.displayText) }
                                 }
                             }
                         }
@@ -1500,7 +1977,7 @@ private fun ReplayHotkeyRecorder(hotkey: String) {
             }
             DesktopSecondaryButton(onClick = {
                 stopCapture()
-                MonitorHost.store.updateConfig { it.copy(replayHotkey = MonitorConfig.DEFAULT_REPLAY_HOTKEY) }
+                onUpdateConfig { it.copy(replayHotkey = MonitorConfig.DEFAULT_REPLAY_HOTKEY) }
             }) {
                 Text("恢复默认 (${MonitorConfig.DEFAULT_REPLAY_HOTKEY})", style = LocalTextStyle.current.merge(TabularNumberStyle))
             }
@@ -2310,6 +2787,9 @@ private fun StorageSettingsTab(
     onProbeGpu: () -> Unit,
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
+    scrollState: ScrollState? = null,
+    scrollToReplayCleanup: Boolean = false,
+    onConsumedScrollToReplayCleanup: () -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
     var isCleaningNow by remember { mutableStateOf(false) }
@@ -2431,14 +2911,20 @@ private fun StorageSettingsTab(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f).padding(end = 16.dp),
                     )
-                    DesktopDropdown(
-                        options = CleanupPolicy.AGE_CHOICES,
+                    DesktopDurationPicker(
                         selected = config.cleanup.maxAgeDays,
+                        presets = CleanupPolicy.AGE_CHOICES,
+                        minValue = 1,
+                        maxValue = CleanupPolicy.MAX_AGE_DAYS,
+                        unit = DurationUnit.DAYS,
+                        step = 1,
+                        largeStep = 7,
+                        customSeedValue = 30,
                         labelFor = { days -> if (days <= 0) "不限制" else "$days 天" },
                         onSelect = { days ->
                             MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxAgeDays = days)) }
                         },
-                        modifier = Modifier.width(144.dp),
+                        modifier = Modifier.width(144.dp).testTag("settings-cleanup-max-age"),
                     )
                 }
 
@@ -2497,6 +2983,15 @@ private fun StorageSettingsTab(
             }
         }
     }
+
+    ReplayCleanupSettingsSection(
+        config = config,
+        onSnackbar = onSnackbar,
+        onError = onError,
+        scrollState = scrollState,
+        scrollToSelf = scrollToReplayCleanup,
+        onConsumedScrollToSelf = onConsumedScrollToReplayCleanup,
+    )
 
     SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Default.LocalFireDepartment) {
         // FFmpeg 路径
@@ -2699,6 +3194,204 @@ private fun StorageSettingsTab(
                     MonitorHost.store.updateConfig { it.copy(deleteSourceAfterConvert = v) }
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun ReplayCleanupSettingsSection(
+    config: MonitorConfig,
+    onSnackbar: (String) -> Unit,
+    onError: (String) -> Unit,
+    scrollState: ScrollState? = null,
+    scrollToSelf: Boolean = false,
+    onConsumedScrollToSelf: () -> Unit = {},
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var isCleaningReplayNow by remember { mutableStateOf(false) }
+    var replayCleanupFeedback by remember { mutableStateOf<String?>(null) }
+    var sectionTopPx by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(config.replayCleanup) {
+        replayCleanupFeedback = null
+    }
+    LaunchedEffect(scrollToSelf, scrollState) {
+        if (!scrollToSelf || scrollState == null) return@LaunchedEffect
+        try {
+            snapshotFlow { sectionTopPx }.filterNotNull().first()
+            withFrameNanos {}
+            val targetY = (sectionTopPx ?: 0).coerceAtLeast(0)
+            scrollState.animateScrollTo(
+                value = targetY,
+                animationSpec = tween(durationMillis = AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
+            )
+            val settledY = (sectionTopPx ?: targetY).coerceAtLeast(0)
+            val finalTarget = if (scrollState.maxValue != Int.MAX_VALUE) {
+                settledY.coerceAtMost(scrollState.maxValue)
+            } else {
+                settledY
+            }
+            if (scrollState.value != finalTarget) {
+                scrollState.animateScrollTo(
+                    value = finalTarget,
+                    animationSpec = tween(durationMillis = AppMotion.QuickDurationMs, easing = AppMotion.EaseOutFluid),
+                )
+            }
+        } finally {
+            onConsumedScrollToSelf()
+        }
+    }
+
+    SettingsSection(
+        title = "即时回放空间清理",
+        icon = Icons.Default.DeleteSweep,
+        modifier = Modifier
+            .testTag("settings-replay-cleanup-section")
+            .onGloballyPositioned { coords ->
+                sectionTopPx = coords.positionInParent().y.roundToInt()
+            },
+    ) {
+        ReplaySettingRow(
+            label = "独立配额与自动清理",
+            description = "给即时回放单独定空间上限，每次回放存完自动轻量自查，不挤占完整录播空间",
+        ) {
+            DesktopSwitch(
+                checked = config.replayCleanup.enabled,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig { it.copy(replayCleanup = it.replayCleanup.copy(enabled = enabled)) }
+                },
+                modifier = Modifier.testTag("settings-replay-cleanup-enabled"),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = config.replayCleanup.enabled,
+            enter = fadeIn(tween(180)) + expandVertically(AppMotion.ExpandSpring),
+            exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "回放最多占多少空间",
+                    description = "超出后按策略自动腾空间；设为「不限制」则仅按保留天数清理",
+                ) {
+                    DesktopDropdown(
+                        options = ReplayCleanupPolicy.MAX_BYTES_CHOICES,
+                        selected = config.replayCleanup.maxTotalBytes,
+                        labelFor = { formatReplayCleanupMaxBytesLabel(it) },
+                        onSelect = { bytes ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(maxTotalBytes = bytes))
+                            }
+                        },
+                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-bytes"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "回放最多留几天",
+                    description = "早于设定天数的旧回放会自动清理；设为「不限制」则仅按空间上限清理",
+                ) {
+                    DesktopDurationPicker(
+                        selected = config.replayCleanup.maxAgeDays,
+                        presets = ReplayCleanupPolicy.MAX_AGE_DAYS_CHOICES,
+                        minValue = 1,
+                        maxValue = ReplayCleanupPolicy.MAX_AGE_DAYS,
+                        unit = DurationUnit.DAYS,
+                        step = 1,
+                        largeStep = 7,
+                        customSeedValue = ReplayCleanupPolicy.DEFAULT_MAX_AGE_DAYS,
+                        labelFor = { formatReplayCleanupMaxAgeLabel(it) },
+                        onSelect = { days ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(maxAgeDays = days))
+                            }
+                        },
+                        modifier = Modifier.width(144.dp).testTag("settings-replay-cleanup-max-age"),
+                    )
+                }
+
+                if (config.replayCleanup.enabled && !config.replayCleanup.effective) {
+                    Text(
+                        "空间上限与保留天数均为「不限制」，独立回放清理暂未生效",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.WarningText,
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "空间满时优先留精彩片段",
+                    description = "空间紧张时先删低热度自动回放、尽量靠后清理手动保存片段；带手动书签、剪辑草稿和永久保留的片段永久跳过",
+                ) {
+                    DesktopSwitch(
+                        checked = config.replayCleanup.preferKeepHighValue,
+                        onCheckedChange = { prefer ->
+                            MonitorHost.store.updateConfig {
+                                it.copy(replayCleanup = it.replayCleanup.copy(preferKeepHighValue = prefer))
+                            }
+                        },
+                        modifier = Modifier.testTag("settings-replay-cleanup-prefer-high-value"),
+                    )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                ReplaySettingRow(
+                    label = "立即清理旧回放",
+                    description = replayCleanupFeedback
+                        ?: "按上方独立配额立即检查并清理旧回放，自动跳过手动书签、剪辑草稿引用和永久保留片段",
+                ) {
+                    DesktopSecondaryButton(
+                        enabled = !isCleaningReplayNow && config.replayCleanup.effective,
+                        onClick = {
+                            isCleaningReplayNow = true
+                            coroutineScope.launch {
+                                try {
+                                    val report = MonitorHost.runReplayCleanupNow()
+                                    if (report.failures.isNotEmpty()) {
+                                        val msg = "回放清理完成 ${report.deletedCount} 条，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。"
+                                        replayCleanupFeedback = msg
+                                        onError(msg)
+                                    } else if (report.deletedCount > 0) {
+                                        val msg = "已清理 ${report.deletedCount} 条回放，释放 ${Format.formatBytes(report.deletedBytes)}"
+                                        replayCleanupFeedback = msg
+                                        onSnackbar(msg)
+                                    } else {
+                                        val msg = if (report.plan.protectedBytes > 0L && !report.plan.reachedTarget) {
+                                            "无可清理回放（其余 ${Format.formatBytes(report.plan.protectedBytes)} 受书签、草稿或永久保留保护）"
+                                        } else {
+                                            "当前没有超出上限的旧回放"
+                                        }
+                                        replayCleanupFeedback = msg
+                                        onSnackbar(msg)
+                                    }
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    val msg = "回放清理失败：${error.message ?: "请查看系统运行日志"}"
+                                    replayCleanupFeedback = msg
+                                    onError(msg)
+                                } finally {
+                                    isCleaningReplayNow = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("settings-replay-cleanup-run-now"),
+                    ) {
+                        if (isCleaningReplayNow) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("清理中…")
+                        } else {
+                            Text("立即清理旧回放")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3291,10 +3984,13 @@ internal fun SystemLogViewport(logLines: List<String>, logListState: LazyListSta
 private fun SettingsSection(
     title: String,
     icon: ImageVector,
+    subtitle: String? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .appleCardSurface(AppDimens.RadiusCard)
             .padding(horizontal = 20.dp, vertical = 18.dp),
@@ -3310,19 +4006,32 @@ private fun SettingsSection(
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(AppleColors.AccentSoft)
-                    .border(0.6.dp, AppleColors.Accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp)),
+                    .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.28f), RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(imageVector = icon, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(15.dp))
             }
-            Text(
-                text = title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AppleColors.LabelPrimary,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
+            trailing?.invoke(this)
         }
-        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.85.dp)
         content()
     }
 }

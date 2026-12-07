@@ -25,8 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -50,6 +53,7 @@ import com.liverec.desktop.editing.FilmExporter
 import com.liverec.desktop.editing.QuickClipExportRequest
 import com.liverec.desktop.editing.SpeechCutEntry
 import com.liverec.desktop.editing.SpeechCutOptions
+import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.UndoStack
 import com.liverec.desktop.editing.applySpeechCut
 import com.liverec.desktop.editing.buildSpeechCutDocument
@@ -1127,6 +1131,289 @@ class EditorSpeechCutAndDanmakuUiTest {
                 if (captureDir != null) {
                     ImageIO.write(scene.snapshot(), "png", File(captureDir, "clip-editor-danmaku-control-popover.png"))
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `DanmakuControlPanel 对齐 15秒预设并支持点击时间窗读数直输小数秒与钳位`() {
+        assertEquals(500L, parseDanmakuDuplicateWindowMillis("0.1"))
+        assertEquals(1_500L, parseDanmakuDuplicateWindowMillis("１．５"))
+        assertEquals(2_500L, parseDanmakuDuplicateWindowMillis("2.5"))
+        assertEquals(2_500L, parseDanmakuDuplicateWindowMillis("２。５"))
+        assertEquals(15_000L, parseDanmakuDuplicateWindowMillis("28"))
+        assertNull(parseDanmakuDuplicateWindowMillis(""))
+        assertNull(parseDanmakuDuplicateWindowMillis("-1"))
+        assertNull(parseDanmakuDuplicateWindowMillis("－１"))
+
+        var latestFilter = DanmakuFilterConfig(collapseDuplicates = true, duplicateWindowMillis = 3_000L)
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(400, 760), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        var fl by remember { mutableStateOf(latestFilter) }
+                        DanmakuControlPanel(
+                            style = DanmakuStyleConfig(),
+                            filter = fl,
+                            onStyleChange = {},
+                            onFilterChange = {
+                                fl = it
+                                latestFilter = it
+                            },
+                            initialTab = DanmakuControlTab.FILTER,
+                            maxHeight = 760.dp,
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                // 1) 验证 15s 预设胶囊补齐且可点选
+                val chip15s = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "15s" }
+                }
+                scene.pointerDown(chip15s.boundsInRoot.center)
+                scene.pointerUp(chip15s.boundsInRoot.center)
+                scene.render()
+                assertEquals(15_000L, latestFilter.duplicateWindowMillis)
+
+                // 2) 点击读数进入直输，输入 2.5 并按 Enter 提交
+                val readout = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "danmaku-dup-window-readout"
+                }
+                scene.pointerDown(readout.boundsInRoot.center)
+                scene.pointerUp(readout.boundsInRoot.center)
+                scene.render()
+
+                val input = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "danmaku-dup-window-input"
+                }
+                input.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("2.5"))
+                scene.render()
+                scene.press(Key.Enter)
+                assertEquals(2_500L, latestFilter.duplicateWindowMillis)
+
+                val texts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue("提交 2.5 后读数应显示 2.5s，actual=$texts", "2.5s" in texts)
+            }
+        }
+    }
+
+    @Test
+    fun `SpeechCutPanel 静音阈值与呼吸留白支持自定义精确值与边界钳位`() {
+        assertEquals(200L, parseSpeechCutSilenceThresholdMillis("0.05"))
+        assertEquals(200L, parseSpeechCutSilenceThresholdMillis("0.2"))
+        assertEquals(1_500L, parseSpeechCutSilenceThresholdMillis("１．５"))
+        assertEquals(2_500L, parseSpeechCutSilenceThresholdMillis("2.5"))
+        assertEquals(5_000L, parseSpeechCutSilenceThresholdMillis("9.0"))
+        assertNull(parseSpeechCutSilenceThresholdMillis(""))
+
+        assertEquals(0L, parseSpeechCutPaddingMillis("0"))
+        assertEquals(150L, parseSpeechCutPaddingMillis("１５０"))
+        assertEquals(350L, parseSpeechCutPaddingMillis("350"))
+        assertEquals(500L, parseSpeechCutPaddingMillis("999"))
+        assertNull(parseSpeechCutPaddingMillis(""))
+
+        val doc = buildSpeechCutDocument(sampleCues(), totalDurationMillis = 24_000L, options = SpeechCutOptions())
+        var latestOptions = SpeechCutOptions(minPauseMillis = 600L, keepPausePaddingMillis = 120L)
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(360, 640), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        var opts by remember { mutableStateOf(latestOptions) }
+                        SpeechCutPanel(
+                            document = doc,
+                            options = opts,
+                            onOptionsChange = {
+                                opts = it
+                                latestOptions = it
+                            },
+                            playheadMsProvider = { 0L },
+                            hasSegments = true,
+                            hasSubtitles = true,
+                            selectedSegment = null,
+                            recognitionProgress = null,
+                            onRecognize = { _, _ -> },
+                            onCancelRecognition = {},
+                            onSeek = {},
+                            onCutSilences = {},
+                            onCutFillers = {},
+                            onDeleteEntries = {},
+                            onSplitAtMillis = {},
+                            canUndo = false,
+                            onUndo = {},
+                        )
+                    }
+                }
+            }.use { scene ->
+                fun clickTag(tag: String) {
+                    val node = scene.semanticsNodes().first {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == tag
+                    }
+                    scene.pointerDown(node.boundsInRoot.center)
+                    scene.pointerUp(node.boundsInRoot.center)
+                    scene.render()
+                }
+
+                scene.render()
+                // 打开阈值/留白下拉
+                val tuneChip = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "0.6s" }
+                }
+                scene.pointerDown(tuneChip.boundsInRoot.center)
+                scene.pointerUp(tuneChip.boundsInRoot.center)
+                scene.render()
+
+                // 1) 自定义静音阈值 -> 输入 2.5 并应用
+                clickTag("speech-cut-threshold-custom-chip")
+                val thInput = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "speech-cut-threshold-input"
+                }
+                thInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("2.5"))
+                scene.render()
+                clickTag("speech-cut-threshold-apply")
+                assertEquals(2_500L, latestOptions.minPauseMillis)
+
+                // 2) 自定义呼吸留白 -> 输入 350 并应用
+                clickTag("speech-cut-padding-custom-chip")
+                val padInput = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "speech-cut-padding-input"
+                }
+                padInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("350"))
+                scene.render()
+                clickTag("speech-cut-padding-apply")
+                assertEquals(350L, latestOptions.keepPausePaddingMillis)
+            }
+        }
+    }
+
+    @Test
+    fun `InspectorPanel 视频切片支持 0_1s 1s 5s 步长切换、时间码秒数直输与区间防倒挂约束`() {
+        assertEquals(12_500L, parseVideoTrimMillis("12.5"))
+        assertEquals(1_500L, parseVideoTrimMillis("１．５"))
+        assertEquals(12_500L, parseVideoTrimMillis("12.5s"))
+        assertEquals(90_000L, parseVideoTrimMillis("01:30"))
+        assertEquals(90_000L, parseVideoTrimMillis("０１：３０"))
+        assertEquals(3_723_500L, parseVideoTrimMillis("01:02:03.5"))
+        assertEquals(3_723_500L, parseVideoTrimMillis("０１：０２：０３．５"))
+        assertEquals("01:30.5", sanitizeVideoTrimInput("０１：３０．５"))
+        assertEquals(3_500L, parseStillDurationMillis("３．５"))
+        assertEquals("3.5", sanitizeSecondsInput("３．５"))
+        assertNull(parseVideoTrimMillis(""))
+        assertNull(parseVideoTrimMillis("-5"))
+        assertNull(parseVideoTrimMillis("－５"))
+        assertNull(parseVideoTrimMillis("01:75"))
+
+        val seg2x = ClipSegment.Video(
+            id = "v-speed",
+            source = ClipSource.session("bili/s1"),
+            range = ClipRange(10_000L, 20_000L),
+            speed = 2f,
+        )
+        // 2x 倍速下 minSource = 200ms：入点试图设到 25s 时必须钳位到 19_800ms（delta = +9_800ms）
+        assertEquals(9_800L, computeVideoTrimTargetDeltaMillis(seg2x, TrimEdge.LEFT, 25_000L))
+        // 出点试图设到 5s 时必须钳位到 10_200ms（delta = -9_800ms）
+        assertEquals(-9_800L, computeVideoTrimTargetDeltaMillis(seg2x, TrimEdge.RIGHT, 5_000L))
+        // 出点超源素材总长 30s 时必须钳位到 30s（delta = +10_000ms）
+        assertEquals(10_000L, computeVideoTrimTargetDeltaMillis(seg2x, TrimEdge.RIGHT, 99_000L, maxSourceMillis = 30_000L))
+
+        val maxSourceMs = 60_000L
+        var currentSeg = ClipSegment.Video(
+            id = "v1",
+            source = ClipSource.session("bili/s1"),
+            range = ClipRange(10_000L, 30_000L),
+        )
+        val trimEvents = mutableListOf<Triple<String, TrimEdge, Long>>()
+
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(280, 720), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        var segState by remember { mutableStateOf(currentSeg) }
+                        InspectorPanel(
+                            segments = listOf(segState),
+                            selectedIndex = 0,
+                            materialLabel = "测试视频",
+                            onJumpTo = {},
+                            onDelete = {},
+                            onVideoTrimById = { id, edge, delta ->
+                                trimEvents += Triple(id, edge, delta)
+                                val nextRange = when (edge) {
+                                    TrimEdge.LEFT -> ClipRange(
+                                        (segState.inMillis + delta).coerceIn(0L, segState.outMillis - 100L),
+                                        segState.outMillis,
+                                    )
+                                    TrimEdge.RIGHT -> ClipRange(
+                                        segState.inMillis,
+                                        (segState.outMillis + delta).coerceIn(segState.inMillis + 100L, maxSourceMs),
+                                    )
+                                }
+                                segState = segState.copy(range = nextRange)
+                                currentSeg = segState
+                            },
+                            onVideoResetTrimById = {},
+                            onVideoAudioSpeedChangeById = { _, _, _, _ -> },
+                            canResetTrim = true,
+                        )
+                    }
+                }
+            }.use { scene ->
+                fun clickTag(tag: String) {
+                    val node = scene.semanticsNodes().first {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == tag
+                    }
+                    scene.pointerDown(node.boundsInRoot.center)
+                    scene.pointerUp(node.boundsInRoot.center)
+                    scene.render()
+                }
+
+                scene.render()
+                // 1) 切 0.1s 步长，点入点 + 步进 -> 10_100ms
+                clickTag("inspector-trim-step-0.1s")
+                clickTag("inspector-trim-in-plus")
+                assertEquals(10_100L, currentSeg.inMillis)
+                assertEquals(100L, trimEvents.last().third)
+
+                // 2) 切 5s 步长，点出点 − 步进 -> 25_000ms
+                clickTag("inspector-trim-step-5s")
+                clickTag("inspector-trim-out-minus")
+                assertEquals(25_000L, currentSeg.outMillis)
+                assertEquals(-5_000L, trimEvents.last().third)
+
+                // 3) 直接向入点输入 15.5 秒并按 Enter -> 15_500ms
+                val inInput = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "inspector-trim-in-input"
+                }
+                scene.pointerDown(inInput.boundsInRoot.center)
+                scene.pointerUp(inInput.boundsInRoot.center)
+                scene.render()
+                inInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("15.5"))
+                scene.render()
+                scene.press(Key.Enter)
+                assertEquals(15_500L, currentSeg.inMillis)
+
+                // 4) 入点试图输入 40 秒（>= 出点 25s），必须被钳位到 24_900ms，绝不倒挂
+                val inInputClamp = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "inspector-trim-in-input"
+                }
+                inInputClamp.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("40"))
+                scene.render()
+                scene.press(Key.Enter)
+                assertEquals(24_900L, currentSeg.inMillis)
+                assertTrue("入点必须严格小于出点", currentSeg.inMillis < currentSeg.outMillis)
+
+                // 5) 未做输入仅聚焦再失焦（dirtyInput == false）绝不触发多余回调
+                val countBeforeBlur = trimEvents.size
+                val outInput = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "inspector-trim-out-input"
+                }
+                scene.pointerDown(outInput.boundsInRoot.center)
+                scene.pointerUp(outInput.boundsInRoot.center)
+                scene.render()
+                clickTag("inspector-trim-step-1s")
+                assertEquals("未修改内容时失焦不得误提交回调", countBeforeBlur, trimEvents.size)
             }
         }
     }
