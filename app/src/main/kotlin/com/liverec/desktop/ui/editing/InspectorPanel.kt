@@ -41,11 +41,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.FirstPage
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
@@ -340,6 +345,13 @@ fun InspectorPanel(
     onSplit: (() -> Unit)? = null,
     onMoveLeft: (() -> Unit)? = null,
     onMoveRight: (() -> Unit)? = null,
+    onTrimLeftToPlayhead: (() -> Unit)? = null,
+    onTrimRightToPlayhead: (() -> Unit)? = null,
+    onFreezeFrame: (() -> Unit)? = null,
+    onToggleReverseById: ((segmentId: String) -> Unit)? = null,
+    onToggleDisabledById: ((segmentId: String) -> Unit)? = null,
+    canTrimLeft: Boolean = false,
+    canTrimRight: Boolean = false,
     subtitleRecognizing: Boolean = false,
     selectedSegmentHasSubtitles: Boolean = false,
     onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
@@ -473,6 +485,13 @@ fun InspectorPanel(
                                     onSplit = onSplit,
                                     onMoveLeft = onMoveLeft,
                                     onMoveRight = onMoveRight,
+                                    onTrimLeftToPlayhead = onTrimLeftToPlayhead,
+                                    onTrimRightToPlayhead = onTrimRightToPlayhead,
+                                    onFreezeFrame = onFreezeFrame,
+                                    onToggleReverseById = onToggleReverseById,
+                                    onToggleDisabledById = onToggleDisabledById,
+                                    canTrimLeft = canTrimLeft,
+                                    canTrimRight = canTrimRight,
                                     onTextEditingChange = onTextEditingChange,
                                     subtitleRecognizing = subtitleRecognizing,
                                     selectedSegmentHasSubtitles = selectedSegmentHasSubtitles,
@@ -1080,6 +1099,13 @@ private fun SegmentDetails(
     onSplit: (() -> Unit)?,
     onMoveLeft: (() -> Unit)?,
     onMoveRight: (() -> Unit)?,
+    onTrimLeftToPlayhead: (() -> Unit)?,
+    onTrimRightToPlayhead: (() -> Unit)?,
+    onFreezeFrame: (() -> Unit)?,
+    onToggleReverseById: ((segmentId: String) -> Unit)?,
+    onToggleDisabledById: ((segmentId: String) -> Unit)?,
+    canTrimLeft: Boolean,
+    canTrimRight: Boolean,
     onTextEditingChange: (Boolean) -> Unit,
     subtitleRecognizing: Boolean = false,
     selectedSegmentHasSubtitles: Boolean = false,
@@ -1140,6 +1166,106 @@ private fun SegmentDetails(
                     onClick = onMoveRight,
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+    }
+
+    if (onTrimLeftToPlayhead != null || onTrimRightToPlayhead != null || onFreezeFrame != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (onTrimLeftToPlayhead != null) {
+                InspectorMiniAction(
+                    icon = Icons.Default.FirstPage,
+                    label = "裁左",
+                    tooltip = "裁剪至播放头左侧并波纹前移 (Q)",
+                    enabled = canTrimLeft,
+                    onClick = onTrimLeftToPlayhead,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (onTrimRightToPlayhead != null) {
+                InspectorMiniAction(
+                    icon = Icons.AutoMirrored.Filled.LastPage,
+                    label = "裁右",
+                    tooltip = "裁剪至播放头右侧 (W)",
+                    enabled = canTrimRight,
+                    onClick = onTrimRightToPlayhead,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (onFreezeFrame != null) {
+                InspectorMiniAction(
+                    icon = Icons.Default.PhotoCamera,
+                    label = "定格",
+                    tooltip = "抽取播放头画面插入 3 秒定格",
+                    enabled = true,
+                    onClick = onFreezeFrame,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    if (onToggleDisabledById != null || (segment is ClipSegment.Video && onToggleReverseById != null)) {
+        InspectorCardGroup {
+            if (segment is ClipSegment.Video && onToggleReverseById != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Replay,
+                                contentDescription = null,
+                                tint = if (segment.reversed) EditorColors.Accent else EditorColors.TextSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text("视频倒放", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("画面与音频从末尾向开头倒序播放", color = EditorColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    DesktopSwitch(
+                        checked = segment.reversed,
+                        onCheckedChange = { onToggleReverseById(segment.id) },
+                    )
+                }
+            }
+            if (onToggleDisabledById != null) {
+                if (segment is ClipSegment.Video && onToggleReverseById != null) {
+                    InspectorHairline()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (segment.disabled) EditorColors.Danger else EditorColors.TextSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text("隐藏片段 (V)", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("预览跳过且成片导出时自动排除", color = EditorColors.TextSecondary, fontSize = 10.sp)
+                    }
+                    DesktopSwitch(
+                        checked = segment.disabled,
+                        onCheckedChange = { onToggleDisabledById(segment.id) },
+                    )
+                }
             }
         }
     }

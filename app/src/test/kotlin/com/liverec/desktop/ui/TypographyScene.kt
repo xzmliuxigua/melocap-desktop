@@ -132,6 +132,12 @@ internal class TypographyScene(
         render()
     }
 
+    /** 发送单次键盘按下或抬起事件，用于验证 KeyDown/KeyUp 拦截一致性。 */
+    fun keyEvent(key: Key, type: KeyEventType) {
+        scene.sendKeyEvent(KeyEvent(key, type))
+        render()
+    }
+
     fun semanticsNodes(): List<SemanticsNode> {
         fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
         return owners.flatMap { walk(it.rootSemanticsNode) }

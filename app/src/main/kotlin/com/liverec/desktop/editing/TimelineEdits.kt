@@ -90,17 +90,34 @@ fun resizeSegment(
                 kotlin.math.round(deltaMillis.toDouble() * speed.toDouble()).toLong()
             }
             val maxBound = maxOutMillis.coerceAtLeast(segment.inMillis + minSourceMillis)
-            when (edge) {
-                TrimEdge.RIGHT -> {
-                    val end = (segment.outMillis + sourceDelta)
-                        .coerceIn(segment.inMillis + minSourceMillis, maxBound)
-                    segment.copy(range = ClipRange(segment.inMillis, end))
+            if (segment.reversed) {
+                when (edge) {
+                    // 倒放片段左边缘对应 outMillis，右边缘对应 inMillis。
+                    TrimEdge.LEFT -> {
+                        val end = (segment.outMillis - sourceDelta)
+                            .coerceIn(segment.inMillis + minSourceMillis, maxBound)
+                        segment.copy(range = ClipRange(segment.inMillis, end))
+                    }
+                    TrimEdge.RIGHT -> {
+                        val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
+                        val start = (segment.inMillis - sourceDelta).coerceIn(0L, maxStart)
+                        val end = maxOf(segment.outMillis, start + minSourceMillis)
+                        segment.copy(range = ClipRange(start, end))
+                    }
                 }
-                TrimEdge.LEFT -> {
-                    val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
-                    val start = (segment.inMillis + sourceDelta).coerceIn(0L, maxStart)
-                    val end = maxOf(segment.outMillis, start + minSourceMillis)
-                    segment.copy(range = ClipRange(start, end))
+            } else {
+                when (edge) {
+                    TrimEdge.RIGHT -> {
+                        val end = (segment.outMillis + sourceDelta)
+                            .coerceIn(segment.inMillis + minSourceMillis, maxBound)
+                        segment.copy(range = ClipRange(segment.inMillis, end))
+                    }
+                    TrimEdge.LEFT -> {
+                        val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
+                        val start = (segment.inMillis + sourceDelta).coerceIn(0L, maxStart)
+                        val end = maxOf(segment.outMillis, start + minSourceMillis)
+                        segment.copy(range = ClipRange(start, end))
+                    }
                 }
             }
         }
@@ -109,13 +126,118 @@ fun resizeSegment(
                 TrimEdge.RIGHT -> segment.durationMillis + deltaMillis
                 TrimEdge.LEFT -> segment.durationMillis - deltaMillis
             }
-            ClipSegment.Still(
-                id = segment.id,
-                source = segment.source,
+            segment.copy(
                 durationMillis = raw.coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS),
             )
         }
     }
+
+/**
+ * 裁剪至播放头（剪映 `Q` 裁左并波纹前移 / `W` 裁右），返回 `(新片段列表, 裁剪后播放头时刻)`；
+ * 若播放头落在片段端点或保留侧不足最小时长则安全返回 null。
+ */
+fun trimSegmentToPlayhead(
+    segments: List<ClipSegment>,
+    playheadMillis: Long,
+    edge: TrimEdge,
+): Pair<List<ClipSegment>, Long>? {
+    val located = resolvePlayheadSegment(segments, playheadMillis) ?: return null
+    val index = located.first
+    val offset = located.second
+    val target = segments.getOrNull(index) ?: return null
+    val segStart = clipOffsetOf(segments, index)
+    val segDuration = target.durationMillis
+    if (offset <= 0L || offset >= segDuration) return null
+
+    val trimmed: ClipSegment = when (target) {
+        is ClipSegment.Still -> {
+            val kept = when (edge) {
+                TrimEdge.LEFT -> segDuration - offset
+                TrimEdge.RIGHT -> offset
+            }
+            if (kept < ClipProject.MIN_STILL_MILLIS) return null
+            target.copy(durationMillis = kept)
+        }
+        is ClipSegment.Video -> {
+            val speed = sanitizeSpeed(target.speed)
+            val keptTimeline = when (edge) {
+                TrimEdge.LEFT -> segDuration - offset
+                TrimEdge.RIGHT -> offset
+            }
+            if (keptTimeline < MIN_VIDEO_MILLIS) return null
+            val sourceOffset = if (speed == 1f) {
+                offset
+            } else {
+                kotlin.math.round(offset.toDouble() * speed.toDouble()).toLong()
+            }
+            if (sourceOffset <= 0L || sourceOffset >= target.sourceDurationMillis) return null
+            val nextRange = when (edge) {
+                TrimEdge.LEFT -> if (target.reversed) {
+                    ClipRange(target.inMillis, target.outMillis - sourceOffset)
+                } else {
+                    ClipRange(target.inMillis + sourceOffset, target.outMillis)
+                }
+                TrimEdge.RIGHT -> if (target.reversed) {
+                    ClipRange(target.outMillis - sourceOffset, target.outMillis)
+                } else {
+                    ClipRange(target.inMillis, target.inMillis + sourceOffset)
+                }
+            }
+            val candidate = target.copy(range = nextRange)
+            if (candidate.durationMillis < MIN_VIDEO_MILLIS) return null
+            candidate
+        }
+    }
+    val nextSegments = segments.toMutableList().apply { set(index, trimmed) }
+    val nextPlayhead = when (edge) {
+        TrimEdge.LEFT -> segStart
+        TrimEdge.RIGHT -> segStart + trimmed.durationMillis
+    }
+    return nextSegments to nextPlayhead
+}
+
+/** 跳转到相邻片段接缝（`[ / ↑` 上一接缝，` ] / ↓` 下一接缝）。 */
+fun adjacentSeamMillis(
+    segments: List<ClipSegment>,
+    playheadMillis: Long,
+    forward: Boolean,
+): Long {
+    if (segments.isEmpty()) return 0L
+    val seams = ArrayList<Long>(segments.size + 1)
+    var cursor = 0L
+    seams += 0L
+    for (seg in segments) {
+        cursor += seg.durationMillis
+        seams += cursor
+    }
+    return if (forward) {
+        seams.firstOrNull { it > playheadMillis } ?: cursor
+    } else {
+        seams.lastOrNull { it < playheadMillis } ?: 0L
+    }
+}
+
+/** 切换选中片段的启用/禁用状态（禁用片段导出时跳过）。 */
+fun toggleSegmentDisabled(segments: List<ClipSegment>, index: Int): List<ClipSegment> {
+    val seg = segments.getOrNull(index) ?: return segments
+    val updated = when (seg) {
+        is ClipSegment.Video -> seg.copy(disabled = !seg.disabled)
+        is ClipSegment.Still -> seg.copy(disabled = !seg.disabled)
+    }
+    return segments.toMutableList().apply { set(index, updated) }
+}
+
+/** 切换选中视频片段的倒放状态（图片片段保持不变）。 */
+fun toggleSegmentReversed(segments: List<ClipSegment>, index: Int): List<ClipSegment> {
+    val seg = segments.getOrNull(index) as? ClipSegment.Video ?: return segments
+    return segments.toMutableList().apply { set(index, seg.copy(reversed = !seg.reversed)) }
+}
+
+/** 切换选中视频片段的静音状态（图片片段保持不变）。 */
+fun toggleSegmentMuted(segments: List<ClipSegment>, index: Int): List<ClipSegment> {
+    val seg = segments.getOrNull(index) as? ClipSegment.Video ?: return segments
+    return segments.toMutableList().apply { set(index, seg.copy(muted = !seg.muted)) }
+}
 
 /**
  * 播放头所在位置是否真的能切开（会成功产出两段）。

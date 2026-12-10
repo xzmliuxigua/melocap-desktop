@@ -305,7 +305,12 @@ fun SpeechCutPanel(
     var ctrlPressed by remember { mutableStateOf(false) }
     var shiftPressed by remember { mutableStateOf(false) }
 
+    var searchFocused by remember { mutableStateOf(false) }
+    var tuningMenuFocused by remember { mutableStateOf(false) }
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+    LaunchedEffect(searchFocused, tuningMenuFocused) {
+        currentOnTextEditingChange(searchFocused || tuningMenuFocused)
+    }
     DisposableEffect(Unit) {
         onDispose { currentOnTextEditingChange(false) }
     }
@@ -772,7 +777,7 @@ fun SpeechCutPanel(
                         jumpToMatch(activeMatchIndex.coerceIn(0, searchMatches.lastIndex))
                     }
                 },
-                onFocusChanged = { currentOnTextEditingChange(it) },
+                onFocusChanged = { searchFocused = it },
             )
 
             // ── 5. 智能工具条：一键去气口/静音 + 阈值 + 一键去水词 + 显示/隐藏已删 ──
@@ -813,7 +818,7 @@ fun SpeechCutPanel(
                         expanded = silenceSettingsExpanded,
                         onDismissRequest = {
                             silenceSettingsExpanded = false
-                            currentOnTextEditingChange(false)
+                            tuningMenuFocused = false
                         },
                         containerColor = EditorColors.OverlaySurface,
                         border = BorderStroke(0.8.dp, EditorColors.Divider),
@@ -822,7 +827,7 @@ fun SpeechCutPanel(
                         SpeechCutSilenceTuningMenuContent(
                             options = options,
                             onOptionsChange = onOptionsChange,
-                            onTextEditingChange = currentOnTextEditingChange,
+                            onTextEditingChange = { tuningMenuFocused = it },
                         )
                     }
                 }

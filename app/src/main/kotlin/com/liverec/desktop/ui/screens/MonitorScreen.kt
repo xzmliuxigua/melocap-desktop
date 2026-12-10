@@ -85,6 +85,7 @@ import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import com.sun.jna.Function
@@ -341,6 +342,7 @@ fun MonitorScreen(
             onRenameMarker = ::handleRenameMarker,
             onRemoveMarker = ::handleRemoveMarker,
             onReplayTargetSelected = ReplayController::setSelectedTarget,
+            onReorderStreamers = MonitorHost::reorderStreamers,
         )
 
         if (showAddDialog) AddStreamerDialog(onDismissRequest = { showAddDialog = false })
@@ -479,6 +481,7 @@ internal fun MonitorWorkbench(
     pinnedReplayKey: String? = null,
     hotkeyStatus: HotkeyStatus? = null,
     onReplayTargetSelected: (String?) -> Unit = {},
+    onReorderStreamers: (List<String>) -> Unit = {},
 ) {
     var statusFilter by remember { mutableStateOf(monitorStatusFilters.first()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -659,64 +662,78 @@ internal fun MonitorWorkbench(
                     } else {
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                             val colCount = if (maxWidth >= 560.dp) 2 else 1
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(colCount),
-                                state = gridState,
-                                modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
-                                contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(visibleRows, key = { it.streamer.id }) { row ->
-                                    val streamer = row.streamer
-                                    val replay = replayFor(row)
-                                    val cardLabel = roomLabelsOf(
-                                        streamer.platform.key,
-                                        streamer.roomId,
-                                        streamer.recordName,
-                                        directory,
-                                    ).main
-                                    val activeSession = sessionFor(row)
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        PlatformPassCard(
-                                            row = row,
-                                            label = cardLabel,
-                                            entry = directory[streamer.sessionKey],
-                                            session = activeSession,
-                                            allowMotion = allowRecordingPulse,
-                                            selected = wide && showInspector && streamer.id == selectedId,
-                                            restoreFocus = restoreRoomId == streamer.id,
-                                            onFocusRestored = { restoreFocusTo = null },
-                                            onDetails = { openRoom(streamer.id, wide) },
-                                            onAction = { action ->
-                                                if (action == MonitorRoomAction.Mark) {
-                                                    activeSession?.let(onAddMarker)
-                                                } else {
-                                                    onRoomAction(streamer, action)
-                                                }
-                                            },
-                                            replaySession = replay,
-                                            isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
-                                            hotkeyLabel = hotkeyLabel,
-                                            isReplayPinned = streamer.sessionKey == pinnedReplayKey,
-                                        )
-                                        if (activeSession != null && activeSession.phase == Phase.RECORDING) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(top = 9.dp, end = 12.dp),
-                                            ) {
-                                                LiveCardMarkPill(
-                                                    markerCount = activeSession.markers.size,
-                                                    onClick = { onAddMarker(activeSession) },
-                                                    modifier = Modifier.testTag("monitor-mark:${streamer.id}"),
-                                                )
+                            val isDark = AppleColors.isDark
+                            DraggableCardGrid(
+                                items = visibleRows,
+                                key = { it.streamer.id },
+                                columns = colCount,
+                                gridState = gridState,
+                                dragEnabled = visibleRows.size > 1,
+                                allowMotion = allowRecordingPulse,
+                                itemBorderColor = { row -> PlatformBrand.accentBarOf(row.streamer.platform, isDark) },
+                                onReorderCommit = { reorderedVisibleIds ->
+                                    val nextAllIds = applyVisibleSubsetOrder(
+                                        allIds = streamers.map { it.id },
+                                        reorderedVisibleIds = reorderedVisibleIds,
+                                    )
+                                    onReorderStreamers(nextAllIds)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            ) { row, isPlaceholder, isDragOverlay, dragActive ->
+                                val streamer = row.streamer
+                                val replay = replayFor(row)
+                                val cardLabel = roomLabelsOf(
+                                    streamer.platform.key,
+                                    streamer.roomId,
+                                    streamer.recordName,
+                                    directory,
+                                ).main
+                                val activeSession = sessionFor(row)
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    PlatformPassCard(
+                                        row = row,
+                                        label = cardLabel,
+                                        entry = directory[streamer.sessionKey],
+                                        session = activeSession,
+                                        allowMotion = allowRecordingPulse,
+                                        selected = wide && showInspector && streamer.id == selectedId,
+                                        restoreFocus = restoreRoomId == streamer.id,
+                                        onFocusRestored = { restoreFocusTo = null },
+                                        onDetails = { openRoom(streamer.id, wide) },
+                                        onAction = { action ->
+                                            if (action == MonitorRoomAction.Mark) {
+                                                activeSession?.let(onAddMarker)
+                                            } else {
+                                                onRoomAction(streamer, action)
                                             }
+                                        },
+                                        replaySession = replay,
+                                        isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                        hotkeyLabel = hotkeyLabel,
+                                        isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                                        isDragOverlay = isDragOverlay,
+                                        suppressHover = dragActive || isPlaceholder,
+                                        showDragHint = visibleRows.size > 1,
+                                    )
+                                    if (activeSession != null && activeSession.phase == Phase.RECORDING) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 9.dp, end = 12.dp),
+                                        ) {
+                                            LiveCardMarkPill(
+                                                markerCount = activeSession.markers.size,
+                                                onClick = { onAddMarker(activeSession) },
+                                                modifier = if (isDragOverlay) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier.testTag("monitor-mark:${streamer.id}")
+                                                },
+                                            )
                                         }
                                     }
                                 }
                             }
-                            AppVerticalScrollbar(gridState, modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight())
                         }
                     }
 

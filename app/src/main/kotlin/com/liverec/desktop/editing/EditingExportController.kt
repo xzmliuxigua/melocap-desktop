@@ -296,29 +296,32 @@ object EditingExportController {
         includeSuperChat: Boolean,
         travelMillis: Long = DanmakuLayout.TRAVEL_MILLIS,
         sessionPlatform: PlatformId? = null,
+        offsetMillis: Long = 0L,
     ): List<DanmakuItem> {
-        if (endMs <= startMs) return emptyList()
+        val effectiveStart = startMs - offsetMillis
+        val effectiveEnd = endMs - offsetMillis
+        if (effectiveEnd <= effectiveStart) return emptyList()
         val safeTravel = travelMillis.coerceAtLeast(1_000L)
-        val leadWindowStart = startMs - safeTravel
+        val leadWindowStart = effectiveStart - safeTravel
         return danmaku.mapNotNull { item ->
             if (item.kind == DanmakuKind.SUPER_CHAT) {
                 if (!includeSuperChat) {
                     null
                 } else {
                     val effEnd = item.atMillis + SuperChatLogic.effectiveHoldMillis(item)
-                    if (effEnd <= startMs || item.atMillis >= endMs) {
+                    if (effEnd <= effectiveStart || item.atMillis >= effectiveEnd) {
                         null
                     } else {
-                        val cs = maxOf(item.atMillis, startMs) - startMs
-                        val ce = minOf(effEnd, endMs) - startMs
+                        val cs = maxOf(item.atMillis, effectiveStart) - effectiveStart
+                        val ce = minOf(effEnd, effectiveEnd) - effectiveStart
                         item.copy(atMillis = cs, holdMillis = (ce - cs).coerceAtLeast(1L))
                     }
                 }
             } else {
                 if (includeNormal && item.isScrollingDanmaku(sessionPlatform) &&
-                    item.atMillis > leadWindowStart && item.atMillis < endMs
+                    item.atMillis > leadWindowStart && item.atMillis < effectiveEnd
                 ) {
-                    item.copy(atMillis = item.atMillis - startMs)
+                    item.copy(atMillis = item.atMillis - effectiveStart)
                 } else {
                     null
                 }
@@ -810,7 +813,9 @@ object EditingExportController {
                     val effectiveBurnSub = (request.burnSubtitles || recognizeThisRange) && clipSubtitles.isNotEmpty()
                     val encodeStart = if (recognizeThisRange) 0.44f else 0.05f
 
-                    // 2) 分别截取滚动弹幕/SC 与跨入点仍有效的礼物横幅，统一归零到当前切片。
+                    // 2) 分别截取滚动弹幕/SC 与跨入点仍有效的礼物横幅，已计入 offsetMillis 偏移并归零到当前切片。
+                    val danmakuOffsetMs = resolvedDanmakuStyle.offsetMillis
+                    val bakedDanmakuStyle = resolvedDanmakuStyle.copy(offsetMillis = 0L)
                     val danmakuOverlay = if (effectiveBurnNormal || effectiveBurnSc || request.burnGiftBanners) {
                         mutate(id) {
                             it.copy(
@@ -826,19 +831,21 @@ object EditingExportController {
                             includeSuperChat = effectiveBurnSc,
                             travelMillis = DanmakuLayout.travelMillisFor(resolvedDanmakuStyle.speedFactor),
                             sessionPlatform = effectivePlatform,
+                            offsetMillis = danmakuOffsetMs,
                         )
-                        // sliceBannersForClip 已将时间减去入点，不再重复平移。
+                        // sliceBannersForClip 已按有效偏移窗切片并将时间归零，下游不再二次平移。
                         val slicedGifts = GiftBannerLogic.sliceBannersForClip(
                             items = giftBanners,
                             clipStartMs = range.startMillis,
                             clipEndMs = range.endMillis,
                             sessionPlatform = effectivePlatform,
+                            offsetMillis = danmakuOffsetMs,
                         )
                         DanmakuOverlaySpec(
                             items = (sliced + slicedGifts).sortedBy { it.atMillis },
                             includeNormal = effectiveBurnNormal,
                             includeSuperChat = effectiveBurnSc,
-                            style = resolvedDanmakuStyle,
+                            style = bakedDanmakuStyle,
                             filter = null,
                             includeGiftBanners = request.burnGiftBanners,
                             sessionPlatform = effectivePlatform,
@@ -862,7 +869,7 @@ object EditingExportController {
                             hardwareAcceleration = request.configSnapshot.hardwareAcceleration,
                             subtitleMode = subMode,
                             burnDanmakuOverlay = danmakuOverlay,
-                            danmakuStyle = resolvedDanmakuStyle,
+                            danmakuStyle = bakedDanmakuStyle,
                             // 快照已在上游过滤，禁止 FilmExporter 回退到全局规则后再次折叠或误删礼物。
                             danmakuFilter = null,
                             subtitleStyle = if (effectiveBurnSub) request.subtitleStyle else null,
@@ -1246,23 +1253,43 @@ object EditingExportController {
                     if (end > start) Triple(spanStart, start, end) else null
                 }
             }
+            val orderedWindows = if (segment.reversed) windows.asReversed() else windows
             var partOffset = projectOffset
-            for ((spanStart, start, end) in windows) {
+            for ((spanStart, start, end) in orderedWindows) {
+                val span = (end - start).coerceAtLeast(0L)
+                val windowDur = scaledDurationMillis(span, speed)
                 for (item in source.scrollingAndSuperChats) {
                     if (item.kind == DanmakuKind.SUPER_CHAT) {
                         val hold = SuperChatLogic.effectiveHoldMillis(item)
                         val visibleStart = maxOf(start, item.atMillis)
                         val visibleEnd = minOf(end, item.atMillis.coerceAtMost(Long.MAX_VALUE - hold) + hold)
                         if (visibleEnd > visibleStart) {
-                            projectedScrollingAndSuperChats += item.copy(
-                                atMillis = partOffset + scaledOffsetMillis(visibleStart - start, speed),
-                                holdMillis = scaledDurationMillis(visibleEnd - visibleStart, speed),
-                            )
+                            if (segment.reversed) {
+                                val revStart = (end - visibleEnd).coerceIn(0L, span)
+                                val revEnd = (end - visibleStart).coerceIn(revStart, span)
+                                val atOut = partOffset + scaledOffsetMillis(revStart, speed)
+                                val endOut = minOf(partOffset + windowDur, partOffset + scaledOffsetMillis(revEnd, speed))
+                                if (endOut > atOut) {
+                                    projectedScrollingAndSuperChats += item.copy(
+                                        atMillis = atOut,
+                                        holdMillis = endOut - atOut,
+                                    )
+                                }
+                            } else {
+                                projectedScrollingAndSuperChats += item.copy(
+                                    atMillis = partOffset + scaledOffsetMillis(visibleStart - start, speed),
+                                    holdMillis = scaledDurationMillis(visibleEnd - visibleStart, speed),
+                                )
+                            }
                         }
                     } else if (item.atMillis >= start && item.atMillis < end) {
-                        projectedScrollingAndSuperChats += item.copy(
-                            atMillis = partOffset + scaledOffsetMillis(item.atMillis - start, speed),
-                        )
+                        val atOut = if (segment.reversed) {
+                            partOffset + scaledOffsetMillis((end - item.atMillis).coerceIn(0L, span), speed)
+                                .coerceIn(0L, windowDur)
+                        } else {
+                            partOffset + scaledOffsetMillis(item.atMillis - start, speed)
+                        }
+                        projectedScrollingAndSuperChats += item.copy(atMillis = atOut)
                     }
                 }
                 val spanGifts = if (spanStart == Long.MIN_VALUE) {
@@ -1276,17 +1303,30 @@ object EditingExportController {
                         // 数量仍由旧文本中「×N」解析，不用 GiftMeta 默认值覆盖。
                         GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, count = 0)
                     } else banner.gift
-                    projectedGiftBanners += banner.copy(
-                        atMillis = partOffset + scaledOffsetMillis(banner.atMillis, speed),
-                        holdMillis = if (banner.holdMillis > 0L) {
+                    val outAt: Long
+                    val outHold: Long
+                    if (segment.reversed) {
+                        val rawEndRel = (banner.atMillis + banner.holdMillis).coerceAtMost(span)
+                        val revStart = (span - rawEndRel).coerceIn(0L, span)
+                        val revEnd = (span - banner.atMillis).coerceIn(revStart, span)
+                        outAt = partOffset + scaledOffsetMillis(revStart, speed)
+                        val endOut = minOf(partOffset + windowDur, partOffset + scaledOffsetMillis(revEnd, speed))
+                        outHold = if (banner.holdMillis > 0L) (endOut - outAt).coerceAtLeast(1L) else 0L
+                    } else {
+                        outAt = partOffset + scaledOffsetMillis(banner.atMillis, speed)
+                        outHold = if (banner.holdMillis > 0L) {
                             scaledDurationMillis(banner.holdMillis, speed)
                         } else {
                             0L
-                        },
+                        }
+                    }
+                    projectedGiftBanners += banner.copy(
+                        atMillis = outAt,
+                        holdMillis = outHold,
                         gift = retainedGift,
                     )
                 }
-                partOffset += scaledDurationMillis(end - start, speed)
+                partOffset += windowDur
             }
             projectOffset = partOffset
         }

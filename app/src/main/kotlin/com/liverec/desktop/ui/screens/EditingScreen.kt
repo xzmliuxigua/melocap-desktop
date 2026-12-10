@@ -113,6 +113,7 @@ import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
@@ -686,19 +687,12 @@ internal fun EditingProjectCard(
                             .padding(horizontal = 7.dp, vertical = 2.dp),
                     )
 
-                    Text(
+                    VideoDurationBadge(
                         text = Format.formatDuration(entry.project.durationMillis),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = badgeInk,
-                        style = TabularNumberStyle,
+                        onImage = bm != null,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(9.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badgeBg)
-                            .then(badgeBorder)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .padding(9.dp),
                     )
 
                     if (isRunningExport && exportJob != null) {

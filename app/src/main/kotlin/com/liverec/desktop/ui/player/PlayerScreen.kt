@@ -49,7 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,8 +64,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -256,7 +259,14 @@ fun PlayerScreen(
         controller?.state?.map { it.copy(positionMillis = 0L) }?.distinctUntilChanged()
     }
     val state = if (lowFreqStateFlow != null && controller != null) {
-        lowFreqStateFlow.collectAsState(initial = controller.state.value.copy(positionMillis = 0L)).value
+        val initialState = controller.state.value.let { current ->
+            if (current.phase == PlaybackPhase.IDLE) {
+                current.copy(phase = PlaybackPhase.PREPARING, positionMillis = 0L)
+            } else {
+                current.copy(positionMillis = 0L)
+            }
+        }
+        lowFreqStateFlow.collectAsState(initial = initialState).value
     } else {
         PlayerState(phase = PlaybackPhase.PREPARING)
     }
@@ -312,22 +322,32 @@ fun PlayerScreen(
     var subtitleAdjusting by remember { mutableStateOf(false) }
     var draftSubtitleStyle by remember { mutableStateOf<SubtitleStyleConfig?>(null) }
     var subtitleRevision by remember { mutableStateOf(0) }
+    var reloadNonce by remember(controller) { mutableStateOf(0) }
     var subtitleCues by remember(files, sessionDir) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
     val subtitleJobs by com.liverec.desktop.translate.SubtitleService.jobs.collectAsState()
     val subtitleCompletion = subtitleJobs.filterValues { !it.busy }
-    LaunchedEffect(files, sessionDir, subtitleRevision, subtitleCompletion, resolvedFfmpegPath) {
+    LaunchedEffect(controller, files, sessionDir, subtitleRevision, subtitleCompletion, resolvedFfmpegPath, reloadNonce) {
         val ffmpeg = resolvedFfmpegPath ?: return@LaunchedEffect
-        subtitleCues = withContext(Dispatchers.IO) {
-            try {
-                if (sessionDir == null) {
+        val activeController = if (sessionDir != null) controller ?: return@LaunchedEffect else null
+        subtitleCues = try {
+            if (activeController == null) {
+                MediaProbe.runCancellableProbe {
                     com.liverec.desktop.translate.loadStandalonePlaylistCues(files, ffmpeg)
+                }
+            } else {
+                // 等待播放器完成首轮探测后再加载场次字幕，直接命中 MediaProbe 缓存、避免并发重复拉起 ffprobe。
+                val playback = activeController.state.first { it.segmentCount > 0 || it.phase == PlaybackPhase.FAILED }
+                if (playback.segmentCount == 0) {
+                    emptyList()
                 } else {
-                    com.liverec.desktop.translate.loadPlaylistCues(files, ffmpeg)
+                    MediaProbe.runCancellableProbe {
+                        com.liverec.desktop.translate.loadPlaylistCues(activeController.files.ifEmpty { files }, ffmpeg)
+                    }
                 }
             }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { AppLog.w("PlayerScreen", "字幕读取失败：${e.message}"); emptyList() }
         }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { AppLog.w("PlayerScreen", "字幕读取失败：${e.message}"); emptyList() }
     }
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsTextEditing by remember { mutableStateOf(false) }
@@ -423,14 +443,17 @@ fun PlayerScreen(
     // ---- 弹幕 ----
     var loadedDanmaku by remember(controller) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     val rawDanmaku = loadedDanmaku
-    val danmaku by key(controller) {
-        produceState(initialValue = emptyList<DanmakuItem>(), key1 = rawDanmaku, key2 = danmakuFilter) {
-            value = withContext(Dispatchers.Default) { DanmakuFilter.apply(rawDanmaku, danmakuFilter) }
+    var danmaku by remember(controller) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    LaunchedEffect(controller, rawDanmaku, danmakuFilter) {
+        danmaku = if (rawDanmaku.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) { DanmakuFilter.apply(rawDanmaku, danmakuFilter) }
         }
     }
     var emoteBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var giftIconBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    LaunchedEffect(controller, sessionDir, resolvedPlatform, resolvedFfmpegPath) {
+    LaunchedEffect(controller, sessionDir, resolvedPlatform, resolvedFfmpegPath, reloadNonce) {
         val dir = sessionDir
         if (dir == null) {
             danmakuOn = false
@@ -441,6 +464,7 @@ fun PlayerScreen(
         val activeController = controller ?: return@LaunchedEffect
         val ffmpeg = resolvedFfmpegPath ?: return@LaunchedEffect
         if (!resolvedPlatform.loaded) return@LaunchedEffect
+        var openFailed = false
         val loaded = try {
             withContext(Dispatchers.IO) {
                 val source = if (DanmakuStore.hasDanmaku(dir)) DanmakuStore.read(dir) else emptyList()
@@ -448,7 +472,10 @@ fun PlayerScreen(
 
                 // 与 QuickClip 一样使用播放器探测后实际接受的文件顺序。
                 val playback = activeController.state.first { it.segmentCount > 0 || it.phase == PlaybackPhase.FAILED }
-                if (playback.segmentCount == 0) return@withContext emptyList()
+                if (playback.segmentCount == 0) {
+                    openFailed = true
+                    return@withContext emptyList()
+                }
                 val playable = activeController.files
                 val mergedTimeline = playable.singleOrNull()?.let(SessionMediaTimeline::read)
                 if (mergedTimeline != null) return@withContext mergedTimeline.mapDanmakuToMedia(source)
@@ -465,7 +492,7 @@ fun PlayerScreen(
             emptyList()
         }
         loadedDanmaku = loaded
-        if (loaded.isEmpty()) {
+        if (loaded.isEmpty() && !openFailed) {
             danmakuOn = false
             giftBannersOn = false
             superChatOn = false
@@ -610,9 +637,7 @@ fun PlayerScreen(
     }
 
     // ---- 打开 / 关闭 ----
-    DisposableEffect(controller) {
-        val activeController = controller
-        activeController?.open(startAtMillis, initialMarker)
+    DisposableEffect(Unit) {
         onDispose {
             if (fullscreen) {
                 windowState?.let {
@@ -620,7 +645,14 @@ fun PlayerScreen(
                         it.placement = preFullscreenPlacement
                     }
                 }
+                fullscreen = false
             }
+        }
+    }
+    DisposableEffect(controller) {
+        val activeController = controller
+        activeController?.open(startAtMillis, initialMarker)
+        onDispose {
             if (activeController != null) {
                 val pos = activeController.positionMillisFlow.value
                 val dur = activeController.state.value.durationMillis
@@ -737,23 +769,43 @@ fun PlayerScreen(
         }
     }
 
+    val consumedPlayerDownKeys = remember { HashSet<Key>() }
     Row(Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .weight(1f).fillMaxHeight()
             .background(Color.Black)
-            .focusRequester(focusRequester)
-            .focusable()
-            .onPointerEvent(PointerEventType.Move) {
-                notifyPointerActivity()
+            .onPreviewKeyEvent { event ->
+                if (shouldIgnorePlayerShortcutKey(settingsOpen, settingsTextEditing, event.key)) {
+                    return@onPreviewKeyEvent false
+                }
+                if (event.key == Key.Spacebar && !event.isCtrlPressed && !event.isAltPressed && !event.isShiftPressed) {
+                    when (event.type) {
+                        KeyEventType.KeyDown -> {
+                            consumedPlayerDownKeys.add(event.key)
+                            controller?.togglePlay()
+                            return@onPreviewKeyEvent true
+                        }
+                        KeyEventType.KeyUp -> {
+                            consumedPlayerDownKeys.remove(event.key)
+                            return@onPreviewKeyEvent true
+                        }
+                        else -> Unit
+                    }
+                }
+                false
             }
             .onKeyEvent { event ->
+                if (event.type == KeyEventType.KeyUp) {
+                    return@onKeyEvent consumedPlayerDownKeys.remove(event.key)
+                }
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 if (shouldIgnorePlayerShortcutKey(settingsOpen, settingsTextEditing, event.key)) {
                     return@onKeyEvent false
                 }
                 when (event.key) {
                     Key.Spacebar -> {
+                        consumedPlayerDownKeys.add(event.key)
                         controller?.togglePlay(); true
                     }
 
@@ -826,6 +878,11 @@ fun PlayerScreen(
 
                     else -> false
                 }
+            }
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPointerEvent(PointerEventType.Move) {
+                notifyPointerActivity()
             },
     ) {
         val activeSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
@@ -877,6 +934,7 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxSize(),
                     sessionPlatform = sessionPlatform,
                     extraBottomInsetPx = overlayExtraBottom,
+                    offsetMillis = danmakuStyle.offsetMillis,
                 )
             }
 
@@ -1013,7 +1071,23 @@ fun PlayerScreen(
             // 出错
             state.error?.let { err ->
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(err, color = StatusColors.Error, fontSize = 13.sp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    ) {
+                        Text(err, color = StatusColors.Error, fontSize = 13.sp)
+                        if (controller != null) {
+                            PlayerPillButton(
+                                text = "重新加载",
+                                onClick = {
+                                    controller.open(startAtMillis, initialMarker)
+                                    reloadNonce++
+                                },
+                                active = true,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1835,11 +1909,12 @@ private fun PlayerSuperChatLayer(
         positionMillisFlow.map { (it / 250L) * 250L }.distinctUntilChanged()
     }.collectAsState(initial = (positionMillisFlow.value / 250L) * 250L)
 
+    val safeOffsetMillis = style.sanitized().offsetMillis
     SuperChatOverlay(
         items = items,
         videoWidth = videoDims.width,
         videoHeight = videoDims.height,
-        positionMillis = quantizedPosition,
+        positionMillis = quantizedPosition - safeOffsetMillis,
         resizeMode = resizeMode,
         rotation = rotation,
         zoom = zoom,
@@ -1861,16 +1936,21 @@ private fun PlayerGiftBannerLayer(
     sessionPlatform: PlatformId?,
     extraBottomInsetPx: Float,
     modifier: Modifier = Modifier,
+    offsetMillis: Long = 0L,
 ) {
     val quantizedPosition by remember(positionMillisFlow) {
         positionMillisFlow.map { (it / 250L) * 250L }.distinctUntilChanged()
     }.collectAsState(initial = (positionMillisFlow.value / 250L) * 250L)
 
+    val clampedOffset = offsetMillis.coerceIn(
+        DanmakuStyleConfig.MIN_OFFSET_MILLIS,
+        DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+    )
     GiftBannerOverlay(
         items = items,
         videoWidth = videoWidth,
         videoHeight = videoHeight,
-        positionMillis = quantizedPosition,
+        positionMillis = quantizedPosition - clampedOffset,
         giftIconBitmaps = giftIconBitmaps,
         modifier = modifier,
         sessionPlatform = sessionPlatform,

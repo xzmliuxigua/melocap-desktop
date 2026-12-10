@@ -12,6 +12,7 @@ import com.liverec.desktop.data.mapMarkerSourceToMediaMillis
 import com.liverec.desktop.postprocess.MediaTimelineMap
 import com.liverec.desktop.postprocess.SessionMediaTimeline
 import com.liverec.desktop.translate.isWholeSessionVideo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jetbrains.skia.ColorAlphaType
@@ -249,39 +249,59 @@ class PlaybackController private constructor(
 
     val files: List<File> get() = playableFiles
 
+    /** 仅测试用探测替换钩子，生产环境恒为 null。 */
+    @Volatile
+    internal var probeOverrideForTest: (suspend (MediaInput) -> MediaInfo)? = null
+
     // ---------------------------------------------------------------- 打开
 
     /** 探测并准备播放。不会自动开播，调用方随后调 [play]。 */
     fun open(startAtMillis: Long = 0L, initialMarker: PlaybackMarkerTarget? = null) {
         val inputs = remoteInput?.let { listOf(it) } ?: playlist.map { MediaInput.LocalFile(it) }
         synchronized(pendingLock) {
-            if (closed) return
+            if (closed) {
+                AppLog.w(TAG, "忽略已关闭控制器的打开请求：${inputs.firstOrNull()?.playbackName ?: "空列表"}")
+                return
+            }
             if (inputs.isEmpty()) {
+                AppLog.w(TAG, "打开播放列表失败：文件列表为空")
                 _state.update { it.copy(phase = PlaybackPhase.FAILED, error = "没有可播放的文件") }
                 return
             }
+            val firstName = inputs.first().playbackName
+            AppLog.i(TAG, "开始打开播放列表：${inputs.size} 项，首项=$firstName")
             val seq = ++commandSeq
             generation++
             paused = true
             playRequestedSinceOpen = false
             pendingSeekMillis = if (initialMarker == null && remoteInput?.isLive != true) startAtMillis.coerceAtLeast(0L) else 0L
             val initialPos = if (remoteInput == null) pendingSeekMillis else 0L
+            segmentDurations = LongArray(0)
+            segmentStarts = LongArray(0)
+            segmentIndex = 0
+            segmentOffsetMillis = 0L
+            measuredDuration = 0L
+            playableFiles = playlist
+            playableInfos = emptyList()
+            markerCoverage = MarkerPlaybackCoverage(null, 0L)
             _positionMillisFlow.value = initialPos
             lastStateSyncNanos = System.nanoTime()
             _state.update {
                 it.copy(
                     phase = PlaybackPhase.PREPARING,
+                    media = MediaInfo.EMPTY,
+                    durationMillis = 0L,
+                    segmentIndex = 0,
+                    segmentCount = 0,
                     positionMillis = initialPos,
                     canSeek = remoteInput == null,
+                    isAudioOnly = remoteInput?.isAudioOnlyHint == true,
                     error = null,
                 )
             }
             openJob?.cancel()
-            openJob = scope.launch {
-                interruptActivePlayback(seq)
-                commandMutex.withLock {
-                    openInputsLocked(inputs, initialMarker, seq)
-                }
+            openJob = launchGuardedCommand(seq, firstName, actionLabel = "打开播放列表") {
+                openInputsLocked(inputs, initialMarker, seq)
             }
         }
     }
@@ -301,6 +321,7 @@ class PlaybackController private constructor(
         synchronized(pendingLock) {
             if (closed || seq != commandSeq) return
             if (playable.isEmpty()) {
+                AppLog.w(TAG, "探测未发现可播放音视频流：${inputs.first().playbackName}")
                 _state.update {
                     it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${inputs.first().playbackName}")
                 }
@@ -470,11 +491,10 @@ class PlaybackController private constructor(
                 phase = if (remoteInput == null) it.phase else PlaybackPhase.PREPARING,
             )
         }
-        scope.launch {
-            interruptActivePlayback(seq)
-            commandMutex.withLock {
-                prepareSegmentLocked(index, local, seq)
-            }
+        val targetName = remoteInput?.playbackName ?: playableFiles.getOrNull(index)?.name ?: "分段#${index + 1}"
+        openJob?.cancel()
+        openJob = launchGuardedCommand(seq, targetName, actionLabel = "准备播放片段") {
+            prepareSegmentLocked(index, local, seq)
         }
     }
 
@@ -869,15 +889,71 @@ class PlaybackController private constructor(
         return tasks
     }
 
-    private fun awaitCleanupFutures(tasks: List<Future<*>>) {
+    private fun launchGuardedCommand(
+        seq: Int,
+        targetName: String,
+        actionLabel: String,
+        block: suspend () -> Unit,
+    ): Job = scope.launch {
+        try {
+            interruptActivePlayback(seq)
+            commandMutex.withLock {
+                block()
+            }
+        } catch (e: CancellationException) {
+            synchronized(pendingLock) {
+                if (!closed && seq == commandSeq) {
+                    AppLog.w(TAG, "${actionLabel}被意外中断：$targetName", e)
+                    _state.update {
+                        it.copy(phase = PlaybackPhase.FAILED, error = "媒体探测被意外中断，请重试")
+                    }
+                }
+            }
+            throw e
+        } catch (t: Throwable) {
+            AppLog.e(TAG, "${actionLabel}异常：$targetName", t)
+            synchronized(pendingLock) {
+                if (!closed && seq == commandSeq) {
+                    _state.update {
+                        it.copy(
+                            phase = PlaybackPhase.FAILED,
+                            error = "播放器初始化失败：${t.message ?: t.javaClass.simpleName}",
+                        )
+                    }
+                }
+            }
+        } finally {
+            synchronized(pendingLock) {
+                if (!closed && seq == commandSeq && _state.value.phase == PlaybackPhase.PREPARING) {
+                    AppLog.w(TAG, "${actionLabel}流程结束但仍停留在 PREPARING，转入失败态：$targetName")
+                    _state.update {
+                        it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：$targetName")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun awaitCleanupFutures(tasks: List<Future<*>>, abortOnInterrupt: Boolean = true) {
+        if (!abortOnInterrupt) {
+            // 非关闭退出场景先清掉工作线程可能残留的历史中断位，避免跳过旧解码器与声卡的释放步骤。
+            Thread.interrupted()
+        }
         for (future in tasks) {
-            try {
-                future.get()
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return
-            } catch (_: Throwable) {
-                // 清理异常已在任务内部隔离
+            while (true) {
+                try {
+                    future.get()
+                    break
+                } catch (_: InterruptedException) {
+                    if (abortOnInterrupt) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
+                    if (closed) return
+                } catch (_: Throwable) {
+                    // 清理异常已在任务内部隔离
+                    break
+                }
             }
         }
     }
@@ -886,7 +962,7 @@ class PlaybackController private constructor(
         val tasks = synchronized(pendingLock) {
             if (!closed && seq == commandSeq) enqueueDetachedCleanup(detachPlaybackLocked()) else emptyList()
         }
-        awaitCleanupFutures(tasks)
+        awaitCleanupFutures(tasks, abortOnInterrupt = false)
     }
 
     private fun detachPlaybackLocked(): DetachedPlayback {
@@ -910,8 +986,11 @@ class PlaybackController private constructor(
         return idx
     }
 
-    private suspend fun probe(input: MediaInput): MediaInfo = runInterruptible(Dispatchers.IO) {
-        MediaProbe.probeInput(ffmpegPath, input, probeProcess)
+    private suspend fun probe(input: MediaInput): MediaInfo {
+        probeOverrideForTest?.let { return it(input) }
+        return MediaProbe.runCancellableProbe(isClosed = { closed || probeProcess.isClosed() }) {
+            MediaProbe.probeInput(ffmpegPath, input, probeProcess)
+        }
     }
 
     private fun MediaInfo.hasUsableVideo(input: MediaInput): Boolean =
@@ -949,6 +1028,7 @@ class PlaybackController private constructor(
             if (closed || expectedSeq != commandSeq) return
             previousTasks = enqueueDetachedCleanup(detachPlaybackLocked())
             if (!hasVideo && !info.hasAudio) {
+                AppLog.w(TAG, "分段缺少可播放音视频流：${input.playbackName}")
                 _state.update {
                     it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${input.playbackName}")
                 }
@@ -981,7 +1061,7 @@ class PlaybackController private constructor(
         }
 
         // 先回收上一段/上一次 seek 的解码进程与声卡，再启动新管道，避免双音轨争抢声卡且不持有 pendingLock。
-        awaitCleanupFutures(previousTasks)
+        awaitCleanupFutures(previousTasks, abortOnInterrupt = false)
         if (closed || expectedSeq != commandSeq) return
 
         videoSource?.start(localMillis)

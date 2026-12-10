@@ -253,7 +253,7 @@ class ReplayDanmakuSurgeDetector(
             val requiredRatePerSec: Double = 0.0,
             val windowSeconds: Int = ReplaySurgeParams.DEFAULT_WINDOW_SECONDS,
             val minBurstCount: Int = minRequiredBurstCount,
-            val baselineFloorRatePerSec: Double = ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
+            val effectiveBaselineRatePerSec: Double = baselineRatePerSec,
             val weightedBurstScore: Double = burstCount.toDouble(),
             val uniqueViewerCount: Int = 0,
             val highlightScore: Double = ratio,
@@ -285,7 +285,6 @@ class ReplayDanmakuSurgeDetector(
     internal data class SensitivityThreshold(
         val minBurstCount: Int,
         val minMultiplier: Double,
-        val baselineFloorRatePerSec: Double,
     )
 
     private data class HistoryEntry(
@@ -356,7 +355,6 @@ class ReplayDanmakuSurgeDetector(
             windowSeconds = preset.windowSeconds,
             minBurstCount = preset.minBurstCount,
             minMultiplier = preset.minMultiplier,
-            baselineFloorRatePerSec = preset.baselineFloorRatePerSec,
             smartScoringEnabledOverride = null,
         )
     }
@@ -369,7 +367,6 @@ class ReplayDanmakuSurgeDetector(
         windowSeconds: Int,
         minBurstCount: Int,
         minMultiplier: Double,
-        baselineFloorRatePerSec: Double,
     ) {
         updateConfigInternal(
             enabled = enabled,
@@ -379,7 +376,6 @@ class ReplayDanmakuSurgeDetector(
             windowSeconds = windowSeconds,
             minBurstCount = minBurstCount,
             minMultiplier = minMultiplier,
-            baselineFloorRatePerSec = baselineFloorRatePerSec,
             smartScoringEnabledOverride = null,
         )
     }
@@ -392,7 +388,6 @@ class ReplayDanmakuSurgeDetector(
         windowSeconds: Int,
         minBurstCount: Int,
         minMultiplier: Double,
-        baselineFloorRatePerSec: Double,
         smartScoringEnabled: Boolean,
     ) {
         updateConfigInternal(
@@ -403,7 +398,6 @@ class ReplayDanmakuSurgeDetector(
             windowSeconds = windowSeconds,
             minBurstCount = minBurstCount,
             minMultiplier = minMultiplier,
-            baselineFloorRatePerSec = baselineFloorRatePerSec,
             smartScoringEnabledOverride = smartScoringEnabled,
         )
     }
@@ -416,7 +410,6 @@ class ReplayDanmakuSurgeDetector(
         windowSeconds: Int,
         minBurstCount: Int,
         minMultiplier: Double,
-        baselineFloorRatePerSec: Double,
         smartScoringEnabledOverride: Boolean?,
     ) {
         synchronized(lock) {
@@ -428,7 +421,6 @@ class ReplayDanmakuSurgeDetector(
                 windowSeconds = windowSeconds,
                 minBurstCount = minBurstCount,
                 minMultiplier = minMultiplier,
-                baselineFloorRatePerSec = baselineFloorRatePerSec,
             ).sanitized()
             if (smartScoringEnabledOverride != null) {
                 this.smartScoringEnabled = smartScoringEnabledOverride
@@ -448,7 +440,6 @@ class ReplayDanmakuSurgeDetector(
         triggerRequiredRatePerSec: Double,
         windowMillisOverride: Long? = null,
         minBurstCountOverride: Int? = null,
-        baselineFloorOverride: Double? = null,
         useSmartScoring: Boolean? = null,
     ): PostRollHeat = synchronized(lock) {
         val now = nowMediaMillis.coerceAtLeast(0L)
@@ -457,8 +448,6 @@ class ReplayDanmakuSurgeDetector(
         val evalWindowMillis = minOf(requestedWindow, DEFAULT_SHORT_WINDOW_MILLIS)
         val windowStart = (now - evalWindowMillis).coerceAtLeast(0L)
         val effectiveMinBurst = (minBurstCountOverride ?: params.minBurstCount).coerceAtLeast(1)
-        val effectiveFloor = (baselineFloorOverride ?: params.baselineFloorRatePerSec)
-            .takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: params.baselineFloorRatePerSec
         val safeFrozenBaseline = frozenBaselineRatePerSec.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
         val safeTriggerRequired = triggerRequiredRatePerSec.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
         val continueMinCount = if (evalWindowMillis == requestedWindow) {
@@ -470,7 +459,6 @@ class ReplayDanmakuSurgeDetector(
         }
         val rawContinueRateThreshold = maxOf(
             safeFrozenBaseline * 1.5,
-            effectiveFloor * 1.5,
             safeTriggerRequired * 0.55,
         )
         val continueRateThreshold = if (safeTriggerRequired > 0.0) {
@@ -661,10 +649,8 @@ class ReplayDanmakuSurgeDetector(
             shortWindow = shortWindow,
             useSmartWeight = smartScoringEnabled,
         )
-        val effectiveBaselineRate = maxOf(baselineRatePerSec, params.baselineFloorRatePerSec)
         val burstRatePerSec = weightedBurstScore * 1_000.0 / shortWindow.toDouble()
-        val ratio = burstRatePerSec / effectiveBaselineRate
-        if (ratio < params.minMultiplier) {
+        if (baselineRatePerSec > 0.0 && burstRatePerSec < baselineRatePerSec * params.minMultiplier) {
             return@synchronized Decision.Ignored(
                 reason = IgnoreReason.BELOW_BASELINE_RATIO,
                 atMediaMillis = now,
@@ -674,10 +660,13 @@ class ReplayDanmakuSurgeDetector(
         }
 
         lastSavedMediaMillis = now
+        val minBurstRatePerSec = params.minBurstCount * 1_000.0 / shortWindow.toDouble()
         val requiredRatePerSec = maxOf(
-            effectiveBaselineRate * params.minMultiplier,
-            params.minBurstCount * 1_000.0 / shortWindow.toDouble(),
+            baselineRatePerSec * params.minMultiplier,
+            minBurstRatePerSec,
         )
+        val effectiveBaselineRate = requiredRatePerSec / params.minMultiplier
+        val ratio = maxOf(burstRatePerSec / effectiveBaselineRate, params.minMultiplier)
         val highlightScore = if (smartScoringEnabled) {
             val diversityFactor = if (uniqueViewerCount > 0) {
                 1.0 + (uniqueViewerCount.coerceAtMost(30) / 30.0) * 0.25
@@ -705,7 +694,7 @@ class ReplayDanmakuSurgeDetector(
             requiredRatePerSec = requiredRatePerSec,
             windowSeconds = (shortWindow / 1_000L).toInt().coerceAtLeast(1),
             minBurstCount = params.minBurstCount,
-            baselineFloorRatePerSec = params.baselineFloorRatePerSec,
+            effectiveBaselineRatePerSec = effectiveBaselineRate,
             weightedBurstScore = weightedBurstScore,
             uniqueViewerCount = uniqueViewerCount,
             highlightScore = highlightScore,
@@ -992,7 +981,6 @@ class ReplayDanmakuSurgeDetector(
                 SensitivityThreshold(
                     minBurstCount = it.minBurstCount,
                     minMultiplier = it.minMultiplier,
-                    baselineFloorRatePerSec = it.baselineFloorRatePerSec,
                 )
             }
     }

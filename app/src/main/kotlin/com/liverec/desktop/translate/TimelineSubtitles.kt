@@ -44,17 +44,26 @@ fun mapSliceSubtitles(slices: List<ExportSlice>, ffmpegBin: String): List<Subtit
 private fun remapSliceCues(cues: List<SubtitleCue>, slice: ExportSlice): List<SubtitleCue> {
     if (cues.isEmpty()) return emptyList()
     val speed = sanitizeSpeed(slice.speed)
-    if (speed == 1f) {
+    if (!slice.reversed && speed == 1f) {
         return remapCues(cues, listOf(SubtitleRange(slice.inMillis, slice.outMillis, slice.atMillis)))
     }
+    val outDur = slice.durationMillis
+    val srcLen = slice.sourceDurationMillis
     return cues.mapNotNull { cue ->
         val start = maxOf(cue.startMillis, slice.inMillis)
         val end = minOf(cue.endMillis, slice.outMillis)
         if (end <= start) return@mapNotNull null
-        val outStart = slice.atMillis + scaledOffsetMillis(start - slice.inMillis, speed)
-        val outEnd = slice.atMillis + scaledOffsetMillis(end - slice.inMillis, speed)
+        val (outStart, outEnd) = if (slice.reversed) {
+            val revStart = (slice.outMillis - end).coerceIn(0L, srcLen)
+            val revEnd = (slice.outMillis - start).coerceIn(revStart, srcLen)
+            (slice.atMillis + scaledOffsetMillis(revStart, speed).coerceIn(0L, outDur)) to
+                (slice.atMillis + scaledOffsetMillis(revEnd, speed).coerceIn(0L, outDur))
+        } else {
+            (slice.atMillis + scaledOffsetMillis(start - slice.inMillis, speed)) to
+                (slice.atMillis + scaledOffsetMillis(end - slice.inMillis, speed))
+        }
         if (outEnd <= outStart) null else cue.copy(startMillis = outStart, endMillis = outEnd)
-    }.sortedBy { it.startMillis }
+    }.sortedWith(compareBy<SubtitleCue> { it.startMillis }.thenBy { it.endMillis })
 }
 
 internal fun coalesceAdjacentCues(cues: List<SubtitleCue>): List<SubtitleCue> {

@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.ui.input.key.Key
+
 /** 方向键微调的步长（毫秒）。按 30fps 一帧算，比逐毫秒步进好用得多。 */
 const val FRAME_STEP_MILLIS: Long = 33L
 
@@ -59,6 +61,42 @@ enum class EditorShortcut {
 
     /** 时间线重置/适配视口（Ctrl+0） */
     ZOOM_RESET,
+
+    /** 裁剪至播放头左侧并波纹前移（Q） */
+    TRIM_LEFT_TO_PLAYHEAD,
+
+    /** 裁剪至播放头右侧（W） */
+    TRIM_RIGHT_TO_PLAYHEAD,
+
+    /** 穿梭倒放减速（J：-1x -> -2x -> -4x） */
+    SHUTTLE_REVERSE,
+
+    /** 穿梭暂停并复位倍速（K） */
+    SHUTTLE_PAUSE,
+
+    /** 穿梭正放倍速（L：1x -> 2x -> 4x） */
+    SHUTTLE_FORWARD,
+
+    /** 复制选中片段（Ctrl+D） */
+    DUPLICATE,
+
+    /** 禁用/隐藏或启用选中片段（V） */
+    TOGGLE_DISABLE,
+
+    /** 静音/取消静音选中片段（M） */
+    TOGGLE_MUTE,
+
+    /** 跳到时间线开头（Home） */
+    JUMP_START,
+
+    /** 跳到时间线末尾（End） */
+    JUMP_END,
+
+    /** 跳到上一接缝（[ / Up） */
+    PREV_SEAM,
+
+    /** 跳到下一接缝（] / Down） */
+    NEXT_SEAM,
     ;
 
     companion object {
@@ -94,6 +132,15 @@ enum class EditorShortcut {
             val isZ = normalized.equals("Z", ignoreCase = true)
             val isY = normalized.equals("Y", ignoreCase = true)
             val isS = normalized.equals("S", ignoreCase = true)
+            val isB = normalized.equals("B", ignoreCase = true)
+            val isD = normalized.equals("D", ignoreCase = true)
+            val isQ = normalized.equals("Q", ignoreCase = true)
+            val isW = normalized.equals("W", ignoreCase = true)
+            val isJ = normalized.equals("J", ignoreCase = true)
+            val isK = normalized.equals("K", ignoreCase = true)
+            val isL = normalized.equals("L", ignoreCase = true)
+            val isV = normalized.equals("V", ignoreCase = true)
+            val isM = normalized.equals("M", ignoreCase = true)
             val isSpace = normalized == "Spacebar" || normalized == "Space" || normalized == "空格"
             val isDelete = normalized == "Delete" ||
                 normalized == "Backspace" ||
@@ -102,6 +149,12 @@ enum class EditorShortcut {
                 normalized == "删除"
             val isLeft = normalized == "DirectionLeft" || normalized == "Left" || normalized == "向左箭头"
             val isRight = normalized == "DirectionRight" || normalized == "Right" || normalized == "向右箭头"
+            val isUp = normalized == "DirectionUp" || normalized == "Up" || normalized == "向上箭头"
+            val isDown = normalized == "DirectionDown" || normalized == "Down" || normalized == "向下箭头"
+            val isHome = normalized == "MoveHome" || normalized == "Home"
+            val isEnd = normalized == "MoveEnd" || normalized == "End"
+            val isLeftBracket = normalized == "LeftBracket" || normalized == "[" || normalized == "Open Bracket"
+            val isRightBracket = normalized == "RightBracket" || normalized == "]" || normalized == "Close Bracket"
             val isZoomIn = normalized == "Plus" ||
                 normalized == "Equals" ||
                 normalized == "Equal" ||
@@ -132,6 +185,8 @@ enum class EditorShortcut {
                 ctrl && isZ -> if (shift) REDO else UNDO
                 ctrl && isY -> REDO
                 ctrl && !shift && isS -> SAVE
+                ctrl && !shift && isB -> SPLIT
+                ctrl && !shift && isD -> DUPLICATE
                 ctrl && isZoomReset -> ZOOM_RESET
                 ctrl && isZoomIn -> ZOOM_IN
                 ctrl && isZoomOut -> ZOOM_OUT
@@ -139,11 +194,75 @@ enum class EditorShortcut {
                 !ctrl && shift && isRight -> STEP_FORWARD_LARGE
                 !ctrl && !shift && isSpace -> TOGGLE_PLAY
                 !ctrl && !shift && isS -> SPLIT
+                !ctrl && !shift && isQ -> TRIM_LEFT_TO_PLAYHEAD
+                !ctrl && !shift && isW -> TRIM_RIGHT_TO_PLAYHEAD
+                !ctrl && !shift && isJ -> SHUTTLE_REVERSE
+                !ctrl && !shift && isK -> SHUTTLE_PAUSE
+                !ctrl && !shift && isL -> SHUTTLE_FORWARD
+                !ctrl && !shift && isV -> TOGGLE_DISABLE
+                !ctrl && !shift && isM -> TOGGLE_MUTE
                 !ctrl && isDelete -> DELETE
                 !ctrl && isLeft -> NUDGE_LEFT
                 !ctrl && isRight -> NUDGE_RIGHT
+                !ctrl && !shift && (isUp || isLeftBracket) -> PREV_SEAM
+                !ctrl && !shift && (isDown || isRightBracket) -> NEXT_SEAM
+                !ctrl && !shift && isHome -> JUMP_START
+                !ctrl && !shift && isEnd -> JUMP_END
                 !ctrl && isEscape -> BACK
                 else -> null
+            }
+        }
+
+        /**
+         * 基于 Compose 原生 [Key] 解析快捷键；若遇未知映射则回退文本解析，
+         * 确保无论系统输入法或平台键盘文本如何变化，空格/删除等单键绝不误识别。
+         */
+        fun resolveKey(
+            key: Key,
+            ctrl: Boolean,
+            shift: Boolean,
+            textEditing: Boolean,
+            alt: Boolean = false,
+        ): EditorShortcut? {
+            if (textEditing) {
+                return if (key == Key.Escape && !ctrl && !alt) EXIT_TEXT_EDIT else null
+            }
+            if (alt) return null
+            return when {
+                ctrl && key == Key.Z -> if (shift) REDO else UNDO
+                ctrl && key == Key.Y -> REDO
+                ctrl && !shift && key == Key.S -> SAVE
+                ctrl && !shift && key == Key.B -> SPLIT
+                ctrl && !shift && key == Key.D -> DUPLICATE
+                ctrl && (key == Key.Zero || key == Key.NumPad0) -> ZOOM_RESET
+                ctrl && (key == Key.Plus || key == Key.Equals || key == Key.NumPadAdd) -> ZOOM_IN
+                ctrl && (key == Key.Minus || key == Key.NumPadSubtract) -> ZOOM_OUT
+                !ctrl && shift && key == Key.DirectionLeft -> STEP_BACK_LARGE
+                !ctrl && shift && key == Key.DirectionRight -> STEP_FORWARD_LARGE
+                !ctrl && !shift && key == Key.Spacebar -> TOGGLE_PLAY
+                !ctrl && !shift && key == Key.S -> SPLIT
+                !ctrl && !shift && key == Key.Q -> TRIM_LEFT_TO_PLAYHEAD
+                !ctrl && !shift && key == Key.W -> TRIM_RIGHT_TO_PLAYHEAD
+                !ctrl && !shift && key == Key.J -> SHUTTLE_REVERSE
+                !ctrl && !shift && key == Key.K -> SHUTTLE_PAUSE
+                !ctrl && !shift && key == Key.L -> SHUTTLE_FORWARD
+                !ctrl && !shift && key == Key.V -> TOGGLE_DISABLE
+                !ctrl && !shift && key == Key.M -> TOGGLE_MUTE
+                !ctrl && (key == Key.Delete || key == Key.Backspace) -> DELETE
+                !ctrl && key == Key.DirectionLeft -> NUDGE_LEFT
+                !ctrl && key == Key.DirectionRight -> NUDGE_RIGHT
+                !ctrl && !shift && (key == Key.DirectionUp || key == Key.LeftBracket) -> PREV_SEAM
+                !ctrl && !shift && (key == Key.DirectionDown || key == Key.RightBracket) -> NEXT_SEAM
+                !ctrl && !shift && (key == Key.MoveHome || key == Key.Home) -> JUMP_START
+                !ctrl && !shift && key == Key.MoveEnd -> JUMP_END
+                !ctrl && key == Key.Escape -> BACK
+                else -> resolve(
+                    key = key.toString(),
+                    ctrl = ctrl,
+                    shift = shift,
+                    textEditing = false,
+                    alt = false,
+                )
             }
         }
     }

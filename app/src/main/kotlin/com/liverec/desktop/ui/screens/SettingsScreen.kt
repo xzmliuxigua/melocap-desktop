@@ -773,7 +773,6 @@ private fun InstantReplaySettings(
         config.replaySurgeWindowSeconds,
         config.replaySurgeMinBurstCount,
         config.replaySurgeMinMultiplier,
-        config.replaySurgeBaselineFloor,
     ) {
         config.effectiveReplaySurgeParams()
     }
@@ -1073,7 +1072,6 @@ private fun InstantReplaySettings(
                                         replaySurgeWindowSeconds = clean.windowSeconds,
                                         replaySurgeMinBurstCount = clean.minBurstCount,
                                         replaySurgeMinMultiplier = clean.minMultiplier,
-                                        replaySurgeBaselineFloor = clean.baselineFloorRatePerSec,
                                     )
                                 }
                             },
@@ -1084,7 +1082,6 @@ private fun InstantReplaySettings(
                                         replaySurgeWindowSeconds = standardDefaults.windowSeconds,
                                         replaySurgeMinBurstCount = standardDefaults.minBurstCount,
                                         replaySurgeMinMultiplier = standardDefaults.minMultiplier,
-                                        replaySurgeBaselineFloor = standardDefaults.baselineFloorRatePerSec,
                                     )
                                 }
                             },
@@ -1715,7 +1712,7 @@ private fun InstantReplayGuideDialog(
                     )
                     ReplayGuideBullet(
                         lead = "冷清小房间",
-                        body = "在主播设置弹窗中给该房间单独开启灵敏度调整，适当降低「最少弹幕条数」和「保底语速」。",
+                        body = "在主播设置弹窗中给该房间单独开启灵敏度调整，适当降低「最少弹幕条数」。",
                     )
                     ReplayGuideBullet(
                         lead = "热门大主播",

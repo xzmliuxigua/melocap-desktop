@@ -71,6 +71,7 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.player.DANMAKU_FONT_SCALE_PRESETS
@@ -661,6 +662,72 @@ private fun PlayerDanmakuSettingsBody(
                 selected = abs(style.speedFactor - speed) < 0.025f,
                 onClick = { onStyleChange(style.copy(speedFactor = speed)) },
                 modifier = Modifier.testTag("player-danmaku-speed-preset-$label"),
+            )
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    // 弹幕时间偏移（负数提前、正数延后）
+    SheetSliderHeader(
+        title = "弹幕时间偏移",
+        readout = formatDanmakuOffsetLabel(style.offsetMillis),
+    )
+    SheetSlider(
+        value = style.offsetMillis.toFloat().coerceIn(-30_000f, 30_000f),
+        valueRange = -30_000f..30_000f,
+        onValueChange = { raw ->
+            val snapped = ((raw / 500f).roundToInt() * 500L)
+                .coerceIn(DanmakuStyleConfig.MIN_OFFSET_MILLIS, DanmakuStyleConfig.MAX_OFFSET_MILLIS)
+            onStyleChange(style.copy(offsetMillis = snapped))
+        },
+        modifier = Modifier.testTag("player-danmaku-offset-slider"),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = "← 弹幕提前（往前）",
+            fontFamily = DesktopFontFamily,
+            color = EditorColors.TextSecondary,
+            fontSize = 10.sp,
+        )
+        Text(
+            text = "弹幕延后（往后）→",
+            fontFamily = DesktopFontFamily,
+            color = EditorColors.TextSecondary,
+            fontSize = 10.sp,
+        )
+    }
+    Spacer(Modifier.height(5.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        listOf(
+            -5_000L to "-5s",
+            -1_000L to "-1s",
+            -500L to "-0.5s",
+            0L to "归零",
+            500L to "+0.5s",
+            1_000L to "+1s",
+            5_000L to "+5s",
+        ).forEach { (delta, label) ->
+            val isReset = delta == 0L
+            SheetChip(
+                label = label,
+                selected = isReset && style.offsetMillis == 0L,
+                onClick = {
+                    val next = if (isReset) 0L else {
+                        (style.offsetMillis + delta).coerceIn(
+                            DanmakuStyleConfig.MIN_OFFSET_MILLIS,
+                            DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+                        )
+                    }
+                    onStyleChange(style.copy(offsetMillis = next))
+                },
+                modifier = Modifier.testTag("player-danmaku-offset-$label"),
             )
         }
     }

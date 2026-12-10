@@ -77,6 +77,8 @@ data class ExportSlice(
     val volume: Float = ClipProject.DEFAULT_VOLUME,
     val muted: Boolean = false,
     val speed: Float = ClipProject.DEFAULT_SPEED,
+    val reversed: Boolean = false,
+    val disabled: Boolean = false,
 ) {
     val sourceDurationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
     val durationMillis: Long
@@ -128,6 +130,12 @@ sealed interface ExportPlan {
 fun planExport(
     project: ClipProject,
     materialOf: (ClipSource) -> ClipMaterial?,
+): ExportPlan = planExport(project = project, materialOf = materialOf, includeDisabled = false)
+
+fun planExport(
+    project: ClipProject,
+    materialOf: (ClipSource) -> ClipMaterial?,
+    includeDisabled: Boolean,
 ): ExportPlan {
     if (project.segments.isEmpty()) {
         return ExportPlan.Blocked(listOf("这个剪辑还没有素材，先加几段再导出"))
@@ -139,8 +147,13 @@ fun planExport(
     var at = 0L
     var slow = false
     var estimated = 0L
+    var skippedDisabled = 0
 
     for ((index, segment) in project.segments.withIndex()) {
+        if (!includeDisabled && segment.disabled) {
+            skippedDisabled++
+            continue
+        }
         val who = "第 ${index + 1} 段"
         val material = materialOf(segment.source)
         val parts = material.usableParts()
@@ -154,7 +167,14 @@ fun planExport(
                 continue
             }
             estimated += file.length().coerceAtLeast(0L)
-            slices += ExportSlice(file, 0L, segment.durationMillis, at, isStill = true)
+            slices += ExportSlice(
+                file = file,
+                inMillis = 0L,
+                outMillis = segment.durationMillis,
+                atMillis = at,
+                isStill = true,
+                disabled = segment.disabled,
+            )
             at += segment.durationMillis
             continue
         }
@@ -183,6 +203,8 @@ fun planExport(
             volume = sanitizeVolume(video.volume),
             muted = video.muted,
             speed = sanitizeSpeed(video.speed),
+            reversed = video.reversed,
+            disabled = video.disabled,
         )
         // 一片都没切出来：用户标的那一段整个落在素材外面了。
         // 给它硬凑一片出来就是凭空造画面
@@ -211,7 +233,12 @@ fun planExport(
 
     if (problems.isNotEmpty()) return ExportPlan.Blocked(problems)
     if (slices.isEmpty()) {
-        return ExportPlan.Blocked(listOf("这个剪辑算不出任何可导出的画面"))
+        val message = if (skippedDisabled > 0 && skippedDisabled == project.segments.size) {
+            "所有片段均已禁用，请至少启用一个片段后再导出"
+        } else {
+            "这个剪辑算不出任何可导出的画面"
+        }
+        return ExportPlan.Blocked(listOf(message))
     }
 
     // 走慢路那句话**只说一次**，不按段重复：「每一段都慢」不是更多信息。
@@ -246,13 +273,16 @@ private fun cutMaterial(
     volume: Float,
     muted: Boolean,
     speed: Float,
+    reversed: Boolean,
+    disabled: Boolean,
 ): Cut {
     val slices = ArrayList<ExportSlice>(parts.size)
     var at = atMillis
     var producedSource = 0L
     var producedOutput = 0L
     var bytes = 0L
-    for (part in parts) {
+    val orderedParts = if (reversed) parts.asReversed() else parts
+    for (part in orderedParts) {
         // 取「要的区间」和「这一段素材」的交集。区间是**含开头、不含结尾**的，
         // 所以正好落在分段边界上的那一段只算后一个分段里的
         val start = maxOf(inMillis, part.startMillis)
@@ -268,6 +298,8 @@ private fun cutMaterial(
             volume = volume,
             muted = muted,
             speed = speed,
+            reversed = reversed,
+            disabled = disabled,
         )
         slices += slice
         val outDur = slice.durationMillis

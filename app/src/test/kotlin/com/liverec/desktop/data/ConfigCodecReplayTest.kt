@@ -20,9 +20,9 @@ class ConfigCodecReplayTest {
 
     @Test
     fun `preset single source of truth and MonitorConfig defaults match specification`() {
-        assertEquals(ReplaySurgeParams(5, 6, 2.0, 0.25), ReplaySurgeSensitivity.HIGH.defaultParams)
-        assertEquals(ReplaySurgeParams(5, 8, 2.5, 0.30), ReplaySurgeSensitivity.BALANCED.defaultParams)
-        assertEquals(ReplaySurgeParams(5, 14, 3.2, 0.40), ReplaySurgeSensitivity.LOW.defaultParams)
+        assertEquals(ReplaySurgeParams(5, 6, 2.0), ReplaySurgeSensitivity.HIGH.defaultParams)
+        assertEquals(ReplaySurgeParams(5, 8, 2.5), ReplaySurgeSensitivity.BALANCED.defaultParams)
+        assertEquals(ReplaySurgeParams(5, 14, 3.2), ReplaySurgeSensitivity.LOW.defaultParams)
 
         val defaults = MonitorConfig()
         assertEquals(0L, defaults.replayMaxBufferBytes)
@@ -31,7 +31,6 @@ class ConfigCodecReplayTest {
         assertEquals(5, defaults.replaySurgeWindowSeconds)
         assertEquals(8, defaults.replaySurgeMinBurstCount)
         assertEquals(2.5, defaults.replaySurgeMinMultiplier, 1e-9)
-        assertEquals(0.30, defaults.replaySurgeBaselineFloor, 1e-9)
         assertEquals(30, defaults.replaySurgePreSeconds)
         assertEquals(20, defaults.replaySurgePostSeconds)
         assertTrue(defaults.replaySurgeSmartExtend)
@@ -47,21 +46,19 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 12,
             replaySurgeMinBurstCount = 30,
         )
-        assertEquals(ReplaySurgeParams(12, 30, 2.5, 0.30), configured.effectiveReplaySurgeParams())
+        assertEquals(ReplaySurgeParams(12, 30, 2.5), configured.effectiveReplaySurgeParams())
 
         val clamped = configured.copy(
             replaySurgeCustomEnabled = true,
             replaySurgeWindowSeconds = 99,
             replaySurgeMinBurstCount = 1,
             replaySurgeMinMultiplier = 2.36,
-            replaySurgeBaselineFloor = 0.556,
         )
         assertEquals(
             ReplaySurgeParams(
                 windowSeconds = 15,
                 minBurstCount = 3,
                 minMultiplier = 2.4,
-                baselineFloorRatePerSec = 0.56,
             ),
             clamped.effectiveReplaySurgeParams(),
         )
@@ -75,7 +72,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 10,
             replaySurgeMinBurstCount = 18,
             replaySurgeMinMultiplier = 3.6,
-            replaySurgeBaselineFloor = 0.75,
             replaySurgePreSeconds = 60,
             replaySurgePostSeconds = 30,
             replaySurgeSmartExtend = false,
@@ -86,7 +82,7 @@ class ConfigCodecReplayTest {
         assertEquals(10, json.getInt("replaySurgeWindowSeconds"))
         assertEquals(18, json.getInt("replaySurgeMinBurstCount"))
         assertEquals(3.6, json.getDouble("replaySurgeMinMultiplier"), 1e-9)
-        assertEquals(0.75, json.getDouble("replaySurgeBaselineFloor"), 1e-9)
+        assertFalse(json.has("replaySurgeBaselineFloor"))
         assertEquals(60, json.getInt("replaySurgePreSeconds"))
         assertEquals(30, json.getInt("replaySurgePostSeconds"))
         assertFalse(json.getBoolean("replaySurgeSmartExtend"))
@@ -107,13 +103,12 @@ class ConfigCodecReplayTest {
         assertEquals(5, legacy.replaySurgeWindowSeconds)
         assertEquals(8, legacy.replaySurgeMinBurstCount)
         assertEquals(2.5, legacy.replaySurgeMinMultiplier, 1e-9)
-        assertEquals(0.30, legacy.replaySurgeBaselineFloor, 1e-9)
         assertEquals(30, legacy.replaySurgePreSeconds)
         assertEquals(20, legacy.replaySurgePostSeconds)
         assertTrue(legacy.replaySurgeSmartExtend)
         assertEquals(60, legacy.replaySurgeMaxPostSeconds)
 
-        // 旧配置选择了「高灵敏」但 replaySurgeCustomEnabled=false -> 自动迁移为对应 4 项数值
+        // 旧配置选择了「高灵敏」但 replaySurgeCustomEnabled=false -> 自动迁移为对应 3 项数值
         val migratedHigh = ConfigCodec.decodeConfig(
             JSONObject()
                 .put("replaySurgeSensitivity", "high")
@@ -145,11 +140,6 @@ class ConfigCodecReplayTest {
         assertEquals(2.5, sanitizeReplaySurgeMinMultiplier(Double.NaN), 1e-9)
         assertEquals(2.5, sanitizeReplaySurgeMinMultiplier(Double.POSITIVE_INFINITY), 1e-9)
 
-        assertEquals(0.10, sanitizeReplaySurgeBaselineFloor(-5.0), 1e-9)
-        assertEquals(2.00, sanitizeReplaySurgeBaselineFloor(10.0), 1e-9)
-        assertEquals(0.36, sanitizeReplaySurgeBaselineFloor(0.356), 1e-9)
-        assertEquals(0.30, sanitizeReplaySurgeBaselineFloor(Double.NaN), 1e-9)
-
         assertEquals(0, sanitizeReplaySurgePreSeconds(0))
         assertEquals(5, sanitizeReplaySurgePreSeconds(-10))
         assertEquals(5, sanitizeReplaySurgePreSeconds(4))
@@ -168,7 +158,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = -1,
             replaySurgeMinBurstCount = 999,
             replaySurgeMinMultiplier = Double.NaN,
-            replaySurgeBaselineFloor = Double.NEGATIVE_INFINITY,
             replaySurgePreSeconds = -20,
             replaySurgePostSeconds = 60,
             replaySurgeMaxPostSeconds = 30,
@@ -176,7 +165,6 @@ class ConfigCodecReplayTest {
         assertEquals(3, broken.replaySurgeWindowSeconds)
         assertEquals(50, broken.replaySurgeMinBurstCount)
         assertEquals(2.5, broken.replaySurgeMinMultiplier, 1e-9)
-        assertEquals(0.30, broken.replaySurgeBaselineFloor, 1e-9)
         assertEquals(5, broken.replaySurgePreSeconds)
         assertEquals(60, broken.replaySurgePostSeconds)
         assertEquals(60, broken.replaySurgeMaxPostSeconds)
@@ -211,7 +199,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 8,
             replaySurgeMinBurstCount = 16,
             replaySurgeMinMultiplier = 4.2,
-            replaySurgeBaselineFloor = 0.65,
             replaySurgePreSeconds = 0,
             replaySurgePostSeconds = 45,
             replaySurgeSmartExtend = false,
@@ -224,7 +211,6 @@ class ConfigCodecReplayTest {
         assertEquals(source.replaySurgeWindowSeconds, applied.replaySurgeWindowSeconds)
         assertEquals(source.replaySurgeMinBurstCount, applied.replaySurgeMinBurstCount)
         assertEquals(source.replaySurgeMinMultiplier, applied.replaySurgeMinMultiplier, 1e-9)
-        assertEquals(source.replaySurgeBaselineFloor, applied.replaySurgeBaselineFloor, 1e-9)
         assertEquals(source.replaySurgePreSeconds, applied.replaySurgePreSeconds)
         assertEquals(source.replaySurgePostSeconds, applied.replaySurgePostSeconds)
         assertEquals(source.replaySurgeSmartExtend, applied.replaySurgeSmartExtend)
@@ -737,7 +723,7 @@ class ConfigCodecReplayTest {
 
     @Test
     fun `Streamer per-room surge policy sanitizes and roundtrips via ConfigCodec and ConfigTransfer`() {
-        val globalParams = ReplaySurgeParams(5, 8, 2.5, 0.30)
+        val globalParams = ReplaySurgeParams(5, 8, 2.5)
         val roomCustom = Streamer(
             id = "s-room-custom",
             platform = com.liverec.desktop.platform.PlatformId.BILIBILI,
@@ -750,7 +736,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 99,
             replaySurgeMinBurstCount = 1,
             replaySurgeMinMultiplier = 4.26,
-            replaySurgeBaselineFloor = 0.01,
         ).sanitized()
 
         assertEquals(SWITCH_ON, roomCustom.replayAutoSaveOnSurge)
@@ -758,9 +743,8 @@ class ConfigCodecReplayTest {
         assertEquals(15, roomCustom.replaySurgeWindowSeconds)
         assertEquals(3, roomCustom.replaySurgeMinBurstCount)
         assertEquals(4.3, roomCustom.replaySurgeMinMultiplier, 1e-9)
-        assertEquals(0.10, roomCustom.replaySurgeBaselineFloor, 1e-9)
         assertTrue(roomCustom.effectiveReplayAutoSaveOnSurge(globalEnabled = false))
-        assertEquals(ReplaySurgeParams(15, 3, 4.3, 0.10), roomCustom.effectiveReplaySurgeParams(globalParams))
+        assertEquals(ReplaySurgeParams(15, 3, 4.3), roomCustom.effectiveReplaySurgeParams(globalParams))
 
         val roomInherit = Streamer(
             id = "s-room-inherit",
@@ -788,5 +772,38 @@ class ConfigCodecReplayTest {
         assertEquals(INHERIT_SWITCH, decodedLegacy.replayAutoSaveOnSurge)
         assertFalse(decodedLegacy.replaySurgeCustomEnabled)
         assertEquals(ReplaySurgeParams(), decodedLegacy.replaySurgePolicy().params)
+    }
+
+    @Test
+    fun `legacy JSON with removed replaySurgeBaselineFloor decodes and imports cleanly preserving active params`() {
+        val legacyGlobalJson = JSONObject()
+            .put("replaySurgeWindowSeconds", 7)
+            .put("replaySurgeMinBurstCount", 12)
+            .put("replaySurgeMinMultiplier", 3.1)
+            .put("replaySurgeBaselineFloor", 0.75)
+        val decodedConfig = ConfigCodec.decodeConfig(legacyGlobalJson)
+        assertEquals(7, decodedConfig.replaySurgeWindowSeconds)
+        assertEquals(12, decodedConfig.replaySurgeMinBurstCount)
+        assertEquals(3.1, decodedConfig.replaySurgeMinMultiplier, 1e-9)
+
+        val imported = ConfigTransfer.applyImportedConfig(MonitorConfig(), importedConfig(legacyGlobalJson))
+        assertEquals(ReplaySurgeParams(7, 12, 3.1), imported.effectiveReplaySurgeParams())
+
+        val legacyStreamerJson = JSONObject()
+            .put("platform", "bilibili")
+            .put("roomId", "8888")
+            .put("replaySurgeCustomEnabled", true)
+            .put("replaySurgeWindowSeconds", 4)
+            .put("replaySurgeMinBurstCount", 5)
+            .put("replaySurgeMinMultiplier", 2.2)
+            .put("replaySurgeBaselineFloor", 0.90)
+        val decodedStreamer = ConfigCodec.decodeStreamer(legacyStreamerJson)!!
+        assertTrue(decodedStreamer.replaySurgeCustomEnabled)
+        assertEquals(ReplaySurgeParams(4, 5, 2.2), decodedStreamer.replaySurgePolicy().params)
+
+        // 摘要文本不再包含“保底”字样
+        val summary = formatReplaySurgeParamsSummary(ReplaySurgeParams(5, 8, 2.5))
+        assertEquals("5 秒 ≥ 8 条 · 2.5 倍", summary)
+        assertFalse(summary.contains("保底"))
     }
 }

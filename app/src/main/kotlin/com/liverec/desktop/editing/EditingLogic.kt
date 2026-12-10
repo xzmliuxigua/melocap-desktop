@@ -35,22 +35,32 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 kotlin.math.round(splitOffsetMs.toDouble() * speed.toDouble()).toLong()
             }
             if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return null
-            val splitPoint = segment.range.startMillis + sourceOffset
+            val (firstRange, secondRange) = if (segment.reversed) {
+                val splitPoint = segment.range.endMillis - sourceOffset
+                ClipRange(splitPoint, segment.range.endMillis) to ClipRange(segment.range.startMillis, splitPoint)
+            } else {
+                val splitPoint = segment.range.startMillis + sourceOffset
+                ClipRange(segment.range.startMillis, splitPoint) to ClipRange(splitPoint, segment.range.endMillis)
+            }
             val first = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
-                range = ClipRange(segment.range.startMillis, splitPoint),
+                range = firstRange,
                 volume = segment.volume,
                 muted = segment.muted,
                 speed = segment.speed,
+                reversed = segment.reversed,
+                disabled = segment.disabled,
             )
             val second = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
-                range = ClipRange(splitPoint, segment.range.endMillis),
+                range = secondRange,
                 volume = segment.volume,
                 muted = segment.muted,
                 speed = segment.speed,
+                reversed = segment.reversed,
+                disabled = segment.disabled,
             )
             if (first.durationMillis < MIN_VIDEO_MILLIS || second.durationMillis < MIN_VIDEO_MILLIS) {
                 return null
@@ -70,11 +80,13 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
                 durationMillis = splitOffsetMs,
+                disabled = segment.disabled,
             )
             val second = ClipSegment.Still(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
                 durationMillis = duration - splitOffsetMs,
+                disabled = segment.disabled,
             )
             Pair(first, second)
         }

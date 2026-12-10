@@ -38,13 +38,11 @@ data class ReplaySurgeParams(
     val windowSeconds: Int = DEFAULT_WINDOW_SECONDS,
     val minBurstCount: Int = DEFAULT_MIN_BURST_COUNT,
     val minMultiplier: Double = DEFAULT_MIN_MULTIPLIER,
-    val baselineFloorRatePerSec: Double = DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
 ) {
     fun sanitized(): ReplaySurgeParams = copy(
         windowSeconds = sanitizeReplaySurgeWindowSeconds(windowSeconds),
         minBurstCount = sanitizeReplaySurgeMinBurstCount(minBurstCount),
         minMultiplier = sanitizeReplaySurgeMinMultiplier(minMultiplier),
-        baselineFloorRatePerSec = sanitizeReplaySurgeBaselineFloor(baselineFloorRatePerSec),
     )
 
     companion object {
@@ -59,10 +57,6 @@ data class ReplaySurgeParams(
         const val MIN_MULTIPLIER = 1.2
         const val MAX_MULTIPLIER = 6.0
         const val DEFAULT_MIN_MULTIPLIER = 2.5
-
-        const val MIN_BASELINE_FLOOR = 0.10
-        const val MAX_BASELINE_FLOOR = 2.00
-        const val DEFAULT_BASELINE_FLOOR_RATE_PER_SEC = 0.30
     }
 }
 
@@ -80,7 +74,6 @@ enum class ReplaySurgeSensitivity(
             windowSeconds = 5,
             minBurstCount = 6,
             minMultiplier = 2.0,
-            baselineFloorRatePerSec = 0.25,
         ),
     ),
     BALANCED(
@@ -91,7 +84,6 @@ enum class ReplaySurgeSensitivity(
             windowSeconds = 5,
             minBurstCount = 8,
             minMultiplier = 2.5,
-            baselineFloorRatePerSec = 0.30,
         ),
     ),
     LOW(
@@ -102,7 +94,6 @@ enum class ReplaySurgeSensitivity(
             windowSeconds = 5,
             minBurstCount = 14,
             minMultiplier = 3.2,
-            baselineFloorRatePerSec = 0.40,
         ),
     );
 
@@ -195,7 +186,6 @@ data class Streamer(
     val replaySurgeWindowSeconds: Int = ReplaySurgeParams.DEFAULT_WINDOW_SECONDS,
     val replaySurgeMinBurstCount: Int = ReplaySurgeParams.DEFAULT_MIN_BURST_COUNT,
     val replaySurgeMinMultiplier: Double = ReplaySurgeParams.DEFAULT_MIN_MULTIPLIER,
-    val replaySurgeBaselineFloor: Double = ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
 ) {
     val label: String get() = displayName.ifBlank { roomId }
     val recordName: String? get() = displayName.takeIf { it.isNotBlank() }
@@ -209,7 +199,6 @@ data class Streamer(
             windowSeconds = replaySurgeWindowSeconds,
             minBurstCount = replaySurgeMinBurstCount,
             minMultiplier = replaySurgeMinMultiplier,
-            baselineFloorRatePerSec = replaySurgeBaselineFloor,
         ),
     ).sanitized()
 
@@ -235,7 +224,6 @@ data class Streamer(
         replaySurgeWindowSeconds = sanitizeReplaySurgeWindowSeconds(replaySurgeWindowSeconds),
         replaySurgeMinBurstCount = sanitizeReplaySurgeMinBurstCount(replaySurgeMinBurstCount),
         replaySurgeMinMultiplier = sanitizeReplaySurgeMinMultiplier(replaySurgeMinMultiplier),
-        replaySurgeBaselineFloor = sanitizeReplaySurgeBaselineFloor(replaySurgeBaselineFloor),
         quality = sanitizeQuality(platform, quality),
         segmentMinutes = sanitizePerRoomSegmentMinutes(segmentMinutes),
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
@@ -294,12 +282,15 @@ data class DanmakuStyleConfig(
     val speedFactor: Float = DEFAULT_SPEED_FACTOR,
     val showNormal: Boolean = true,
     val showSuperChat: Boolean = true,
+    /** 弹幕时间偏移补偿（毫秒）：负数表示弹幕提前，正数表示弹幕延后。 */
+    val offsetMillis: Long = DEFAULT_OFFSET_MILLIS,
 ) {
     fun sanitized(): DanmakuStyleConfig = copy(
         fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
         opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
         areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
         speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
+        offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
     )
 
     companion object {
@@ -318,7 +309,23 @@ data class DanmakuStyleConfig(
         const val MIN_SPEED_FACTOR = 0.6f
         const val MAX_SPEED_FACTOR = 1.6f
         const val DEFAULT_SPEED_FACTOR = 1.0f
+
+        const val MIN_OFFSET_MILLIS = -60_000L
+        const val MAX_OFFSET_MILLIS = 60_000L
+        const val DEFAULT_OFFSET_MILLIS = 0L
     }
+}
+
+/** 将弹幕时间偏移格式化为直观中文提示（如 `提前 2.0s` / `不偏移` / `延后 1.5s`）。 */
+fun formatDanmakuOffsetLabel(offsetMillis: Long): String {
+    val clamped = offsetMillis.coerceIn(
+        DanmakuStyleConfig.MIN_OFFSET_MILLIS,
+        DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+    )
+    if (clamped == 0L) return "不偏移"
+    val absSec = kotlin.math.abs(clamped) / 1000.0
+    val secText = String.format(java.util.Locale.ROOT, "%.1fs", absSec)
+    return if (clamped < 0L) "提前 $secText" else "延后 $secText"
 }
 
 /**
@@ -627,7 +634,6 @@ data class MonitorConfig(
     val replaySurgeWindowSeconds: Int = DEFAULT_REPLAY_SURGE_WINDOW_SECONDS,
     val replaySurgeMinBurstCount: Int = DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT,
     val replaySurgeMinMultiplier: Double = DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER,
-    val replaySurgeBaselineFloor: Double = DEFAULT_REPLAY_SURGE_BASELINE_FLOOR,
     val replaySurgePreSeconds: Int = DEFAULT_REPLAY_SURGE_PRE_SECONDS,
     val replaySurgePostSeconds: Int = DEFAULT_REPLAY_SURGE_POST_SECONDS,
     val replaySurgeSmartExtend: Boolean = true,
@@ -643,13 +649,14 @@ data class MonitorConfig(
     val replayManualIncrementalOverlapSeconds: Int = DEFAULT_REPLAY_MANUAL_INCREMENTAL_OVERLAP_SECONDS,
     val replaySurgeBitrateLagMaxSeconds: Int = DEFAULT_REPLAY_SURGE_BITRATE_LAG_MAX_SECONDS,
     val replayCleanup: ReplayCleanupPolicy = ReplayCleanupPolicy(),
+    // 媒体库一级页面房间卡片自定义排序（本机界面偏好，不随跨端配置导入导出同步）
+    val libraryRoomOrder: List<String> = emptyList(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
         ReplaySurgeParams(
             windowSeconds = replaySurgeWindowSeconds,
             minBurstCount = replaySurgeMinBurstCount,
             minMultiplier = replaySurgeMinMultiplier,
-            baselineFloorRatePerSec = replaySurgeBaselineFloor,
         ).sanitized()
 
     fun sanitized(): MonitorConfig {
@@ -669,7 +676,6 @@ data class MonitorConfig(
             replaySurgeWindowSeconds = sanitizeReplaySurgeWindowSeconds(replaySurgeWindowSeconds),
             replaySurgeMinBurstCount = sanitizeReplaySurgeMinBurstCount(replaySurgeMinBurstCount),
             replaySurgeMinMultiplier = sanitizeReplaySurgeMinMultiplier(replaySurgeMinMultiplier),
-            replaySurgeBaselineFloor = sanitizeReplaySurgeBaselineFloor(replaySurgeBaselineFloor),
             replaySurgePreSeconds = sanitizeReplaySurgePreSeconds(replaySurgePreSeconds),
             replaySurgePostSeconds = cleanPostSeconds,
             replaySurgeMaxPostSeconds = sanitizeReplaySurgeMaxPostSeconds(replaySurgeMaxPostSeconds, cleanPostSeconds),
@@ -693,6 +699,11 @@ data class MonitorConfig(
             danmakuStyle = danmakuStyle.sanitized(),
             danmakuFilter = danmakuFilter.sanitized(),
             cleanup = cleanup.sanitized(),
+            libraryRoomOrder = libraryRoomOrder.asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList(),
         )
     }
 
@@ -745,10 +756,6 @@ data class MonitorConfig(
         const val MIN_REPLAY_SURGE_MIN_MULTIPLIER = ReplaySurgeParams.MIN_MULTIPLIER
         const val MAX_REPLAY_SURGE_MIN_MULTIPLIER = ReplaySurgeParams.MAX_MULTIPLIER
         const val DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER = ReplaySurgeParams.DEFAULT_MIN_MULTIPLIER
-
-        const val MIN_REPLAY_SURGE_BASELINE_FLOOR = ReplaySurgeParams.MIN_BASELINE_FLOOR
-        const val MAX_REPLAY_SURGE_BASELINE_FLOOR = ReplaySurgeParams.MAX_BASELINE_FLOOR
-        const val DEFAULT_REPLAY_SURGE_BASELINE_FLOOR = ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC
 
         const val REPLAY_SURGE_PRE_FOLLOW_WINDOW = 0
         const val MIN_REPLAY_SURGE_PRE_SECONDS = 5
@@ -833,8 +840,7 @@ fun sanitizeReplaySurgeCooldownSeconds(seconds: Int): Int =
 fun formatReplaySurgeParamsSummary(params: ReplaySurgeParams): String {
     val clean = params.sanitized()
     return "${clean.windowSeconds} 秒 ≥ ${clean.minBurstCount} 条 · " +
-        "${String.format(java.util.Locale.ROOT, "%.1f", clean.minMultiplier)} 倍 · 保底 " +
-        "${String.format(java.util.Locale.ROOT, "%.2f", clean.baselineFloorRatePerSec)} 条/秒"
+        "${String.format(java.util.Locale.ROOT, "%.1f", clean.minMultiplier)} 倍"
 }
 
 fun formatReplaySurgeCooldownLabel(seconds: Int): String =
@@ -859,15 +865,6 @@ fun sanitizeReplaySurgeMinMultiplier(multiplier: Double): Double {
         MonitorConfig.MAX_REPLAY_SURGE_MIN_MULTIPLIER,
     )
     return kotlin.math.round(clamped * 10.0) / 10.0
-}
-
-fun sanitizeReplaySurgeBaselineFloor(ratePerSec: Double): Double {
-    if (!ratePerSec.isFinite()) return MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR
-    val clamped = ratePerSec.coerceIn(
-        MonitorConfig.MIN_REPLAY_SURGE_BASELINE_FLOOR,
-        MonitorConfig.MAX_REPLAY_SURGE_BASELINE_FLOOR,
-    )
-    return kotlin.math.round(clamped * 100.0) / 100.0
 }
 
 fun sanitizeReplaySurgePreSeconds(seconds: Int): Int =

@@ -416,7 +416,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 6,
             replaySurgeMinBurstCount = 15,
             replaySurgeMinMultiplier = 3.5,
-            replaySurgeBaselineFloor = 0.45,
             replaySurgeCooldownSeconds = 180,
         )
         val encoded = JSONObject(ConfigCodec.encodeConfig(custom).toString())
@@ -477,7 +476,6 @@ class ConfigCodecReplayTest {
             replaySurgeWindowSeconds = 4,
             replaySurgeMinBurstCount = 6,
             replaySurgeMinMultiplier = 2.0,
-            replaySurgeBaselineFloor = 0.25,
             replaySurgeCooldownSeconds = 300,
         )
         val exported = ConfigTransfer.export(source, emptyList(), 1L)
@@ -489,7 +487,7 @@ class ConfigCodecReplayTest {
         assertEquals(2.0, applied.replaySurgeMinMultiplier, 1e-9)
         assertEquals(300, applied.replaySurgeCooldownSeconds)
 
-        // 导入旧版仅有 replaySurgeSensitivity 的配置包时自动迁移为对应的 4 项阈值
+        // 导入旧版仅有 replaySurgeSensitivity 的配置包时自动迁移为对应的 3 项阈值
         val legacyApplied = ConfigTransfer.applyImportedConfig(
             MonitorConfig(),
             importedConfig(JSONObject().put("replaySurgeSensitivity", "high").put("replaySurgeCustomEnabled", false)),

@@ -120,16 +120,19 @@ object GiftBannerLogic {
         clipStartMs: Long,
         clipEndMs: Long,
         sessionPlatform: PlatformId? = null,
+        offsetMillis: Long = 0L,
     ): List<DanmakuItem> {
-        if (clipStartMs >= clipEndMs) return emptyList()
-        val events = items.asSequence().filter { it.atMillis < clipEndMs && it.isGiftBannerEvent(sessionPlatform) }
+        val effectiveStart = clipStartMs - offsetMillis
+        val effectiveEnd = clipEndMs - offsetMillis
+        if (effectiveStart >= effectiveEnd) return emptyList()
+        val events = items.asSequence().filter { it.atMillis < effectiveEnd && it.isGiftBannerEvent(sessionPlatform) }
         val placements = mutableListOf<Pair<DanmakuItem, Int>>()
         val groups = groupEvents(events, sessionPlatform) { item, index -> placements += item to index }
         return placements.mapNotNull { (item, index) ->
             // 先按原时间计算连击续时，切片外的后续礼物不参与金额或续时。
-            val start = maxOf(item.atMillis, clipStartMs)
-            val end = minOf(groups[index].entry.endMillis, clipEndMs)
-            if (end <= start) null else item.copy(atMillis = start - clipStartMs, holdMillis = end - start)
+            val start = maxOf(item.atMillis, effectiveStart)
+            val end = minOf(groups[index].entry.endMillis, effectiveEnd)
+            if (end <= start) null else item.copy(atMillis = start - effectiveStart, holdMillis = end - start)
         }
     }
 

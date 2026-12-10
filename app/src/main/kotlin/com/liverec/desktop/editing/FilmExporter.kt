@@ -179,7 +179,8 @@ internal fun buildFilterGraph(
         } else {
             "setpts=PTS-STARTPTS"
         }
-        filters += "[$i:v]$videoPts," +
+        val videoReverse = if (!slice.isStill && slice.reversed) "reverse," else ""
+        filters += "[$i:v]$videoReverse$videoPts," +
             "scale=$w:$h:force_original_aspect_ratio=decrease," +
             "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
             "format=yuv420p,trim=duration=$durArg,setpts=PTS-STARTPTS[v$i]"
@@ -191,10 +192,13 @@ internal fun buildFilterGraph(
                 "asetpts=PTS-STARTPTS,apad,atrim=duration=$durArg,asetpts=PTS-STARTPTS[a$i]"
         } else {
             val vol = sanitizeVolume(slice.volume)
-            val audioChain = ArrayList<String>(8)
+            val audioChain = ArrayList<String>(9)
             audioChain += "asetpts=PTS-STARTPTS"
             audioChain += "aresample=48000:async=1:first_pts=0"
             audioChain += "aformat=sample_fmts=fltp:channel_layouts=stereo"
+            if (!slice.isStill && slice.reversed) {
+                audioChain += "areverse"
+            }
             audioChain += atempoFiltersFor(speed)
             if (kotlin.math.abs(vol - 1f) > 0.001f) {
                 audioChain += "volume=${formatDecimalArg(vol.toDouble())}"
@@ -944,3 +948,62 @@ private object RecordingStorageSize {
 
 /** 供 UI 提示用：这份配置是不是明确指定了某个硬件编码器。 */
 internal fun hwPreferenceOf(config: MonitorConfig): String = config.hardwareAcceleration
+
+/**
+ * 抽取单个视频源在 [localMillis] 时刻的单帧 PNG，供时间线「定格」功能生成静止帧素材。
+ */
+internal suspend fun extractVideoFramePng(
+    ffmpegPath: String,
+    file: File,
+    localMillis: Long,
+    outputFile: File,
+): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (!file.isFile) return@withContext false
+    outputFile.parentFile?.mkdirs()
+    val tmp = File(outputFile.parentFile, "${outputFile.name}.part")
+    tmp.delete()
+    val cmd = listOf(
+        ffmpegPath,
+        "-y",
+        "-ss", secondsOf(localMillis.coerceAtLeast(0L)),
+        "-i", file.absolutePath,
+        "-frames:v", "1",
+        "-c:v", "png",
+        "-f", "image2",
+        tmp.absolutePath,
+    )
+    var process: Process? = null
+    try {
+        process = ProcessBuilder(cmd)
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .start()
+        val deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15L)
+        while (!process.waitFor(100L, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            currentCoroutineContext().ensureActive()
+            if (System.nanoTime() >= deadlineNanos) {
+                process.destroyForcibly()
+                tmp.delete()
+                return@withContext false
+            }
+        }
+        val exit = process.exitValue()
+        if (exit == 0 && tmp.isFile && tmp.length() > 0L) {
+            if (outputFile.exists()) outputFile.delete()
+            if (tmp.renameTo(outputFile)) return@withContext true
+            tmp.copyTo(outputFile, overwrite = true)
+            tmp.delete()
+            return@withContext outputFile.isFile && outputFile.length() > 0L
+        }
+        tmp.delete()
+        false
+    } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+        tmp.delete()
+        throw c
+    } catch (_: Exception) {
+        tmp.delete()
+        false
+    } finally {
+        process?.destroyForcibly()
+    }
+}

@@ -418,7 +418,7 @@ class ReplayDanmakuSurgeDetectorTest {
         val before = feedWindow(d, startMillis = 30_000L, count = 5, stepMillis = 1_800L, bufferedMillis = 40_000L)
         assertFalse(before.any { it is Decision.Triggered })
 
-        // 热更新为自定义精细参数：10 秒短窗、5 条、1.5 倍、0.20 保底基线。
+        // 热更新为自定义精细参数：10 秒短窗、5 条、1.5 倍。
         d.updateConfig(
             enabled = true,
             sensitivity = ReplaySurgeSensitivity.LOW,
@@ -427,13 +427,12 @@ class ReplayDanmakuSurgeDetectorTest {
             windowSeconds = 10,
             minBurstCount = 5,
             minMultiplier = 1.5,
-            baselineFloorRatePerSec = 0.20,
         )
         val customBurst = feedWindow(d, startMillis = 50_000L, count = 5, stepMillis = 1_800L, bufferedMillis = 60_000L)
         val triggered = customBurst.filterIsInstance<Decision.Triggered>().single()
         assertEquals(10, triggered.windowSeconds)
         assertEquals(5, triggered.minBurstCount)
-        assertEquals(0.20, triggered.baselineFloorRatePerSec, 1e-6)
+        assertTrue(triggered.effectiveBaselineRatePerSec > 0.0)
         assertTrue(triggered.requiredRatePerSec >= 0.5)
 
         // 关闭自定义恢复高门槛预设后，同样 6 条短窗不再触发。
@@ -445,7 +444,6 @@ class ReplayDanmakuSurgeDetectorTest {
             windowSeconds = 5,
             minBurstCount = 14,
             minMultiplier = 3.2,
-            baselineFloorRatePerSec = 0.40,
         )
         val reverted = feedWindow(d, startMillis = 95_000L, count = 6, stepMillis = 200L, bufferedMillis = 100_000L)
         assertFalse(reverted.any { it is Decision.Triggered })
@@ -501,7 +499,6 @@ class ReplayDanmakuSurgeDetectorTest {
                 windowSeconds = 4,
                 minBurstCount = 4,
                 minMultiplier = 1.4,
-                baselineFloorRatePerSec = 0.20,
             ),
         )
         val res = feedWindow(d, startMillis = 20_000L, count = 4, stepMillis = 500L, bufferedMillis = 25_000L)
@@ -516,7 +513,6 @@ class ReplayDanmakuSurgeDetectorTest {
             windowSeconds = 15,
             minBurstCount = 10,
             minMultiplier = 2.0,
-            baselineFloorRatePerSec = 0.30,
         )
         val d = ReplayDanmakuSurgeDetector(
             sessionPlatform = PlatformId.BILIBILI,
@@ -608,7 +604,6 @@ class ReplayDanmakuSurgeDetectorTest {
                 windowSeconds = 15,
                 minBurstCount = 18,
                 minMultiplier = 2.0,
-                baselineFloorRatePerSec = 0.30,
             ),
         )
 
@@ -626,7 +621,6 @@ class ReplayDanmakuSurgeDetectorTest {
             triggerRequiredRatePerSec = triggered.requiredRatePerSec,
             windowMillisOverride = triggered.windowSeconds * 1_000L,
             minBurstCountOverride = triggered.minBurstCount,
-            baselineFloorOverride = triggered.baselineFloorRatePerSec,
         )
         assertEquals(2, stalePeakHeat.recentCount)
         assertEquals(3, stalePeakHeat.continueMinCount)
@@ -640,7 +634,6 @@ class ReplayDanmakuSurgeDetectorTest {
             triggerRequiredRatePerSec = triggered.requiredRatePerSec,
             windowMillisOverride = triggered.windowSeconds * 1_000L,
             minBurstCountOverride = triggered.minBurstCount,
-            baselineFloorOverride = triggered.baselineFloorRatePerSec,
         )
         assertTrue("近 5 秒持续高热应判定火爆：$genuineHeat", genuineHeat.isHot)
     }
@@ -658,7 +651,6 @@ class ReplayDanmakuSurgeDetectorTest {
                 windowSeconds = 5,
                 minBurstCount = 8,
                 minMultiplier = 1.2,
-                baselineFloorRatePerSec = 0.30,
             ),
         )
 
@@ -974,7 +966,6 @@ class ReplayDanmakuSurgeDetectorTest {
                 windowSeconds = 5,
                 minBurstCount = 8,
                 minMultiplier = 1.2,
-                baselineFloorRatePerSec = 0.30,
             ),
         )
         // 连续 65 秒每秒 4 名不同观众发 "666"：历史基线与短窗同为加权口径（4 * 1.35 = 5.4/s），稳态倍率约 1.0x 绝不误触。
@@ -1017,7 +1008,6 @@ class ReplayDanmakuSurgeDetectorTest {
             windowSeconds = 5,
             minBurstCount = 8,
             minMultiplier = 2.5,
-            baselineFloorRatePerSec = 0.30,
             smartScoringEnabled = true,
         )
         assertTrue("开启智能评分后高价值付费金瓜子应准入", d.isSurgeEligible(gold10))
@@ -1038,7 +1028,6 @@ class ReplayDanmakuSurgeDetectorTest {
             windowSeconds = params.windowSeconds,
             minBurstCount = params.minBurstCount,
             minMultiplier = params.minMultiplier,
-            baselineFloorRatePerSec = params.baselineFloorRatePerSec,
             smartScoringEnabled = enabled,
         )
     }
@@ -1191,5 +1180,73 @@ class ReplayDanmakuSurgeDetectorTest {
         val triggered = last as Decision.Triggered
         assertEquals(4, triggered.uniqueViewerCount)
         assertEquals(14.0, triggered.weightedBurstScore, 1e-6)
+    }
+
+    @Test
+    fun `cold room with low minBurstCount and high multiplier triggers without legacy baseline floor barrier`() {
+        val params = ReplaySurgeParams(windowSeconds = 5, minBurstCount = 4, minMultiplier = 3.0)
+
+        // 场景 A：0 基线极冷清房间，5 秒来 4 条（0.8/s）即达标触发（旧版保底 0.30*3.0=0.90/s 会误拦）。
+        val zeroBase = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = params,
+        )
+        val zeroTrigger = feedWindow(zeroBase, startMillis = 30_000L, count = 4, stepMillis = 300L, bufferedMillis = 35_000L)
+            .filterIsInstance<Decision.Triggered>()
+            .single()
+        assertEquals(4, zeroTrigger.burstCount)
+        assertEquals(0.0, zeroTrigger.baselineRatePerSec, 1e-6)
+        assertTrue(zeroTrigger.effectiveBaselineRatePerSec > 0.0 && zeroTrigger.effectiveBaselineRatePerSec.isFinite())
+        assertTrue(zeroTrigger.ratio >= 3.0 && zeroTrigger.ratio.isFinite())
+        assertTrue(zeroTrigger.highlightScore >= 3.0 && zeroTrigger.highlightScore.isFinite())
+
+        // 场景 B：极低基线房间（每 10 秒仅 1 条 = 0.10/s），短窗来 4 条（0.80/s >= 0.30/s）同样顺利触发。
+        val sparseBase = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = params,
+        )
+        for (sec in listOf(0L, 10L, 20L, 30L, 40L, 50L)) {
+            sparseBase.onDanmaku(chat(sec * 1_000L, uid = sec + 1L), bufferedMillis = (sec + 1L) * 1_000L)
+        }
+        val sparseTrigger = feedWindow(sparseBase, startMillis = 60_000L, count = 4, stepMillis = 250L, bufferedMillis = 65_000L)
+            .filterIsInstance<Decision.Triggered>()
+            .single()
+        assertTrue(sparseTrigger.baselineRatePerSec in 0.05..0.15)
+        assertTrue(sparseTrigger.ratio >= 3.0 && sparseTrigger.ratio.isFinite())
+        assertTrue(sparseTrigger.effectiveBaselineRatePerSec > 0.0)
+    }
+
+    @Test
+    fun `busy room with low minBurstCount still blocks mild ripples using live baseline multiplier`() {
+        val params = ReplaySurgeParams(windowSeconds = 5, minBurstCount = 4, minMultiplier = 3.0)
+        val d = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            cooldownSeconds = 60,
+            warmupMillis = 20_000L,
+            minBufferedMillis = 15_000L,
+            customEnabled = true,
+            customParams = params,
+        )
+        // 建立 4.0 条/秒热闹基线：minBurstCount=4 虽然很低，但倍率 3.0 要求短窗需达到 12.0 条/秒（60 条/5s）。
+        for (sec in 0 until 65) {
+            feedWindow(d, startMillis = sec * 1_000L, count = 4, stepMillis = 200L, bufferedMillis = (sec + 1) * 1_000L)
+        }
+        // 温和波动（8 条/秒 = 40 条/5s，2.0x < 3.0x）必须被基线倍率拦截。
+        val mildWave = feedWindow(d, startMillis = 68_000L, count = 20, stepMillis = 100L, bufferedMillis = 72_000L)
+        assertFalse(mildWave.any { it is Decision.Triggered })
+
+        // 冷却外真实爆发（14 条/秒 = 70 条/5s，3.5x >= 3.0x）正常触发。
+        val realBurst = feedWindow(d, startMillis = 80_000L, count = 70, stepMillis = 50L, bufferedMillis = 85_000L)
+        val triggered = realBurst.filterIsInstance<Decision.Triggered>().single()
+        assertTrue(triggered.ratio >= 3.0)
+        assertEquals(triggered.baselineRatePerSec, triggered.effectiveBaselineRatePerSec, 0.2)
     }
 }

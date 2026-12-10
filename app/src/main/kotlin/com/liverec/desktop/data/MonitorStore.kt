@@ -226,6 +226,27 @@ class MonitorStore(val file: File = defaultFile()) {
         if (changed) persistSoon()
     }
 
+    /**
+     * 按拖拽后的顺序重排主播列表；未出现在 [orderedIds] 中的项保留在尾部，兼容移动端 JSON 契约。
+     */
+    fun reorderStreamers(orderedIds: List<String>) {
+        if (orderedIds.isEmpty()) return
+        updateStreamers { current ->
+            if (current.size <= 1) return@updateStreamers current
+            val byId = current.associateBy { it.id }
+            val seen = HashSet<String>(current.size)
+            val reordered = ArrayList<Streamer>(current.size)
+            for (id in orderedIds) {
+                val found = byId[id] ?: continue
+                if (seen.add(id)) reordered += found
+            }
+            for (item in current) {
+                if (seen.add(item.id)) reordered += item
+            }
+            reordered
+        }
+    }
+
     // ------------------------------------------------------------------ 落盘
 
     /**

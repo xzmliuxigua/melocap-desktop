@@ -282,33 +282,34 @@ internal class DanmakuOverlayRenderer(
      */
     fun renderFrame(nowMillis: Long): Boolean {
         check(!closed) { "DanmakuOverlayRenderer already closed" }
+        val effectiveNow = nowMillis - appliedStyle.offsetMillis
 
         val activeSc = if (hasSuperChats) {
-            SuperChatLogic.activeSuperChats(scItems, nowMillis, maxCount = 3)
+            SuperChatLogic.activeSuperChats(scItems, effectiveNow, maxCount = 3)
         } else {
             emptyList()
         }
-        val activeGifts = if (hasGiftBanners) GiftBannerLogic.activeBanners(giftBanners, nowMillis) else emptyList()
+        val activeGifts = if (hasGiftBanners) GiftBannerLogic.activeBanners(giftBanners, effectiveNow) else emptyList()
         evictInactiveGiftCards(activeGifts)
 
         val currentTrack = track
         var hasVisibleDanmaku = false
         if (currentTrack != null) {
-            val from = nowMillis - travelMillis
-            currentTrack.forEachVisible(from, nowMillis) {
+            val from = effectiveNow - travelMillis
+            currentTrack.forEachVisible(from, effectiveNow) {
                 hasVisibleDanmaku = true
             }
         }
 
-        if (activeSprites.isNotEmpty()) evictExpiredSprites(nowMillis)
+        if (activeSprites.isNotEmpty()) evictExpiredSprites(effectiveNow)
         if (!hasVisibleDanmaku && activeSc.isEmpty() && activeGifts.isEmpty()) return false
 
         frameCanvas.clear(0)
 
         if (currentTrack != null && hasVisibleDanmaku) {
-            val from = nowMillis - travelMillis
-            currentTrack.forEachVisible(from, nowMillis) { i ->
-                val x = currentTrack.xAt(i, nowMillis, 0f, safeVideoWidth.toFloat())
+            val from = effectiveNow - travelMillis
+            currentTrack.forEachVisible(from, effectiveNow) { i ->
+                val x = currentTrack.xAt(i, effectiveNow, 0f, safeVideoWidth.toFloat())
                 val y = topMargin + currentTrack.laneAt(i) * laneHeight
                 val sprite = activeSprites.getOrPut(i) { renderSprite(currentTrack, i) }
                 frameCanvas.drawImage(sprite.image, x - sprite.padPx, y - sprite.padPx, imagePaint)

@@ -73,6 +73,7 @@ import com.liverec.desktop.ui.components.DesktopEmptyState
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
@@ -589,16 +590,18 @@ internal fun ExportGridCard(
         },
     ) {
         if (compact) {
+            val durationText = durationBadgeOf(media?.durationMillis ?: 0L)
             MediaListItem(displayLabel.ifBlank { item.file.nameWithoutExtension }, item.file.name,
                 buildList {
                     addAll(itemDetails)
                     add(sessionTimeText(item.atMillis, zone))
-                    add(durationBadgeOf(media?.durationMillis ?: 0L))
+                    add(durationText)
                     add(Format.formatBytes(item.sizeBytes))
                     if (hasSubtitle) add("CC")
                 }.joinToString(" · "),
                 coverBitmap, media == null || coverLoading, onPlay, openFolderAsync, onRetryThumbnail,
-                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolderAsync() })
+                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolderAsync() },
+                durationLabel = durationText)
         } else Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -651,20 +654,12 @@ internal fun ExportGridCard(
                         MediaThumbnailPlaceholder(media == null || coverLoading, onRetryThumbnail, Modifier.fillMaxSize())
                     }
 
-                    Text(
+                    VideoDurationBadge(
                         text = durationBadgeOf(media?.durationMillis ?: 0L),
-                        fontSize = 11.sp,
-                        color = if (bm != null) Color.White else AppleColors.LabelPrimary,
-                        style = TabularNumberStyle,
+                        onImage = bm != null,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(if (bm != null) Color.Black.copy(alpha = 0.6f) else AppleColors.CardBackground)
-                            .then(
-                                if (bm == null) Modifier.border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(5.dp)) else Modifier,
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(9.dp),
                     )
 
                     Row(

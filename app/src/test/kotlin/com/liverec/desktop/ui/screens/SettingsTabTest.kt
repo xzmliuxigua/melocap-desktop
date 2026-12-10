@@ -828,10 +828,17 @@ class SettingsTabTest {
                         "settings-replay-surge-window-slider-readout",
                         "settings-replay-surge-burst-slider-readout",
                         "settings-replay-surge-multiplier-slider-readout",
-                        "settings-replay-surge-floor-slider-readout",
                     ).forEach { tag ->
                         assertTrue("Fine tune slider must expose editable readout '$tag' (dark=$dark)", scene.hasTag(tag))
                     }
+                    assertFalse(
+                        "Baseline floor slider must be removed (dark=$dark)",
+                        scene.hasTag("settings-replay-surge-floor-slider-readout"),
+                    )
+                    assertFalse(
+                        "Replay surge summary must not mention 保底 (dark=$dark)",
+                        scene.allTexts().any { it.contains("保底") },
+                    )
                     scene.capture(if (dark) "replay-surge-default-expanded-dark.png" else "replay-surge-default-expanded-light.png")
 
                     scene.clickTag("settings-replay-surge-window-slider-readout")

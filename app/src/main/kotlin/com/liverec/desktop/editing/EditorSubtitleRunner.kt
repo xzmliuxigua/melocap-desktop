@@ -290,16 +290,24 @@ private fun remapFileCuesThroughSlice(
 ): List<SubtitleCue> {
     if (fileCues.isEmpty()) return emptyList()
     val speed = sanitizeSpeed(slice.speed)
-    if (speed == 1f) {
+    if (!slice.reversed && speed == 1f) {
         return remapCues(fileCues, listOf(SubtitleRange(slice.inMillis, slice.outMillis, slice.atMillis)))
     }
     val outDur = slice.durationMillis
+    val srcLen = slice.sourceDurationMillis
     return fileCues.mapNotNull { cue ->
         val start = maxOf(cue.startMillis, slice.inMillis)
         val end = minOf(cue.endMillis, slice.outMillis)
         if (end <= start) return@mapNotNull null
-        val outStart = slice.atMillis + scaledOffsetMillis(start - slice.inMillis, speed).coerceIn(0L, outDur)
-        val outEnd = slice.atMillis + scaledOffsetMillis(end - slice.inMillis, speed).coerceIn(0L, outDur)
+        val (outStart, outEnd) = if (slice.reversed) {
+            val revStart = (slice.outMillis - end).coerceIn(0L, srcLen)
+            val revEnd = (slice.outMillis - start).coerceIn(revStart, srcLen)
+            (slice.atMillis + scaledOffsetMillis(revStart, speed).coerceIn(0L, outDur)) to
+                (slice.atMillis + scaledOffsetMillis(revEnd, speed).coerceIn(0L, outDur))
+        } else {
+            (slice.atMillis + scaledOffsetMillis(start - slice.inMillis, speed).coerceIn(0L, outDur)) to
+                (slice.atMillis + scaledOffsetMillis(end - slice.inMillis, speed).coerceIn(0L, outDur))
+        }
         if (outEnd <= outStart) null else cue.copy(startMillis = outStart, endMillis = outEnd)
     }.sortedWith(compareBy<SubtitleCue> { it.startMillis }.thenBy { it.endMillis })
 }
@@ -359,7 +367,7 @@ private fun buildScopePlan(
                     cursor += segment.durationMillis
                     continue
                 }
-                val singlePlan = planExport(ClipProject(project.name, listOf(segment)), resolver)
+                val singlePlan = planExport(ClipProject(project.name, listOf(segment)), resolver, includeDisabled = true)
                 when (singlePlan) {
                     is ExportPlan.Blocked -> {
                         val prefix = "第 ${index + 1} 段"
@@ -397,7 +405,7 @@ private fun buildScopePlan(
                     targetStart += prev.durationMillis
                     continue
                 }
-                val prevPlan = planExport(ClipProject(project.name, listOf(prev)), resolver)
+                val prevPlan = planExport(ClipProject(project.name, listOf(prev)), resolver, includeDisabled = true)
                 targetStart += when (prevPlan) {
                     is ExportPlan.Ready -> prevPlan.filmMillis
                     is ExportPlan.Blocked -> prev.durationMillis
@@ -411,7 +419,7 @@ private fun buildScopePlan(
                 )
             }
 
-            val targetPlan = planExport(ClipProject(project.name, listOf(targetSeg)), resolver)
+            val targetPlan = planExport(ClipProject(project.name, listOf(targetSeg)), resolver, includeDisabled = true)
             when (targetPlan) {
                 is ExportPlan.Blocked -> {
                     return ScopePlan(
@@ -450,7 +458,7 @@ private fun buildScopePlan(
                     cursor += segment.durationMillis
                     continue
                 }
-                val singlePlan = planExport(ClipProject(project.name, listOf(segment)), resolver)
+                val singlePlan = planExport(ClipProject(project.name, listOf(segment)), resolver, includeDisabled = true)
                 val segDur = when (singlePlan) {
                     is ExportPlan.Ready -> singlePlan.filmMillis
                     is ExportPlan.Blocked -> segment.durationMillis

@@ -5,20 +5,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +80,65 @@ internal fun MediaThumbnailPlaceholder(loading: Boolean, onRetry: () -> Unit, mo
     }
 }
 
+/**
+ * 统一的高对比度视频时长角标（带时钟图标 + 等宽粗体数字），用于媒体库/导出/剪辑草稿封面及详情栏。
+ */
+@Composable
+internal fun VideoDurationBadge(
+    text: String,
+    onImage: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    val isDark = AppleColors.isDark
+    val shape = RoundedCornerShape(if (compact) 5.dp else 7.dp)
+    val bg = when {
+        onImage -> Color(0xE00B0D14)
+        isDark -> Color(0xFF202430)
+        else -> AppleColors.CardBackground.copy(alpha = 0.96f)
+    }
+    val border = when {
+        onImage -> Color.White.copy(alpha = 0.24f)
+        isDark -> Color.White.copy(alpha = 0.20f)
+        else -> Color(0xFF141826).copy(alpha = 0.18f)
+    }
+    val ink = if (onImage) Color.White else AppleColors.LabelPrimary
+    val iconTint = if (onImage) Color.White.copy(alpha = 0.92f) else AppleColors.Accent
+    Row(
+        modifier = modifier
+            .shadow(
+                elevation = if (onImage) 3.dp else 1.5.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (onImage) 0.35f else 0.12f),
+                spotColor = Color.Black.copy(alpha = if (onImage) 0.45f else 0.16f),
+            )
+            .clip(shape)
+            .background(bg)
+            .border(width = 0.85.dp, color = border, shape = shape)
+            .padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.5.dp else 3.5.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Schedule,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(if (compact) 11.dp else 13.dp),
+        )
+        Text(
+            text = text,
+            fontSize = if (compact) 11.5.sp else 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = ink,
+            style = TabularNumberStyle,
+            maxLines = 1,
+        )
+    }
+}
+
 /** Shared content-list language; file/session ownership stays in each screen's callbacks. */
 @Composable
 internal fun MediaListItem(
@@ -91,6 +154,7 @@ internal fun MediaListItem(
     playable: Boolean = true,
     detailLabel: String = "详情",
     onActivate: () -> Unit = onDetail,
+    durationLabel: String? = null,
 ) {
     Row(modifier.fillMaxWidth().clip(AppDimens.RadiusCard).background(AppleColors.CardBackground)
         .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
@@ -103,6 +167,14 @@ internal fun MediaListItem(
         Box(Modifier.width(128.dp).height(78.dp).clip(AppDimens.RadiusControl)) {
             if (thumbnail != null) Image(thumbnail, "本文件缩略图", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else MediaThumbnailPlaceholder(thumbnailLoading, onRetryThumbnail, Modifier.fillMaxSize())
+            if (!durationLabel.isNullOrBlank()) {
+                VideoDurationBadge(
+                    text = durationLabel,
+                    onImage = thumbnail != null,
+                    compact = true,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
+                )
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AppTooltip(title) {

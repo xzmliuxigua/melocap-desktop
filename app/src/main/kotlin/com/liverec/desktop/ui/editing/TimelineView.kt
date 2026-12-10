@@ -35,11 +35,17 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FirstPage
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -213,6 +219,14 @@ fun TimelineView(
     onApplyGiftRange: ((GiftHighlightMarker) -> Unit)? = null,
     showDanmaku: Boolean = true,
     showGiftHighlights: Boolean = true,
+    onTrimLeftToPlayhead: (() -> Unit)? = null,
+    onTrimRightToPlayhead: (() -> Unit)? = null,
+    onFreezeFrame: (() -> Unit)? = null,
+    onToggleReverse: ((Int) -> Unit)? = null,
+    onToggleDisable: ((Int) -> Unit)? = null,
+    onToggleMute: ((Int) -> Unit)? = null,
+    canTrimLeft: Boolean = false,
+    canTrimRight: Boolean = false,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -579,6 +593,7 @@ fun TimelineView(
                 }
             },
     ) {
+        val selectedSeg = segments.getOrNull(selectedIndex)
         Column(modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp)) {
             TimelineToolbar(
                 magnetEnabled = magnetEnabled,
@@ -588,6 +603,12 @@ fun TimelineView(
                 canRedo = canRedo,
                 canSplit = canSplit,
                 hasSelection = selectedIndex in segments.indices,
+                selectedIndex = selectedIndex,
+                selectedIsVideo = selectedSeg is ClipSegment.Video,
+                selectedReversed = (selectedSeg as? ClipSegment.Video)?.reversed == true,
+                selectedDisabled = selectedSeg?.disabled == true,
+                canTrimLeft = canTrimLeft,
+                canTrimRight = canTrimRight,
                 markInMs = markInMs,
                 markOutMs = markOutMs,
                 onMarkIn = onMarkIn,
@@ -597,6 +618,11 @@ fun TimelineView(
                 onRedo = onRedo,
                 onSplit = onSplit,
                 onDelete = onDelete,
+                onTrimLeftToPlayhead = onTrimLeftToPlayhead,
+                onTrimRightToPlayhead = onTrimRightToPlayhead,
+                onFreezeFrame = onFreezeFrame,
+                onToggleReverse = onToggleReverse,
+                onToggleDisable = onToggleDisable,
                 onQuickSave = onQuickSave,
                 onToggleMagnet = onToggleMagnet,
                 onFit = {
@@ -753,6 +779,14 @@ fun TimelineView(
                                             onSplit = onSplit,
                                             onDelete = onDelete,
                                             canSplit = canSplit,
+                                            onTrimLeftToPlayhead = onTrimLeftToPlayhead,
+                                            onTrimRightToPlayhead = onTrimRightToPlayhead,
+                                            onFreezeFrame = onFreezeFrame,
+                                            onToggleReverse = onToggleReverse,
+                                            onToggleDisable = onToggleDisable,
+                                            onToggleMute = onToggleMute,
+                                            canTrimLeft = canTrimLeft,
+                                            canTrimRight = canTrimRight,
                                         )
                                     }
                                 }
@@ -832,6 +866,12 @@ private fun TimelineToolbar(
     canRedo: Boolean,
     canSplit: Boolean,
     hasSelection: Boolean,
+    selectedIndex: Int,
+    selectedIsVideo: Boolean,
+    selectedReversed: Boolean,
+    selectedDisabled: Boolean,
+    canTrimLeft: Boolean,
+    canTrimRight: Boolean,
     markInMs: Long?,
     markOutMs: Long?,
     onMarkIn: (() -> Unit)?,
@@ -841,6 +881,11 @@ private fun TimelineToolbar(
     onRedo: () -> Unit,
     onSplit: () -> Unit,
     onDelete: () -> Unit,
+    onTrimLeftToPlayhead: (() -> Unit)?,
+    onTrimRightToPlayhead: (() -> Unit)?,
+    onFreezeFrame: (() -> Unit)?,
+    onToggleReverse: ((Int) -> Unit)?,
+    onToggleDisable: ((Int) -> Unit)?,
     onQuickSave: () -> Unit,
     onToggleMagnet: () -> Unit,
     onFit: () -> Unit,
@@ -857,6 +902,33 @@ private fun TimelineToolbar(
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
         ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
         ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
+        if (onTrimLeftToPlayhead != null) {
+            ToolIcon(Icons.Default.FirstPage, "裁剪至播放头左侧 (Q)", canTrimLeft, onTrimLeftToPlayhead)
+        }
+        if (onTrimRightToPlayhead != null) {
+            ToolIcon(Icons.AutoMirrored.Filled.LastPage, "裁剪至播放头右侧 (W)", canTrimRight, onTrimRightToPlayhead)
+        }
+        if (onFreezeFrame != null) {
+            ToolIcon(Icons.Default.PhotoCamera, "在播放头定格 (3s)", hasSelection, onFreezeFrame)
+        }
+        if (onToggleReverse != null) {
+            ToolIcon(
+                icon = Icons.Default.Replay,
+                description = if (selectedReversed) "关闭视频倒放" else "开启视频倒放",
+                enabled = selectedIsVideo,
+                onClick = { onToggleReverse(selectedIndex) },
+                active = selectedIsVideo && selectedReversed,
+            )
+        }
+        if (onToggleDisable != null) {
+            ToolIcon(
+                icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                description = if (selectedDisabled) "启用选中片段 (V)" else "隐藏选中片段 (V)",
+                enabled = hasSelection,
+                onClick = { onToggleDisable(selectedIndex) },
+                active = hasSelection && selectedDisabled,
+            )
+        }
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
         if (onMarkIn != null) {
@@ -909,6 +981,7 @@ private fun ToolIcon(
     description: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    active: Boolean = false,
 ) {
     AppTooltip(text = description) {
         IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(30.dp)) {
@@ -916,7 +989,11 @@ private fun ToolIcon(
                 imageVector = icon,
                 contentDescription = description,
                 modifier = Modifier.size(16.dp),
-                tint = if (enabled) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.35f),
+                tint = when {
+                    !enabled -> EditorColors.TextSecondary.copy(alpha = 0.35f)
+                    active -> EditorColors.Accent
+                    else -> EditorColors.TextPrimary
+                },
             )
         }
     }
@@ -1303,6 +1380,14 @@ private fun TrackContent(
     onSplit: () -> Unit,
     onDelete: () -> Unit,
     canSplit: Boolean,
+    onTrimLeftToPlayhead: (() -> Unit)? = null,
+    onTrimRightToPlayhead: (() -> Unit)? = null,
+    onFreezeFrame: (() -> Unit)? = null,
+    onToggleReverse: ((Int) -> Unit)? = null,
+    onToggleDisable: ((Int) -> Unit)? = null,
+    onToggleMute: ((Int) -> Unit)? = null,
+    canTrimLeft: Boolean = false,
+    canTrimRight: Boolean = false,
 ) {
     val density = LocalDensity.current
 
@@ -1328,6 +1413,14 @@ private fun TrackContent(
     val currentOnSplit by rememberUpdatedState(onSplit)
     val currentOnDelete by rememberUpdatedState(onDelete)
     val currentCanSplit by rememberUpdatedState(canSplit)
+    val currentOnTrimLeft by rememberUpdatedState(onTrimLeftToPlayhead)
+    val currentOnTrimRight by rememberUpdatedState(onTrimRightToPlayhead)
+    val currentOnFreeze by rememberUpdatedState(onFreezeFrame)
+    val currentOnToggleReverse by rememberUpdatedState(onToggleReverse)
+    val currentOnToggleDisable by rememberUpdatedState(onToggleDisable)
+    val currentOnToggleMute by rememberUpdatedState(onToggleMute)
+    val currentCanTrimLeft by rememberUpdatedState(canTrimLeft)
+    val currentCanTrimRight by rememberUpdatedState(canTrimRight)
     val currentOnResizeFromOrigin by rememberUpdatedState(onResizeFromOrigin)
     val currentIsMagnetActive by rememberUpdatedState(isMagnetActive)
     val currentReadPlayheadMs by rememberUpdatedState(readPlayheadMs)
@@ -1507,6 +1600,9 @@ private fun TrackContent(
                                 cover = segmentCovers[segment.id],
                                 coverCache = coverCache,
                                 dragging = isDragged,
+                                reversed = (segment as? ClipSegment.Video)?.reversed == true,
+                                disabled = segment.disabled,
+                                muted = (segment as? ClipSegment.Video)?.muted == true,
                                 modifier = Modifier
                                     .offset { IntOffset(visualSlice.screenLeftPx.roundToInt(), 0) }
                                     .zIndex(if (isDragged) 10f else 1f)
@@ -1538,13 +1634,41 @@ private fun TrackContent(
                                         })
                                         add(ContextMenuItem("选择片段") { currentOnSelect(index) })
                                         if (currentCanSplit || index == selectedIndex) {
-                                            add(ContextMenuItem("在播放头处分割") { currentOnSplit() })
+                                            add(ContextMenuItem("在播放头处分割 (S)") { currentOnSplit() })
+                                        }
+                                        val segNow = latest[index]
+                                        if (currentCanTrimLeft) {
+                                            currentOnTrimLeft?.let { trimLeft ->
+                                                add(ContextMenuItem("裁剪至播放头左侧 (Q)") { trimLeft() })
+                                            }
+                                        }
+                                        if (currentCanTrimRight) {
+                                            currentOnTrimRight?.let { trimRight ->
+                                                add(ContextMenuItem("裁剪至播放头右侧 (W)") { trimRight() })
+                                            }
+                                        }
+                                        currentOnFreeze?.let { freeze ->
+                                            add(ContextMenuItem("在播放头定格 (3s)") {
+                                                currentOnSelect(index)
+                                                freeze()
+                                            })
                                         }
                                         currentOnSetMarksToSegment?.let { setRange ->
                                             add(ContextMenuItem("设为入出点区间") { setRange(index) })
                                         }
                                         currentOnDuplicate?.let { duplicate ->
-                                            add(ContextMenuItem("复制片段副本") { duplicate(index) })
+                                            add(ContextMenuItem("复制片段副本 (Ctrl+D)") { duplicate(index) })
+                                        }
+                                        if (segNow is ClipSegment.Video) {
+                                            currentOnToggleReverse?.let { toggleReverse ->
+                                                add(ContextMenuItem(if (segNow.reversed) "关闭倒放" else "开启倒放") { toggleReverse(index) })
+                                            }
+                                            currentOnToggleMute?.let { toggleMute ->
+                                                add(ContextMenuItem(if (segNow.muted) "取消静音 (M)" else "静音片段 (M)") { toggleMute(index) })
+                                            }
+                                        }
+                                        currentOnToggleDisable?.let { toggleDisable ->
+                                            add(ContextMenuItem(if (segNow.disabled) "启用片段 (V)" else "隐藏片段 (V)") { toggleDisable(index) })
                                         }
                                         add(ContextMenuItem("删除片段") {
                                             val currentSegments = segmentsState.value
@@ -1798,6 +1922,9 @@ private fun ClipBlock(
     cover: File?,
     coverCache: CoverFrameCache,
     dragging: Boolean,
+    reversed: Boolean = false,
+    disabled: Boolean = false,
+    muted: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val leftRadius = if (showsLeftEdge) 6.dp else 0.dp
@@ -1813,7 +1940,14 @@ private fun ClipBlock(
     Box(
         modifier = modifier
             .width(width)
-            .graphicsLayer { alpha = if (dragging) 0.88f else 1f }
+            .graphicsLayer {
+                alpha = when {
+                    dragging && disabled -> 0.55f
+                    dragging -> 0.88f
+                    disabled -> 0.48f
+                    else -> 1f
+                }
+            }
             .background(if (selected) EditorColors.ClipBase else EditorColors.Raised, shape)
             .border(
                 width = if (dragging || selected) 2.dp else 1.dp,
@@ -1824,25 +1958,74 @@ private fun ClipBlock(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (width >= 56.dp) {
-                Text(
-                    text = "第 ${index + 1} 段",
-                    color = if (selected) EditorColors.TextPrimary else EditorColors.TextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                    style = TabularNumberStyle,
+                Row(
                     modifier = Modifier
                         .background(if (selected) EditorColors.ClipBase else EditorColors.Raised)
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 1.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "第 ${index + 1} 段",
+                        color = if (selected) EditorColors.TextPrimary else EditorColors.TextSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
+                        style = TabularNumberStyle,
+                    )
+                    if (width >= 82.dp) {
+                        if (disabled) {
+                            Text(
+                                text = "已隐藏",
+                                color = EditorColors.Danger,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        } else if (reversed) {
+                            Text(
+                                text = "倒放",
+                                color = EditorColors.Accent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        } else if (muted) {
+                            Text(
+                                text = "静音",
+                                color = EditorColors.TextSecondary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
-            Filmstrip(
-                cover = cover,
-                tilePhasePx = tilePhasePx,
-                modifier = Modifier.fillMaxSize(),
-                cache = coverCache,
-            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                Filmstrip(
+                    cover = cover,
+                    tilePhasePx = tilePhasePx,
+                    modifier = Modifier.fillMaxSize(),
+                    cache = coverCache,
+                )
+                if (disabled) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val step = 12.dp.toPx()
+                        var x = -size.height
+                        while (x < size.width + size.height) {
+                            drawLine(
+                                color = Color.Black.copy(alpha = 0.28f),
+                                start = Offset(x, size.height),
+                                end = Offset(x + size.height, 0f),
+                                strokeWidth = 2.dp.toPx(),
+                            )
+                            x += step
+                        }
+                    }
+                }
+            }
         }
     }
 }

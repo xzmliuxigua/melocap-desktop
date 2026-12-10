@@ -207,6 +207,9 @@ internal fun PlatformPassCard(
     onStopReplay: (() -> Unit)? = null,
     isReplayPinned: Boolean = false,
     onForwardCaptureReplay: (() -> Unit)? = null,
+    isDragOverlay: Boolean = false,
+    suppressHover: Boolean = false,
+    showDragHint: Boolean = false,
 ) {
     val streamer = row.streamer
     val isDark = AppleColors.isDark
@@ -261,32 +264,22 @@ internal fun PlatformPassCard(
     }
     val avatarColor = avatarVisual.dominantColor
 
-    val motionEnabled = allowMotion
+    val motionEnabled = allowMotion && !suppressHover
     val hoverState = remember { PassCardHoverState() }
+    var pointerHovered by remember { mutableStateOf(false) }
     val cardInteraction = remember { MutableInteractionSource() }
     val cardBg = AppleColors.CardBackground
     val hairlineBorder = AppleColors.HairlineBorder
 
     Box(modifier = modifier) {
-        ContextMenuArea(items = {
-            monitorActions(row, replaySession, isReplayPinned).map { action ->
-                ContextMenuItem(monitorActionLabel(action, replaySession, isReplayPinned)) {
-                    when (action) {
-                        MonitorRoomAction.SaveReplay -> saveReplay()
-                        MonitorRoomAction.ForwardCaptureReplay -> forwardCaptureReplay()
-                        MonitorRoomAction.StartReplay -> startReplay()
-                        MonitorRoomAction.StopReplay -> stopReplay()
-                        else -> onAction(action)
-                    }
-                }
-            }
-        }) {
+        val cardContent: @Composable () -> Unit = {
             val cardModifier = Modifier
                 .fillMaxWidth()
                 .height(PassCardHeight)
-                .testTag("monitor-row:${streamer.id}")
+                .then(if (isDragOverlay) Modifier else Modifier.testTag("monitor-row:${streamer.id}"))
                 .pointerInput(motionEnabled) {
                     if (!motionEnabled) {
+                        pointerHovered = false
                         hoverState.hoverAlpha.snapTo(0f)
                         return@pointerInput
                     }
@@ -303,6 +296,7 @@ internal fun PlatformPassCard(
                                             hoverState.pointerY = pos.y
                                             if (!isHovered) {
                                                 isHovered = true
+                                                pointerHovered = true
                                                 alphaJob?.cancel()
                                                 alphaJob = launch {
                                                     hoverState.hoverAlpha.animateTo(1f, PassCardHoverSpring)
@@ -313,6 +307,7 @@ internal fun PlatformPassCard(
                                     PointerEventType.Exit -> {
                                         if (isHovered) {
                                             isHovered = false
+                                            pointerHovered = false
                                             alphaJob?.cancel()
                                             alphaJob = launch {
                                                 hoverState.hoverAlpha.animateTo(0f, PassCardHoverSpring)
@@ -657,7 +652,7 @@ internal fun PlatformPassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(trigger)
-                            .testTag("monitor-details:${streamer.id}")
+                            .then(if (isDragOverlay) Modifier else Modifier.testTag("monitor-details:${streamer.id}"))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -694,7 +689,7 @@ internal fun PlatformPassCard(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (replaySession != null) {
-                            ReplayPassStatus(replaySession, replayHotkey, allowMotion)
+                            ReplayPassStatus(replaySession, replayHotkey, allowMotion, showTestTags = !isDragOverlay)
                             MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
                             ReplayBufferProgress(replaySession, Modifier.height(3.dp))
                         } else {
@@ -703,7 +698,7 @@ internal fun PlatformPassCard(
                                     text = status.label,
                                     color = StatusColors.Recording,
                                     isPulsing = allowMotion,
-                                    modifier = Modifier.testTag("monitor-pulse:${streamer.id}"),
+                                    modifier = if (isDragOverlay) Modifier else Modifier.testTag("monitor-pulse:${streamer.id}"),
                                 )
                             } else if (isDark) {
                                 DesktopStatusBadge(status.copy(detail = null))
@@ -819,6 +814,34 @@ internal fun PlatformPassCard(
                 }
             }
         }
+        if (isDragOverlay) {
+            cardContent()
+        } else {
+            ContextMenuArea(items = {
+                monitorActions(row, replaySession, isReplayPinned).map { action ->
+                    ContextMenuItem(monitorActionLabel(action, replaySession, isReplayPinned)) {
+                        when (action) {
+                            MonitorRoomAction.SaveReplay -> saveReplay()
+                            MonitorRoomAction.ForwardCaptureReplay -> forwardCaptureReplay()
+                            MonitorRoomAction.StartReplay -> startReplay()
+                            MonitorRoomAction.StopReplay -> stopReplay()
+                            else -> onAction(action)
+                        }
+                    }
+                }
+            }) {
+                cardContent()
+            }
+            if (showDragHint) {
+                CardDragGripBadge(
+                    visible = pointerHovered && !suppressHover,
+                    accentColor = platformAccent,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 8.dp, top = 8.dp),
+                )
+            }
+        }
     }
 }
 
@@ -896,7 +919,12 @@ internal fun ReplaySaveButton(
 }
 
 @Composable
-private fun ReplayPassStatus(replaySession: ReplaySession, hotkeyLabel: String?, allowMotion: Boolean) {
+private fun ReplayPassStatus(
+    replaySession: ReplaySession,
+    hotkeyLabel: String?,
+    allowMotion: Boolean,
+    showTestTags: Boolean = true,
+) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (replaySession.manualCapturing) {
             val targetSeconds = replaySession.manualCaptureTargetSeconds
@@ -909,7 +937,7 @@ private fun ReplayPassStatus(replaySession: ReplaySession, hotkeyLabel: String?,
                 text = captureLabel,
                 color = StatusColors.Live,
                 isPulsing = allowMotion,
-                modifier = Modifier.testTag("replay-manual-capturing-badge"),
+                modifier = if (showTestTags) Modifier.testTag("replay-manual-capturing-badge") else Modifier,
             )
         } else {
             ReplayStatusBadge(replaySession, allowMotion)

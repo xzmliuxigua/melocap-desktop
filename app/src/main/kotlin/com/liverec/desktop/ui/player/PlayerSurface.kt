@@ -468,6 +468,7 @@ private fun DanmakuLayer(
 
     // 整层弹幕画布仅在外层套唯一 1 个离屏 alpha 图层，彻底消灭每条弹幕每帧 saveLayer/restore，
     // 同时保持「描边+填充先合成、再一次性应用透明度」与硬压制 1:1 像素一致。
+    val safeOffsetMillis = remember(style) { style.sanitized().offsetMillis }
     Canvas(
         modifier = Modifier
             .fillMaxSize()
@@ -482,7 +483,7 @@ private fun DanmakuLayer(
     ) {
         val snap = activeSnapshot ?: return@Canvas
         val track = snap.track
-        val nowMillis = positionMillisProvider()
+        val nowMillis = positionMillisProvider() - safeOffsetMillis
         val travel = track.travelMillis
         val windowStart = nowMillis - travel
         val originTopY = dy + effectiveTopMargin

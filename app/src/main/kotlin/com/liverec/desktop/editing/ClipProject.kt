@@ -150,6 +150,7 @@ sealed interface ClipSegment {
     val id: String
     val source: ClipSource
     val range: ClipRange
+    val disabled: Boolean
 
     /** 它在成片里占多长。 */
     val durationMillis: Long
@@ -162,6 +163,8 @@ sealed interface ClipSegment {
         val volume: Float = ClipProject.DEFAULT_VOLUME,
         val muted: Boolean = false,
         val speed: Float = ClipProject.DEFAULT_SPEED,
+        val reversed: Boolean = false,
+        override val disabled: Boolean = false,
     ) : ClipSegment {
         val inMillis: Long get() = range.startMillis
         val outMillis: Long get() = range.endMillis
@@ -187,6 +190,7 @@ sealed interface ClipSegment {
         override val id: String = java.util.UUID.randomUUID().toString(),
         override val source: ClipSource,
         override val durationMillis: Long,
+        override val disabled: Boolean = false,
     ) : ClipSegment {
         override val range: ClipRange get() = ClipRange(0L, durationMillis)
 
@@ -282,18 +286,21 @@ fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
                     volume = sanitizeVolume(segment.volume),
                     muted = segment.muted,
                     speed = sanitizeSpeed(segment.speed),
+                    reversed = segment.reversed,
+                    disabled = segment.disabled,
                 )
             }
         }
         is ClipSegment.Still -> {
             if (source.kind != ClipSourceKind.FILE) return null
             ClipSegment.Still(
-                id,
-                source,
-                segment.durationMillis.coerceIn(
+                id = id,
+                source = source,
+                durationMillis = segment.durationMillis.coerceIn(
                     ClipProject.MIN_STILL_MILLIS,
                     ClipProject.MAX_STILL_MILLIS,
                 ),
+                disabled = segment.disabled,
             )
         }
     }
@@ -324,6 +331,8 @@ private const val KEY_ID = "id"
 private const val KEY_VOLUME = "volume"
 private const val KEY_MUTED = "muted"
 private const val KEY_SPEED = "speed"
+private const val KEY_REVERSED = "reversed"
+private const val KEY_DISABLED = "disabled"
 private const val TYPE_VIDEO = "video"
 private const val TYPE_STILL = "still"
 
@@ -351,10 +360,21 @@ fun encodeClipProject(project: ClipProject): String {
                 if (kotlin.math.abs(cleanSpeed - ClipProject.DEFAULT_SPEED) > 0.0001f) {
                     obj.put(KEY_SPEED, cleanSpeed.toDouble())
                 }
+                if (s.reversed) {
+                    obj.put(KEY_REVERSED, true)
+                }
+                if (s.disabled) {
+                    obj.put(KEY_DISABLED, true)
+                }
             }
-            is ClipSegment.Still -> obj
-                .put(KEY_TYPE, TYPE_STILL)
-                .put(KEY_DURATION, s.durationMillis)
+            is ClipSegment.Still -> {
+                obj
+                    .put(KEY_TYPE, TYPE_STILL)
+                    .put(KEY_DURATION, s.durationMillis)
+                if (s.disabled) {
+                    obj.put(KEY_DISABLED, true)
+                }
+            }
         }
         segments.put(obj)
     }
@@ -417,8 +437,15 @@ private fun decodeSegment(obj: JSONObject): ClipSegment? {
             volume = if (obj.has(KEY_VOLUME)) obj.optDouble(KEY_VOLUME, ClipProject.DEFAULT_VOLUME.toDouble()).toFloat() else ClipProject.DEFAULT_VOLUME,
             muted = obj.optBoolean(KEY_MUTED, false),
             speed = if (obj.has(KEY_SPEED)) obj.optDouble(KEY_SPEED, ClipProject.DEFAULT_SPEED.toDouble()).toFloat() else ClipProject.DEFAULT_SPEED,
+            reversed = obj.optBoolean(KEY_REVERSED, false),
+            disabled = obj.optBoolean(KEY_DISABLED, false),
         )
-        TYPE_STILL -> ClipSegment.Still(id, source, obj.optLong(KEY_DURATION, -1L))
+        TYPE_STILL -> ClipSegment.Still(
+            id = id,
+            source = source,
+            durationMillis = obj.optLong(KEY_DURATION, -1L),
+            disabled = obj.optBoolean(KEY_DISABLED, false),
+        )
         // 认不出的种类直接丢掉这一段。当成视频或图片都是猜，而猜出来的东西
         // 会以「用户自己加的那张图不见了」的形式呈现
         else -> return null

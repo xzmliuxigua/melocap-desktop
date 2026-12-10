@@ -149,7 +149,6 @@ fun EditStreamerDialog(
                         replaySurgeWindowSeconds = cleanSurge.windowSeconds,
                         replaySurgeMinBurstCount = cleanSurge.minBurstCount,
                         replaySurgeMinMultiplier = cleanSurge.minMultiplier,
-                        replaySurgeBaselineFloor = cleanSurge.baselineFloorRatePerSec,
                         recordDanmaku = if (danmakuTouched) {
                             if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF
                         } else {

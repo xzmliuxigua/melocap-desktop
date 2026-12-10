@@ -229,6 +229,8 @@ fun PreviewPanel(
     onDanmakuTextEditingChange: (Boolean) -> Unit = {},
     danmakuPopoverExpanded: Boolean? = null,
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)? = null,
+    shuttleSpeed: Float = 0f,
+    currentSliceDisabled: Boolean = false,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -265,6 +267,8 @@ fun PreviewPanel(
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
+            shuttleSpeed = shuttleSpeed,
+            currentSliceDisabled = currentSliceDisabled,
         )
     }
 }
@@ -299,6 +303,8 @@ fun PreviewPanel(
     onDanmakuTextEditingChange: (Boolean) -> Unit = {},
     danmakuPopoverExpanded: Boolean? = null,
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)? = null,
+    shuttleSpeed: Float = 0f,
+    currentSliceDisabled: Boolean = false,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     val frameState = rememberUpdatedState(frame)
@@ -335,6 +341,8 @@ fun PreviewPanel(
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
+            shuttleSpeed = shuttleSpeed,
+            currentSliceDisabled = currentSliceDisabled,
         )
     }
 }
@@ -355,6 +363,8 @@ private fun PreviewVideoViewport(
     danmakuEmoteBitmaps: Map<String, ImageBitmap>,
     canvasWidth: Int,
     canvasHeight: Int,
+    shuttleSpeed: Float = 0f,
+    currentSliceDisabled: Boolean = false,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
     val contentSize by remember(frameState, canvasWidth, canvasHeight) {
@@ -427,6 +437,49 @@ private fun PreviewVideoViewport(
                 modifier = Modifier.testTag("preview_subtitle_overlay"),
             )
         }
+
+        if (currentSliceDisabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xD91A1D26))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "当前片段已隐藏，导出时将自动跳过",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (kotlin.math.abs(shuttleSpeed) > 0.05f) {
+            val mag = kotlin.math.abs(shuttleSpeed).roundToInt().coerceAtLeast(1)
+            val badgeText = if (shuttleSpeed > 0f) "▶▶ ${mag}×" else "◀◀ -${mag}×"
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xE00B0D14))
+                    .border(0.8.dp, EditorColors.Accent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    color = EditorColors.Accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TabularNumberStyle,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -465,11 +518,15 @@ private fun PreviewDanmakuOverlay(
         }
         val rect = metrics.rect
         if (rect.width <= 1f || rect.height <= 1f) return@BoxWithConstraints
+        val shiftedPlayheadProvider = remember(playheadMsProvider, safeStyle.offsetMillis) {
+            if (safeStyle.offsetMillis == 0L) playheadMsProvider
+            else ({ playheadMsProvider() - safeStyle.offsetMillis })
+        }
 
         if (safeStyle.showNormal) {
             PreviewScrollingDanmakuLayer(
                 items = items,
-                playheadMsProvider = playheadMsProvider,
+                playheadMsProvider = shiftedPlayheadProvider,
                 metrics = metrics,
                 emoteBitmaps = emoteBitmaps,
             )
@@ -478,7 +535,7 @@ private fun PreviewDanmakuOverlay(
         if (safeStyle.showSuperChat) {
             PreviewSuperChatLayer(
                 items = items,
-                playheadMsProvider = playheadMsProvider,
+                playheadMsProvider = shiftedPlayheadProvider,
                 metrics = metrics,
             )
         }

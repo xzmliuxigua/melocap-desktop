@@ -43,7 +43,8 @@ object DanmakuExport {
         val safeWidth = width.coerceAtLeast(1)
         val safeHeight = height.coerceAtLeast(1)
         val safeStyle = style.sanitized()
-        val prepared = if (filter != null) DanmakuFilter.apply(items, filter) else items
+        val filtered = if (filter != null) DanmakuFilter.apply(items, filter) else items
+        val prepared = shiftDanmakuItemsForExport(filtered, safeStyle.offsetMillis)
 
         val fontSizePx = DanmakuLayout.fontSizeFor(safeHeight.toFloat(), safeStyle.fontScale)
         val fontSize = DanmakuLayout.fontSizeFor(safeHeight, safeStyle.fontScale)
@@ -57,10 +58,12 @@ object DanmakuExport {
         val outlineWidth = DanmakuLayout.outlineWidthFor(fontSizePx).coerceAtLeast(1f)
 
         val sorted = prepared.filter { item ->
-            item.text.isNotEmpty() && when (item.kind) {
-                DanmakuKind.SUPER_CHAT -> safeStyle.showSuperChat
-                else -> safeStyle.showNormal
-            }
+            item.text.isNotEmpty() &&
+                item.atMillis + travelMillis > 0L &&
+                when (item.kind) {
+                    DanmakuKind.SUPER_CHAT -> safeStyle.showSuperChat
+                    else -> safeStyle.showNormal
+                }
         }.sortedBy { it.atMillis }
         val times = LongArray(sorted.size) { sorted[it].atMillis }
         val texts = Array(sorted.size) { escapeAss(sorted[it].text) }
@@ -113,16 +116,24 @@ object DanmakuExport {
             val lane = lanes[i]
             if (lane == DanmakuLayout.NO_LANE) continue
             val item = sorted[i]
-            val start = item.atMillis
-            val end = start + travelMillis
+            val rawStart = item.atMillis
+            val end = rawStart + travelMillis
+            if (end <= 0L) continue
+            val start = rawStart.coerceAtLeast(0L)
             val y = topMargin + lane * laneHeight
             val textWidth = widths[i]
+            val startXArg = if (rawStart < 0L) {
+                val elapsedRatio = (-rawStart).toDouble() / travelMillis.toDouble()
+                fmt((safeWidth - elapsedRatio * (safeWidth + textWidth)).toFloat())
+            } else {
+                safeWidth.toString()
+            }
 
             out.append("Dialogue: 0,")
                 .append(assTime(start)).append(',').append(assTime(end))
                 .append(",Danmaku,,0,0,0,,")
                 .append("{\\an7\\move(")
-                .append(safeWidth).append(',').append(fmt(y)).append(',')
+                .append(startXArg).append(',').append(fmt(y)).append(',')
                 .append(fmt(-textWidth)).append(',').append(fmt(y))
                 .append(")\\c").append(assInlineColor(rgbFor(item.kind)))
                 .append('}')
@@ -154,7 +165,8 @@ object DanmakuExport {
         val safeStyle = style.sanitized()
         val effectiveNormal = includeNormal && safeStyle.showNormal
         val effectiveSuperChat = includeSuperChat && safeStyle.showSuperChat
-        val prepared = if (filter != null) DanmakuFilter.apply(items, filter) else items
+        val filtered = if (filter != null) DanmakuFilter.apply(items, filter) else items
+        val prepared = shiftDanmakuItemsForExport(filtered, safeStyle.offsetMillis)
 
         val fontSizePx = DanmakuLayout.fontSizeFor(safeHeight.toFloat(), safeStyle.fontScale)
         val fontSize = DanmakuLayout.fontSizeFor(safeHeight, safeStyle.fontScale)
@@ -305,8 +317,9 @@ object DanmakuExport {
         val safeStyle = style.sanitized()
         val bounds = sortedSetOf<Long>()
         scItems.forEach { sc ->
-            val start = sc.atMillis.coerceAtLeast(0L)
-            val end = start + SuperChatLogic.effectiveHoldMillis(sc)
+            val rawStart = sc.atMillis
+            val end = rawStart + SuperChatLogic.effectiveHoldMillis(sc)
+            val start = rawStart.coerceAtLeast(0L)
             if (end > start) {
                 bounds += start
                 bounds += end
@@ -629,6 +642,15 @@ object DanmakuExport {
             (centis / 100) % 60,
             centis % 100,
         )
+    }
+
+    /** 按用户设定的时间偏移量统一平移弹幕时间轴，保持全链路相对时序一致。 */
+    internal fun shiftDanmakuItemsForExport(
+        items: List<DanmakuItem>,
+        offsetMillis: Long,
+    ): List<DanmakuItem> {
+        if (offsetMillis == 0L || items.isEmpty()) return items
+        return items.map { item -> item.copy(atMillis = item.atMillis + offsetMillis) }
     }
 
     internal fun escapeAss(text: String): String = buildString(text.length) {

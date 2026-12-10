@@ -43,7 +43,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 弹幕刷屏触发灵敏度 4 项精细滑块编辑器（全局默认与单直播间设置共用，无三档预设概念）。
+ * 弹幕刷屏触发灵敏度 3 项精细滑块编辑器（全局默认与单直播间设置共用，无三档预设概念）。
  */
 @Composable
 fun ReplaySurgeParamsEditor(
@@ -166,26 +166,6 @@ fun ReplaySurgeParamsEditor(
             numericStep = 0.1,
             onCommitNumeric = { v ->
                 onChange(clean.copy(minMultiplier = v).sanitized())
-            },
-        )
-
-        ReplaySurgeParamSliderRow(
-            label = "冷清房间保底语速",
-            readout = "${String.format(Locale.ROOT, "%.2f", clean.baselineFloorRatePerSec)} 条/秒",
-            helper = "冷清直播间的保底平时语速，越高越不容易误触发",
-            value = clean.baselineFloorRatePerSec.toFloat(),
-            valueRange = MonitorConfig.MIN_REPLAY_SURGE_BASELINE_FLOOR.toFloat()..
-                MonitorConfig.MAX_REPLAY_SURGE_BASELINE_FLOOR.toFloat(),
-            onValueChange = { raw ->
-                val stepped = (raw * 20f).roundToInt() / 20.0
-                onChange(clean.copy(baselineFloorRatePerSec = stepped).sanitized())
-            },
-            sliderTag = "$tagPrefix-floor-slider",
-            decimals = 2,
-            unitSuffix = "条/秒",
-            numericStep = 0.05,
-            onCommitNumeric = { v ->
-                onChange(clean.copy(baselineFloorRatePerSec = v).sanitized())
             },
         )
     }

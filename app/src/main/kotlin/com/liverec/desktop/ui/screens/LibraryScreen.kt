@@ -122,6 +122,7 @@ import com.liverec.desktop.ui.components.AppToastHost
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.AvatarPaletteCache
+import com.liverec.desktop.ui.components.CardDragGripBadge
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
 import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
@@ -133,6 +134,7 @@ import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTonalButton
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.DraggableCardGrid
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadPanel
@@ -146,7 +148,9 @@ import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.StudioSummary
 import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.applyVisibleSubsetOrder
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.isDrillForwardTransition
@@ -393,8 +397,14 @@ fun LibraryScreen(
                 s.roomId.contains(searchQuery, ignoreCase = true)
         }
     }
-    val groups = remember(visibleSessions) { groupSessions(visibleSessions) }
-    val allGroups = remember(sessions) { groupSessions(sessions) }
+    val rawGroups = remember(visibleSessions) { groupSessions(visibleSessions) }
+    val rawAllGroups = remember(sessions) { groupSessions(sessions) }
+    val groups = remember(rawGroups, config.libraryRoomOrder) {
+        applyRoomGroupOrder(rawGroups, config.libraryRoomOrder)
+    }
+    val allGroups = remember(rawAllGroups, config.libraryRoomOrder) {
+        applyRoomGroupOrder(rawAllGroups, config.libraryRoomOrder)
+    }
     val openGroup = resolveVisibleMediaRoom(openRoomKey, groups)
     val contentState = mediaLoadState(loaded && !(scanning && sessions.isEmpty()), scanError,
         visibleSessions.size, searchQuery.ifBlank { if (platform != null) "平台筛选" else "" })
@@ -525,48 +535,51 @@ fun LibraryScreen(
                 if (group == null) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val columns = if (maxWidth >= 560.dp) 2 else 1
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(columns),
-                            state = roomGridState,
-                            modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(roomGridState),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
-                        ) {
-                            items(
-                                items = groups,
-                                key = { it.key },
-                                contentType = { "room_group_card" },
-                            ) { g ->
-                                val roomPairKey = "${g.platformKey}:${g.roomId}"
-                                val isLive = g.key in activeSessionKeys || roomPairKey in activeSessionKeys
-                                val isKeepForever = roomPairKey in keepForeverRoomKeys
-                                Box(
-                                    modifier = Modifier.animateItem(
-                                        fadeInSpec = tween(AppMotion.PageEnterMs),
-                                        placementSpec = AppMotion.PlacementSpring,
-                                        fadeOutSpec = tween(AppMotion.QuickDurationMs),
-                                    ),
-                                ) {
-                                    RoomGroupRow(
-                                        group = g,
-                                        directory = directory,
-                                        isLive = isLive,
-                                        isKeepForever = isKeepForever,
-                                        onClick = { openRoomKey = g.key },
-                                        onInspectLatestDanmaku = {
-                                            g.sessions.maxByOrNull { it.startedAtMillis }?.let {
-                                                inspectingDanmakuSession = it
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        AppVerticalScrollbar(
+                        val isDark = AppleColors.isDark
+                        val fallbackBorderAccent = AppleColors.Accent
+                        DraggableCardGrid(
+                            items = groups,
+                            key = { it.key },
+                            columns = columns,
                             gridState = roomGridState,
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
-                        )
+                            contentType = { "room_group_card" },
+                            dragEnabled = groups.size > 1,
+                            itemBorderColor = { g ->
+                                PlatformId.fromKey(g.platformKey)?.let { PlatformBrand.accentBarOf(it, isDark) }
+                                    ?: fallbackBorderAccent
+                            },
+                            onReorderCommit = { reorderedVisibleKeys ->
+                                val nextOrder = applyVisibleSubsetOrder(
+                                    allIds = allGroups.map { it.key },
+                                    reorderedVisibleIds = reorderedVisibleKeys,
+                                )
+                                MonitorHost.store.updateConfig { it.copy(libraryRoomOrder = nextOrder) }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        ) { g, isPlaceholder, isDragOverlay, dragActive ->
+                            val roomPairKey = "${g.platformKey}:${g.roomId}"
+                            val isLive = g.key in activeSessionKeys || roomPairKey in activeSessionKeys
+                            val isKeepForever = roomPairKey in keepForeverRoomKeys
+                            RoomGroupRow(
+                                group = g,
+                                directory = directory,
+                                isLive = isLive,
+                                isKeepForever = isKeepForever,
+                                onClick = { openRoomKey = g.key },
+                                onInspectLatestDanmaku = {
+                                    g.sessions.maxByOrNull { it.startedAtMillis }?.let {
+                                        inspectingDanmakuSession = it
+                                    }
+                                },
+                                isDragOverlay = isDragOverlay,
+                                suppressHover = dragActive || isPlaceholder,
+                                showDragHint = groups.size > 1,
+                                canResetOrder = config.libraryRoomOrder.isNotEmpty(),
+                                onResetOrder = {
+                                    MonitorHost.store.updateConfig { it.copy(libraryRoomOrder = emptyList()) }
+                                },
+                            )
+                        }
                     }
                 } else {
                     Column(
@@ -1017,6 +1030,11 @@ internal fun RoomGroupRow(
     allowMotion: Boolean = true,
     allowDiskAvatarLookup: Boolean = true,
     previewBitmap: ImageBitmap? = null,
+    isDragOverlay: Boolean = false,
+    suppressHover: Boolean = false,
+    showDragHint: Boolean = false,
+    canResetOrder: Boolean = false,
+    onResetOrder: () -> Unit = {},
 ) {
     val labels = roomLabelsOf(
         platformKey = group.platformKey,
@@ -1065,10 +1083,11 @@ internal fun RoomGroupRow(
     val avatarColor = avatarVisual.dominantColor
 
     // 指针悬停位置与过渡透明度完全下沉到绘制期/graphicsLayer 读取，鼠标移动 0 组合期重组
+    val hoverMotionEnabled = allowMotion && !suppressHover
     var pointerHovered by remember { mutableStateOf(false) }
     val pointerPosState = remember { mutableStateOf(Offset.Zero) }
     val hoverAlphaState = animateFloatAsState(
-        targetValue = if (pointerHovered && allowMotion) 1f else 0f,
+        targetValue = if (pointerHovered && hoverMotionEnabled) 1f else 0f,
         animationSpec = tween(durationMillis = 160, easing = AppMotion.EaseOutFluid),
         label = "lib_pass_hover",
     )
@@ -1079,21 +1098,14 @@ internal fun RoomGroupRow(
         modifier = modifier
             .fillMaxWidth()
             .height(LibraryRoomCardHeight)
-            .testTag("library-room-card:${group.key}"),
+            .then(if (isDragOverlay) Modifier else Modifier.testTag("library-room-card:${group.key}")),
     ) {
-        ContextMenuArea(
-            items = {
-                listOfNotNull(
-                    ContextMenuItem("查看该主播录播") { onClick() },
-                    if (latestHasDanmaku) ContextMenuItem("检视最新场次弹幕波形") { onInspectLatestDanmaku() } else null,
-                )
-            },
-        ) {
+        val cardContent: @Composable () -> Unit = {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(allowMotion) {
-                        if (!allowMotion) {
+                    .pointerInput(hoverMotionEnabled) {
+                        if (!hoverMotionEnabled) {
                             pointerHovered = false
                             return@pointerInput
                         }
@@ -1113,8 +1125,8 @@ internal fun RoomGroupRow(
                         }
                     }
                     .graphicsLayer {
-                        val hover = hoverAlphaState.value
-                        if (allowMotion && hover > 0.002f) {
+                        val hover = if (hoverMotionEnabled) hoverAlphaState.value else 0f
+                        if (hover > 0.002f) {
                             translationY = -hover * 2.dp.toPx()
                         }
                     }
@@ -1137,13 +1149,19 @@ internal fun RoomGroupRow(
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = rowInteraction, indication = null, role = Role.Button, onClick = onClick)
-                    .clearAndSetSemantics {
-                        val identity = "${labels.main} · ${platformOrNull?.displayName ?: group.platformKey} · 房间 ${group.roomId} · ${group.count} 场录播"
-                        contentDescription = identity
-                        this[androidx.compose.ui.semantics.SemanticsProperties.Text] = listOf(androidx.compose.ui.text.AnnotatedString(identity))
-                        role = Role.Button
-                        accessibilityClick { onClick(); true }
-                    },
+                    .then(
+                        if (isDragOverlay) {
+                            Modifier
+                        } else {
+                            Modifier.clearAndSetSemantics {
+                                val identity = "${labels.main} · ${platformOrNull?.displayName ?: group.platformKey} · 房间 ${group.roomId} · ${group.count} 场录播"
+                                contentDescription = identity
+                                this[androidx.compose.ui.semantics.SemanticsProperties.Text] = listOf(androidx.compose.ui.text.AnnotatedString(identity))
+                                role = Role.Button
+                                accessibilityClick { onClick(); true }
+                            }
+                        },
+                    ),
             ) {
                 val avatarWidth = (maxWidth * 0.42f)
                     .coerceIn(104.dp, 190.dp)
@@ -1414,6 +1432,30 @@ internal fun RoomGroupRow(
                         }
                     }
                 }
+            }
+        }
+        if (isDragOverlay) {
+            cardContent()
+        } else {
+            ContextMenuArea(
+                items = {
+                    listOfNotNull(
+                        ContextMenuItem("查看该主播录播") { onClick() },
+                        if (latestHasDanmaku) ContextMenuItem("检视最新场次弹幕波形") { onInspectLatestDanmaku() } else null,
+                        if (canResetOrder) ContextMenuItem("恢复按最近录制排序") { onResetOrder() } else null,
+                    )
+                },
+            ) {
+                cardContent()
+            }
+            if (showDragHint) {
+                CardDragGripBadge(
+                    visible = pointerHovered && hoverMotionEnabled,
+                    accentColor = platformAccent,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 8.dp, top = 8.dp),
+                )
             }
         }
     }
@@ -1751,10 +1793,11 @@ private fun SessionGridCard(
     ) {
         if (compact) {
             val markerSuffix = if (markers.isNotEmpty()) " · ${markers.size} 个标签" else ""
+            val durationText = durationBadge(media?.durationMillis ?: 0L)
             MediaListItem(labels.main, summary.meta?.roomTitle?.takeIf { it.isNotBlank() } ?: labels.sub,
-                "${if (summary.isInstantReplay) "即时回放 · " else ""}${sessionTimeText(summary.startedAtMillis, zone)} · ${durationBadge(media?.durationMillis ?: 0L)} · ${Format.formatBytes(summary.occupiedBytes)}$markerSuffix",
+                "${if (summary.isInstantReplay) "即时回放 · " else ""}${sessionTimeText(summary.startedAtMillis, zone)} · $durationText · ${Format.formatBytes(summary.occupiedBytes)}$markerSuffix",
                 coverBitmap, media == null || coverLoading, onPlay, onOpenDetail, onRetryThumbnail,
-                playable = summary.hasVideo)
+                playable = summary.hasVideo, durationLabel = durationText)
         } else Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1798,21 +1841,13 @@ private fun SessionGridCard(
                         MediaThumbnailPlaceholder(media == null || coverLoading, onRetryThumbnail, Modifier.fillMaxSize())
                     }
 
-                    // 时长徽标：有图时用半透明黑底白字，无图时用柔和卡片底避免在浅色模式下突兀
-                    Text(
+                    // 醒目时长徽标
+                    VideoDurationBadge(
                         text = durationBadge(media?.durationMillis ?: 0L),
-                        fontSize = 11.sp,
-                        color = if (bm != null) Color.White else AppleColors.LabelPrimary,
-                        style = TabularNumberStyle,
+                        onImage = bm != null,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(if (bm != null) Color.Black.copy(alpha = 0.6f) else AppleColors.CardBackground)
-                            .then(
-                                if (bm == null) Modifier.border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(5.dp)) else Modifier,
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(9.dp),
                     )
 
                     Text(
@@ -2361,6 +2396,12 @@ internal fun SessionDetailSheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
+                                summary.meta?.durationMillis?.takeIf { it > 0L }?.let { ms ->
+                                    VideoDurationBadge(
+                                        text = durationBadge(ms),
+                                        onImage = false,
+                                    )
+                                }
                             }
                             Text(
                                 text = summary.meta?.roomTitle?.takeIf { it.isNotBlank() } ?: labels.sub,

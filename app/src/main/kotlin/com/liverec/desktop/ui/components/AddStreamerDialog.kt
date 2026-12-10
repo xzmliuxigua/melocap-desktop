@@ -228,7 +228,6 @@ fun AddStreamerDialog(
                                 replaySurgeWindowSeconds = cleanSurge.windowSeconds,
                                 replaySurgeMinBurstCount = cleanSurge.minBurstCount,
                                 replaySurgeMinMultiplier = cleanSurge.minMultiplier,
-                                replaySurgeBaselineFloor = cleanSurge.baselineFloorRatePerSec,
                                 segmentMinutes = segmentMinutes,
                                 recordDanmaku = if (danmakuTouched) {
                                     if (recordDanmaku) DANMAKU_ON else DANMAKU_OFF

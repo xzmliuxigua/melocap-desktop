@@ -65,7 +65,6 @@ object MonitorHost {
         val surgeWindowSeconds: Int,
         val surgeMinBurstCount: Int,
         val surgeMinMultiplier: Double,
-        val surgeBaselineFloor: Double,
         val surgePreSeconds: Int,
         val surgePostSeconds: Int,
         val surgeSmartExtend: Boolean,
@@ -187,7 +186,6 @@ object MonitorHost {
             replaySurgeWindowSeconds = { storeInstance.config.value.replaySurgeWindowSeconds },
             replaySurgeMinBurstCount = { storeInstance.config.value.replaySurgeMinBurstCount },
             replaySurgeMinMultiplier = { storeInstance.config.value.replaySurgeMinMultiplier },
-            replaySurgeBaselineFloor = { storeInstance.config.value.replaySurgeBaselineFloor },
             replaySurgePreSeconds = { storeInstance.config.value.replaySurgePreSeconds },
             replaySurgePostSeconds = { storeInstance.config.value.replaySurgePostSeconds },
             replaySurgeSmartExtend = { storeInstance.config.value.replaySurgeSmartExtend },
@@ -227,7 +225,6 @@ object MonitorHost {
                     surgeWindowSeconds = cfg.replaySurgeWindowSeconds,
                     surgeMinBurstCount = cfg.replaySurgeMinBurstCount,
                     surgeMinMultiplier = cfg.replaySurgeMinMultiplier,
-                    surgeBaselineFloor = cfg.replaySurgeBaselineFloor,
                     surgePreSeconds = cfg.replaySurgePreSeconds,
                     surgePostSeconds = cfg.replaySurgePostSeconds,
                     surgeSmartExtend = cfg.replaySurgeSmartExtend,
@@ -255,7 +252,6 @@ object MonitorHost {
                     surgeWindowSeconds = policy.surgeWindowSeconds,
                     surgeMinBurstCount = policy.surgeMinBurstCount,
                     surgeMinMultiplier = policy.surgeMinMultiplier,
-                    surgeBaselineFloor = policy.surgeBaselineFloor,
                     surgePreSeconds = policy.surgePreSeconds,
                     surgePostSeconds = policy.surgePostSeconds,
                     surgeSmartExtend = policy.surgeSmartExtend,
@@ -546,6 +542,9 @@ object MonitorHost {
 
     /** 恢复自动录制，并立刻补一次开播检测，免得等下一个轮询周期。 */
     fun resumeAutoRecord(id: String) = setLiveMode(id, LiveTriggerMode.FULL_RECORD)
+
+    /** 持久化拖拽后的主播卡片排序。 */
+    fun reorderStreamers(orderedIds: List<String>) = store.reorderStreamers(orderedIds)
 
     fun removeStreamer(id: String) {
         val streamer = store.find(id)

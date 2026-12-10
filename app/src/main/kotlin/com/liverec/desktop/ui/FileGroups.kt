@@ -71,6 +71,34 @@ fun groupSessions(sessions: List<SessionSummary>): List<RoomGroup> =
         // 所以两个房间最新一场时间完全相同时，顺序仍然是可复现的
         .sortedByDescending { it.latestAtMillis }
 
+/**
+ * 套用媒体库首页用户的自定义卡片顺序：
+ * - [savedOrder] 为空时，原样保留按最近录制时间降序的默认顺序；
+ * - 存在自定义顺序时，新出现的未排序房间排在最前（仍按最近录制降序），已记录房间按 [savedOrder] 排列。
+ */
+fun applyRoomGroupOrder(
+    groups: List<RoomGroup>,
+    savedOrder: List<String>,
+): List<RoomGroup> {
+    if (savedOrder.isEmpty() || groups.size <= 1) return groups
+    val orderIndex = HashMap<String, Int>(savedOrder.size)
+    savedOrder.forEachIndexed { index, key ->
+        orderIndex.putIfAbsent(key, index)
+    }
+    val unpinned = ArrayList<RoomGroup>(groups.size)
+    val pinned = ArrayList<RoomGroup>(groups.size)
+    for (group in groups) {
+        if (group.key in orderIndex) {
+            pinned += group
+        } else {
+            unpinned += group
+        }
+    }
+    if (pinned.isEmpty()) return groups
+    pinned.sortBy { orderIndex[it.key] }
+    return if (unpinned.isEmpty()) pinned else unpinned + pinned
+}
+
 
 /**
  * 扫盘完成后校正媒体库当前选中的房间。

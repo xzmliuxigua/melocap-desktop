@@ -6,6 +6,7 @@ import org.junit.Test
 import org.junit.Assert.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,9 +28,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.getOrNull
@@ -42,10 +46,12 @@ import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.forEachTypographyAppearance
 import com.liverec.desktop.ui.player.PlayerIconButton
+import com.liverec.desktop.ui.screens.editorRootKeyShortcuts
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
@@ -126,8 +132,29 @@ class EditorShortcutsTest {
 
     @Test
     fun `无关按键不产生命令`() {
-        assertNull(EditorShortcut.resolve("Q", ctrl = false, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolve("U", ctrl = false, shift = false, textEditing = false))
         assertNull(EditorShortcut.resolve("Enter", ctrl = false, shift = false, textEditing = false))
+    }
+
+    @Test
+    fun `剪映高频快剪与穿梭快捷键完整映射`() {
+        assertEquals(EditorShortcut.TRIM_LEFT_TO_PLAYHEAD, EditorShortcut.resolveKey(Key.Q, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.TRIM_RIGHT_TO_PLAYHEAD, EditorShortcut.resolveKey(Key.W, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.SHUTTLE_REVERSE, EditorShortcut.resolveKey(Key.J, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.SHUTTLE_PAUSE, EditorShortcut.resolveKey(Key.K, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.SHUTTLE_FORWARD, EditorShortcut.resolveKey(Key.L, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.SPLIT, EditorShortcut.resolveKey(Key.B, ctrl = true, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.DUPLICATE, EditorShortcut.resolveKey(Key.D, ctrl = true, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.TOGGLE_DISABLE, EditorShortcut.resolveKey(Key.V, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.TOGGLE_MUTE, EditorShortcut.resolveKey(Key.M, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.JUMP_START, EditorShortcut.resolveKey(Key.MoveHome, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.JUMP_END, EditorShortcut.resolveKey(Key.MoveEnd, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.PREV_SEAM, EditorShortcut.resolveKey(Key.LeftBracket, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.NEXT_SEAM, EditorShortcut.resolveKey(Key.RightBracket, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.PREV_SEAM, EditorShortcut.resolveKey(Key.DirectionUp, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.NEXT_SEAM, EditorShortcut.resolveKey(Key.DirectionDown, ctrl = false, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.Q, ctrl = true, shift = false, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.Q, ctrl = false, shift = false, textEditing = true))
     }
 
     @Test
@@ -212,6 +239,77 @@ class EditorShortcutsTest {
             EditorShortcut.EXIT_TEXT_EDIT,
             EditorShortcut.resolve("Key: Escape", ctrl = false, shift = false, textEditing = true),
         )
+    }
+
+    @Test
+    fun `原生 Key 实例在非文本态优先按硬件键值解析`() {
+        assertEquals(
+            EditorShortcut.TOGGLE_PLAY,
+            EditorShortcut.resolveKey(Key.Spacebar, ctrl = false, shift = false, textEditing = false),
+        )
+        assertNull(EditorShortcut.resolveKey(Key.Spacebar, ctrl = false, shift = false, textEditing = true))
+        assertEquals(
+            EditorShortcut.SPLIT,
+            EditorShortcut.resolveKey(Key.S, ctrl = false, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.SAVE,
+            EditorShortcut.resolveKey(Key.S, ctrl = true, shift = false, textEditing = false),
+        )
+        assertEquals(
+            EditorShortcut.DELETE,
+            EditorShortcut.resolveKey(Key.Delete, ctrl = false, shift = false, textEditing = false),
+        )
+    }
+
+    @Test
+    fun `聚焦删除按钮后按空格与单独空格抬起只触发播放暂停绝不误删`() {
+        var playToggles = 0
+        var deleteClicks = 0
+        forEachTypographyAppearance(480, 140, { dark ->
+            LiveRecDesktopTheme(dark) {
+                val rootFocus = remember { FocusRequester() }
+                val deleteFocus = remember { FocusRequester() }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .editorRootKeyShortcuts(
+                            enabled = true,
+                            textEditing = false,
+                            onShortcut = { shortcut ->
+                                if (shortcut == EditorShortcut.TOGGLE_PLAY) playToggles++
+                            },
+                        )
+                        .focusRequester(rootFocus)
+                        .focusable(),
+                ) {
+                    DesktopGhostButton(
+                        onClick = { deleteClicks++ },
+                        danger = true,
+                        modifier = Modifier.focusRequester(deleteFocus),
+                    ) {
+                        Text("删除")
+                    }
+                    LaunchedEffect(Unit) {
+                        deleteFocus.requestFocus()
+                    }
+                }
+            }
+        }) { scene, _, _ ->
+            val beforePlay = playToggles
+            assertTrue(scene.semanticsNodes().any { it.config.getOrNull(SemanticsProperties.Focused) == true })
+            // 完整空格按键：KeyDown 触发播放/暂停，KeyUp 也必须被根容器吃掉，不能穿透给获焦删除按钮
+            scene.press(Key.Spacebar)
+            assertEquals(beforePlay + 1, playToggles)
+            assertEquals(0, deleteClicks)
+
+            // 单独遗留的 KeyUp（如弹窗/输入框刚关闭后释放空格）：绝不能触发 clickable 的 onClick
+            scene.keyEvent(Key.Spacebar, KeyEventType.KeyUp)
+            assertEquals(beforePlay + 1, playToggles)
+            assertEquals(0, deleteClicks)
+        }
+        assertEquals(4, playToggles)
+        assertEquals(0, deleteClicks)
     }
 
     @Test fun `timeline magnet and fit are separate keyboard reachable controls`() {

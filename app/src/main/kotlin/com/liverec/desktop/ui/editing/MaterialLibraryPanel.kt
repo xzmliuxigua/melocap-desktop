@@ -455,6 +455,10 @@ private fun MaterialSearchField(
     onFocusChanged: (Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+    DisposableEffect(Unit) {
+        onDispose { currentOnFocusChanged(false) }
+    }
     val shape = RoundedCornerShape(8.dp)
     val borderColor by animateColorAsState(
         targetValue = if (focused) EditorColors.Accent else EditorColors.Divider,
@@ -492,7 +496,7 @@ private fun MaterialSearchField(
                 .weight(1f)
                 .onFocusChanged { state ->
                     focused = state.isFocused
-                    onFocusChanged(state.isFocused)
+                    currentOnFocusChanged(state.isFocused)
                 }
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && value.isNotEmpty()) {

@@ -85,6 +85,7 @@ import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
@@ -579,6 +580,78 @@ private fun DanmakuStyleSection(
         }
     }
 
+    // 5. 弹幕时间偏移（提前 / 延后）
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("弹幕时间偏移", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = formatDanmakuOffsetLabel(style.offsetMillis),
+                color = EditorColors.Accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+            )
+        }
+        Slider(
+            value = style.offsetMillis.toFloat().coerceIn(-30_000f, 30_000f),
+            onValueChange = { raw ->
+                val snapped = ((raw / 500f).roundToInt() * 500L)
+                    .coerceIn(DanmakuStyleConfig.MIN_OFFSET_MILLIS, DanmakuStyleConfig.MAX_OFFSET_MILLIS)
+                onStyleChange(style.copy(offsetMillis = snapped))
+            },
+            valueRange = -30_000f..30_000f,
+            colors = sliderColors,
+            modifier = Modifier.fillMaxWidth().height(20.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "← 提前（往前）",
+                fontFamily = DesktopFontFamily,
+                color = EditorColors.TextSecondary,
+                fontSize = 10.sp,
+            )
+            Text(
+                text = "延后（往后）→",
+                fontFamily = DesktopFontFamily,
+                color = EditorColors.TextSecondary,
+                fontSize = 10.sp,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(
+                -5_000L to "-5s",
+                -1_000L to "-1s",
+                -500L to "-0.5s",
+                0L to "归零",
+                500L to "+0.5s",
+                1_000L to "+1s",
+                5_000L to "+5s",
+            ).forEach { (delta, label) ->
+                val isReset = delta == 0L
+                PopoverOptionChip(
+                    label = label,
+                    selected = isReset && style.offsetMillis == 0L,
+                    onClick = {
+                        val next = if (isReset) 0L else {
+                            (style.offsetMillis + delta).coerceIn(
+                                DanmakuStyleConfig.MIN_OFFSET_MILLIS,
+                                DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+                            )
+                        }
+                        onStyleChange(style.copy(offsetMillis = next))
+                    },
+                )
+            }
+        }
+    }
+
     HorizontalDivider(color = EditorColors.Divider, thickness = 0.6.dp)
 
     // 5. 常规弹幕 & SC 开关
@@ -628,6 +701,18 @@ private fun DanmakuFilterSection(
     var maxLenText by remember(filter.maxTextLength) {
         mutableStateOf(if (filter.maxTextLength > 0) filter.maxTextLength.toString() else "")
     }
+    val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
+    var activeFilterFields by remember { mutableStateOf<Set<String>>(emptySet()) }
+    fun markFilterField(id: String, editing: Boolean) {
+        val next = if (editing) activeFilterFields + id else activeFilterFields - id
+        if (next != activeFilterFields) {
+            activeFilterFields = next
+            currentOnTextEditingChange(next.isNotEmpty())
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnTextEditingChange(false) }
+    }
 
     val parsedRegexes = remember(regexText) { DanmakuFilter.parseRegexes(regexText) }
     val invalidRegexes = remember(parsedRegexes) { DanmakuFilter.findInvalidRegexes(parsedRegexes) }
@@ -650,7 +735,7 @@ private fun DanmakuFilterSection(
                 onFilterChange(filter.copy(blockedKeywords = parsed))
             }
         },
-        onFocusChanged = onTextEditingChange,
+        onFocusChanged = { markFilterField("keywords", it) },
     )
 
     // 2. 正则屏蔽 + 实时无效/高危规则标红提醒
@@ -666,7 +751,7 @@ private fun DanmakuFilterSection(
                 onFilterChange(filter.copy(blockedRegexes = parsed))
             }
         },
-        onFocusChanged = onTextEditingChange,
+        onFocusChanged = { markFilterField("regex", it) },
     )
     if (invalidRegexes.isNotEmpty()) {
         Row(
@@ -706,7 +791,7 @@ private fun DanmakuFilterSection(
                 onFilterChange(filter.copy(blockedUsers = parsed))
             }
         },
-        onFocusChanged = onTextEditingChange,
+        onFocusChanged = { markFilterField("users", it) },
     )
 
     HorizontalDivider(color = EditorColors.Divider, thickness = 0.6.dp)
@@ -734,7 +819,7 @@ private fun DanmakuFilterSection(
                             onFilterChange(filter.copy(duplicateWindowMillis = nextMs))
                         }
                     },
-                    onTextEditingChange = onTextEditingChange,
+                    onTextEditingChange = { markFilterField("dup-window", it) },
                 )
             }
             Slider(
@@ -794,7 +879,7 @@ private fun DanmakuFilterSection(
                     val num = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                     onFilterChange(filter.copy(minTextLength = num))
                 },
-                onFocusChanged = onTextEditingChange,
+                onFocusChanged = { markFilterField("min-len", it) },
                 modifier = Modifier.weight(1f),
             )
             Text("—", color = EditorColors.TextSecondary, fontSize = 11.sp)
@@ -807,7 +892,7 @@ private fun DanmakuFilterSection(
                     val num = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                     onFilterChange(filter.copy(maxTextLength = num))
                 },
-                onFocusChanged = onTextEditingChange,
+                onFocusChanged = { markFilterField("max-len", it) },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -936,6 +1021,10 @@ private fun PopoverRuleTextField(
     isError: Boolean = false,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+    DisposableEffect(Unit) {
+        onDispose { currentOnFocusChanged(false) }
+    }
     val shape = RoundedCornerShape(8.dp)
     val borderColor = when {
         isError -> EditorColors.Danger
@@ -959,7 +1048,7 @@ private fun PopoverRuleTextField(
                 .fillMaxWidth()
                 .onFocusChanged { state ->
                     focused = state.isFocused
-                    onFocusChanged(state.isFocused)
+                    currentOnFocusChanged(state.isFocused)
                 },
             decorationBox = { inner ->
                 Box(
@@ -1160,6 +1249,10 @@ private fun CompactNumberField(
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
+    DisposableEffect(Unit) {
+        onDispose { currentOnFocusChanged(false) }
+    }
     val shape = RoundedCornerShape(7.dp)
     Row(
         modifier = modifier
@@ -1182,7 +1275,7 @@ private fun CompactNumberField(
                 .weight(1f)
                 .onFocusChanged { state ->
                     focused = state.isFocused
-                    onFocusChanged(state.isFocused)
+                    currentOnFocusChanged(state.isFocused)
                 },
             decorationBox = { inner ->
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {

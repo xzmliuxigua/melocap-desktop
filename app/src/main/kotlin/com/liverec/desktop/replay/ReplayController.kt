@@ -20,7 +20,6 @@ import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.data.sanitizeReplayManualForwardPostSeconds
 import com.liverec.desktop.data.sanitizeReplayManualForwardPreSeconds
 import com.liverec.desktop.data.sanitizeReplayManualIncrementalOverlapSeconds
-import com.liverec.desktop.data.sanitizeReplaySurgeBaselineFloor
 import com.liverec.desktop.data.sanitizeReplaySurgeBitrateLagMaxSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeCooldownSeconds
 import com.liverec.desktop.data.sanitizeReplaySurgeMaxPostSeconds
@@ -278,7 +277,6 @@ internal class SurgePostRollSession(
             triggerRequiredRatePerSec = trigger.requiredRatePerSec,
             windowMillisOverride = trigger.windowSeconds * 1_000L,
             minBurstCountOverride = trigger.minBurstCount,
-            baselineFloorOverride = trigger.baselineFloorRatePerSec,
             useSmartScoring = trigger.smartScoringEnabled,
         )
         if (heat.isHot) {
@@ -287,7 +285,7 @@ internal class SurgePostRollSession(
         if (heat.recentCount > peakBurstCount) {
             peakBurstCount = heat.recentCount
         }
-        val effectiveBaseline = maxOf(trigger.baselineRatePerSec, trigger.baselineFloorRatePerSec)
+        val effectiveBaseline = trigger.effectiveBaselineRatePerSec
         if (effectiveBaseline.isFinite() && effectiveBaseline > 0.0 && heat.recentRatePerSec.isFinite()) {
             val currentRatio = heat.recentRatePerSec / effectiveBaseline
             if (currentRatio.isFinite() && currentRatio > peakRatio) {
@@ -725,9 +723,6 @@ object ReplayController {
     private var replaySurgeMinMultiplierProvider: () -> Double = { MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER }
 
     @Volatile
-    private var replaySurgeBaselineFloorProvider: () -> Double = { MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR }
-
-    @Volatile
     private var replaySurgePreSecondsProvider: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS }
 
     @Volatile
@@ -837,7 +832,6 @@ object ReplayController {
         replaySurgeWindowSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_WINDOW_SECONDS },
         replaySurgeMinBurstCount: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT },
         replaySurgeMinMultiplier: () -> Double = { MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER },
-        replaySurgeBaselineFloor: () -> Double = { MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR },
         replaySurgePreSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS },
         replaySurgePostSeconds: () -> Int = { MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS },
         replaySurgeSmartExtend: () -> Boolean = { true },
@@ -871,7 +865,6 @@ object ReplayController {
         replaySurgeWindowSecondsProvider = replaySurgeWindowSeconds
         replaySurgeMinBurstCountProvider = replaySurgeMinBurstCount
         replaySurgeMinMultiplierProvider = replaySurgeMinMultiplier
-        replaySurgeBaselineFloorProvider = replaySurgeBaselineFloor
         replaySurgePreSecondsProvider = replaySurgePreSeconds
         replaySurgePostSecondsProvider = replaySurgePostSeconds
         replaySurgeSmartExtendProvider = replaySurgeSmartExtend
@@ -896,14 +889,12 @@ object ReplayController {
         windowSeconds: Int,
         minBurstCount: Int,
         minMultiplier: Double,
-        baselineFloor: Double,
     ): ReplaySurgeParams =
         if (customEnabled || sensitivity == ReplaySurgeSensitivity.DEFAULT) {
             ReplaySurgeParams(
                 windowSeconds = windowSeconds,
                 minBurstCount = minBurstCount,
                 minMultiplier = minMultiplier,
-                baselineFloorRatePerSec = baselineFloor,
             ).sanitized()
         } else {
             sensitivity.defaultParams
@@ -921,7 +912,6 @@ object ReplayController {
         surgeWindowSeconds: Int = replaySurgeWindowSecondsProvider(),
         surgeMinBurstCount: Int = replaySurgeMinBurstCountProvider(),
         surgeMinMultiplier: Double = replaySurgeMinMultiplierProvider(),
-        surgeBaselineFloor: Double = replaySurgeBaselineFloorProvider(),
         surgePreSeconds: Int = replaySurgePreSecondsProvider(),
         surgePostSeconds: Int = replaySurgePostSecondsProvider(),
         surgeSmartExtend: Boolean = replaySurgeSmartExtendProvider(),
@@ -943,14 +933,12 @@ object ReplayController {
         val cleanWindowSeconds = sanitizeReplaySurgeWindowSeconds(surgeWindowSeconds)
         val cleanMinBurst = sanitizeReplaySurgeMinBurstCount(surgeMinBurstCount)
         val cleanMultiplier = sanitizeReplaySurgeMinMultiplier(surgeMinMultiplier)
-        val cleanBaselineFloor = sanitizeReplaySurgeBaselineFloor(surgeBaselineFloor)
         val globalSurgeParams = resolveGlobalSurgeParams(
             sensitivity = surgeSensitivity,
             customEnabled = surgeCustomEnabled,
             windowSeconds = cleanWindowSeconds,
             minBurstCount = cleanMinBurst,
             minMultiplier = cleanMultiplier,
-            baselineFloor = cleanBaselineFloor,
         )
         val cleanPreSeconds = sanitizeReplaySurgePreSeconds(surgePreSeconds)
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(surgePostSeconds)
@@ -1003,7 +991,6 @@ object ReplayController {
                     windowSeconds = roomSurgeParams.windowSeconds,
                     minBurstCount = roomSurgeParams.minBurstCount,
                     minMultiplier = roomSurgeParams.minMultiplier,
-                    baselineFloorRatePerSec = roomSurgeParams.baselineFloorRatePerSec,
                     smartScoringEnabled = surgeSmartScoring,
                 )
             }
@@ -1054,7 +1041,6 @@ object ReplayController {
             replaySurgeWindowSecondsProvider = { cleanWindowSeconds }
             replaySurgeMinBurstCountProvider = { cleanMinBurst }
             replaySurgeMinMultiplierProvider = { cleanMultiplier }
-            replaySurgeBaselineFloorProvider = { cleanBaselineFloor }
             replaySurgePreSecondsProvider = { cleanPreSeconds }
             replaySurgePostSecondsProvider = { cleanPostSeconds }
             replaySurgeSmartExtendProvider = { surgeSmartExtend }
@@ -2230,8 +2216,6 @@ object ReplayController {
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT),
                     minMultiplier = runCatching(replaySurgeMinMultiplierProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER),
-                    baselineFloor = runCatching(replaySurgeBaselineFloorProvider)
-                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR),
                 )
                 val roomPolicy = (runCatching(perRoomSurgePolicyByKeyProvider).getOrDefault(emptyMap())[key]
                     ?: overrides.replaySurgePolicy).sanitized()
@@ -2312,8 +2296,6 @@ object ReplayController {
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_BURST_COUNT),
                     minMultiplier = runCatching(replaySurgeMinMultiplierProvider)
                         .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_MIN_MULTIPLIER),
-                    baselineFloor = runCatching(replaySurgeBaselineFloorProvider)
-                        .getOrDefault(MonitorConfig.DEFAULT_REPLAY_SURGE_BASELINE_FLOOR),
                 )
                 val latestRoomPolicy = (runCatching(perRoomSurgePolicyByKeyProvider).getOrDefault(emptyMap())[key]
                     ?: replayHandle.initialSurgePolicy).sanitized()
@@ -2336,7 +2318,6 @@ object ReplayController {
                     windowSeconds = latestRoomParams.windowSeconds,
                     minBurstCount = latestRoomParams.minBurstCount,
                     minMultiplier = latestRoomParams.minMultiplier,
-                    baselineFloorRatePerSec = latestRoomParams.baselineFloorRatePerSec,
                     smartScoringEnabled = runCatching(replaySurgeSmartScoringProvider).getOrDefault(true),
                 )
                 handles[key] = replayHandle

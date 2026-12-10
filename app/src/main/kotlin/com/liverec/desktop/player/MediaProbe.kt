@@ -3,6 +3,8 @@ package com.liverec.desktop.player
 import com.liverec.desktop.core.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runInterruptible
 import org.json.JSONObject
 import java.io.File
@@ -11,6 +13,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.imageio.ImageIO
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 一个媒体文件的探测结果。
@@ -91,8 +94,35 @@ object MediaProbe {
     fun probeStreamsOnly(file: File, ffmpegPath: String): MediaInfo =
         probeLocal(file, ffmpegPath, countPacketsIfUnknown = false, ProbeProcess())
 
+    /**
+     * 在可中断调度块内运行媒体探测。
+     * 共享 IO 线程池可能携带上一任务残留的线程中断标记；在确认调用方协程与本地句柄仍活跃时先安全清理，
+     * 并在清理后二次核对活跃状态，既防止残留中断位误杀探测，也不吞掉真正的并发取消。
+     */
+    internal suspend fun <T> runCancellableProbe(
+        isClosed: () -> Boolean = { false },
+        dispatcher: CoroutineContext = Dispatchers.IO,
+        block: () -> T,
+    ): T {
+        val callerJob = currentCoroutineContext()[Job]
+        if (callerJob != null && !callerJob.isActive) {
+            throw CancellationException("媒体探测协程已取消")
+        }
+        return runInterruptible(dispatcher) {
+            if (Thread.currentThread().isInterrupted && !isClosed() && (callerJob == null || callerJob.isActive)) {
+                val hadStaleInterrupt = Thread.interrupted()
+                if (isClosed() || (callerJob != null && !callerJob.isActive)) {
+                    Thread.currentThread().interrupt()
+                } else if (hadStaleInterrupt) {
+                    AppLog.w(TAG, "清理工作线程残留中断标记，避免误取消媒体探测")
+                }
+            }
+            block()
+        }
+    }
+
     /** 协程可取消的媒体探测：取消时立即终止底层 ffprobe 子进程并退出。 */
-    suspend fun probeCancellable(file: File, ffmpegPath: String): MediaInfo = runInterruptible(Dispatchers.IO) {
+    suspend fun probeCancellable(file: File, ffmpegPath: String): MediaInfo = runCancellableProbe {
         probe(file, ffmpegPath)
     }
 
@@ -162,7 +192,10 @@ object MediaProbe {
         countPacketsIfUnknown: Boolean,
         process: ProbeProcess,
     ): MediaInfo {
-        if (!file.exists()) return MediaInfo.EMPTY
+        if (!file.exists()) {
+            AppLog.w(TAG, "探测目标不存在：${file.absolutePath}")
+            return MediaInfo.EMPTY
+        }
         val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
         val length = file.length()
         val lastModified = file.lastModified()
@@ -386,7 +419,11 @@ object MediaProbe {
                     throw TimeoutException()
                 }
                 val text = drain.get((budget - (System.nanoTime() - start)).coerceAtLeast(0L), TimeUnit.NANOSECONDS)
-                return text.takeIf { p.exitValue() == 0 || it.isNotBlank() }
+                val exitCode = p.exitValue()
+                if (exitCode != 0 && text.isBlank() && !process.isClosed()) {
+                    AppLog.w(TAG, "ffprobe 返回空输出（exit=$exitCode）：$name")
+                }
+                return text.takeIf { exitCode == 0 || it.isNotBlank() }
             } catch (e: TimeoutException) {
                 AppLog.w(TAG, "ffprobe 探测超时（${timeoutMillis}ms）：$name")
                 return null

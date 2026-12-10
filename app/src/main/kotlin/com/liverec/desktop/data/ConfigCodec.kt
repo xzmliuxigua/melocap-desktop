@@ -80,7 +80,6 @@ internal object ConfigCodec {
         put("replaySurgeWindowSeconds", config.replaySurgeWindowSeconds)
         put("replaySurgeMinBurstCount", config.replaySurgeMinBurstCount)
         put("replaySurgeMinMultiplier", sanitizeReplaySurgeMinMultiplier(config.replaySurgeMinMultiplier))
-        put("replaySurgeBaselineFloor", sanitizeReplaySurgeBaselineFloor(config.replaySurgeBaselineFloor))
         put("replaySurgePreSeconds", config.replaySurgePreSeconds)
         put("replaySurgePostSeconds", config.replaySurgePostSeconds)
         put("replaySurgeSmartExtend", config.replaySurgeSmartExtend)
@@ -136,6 +135,9 @@ internal object ConfigCodec {
         put("filterDuplicateDanmaku", config.danmakuFilter.collapseDuplicates)
         encodeDanmakuStyle(this, config.danmakuStyle)
         encodeDanmakuFilter(this, config.danmakuFilter)
+        if (config.libraryRoomOrder.isNotEmpty()) {
+            put("libraryRoomOrder", JSONArray(config.libraryRoomOrder))
+        }
     }
 
     fun decodeConfig(json: JSONObject): MonitorConfig {
@@ -170,8 +172,7 @@ internal object ConfigCodec {
         val legacySensitivity = ReplaySurgeSensitivity.fromId(json.optString("replaySurgeSensitivity"))
         val hasAnyNumericSurgeField = json.has("replaySurgeWindowSeconds") ||
             json.has("replaySurgeMinBurstCount") ||
-            json.has("replaySurgeMinMultiplier") ||
-            json.has("replaySurgeBaselineFloor")
+            json.has("replaySurgeMinMultiplier")
         val legacyCustomFlagPresent = json.has("replaySurgeCustomEnabled")
         val migrateLegacyPreset = json.has("replaySurgeSensitivity") &&
             ((legacyCustomFlagPresent && !json.optBoolean("replaySurgeCustomEnabled", false)) ||
@@ -291,11 +292,6 @@ internal object ConfigCodec {
         } else {
             json.optDouble("replaySurgeMinMultiplier", migratedSurgeDefaults.minMultiplier)
         },
-        replaySurgeBaselineFloor = if (migrateLegacyPreset) {
-            migratedSurgeDefaults.baselineFloorRatePerSec
-        } else {
-            json.optDouble("replaySurgeBaselineFloor", migratedSurgeDefaults.baselineFloorRatePerSec)
-        },
         replaySurgePreSeconds = rawSurgePreSeconds,
         replaySurgePostSeconds = rawSurgePostSeconds,
         replaySurgeSmartExtend = json.optBoolean("replaySurgeSmartExtend", true),
@@ -356,6 +352,7 @@ internal object ConfigCodec {
             json = filterJson,
             legacyCollapseDuplicates = decodedFilterDuplicate,
         ),
+        libraryRoomOrder = decodeStringList(json.optJSONArray("libraryRoomOrder")),
     ).sanitized()
     }
 
@@ -524,6 +521,7 @@ internal object ConfigCodec {
                 put("speedFactor", kotlin.math.round(clean.speedFactor * 1000.0) / 1000.0)
                 put("showNormal", clean.showNormal)
                 put("showSuperChat", clean.showSuperChat)
+                put("offsetMillis", clean.offsetMillis)
             },
         )
     }
@@ -537,6 +535,7 @@ internal object ConfigCodec {
             speedFactor = json.optDouble("speedFactor", DanmakuStyleConfig.DEFAULT_SPEED_FACTOR.toDouble()).toFloat(),
             showNormal = json.optBoolean("showNormal", true),
             showSuperChat = json.optBoolean("showSuperChat", true),
+            offsetMillis = json.optLong("offsetMillis", DanmakuStyleConfig.DEFAULT_OFFSET_MILLIS),
         ).sanitized()
     }
 
@@ -627,7 +626,6 @@ internal object ConfigCodec {
         put("replaySurgeWindowSeconds", sanitizeReplaySurgeWindowSeconds(streamer.replaySurgeWindowSeconds))
         put("replaySurgeMinBurstCount", sanitizeReplaySurgeMinBurstCount(streamer.replaySurgeMinBurstCount))
         put("replaySurgeMinMultiplier", sanitizeReplaySurgeMinMultiplier(streamer.replaySurgeMinMultiplier))
-        put("replaySurgeBaselineFloor", sanitizeReplaySurgeBaselineFloor(streamer.replaySurgeBaselineFloor))
         put("recordDanmaku", streamer.recordDanmaku)
         put("autoConvertToMp4", streamer.autoConvertToMp4)
         put("deleteSourceAfterConvert", streamer.deleteSourceAfterConvert)
@@ -688,10 +686,6 @@ internal object ConfigCodec {
             replaySurgeMinMultiplier = json.optDouble(
                 "replaySurgeMinMultiplier",
                 ReplaySurgeParams.DEFAULT_MIN_MULTIPLIER,
-            ),
-            replaySurgeBaselineFloor = json.optDouble(
-                "replaySurgeBaselineFloor",
-                ReplaySurgeParams.DEFAULT_BASELINE_FLOOR_RATE_PER_SEC,
             ),
         ).sanitized()
     }

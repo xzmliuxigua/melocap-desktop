@@ -36,10 +36,11 @@ internal object ConfigTransfer {
                 remove("recordingRootPath")
                 remove("ffmpegPath")
                 remove("customPlayerPath")
-                // 全局热键与纯内存缓冲策略仅保存在本机，不随跨端配置传播。
+                // 全局热键、纯内存缓冲策略与媒体库卡片自定义顺序仅保存在本机，不随跨端配置传播。
                 remove("replayHotkeyEnabled")
                 remove("replayHotkey")
                 remove("replayBufferStorageMode")
+                remove("libraryRoomOrder")
                 remove("subtitleAsrApiKey")
                 remove("subtitleTranslateApiKey")
                 optJSONArray("aiProfiles")?.let { arr ->
@@ -103,8 +104,7 @@ internal object ConfigTransfer {
                 (!raw.has("replaySurgeCustomEnabled") &&
                     !raw.has("replaySurgeWindowSeconds") &&
                     !raw.has("replaySurgeMinBurstCount") &&
-                    !raw.has("replaySurgeMinMultiplier") &&
-                    !raw.has("replaySurgeBaselineFloor")))
+                    !raw.has("replaySurgeMinMultiplier")))
         return local.copy(
             pollIntervalSeconds = if (raw.has("pollIntervalSeconds")) decoded.pollIntervalSeconds else local.pollIntervalSeconds,
             maxConcurrentRecordings = if (raw.has("maxConcurrentRecordings")) decoded.maxConcurrentRecordings else local.maxConcurrentRecordings,
@@ -121,7 +121,6 @@ internal object ConfigTransfer {
             replaySurgeWindowSeconds = if (raw.has("replaySurgeWindowSeconds") || rawMigratedLegacyPreset) decoded.replaySurgeWindowSeconds else local.replaySurgeWindowSeconds,
             replaySurgeMinBurstCount = if (raw.has("replaySurgeMinBurstCount") || rawMigratedLegacyPreset) decoded.replaySurgeMinBurstCount else local.replaySurgeMinBurstCount,
             replaySurgeMinMultiplier = if (raw.has("replaySurgeMinMultiplier") || rawMigratedLegacyPreset) decoded.replaySurgeMinMultiplier else local.replaySurgeMinMultiplier,
-            replaySurgeBaselineFloor = if (raw.has("replaySurgeBaselineFloor") || rawMigratedLegacyPreset) decoded.replaySurgeBaselineFloor else local.replaySurgeBaselineFloor,
             replaySurgePreSeconds = if (raw.has("replaySurgePreSeconds")) decoded.replaySurgePreSeconds else local.replaySurgePreSeconds,
             replaySurgePostSeconds = if (raw.has("replaySurgePostSeconds")) decoded.replaySurgePostSeconds else local.replaySurgePostSeconds,
             replaySurgeSmartExtend = if (raw.has("replaySurgeSmartExtend")) decoded.replaySurgeSmartExtend else local.replaySurgeSmartExtend,
@@ -193,6 +192,8 @@ internal object ConfigTransfer {
                     preferKeepHighValue = if (rcRaw.has("preferKeepHighValue")) decoded.replayCleanup.preferKeepHighValue else local.replayCleanup.preferKeepHighValue,
                 )
             } else local.replayCleanup,
+            // 媒体库首页卡片排序属于本机视图习惯，导入配置时保留本地顺序。
+            libraryRoomOrder = local.libraryRoomOrder,
         ).sanitized()
     }
 

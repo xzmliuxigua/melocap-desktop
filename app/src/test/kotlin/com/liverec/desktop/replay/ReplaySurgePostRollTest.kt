@@ -515,7 +515,6 @@ class ReplaySurgePostRollTest {
                 replaySurgeWindowSeconds = { 9 },
                 replaySurgeMinBurstCount = { 12 },
                 replaySurgeMinMultiplier = { 3.1 },
-                replaySurgeBaselineFloor = { 0.45 },
                 replaySurgePreSeconds = { 60 },
                 replaySurgePostSeconds = { 30 },
                 replaySurgeSmartExtend = { false },
@@ -525,7 +524,6 @@ class ReplaySurgePostRollTest {
             assertEquals(9, provider<Int>("replaySurgeWindowSecondsProvider")())
             assertEquals(12, provider<Int>("replaySurgeMinBurstCountProvider")())
             assertEquals(3.1, provider<Double>("replaySurgeMinMultiplierProvider")(), 1e-6)
-            assertEquals(0.45, provider<Double>("replaySurgeBaselineFloorProvider")(), 1e-6)
             assertEquals(60, provider<Int>("replaySurgePreSecondsProvider")())
             assertEquals(30, provider<Int>("replaySurgePostSecondsProvider")())
             assertFalse(provider<Boolean>("replaySurgeSmartExtendProvider")())
@@ -538,7 +536,6 @@ class ReplaySurgePostRollTest {
                 surgeWindowSeconds = 100, // 超出上限，应清洗为 15
                 surgeMinBurstCount = 1, // 低于下限，应清洗为 3
                 surgeMinMultiplier = 9.9, // 超出上限，应清洗为 6.0
-                surgeBaselineFloor = 0.01, // 低于下限，应清洗为 0.10
                 surgePreSeconds = 0, // 跟随回溯时长
                 surgePostSeconds = 45,
                 surgeSmartExtend = true,
@@ -548,7 +545,6 @@ class ReplaySurgePostRollTest {
             assertEquals(15, provider<Int>("replaySurgeWindowSecondsProvider")())
             assertEquals(3, provider<Int>("replaySurgeMinBurstCountProvider")())
             assertEquals(6.0, provider<Double>("replaySurgeMinMultiplierProvider")(), 1e-6)
-            assertEquals(0.10, provider<Double>("replaySurgeBaselineFloorProvider")(), 1e-6)
             assertEquals(0, provider<Int>("replaySurgePreSecondsProvider")())
             assertEquals(45, provider<Int>("replaySurgePostSecondsProvider")())
             assertTrue(provider<Boolean>("replaySurgeSmartExtendProvider")())
@@ -1685,7 +1681,7 @@ class ReplaySurgePostRollTest {
             minBufferedMillis = 0L,
             minCollectorWarmupMillis = 0L,
             customEnabled = true,
-            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+            customParams = ReplaySurgeParams(5, 8, 2.5),
         )
         val detectorB = ReplayDanmakuSurgeDetector(
             enabled = true,
@@ -1694,7 +1690,7 @@ class ReplaySurgePostRollTest {
             minBufferedMillis = 0L,
             minCollectorWarmupMillis = 0L,
             customEnabled = true,
-            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+            customParams = ReplaySurgeParams(5, 8, 2.5),
         )
         dmA.append(chat(2_500L, text = "a-pre"))
         dmB.append(chat(2_500L, text = "b-pre"))
@@ -1747,13 +1743,13 @@ class ReplaySurgePostRollTest {
                 activeSurgeCapture = surgeB,
             )
 
-            // 热更新：仅房间 A 单独关闭自动抓拍，仅房间 B 使用较低门槛（3s >= 4条, 1.5倍, 0.20）
+            // 热更新：仅房间 A 单独关闭自动抓拍，仅房间 B 使用较低门槛（3s >= 4条, 1.5倍）
             val policyMap = mapOf(
                 keyA to PerRoomSurgePolicy(autoSave = SWITCH_OFF),
                 keyB to PerRoomSurgePolicy(
                     autoSave = SWITCH_ON,
                     customEnabled = true,
-                    params = ReplaySurgeParams(windowSeconds = 3, minBurstCount = 4, minMultiplier = 1.5, baselineFloorRatePerSec = 0.20),
+                    params = ReplaySurgeParams(windowSeconds = 3, minBurstCount = 4, minMultiplier = 1.5),
                 ),
             )
             ReplayController.applyConfigUpdate(
@@ -1764,7 +1760,6 @@ class ReplaySurgePostRollTest {
                 surgeWindowSeconds = 8,
                 surgeMinBurstCount = 20,
                 surgeMinMultiplier = 4.0,
-                surgeBaselineFloor = 0.80,
                 surgeCooldownSeconds = 10,
                 perRoomSurgeByKey = policyMap,
             )
@@ -1831,7 +1826,7 @@ class ReplaySurgePostRollTest {
             minBufferedMillis = 0L,
             minCollectorWarmupMillis = 0L,
             customEnabled = true,
-            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+            customParams = ReplaySurgeParams(5, 8, 2.5),
         )
         val detectorOff = ReplayDanmakuSurgeDetector(
             enabled = true,
@@ -1840,7 +1835,7 @@ class ReplaySurgePostRollTest {
             minBufferedMillis = 0L,
             minCollectorWarmupMillis = 0L,
             customEnabled = true,
-            customParams = ReplaySurgeParams(5, 8, 2.5, 0.30),
+            customParams = ReplaySurgeParams(5, 8, 2.5),
         )
         val trigOn = triggerSurge(detectorOn, dmOn, atStartMs = 38_000L, count = 8, stepMs = 150L, bufferedMillis = 40_000L)
         val trigOff = triggerSurge(detectorOff, dmOff, atStartMs = 38_000L, count = 8, stepMs = 150L, bufferedMillis = 40_000L)
@@ -1936,6 +1931,71 @@ class ReplaySurgePostRollTest {
                 videoOn.close(40_000L)
                 videoOff.close(40_000L)
             }
+        }
+    }
+
+    @Test
+    fun `zero-baseline cold room post-roll tracks finite peakRatio and peakHighlightScore monotonically`() {
+        val dir = temp.newFolder()
+        val videoBuffer = ReplayChunkBuffer(dir, windowMillis = 30_000L, targetChunkMillis = 1_000L)
+        val dmBuffer = ReplayDanmakuBuffer(windowMillis = 30_000L, sessionPlatform = PlatformId.BILIBILI)
+        val detector = ReplayDanmakuSurgeDetector(
+            sessionPlatform = PlatformId.BILIBILI,
+            warmupMillis = 0L,
+            minBufferedMillis = 0L,
+            minCollectorWarmupMillis = 0L,
+            customEnabled = true,
+            customParams = ReplaySurgeParams(windowSeconds = 5, minBurstCount = 4, minMultiplier = 3.0),
+            smartScoringEnabled = true,
+        )
+        videoBuffer.onTag(avcConfig(), 0L, 100_000L)
+        feedVideoRange(videoBuffer, 0L, 30_000L)
+        // 无历史弹幕直接 4 条起爆（0 基线触发），effectiveBaselineRatePerSec 有限且 peakRatio 严格有限
+        val trigger = triggerSurge(detector, dmBuffer, atStartMs = 20_000L, count = 4, stepMs = 200L, bufferedMillis = 25_000L)
+        assertEquals(0.0, trigger.baselineRatePerSec, 1e-6)
+        assertTrue(trigger.effectiveBaselineRatePerSec > 0.0 && trigger.effectiveBaselineRatePerSec.isFinite())
+
+        val videoCap = checkNotNull(videoBuffer.beginPinnedCapture(10_000L))
+        val dmCap = dmBuffer.beginPinnedCapture(videoCap.startOutTs)
+        val startedWall = 200_000L
+        val session = SurgePostRollSession(
+            videoCapture = videoCap,
+            danmakuCapture = dmCap,
+            trigger = trigger,
+            preRollMillis = 10_000L,
+            postMillis = 20_000L,
+            smartExtend = true,
+            maxPostMillis = 60_000L,
+            startedWallMillis = startedWall,
+        )
+        try {
+            val initialRatio = session.peakRatio
+            val initialScore = session.peakHighlightScore
+            assertTrue(initialRatio.isFinite() && initialRatio >= 3.0)
+            assertTrue(initialScore.isFinite() && initialScore >= initialRatio)
+
+            // 续录期内更高弹幕潮（12 条）：peakRatio 与 peakHighlightScore 必须单调升高且保持有限值。
+            repeat(12) { i ->
+                val item = chat(24_000L + i * 150L, text = "高能$i", uid = (i + 100).toLong())
+                dmBuffer.append(item)
+                detector.onDanmaku(item, bufferedMillis = 30_000L, savingCount = 1)
+            }
+            feedVideoRange(videoBuffer, 25_000L, 27_000L)
+            session.evaluateTick(
+                nowMediaMillis = 26_500L,
+                nowWallMillis = startedWall + 5_000L,
+                streamActive = true,
+                surgeDetector = detector,
+            )
+            assertTrue("续录更密集弹幕潮应推高 peakRatio", session.peakRatio.isFinite() && session.peakRatio > initialRatio)
+            assertTrue(
+                "续录更密集弹幕潮应推高 peakHighlightScore",
+                session.peakHighlightScore.isFinite() && session.peakHighlightScore > initialScore,
+            )
+        } finally {
+            videoBuffer.cancelPinnedCapture(videoCap)
+            dmCap?.let { dmBuffer.cancelPinnedCapture(it) }
+            videoBuffer.close(30_000L)
         }
     }
 

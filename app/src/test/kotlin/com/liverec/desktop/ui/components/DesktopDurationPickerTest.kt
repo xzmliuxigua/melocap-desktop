@@ -324,7 +324,6 @@ class DesktopDurationPickerTest {
                                     replaySurgeWindowSeconds = 5,
                                     replaySurgeMinBurstCount = 8,
                                     replaySurgeMinMultiplier = 2.5,
-                                    replaySurgeBaselineFloor = 0.30,
                                 ),
                                 onSave = { savedStreamer = it },
                             )
@@ -341,8 +340,11 @@ class DesktopDurationPickerTest {
                     // 切换到「单独设置本房」并修改最少弹幕条数
                     scene.click("单独设置本房")
                     scene.settle()
-                    assertTrue("4-slider reset button must appear (dark=$dark)", scene.hasTag("streamer-replay-surge-reset-default"))
+                    assertTrue("3-slider reset button must appear (dark=$dark)", scene.hasTag("streamer-replay-surge-reset-default"))
+                    assertTrue("Window readout must appear (dark=$dark)", scene.hasTag("streamer-replay-surge-window-slider-readout"))
                     assertTrue("Burst readout must appear (dark=$dark)", scene.hasTag("streamer-replay-surge-burst-slider-readout"))
+                    assertTrue("Multiplier readout must appear (dark=$dark)", scene.hasTag("streamer-replay-surge-multiplier-slider-readout"))
+                    assertFalse("Floor slider readout must be removed (dark=$dark)", scene.hasTag("streamer-replay-surge-floor-slider-readout"))
                     scene.clickTag("streamer-replay-surge-burst-slider-readout")
                     scene.settle()
                     scene.setTextByTag("streamer-replay-surge-burst-slider-input", "18")
@@ -358,7 +360,7 @@ class DesktopDurationPickerTest {
             }
         }
 
-        // 直接捕获展开的单直播间 4 滑块面板（验证无双层嵌套边框、滑块轨道与数值对比清晰）
+        // 直接捕获展开的单直播间 3 滑块面板（验证无双层嵌套边框、滑块轨道与数值对比清晰）
         for (dark in listOf(false, true)) {
             SwingUtilities.invokeAndWait {
                 TypographyScene(IntSize(520, 580), 1f) {
@@ -374,7 +376,7 @@ class DesktopDurationPickerTest {
                                 onAutoSaveChange = {},
                                 customEnabled = true,
                                 onCustomEnabledChange = {},
-                                params = com.liverec.desktop.data.ReplaySurgeParams(4, 14, 3.0, 0.35),
+                                params = com.liverec.desktop.data.ReplaySurgeParams(4, 14, 3.0),
                                 onParamsChange = {},
                                 globalAutoSave = true,
                                 globalParams = com.liverec.desktop.data.ReplaySurgeParams(),

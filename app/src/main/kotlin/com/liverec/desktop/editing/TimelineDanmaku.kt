@@ -193,28 +193,43 @@ private fun <T, R> projectOntoTimeline(
         val sourceItems = if (dir != null) cache.getOrPut(dir.absolutePath) { reader(dir) } else emptyList()
 
         if (usableParts.isNotEmpty()) {
+            val orderedParts = if (video.reversed) usableParts.asReversed() else usableParts
             var partOutOffset = offset
-            for (part in usableParts) {
+            for (part in orderedParts) {
                 val start = maxOf(video.range.startMillis, part.startMillis)
                 val end = minOf(video.range.endMillis, part.endMillis)
                 if (end <= start) continue
+                val span = end - start
+                val partDur = scaledDurationMillis(span, speed)
                 for (item in sourceItems) {
                     val at = atMillisOf(item)
                     if (at < start || at >= end) continue
-                    out += place(item, partOutOffset + scaledOffsetMillis(at - start, speed))
+                    val outAt = if (video.reversed) {
+                        partOutOffset + scaledOffsetMillis((end - at).coerceIn(0L, span), speed).coerceIn(0L, partDur)
+                    } else {
+                        partOutOffset + scaledOffsetMillis(at - start, speed)
+                    }
+                    out += place(item, outAt)
                 }
-                partOutOffset += scaledDurationMillis(end - start, speed)
+                partOutOffset += partDur
             }
             offset = partOutOffset
         } else {
             val start = video.range.startMillis
             val end = video.range.endMillis
+            val span = (end - start).coerceAtLeast(0L)
+            val segDur = video.durationMillis
             for (item in sourceItems) {
                 val at = atMillisOf(item)
                 if (at < start || at >= end) continue
-                out += place(item, offset + scaledOffsetMillis(at - start, speed))
+                val outAt = if (video.reversed) {
+                    offset + scaledOffsetMillis((end - at).coerceIn(0L, span), speed).coerceIn(0L, segDur)
+                } else {
+                    offset + scaledOffsetMillis(at - start, speed)
+                }
+                out += place(item, outAt)
             }
-            offset += video.durationMillis
+            offset += segDur
         }
     }
 
@@ -286,12 +301,25 @@ internal fun projectSliceDanmakuItems(
         if (intervals.isEmpty()) continue
         val sliceEnd = slice.atMillis + slice.durationMillis
 
+        val sliceSourceLen = slice.sourceDurationMillis
         for ((srcStart, srcEnd, offsetInSlice) in intervals) {
             if (srcEnd <= srcStart) continue
             val outAt = slice.atMillis + scaledOffsetMillis(offsetInSlice, speed)
             if (giftItems.isNotEmpty()) {
                 for (banner in GiftBannerLogic.sliceBannersForClip(giftItems, srcStart, srcEnd, sessionPlatform)) {
-                    val newAt = outAt + scaledOffsetMillis(banner.atMillis, speed)
+                    val newAt: Long
+                    val newHold: Long
+                    if (slice.reversed) {
+                        val bEndRel = (banner.atMillis + banner.holdMillis).coerceAtMost(srcEnd - srcStart)
+                        val revStart = (sliceSourceLen - (offsetInSlice + bEndRel)).coerceIn(0L, sliceSourceLen)
+                        val revEnd = (sliceSourceLen - (offsetInSlice + banner.atMillis)).coerceIn(revStart, sliceSourceLen)
+                        newAt = slice.atMillis + scaledOffsetMillis(revStart, speed)
+                        val newEnd = minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(revEnd, speed))
+                        newHold = if (banner.holdMillis > 0L) (newEnd - newAt).coerceAtLeast(1L) else 0L
+                    } else {
+                        newAt = outAt + scaledOffsetMillis(banner.atMillis, speed)
+                        newHold = scaledDurationMillis(banner.holdMillis, speed)
+                    }
                     val retainedGift = if (sessionPlatform == PlatformId.BILIBILI && !banner.isGiftBannerEvent()) {
                         // 给混合项目中的旧 B 站礼物留下显式来源；礼物数量仍由旧文本后缀解析。
                         GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, count = 0)
@@ -300,7 +328,7 @@ internal fun projectSliceDanmakuItems(
                     }
                     out += banner.copy(
                         atMillis = newAt,
-                        holdMillis = scaledDurationMillis(banner.holdMillis, speed),
+                        holdMillis = newHold,
                         gift = retainedGift,
                     )
                 }
@@ -313,9 +341,18 @@ internal fun projectSliceDanmakuItems(
                     val cs = maxOf(item.atMillis, srcStart)
                     val ce = minOf(effEnd, srcEnd)
                     if (ce <= cs) continue
-                    // 从同一个切片起点换算两个端点，避免倍速取整在接缝处漏掉 1ms。
-                    val newAt = slice.atMillis + scaledOffsetMillis(offsetInSlice + (cs - srcStart), speed)
-                    val newEnd = minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(offsetInSlice + (ce - srcStart), speed))
+                    val newAt: Long
+                    val newEnd: Long
+                    if (slice.reversed) {
+                        val revStart = (sliceSourceLen - (offsetInSlice + (ce - srcStart))).coerceIn(0L, sliceSourceLen)
+                        val revEnd = (sliceSourceLen - (offsetInSlice + (cs - srcStart))).coerceIn(revStart, sliceSourceLen)
+                        newAt = slice.atMillis + scaledOffsetMillis(revStart, speed)
+                        newEnd = minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(revEnd, speed))
+                    } else {
+                        // 从同一个切片起点换算两个端点，避免倍速取整在接缝处漏掉 1ms。
+                        newAt = slice.atMillis + scaledOffsetMillis(offsetInSlice + (cs - srcStart), speed)
+                        newEnd = minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(offsetInSlice + (ce - srcStart), speed))
+                    }
                     if (newEnd <= newAt) continue
                     projectedSuperChats.getOrPut(sourceKey to index) { ArrayList() } +=
                         item.copy(atMillis = newAt, holdMillis = newEnd - newAt)
@@ -323,7 +360,12 @@ internal fun projectSliceDanmakuItems(
                     // 横幅事件单独投影；绝不能跟滚动弹幕一起输出。
                     if (!effectiveNormal || !item.isScrollingDanmaku(sessionPlatform)) continue
                     if (item.atMillis < srcStart || item.atMillis >= srcEnd) continue
-                    val newAt = outAt + scaledOffsetMillis(item.atMillis - srcStart, speed)
+                    val newAt = if (slice.reversed) {
+                        val revOffset = (sliceSourceLen - (offsetInSlice + (item.atMillis - srcStart))).coerceIn(0L, sliceSourceLen)
+                        minOf(sliceEnd, slice.atMillis + scaledOffsetMillis(revOffset, speed))
+                    } else {
+                        outAt + scaledOffsetMillis(item.atMillis - srcStart, speed)
+                    }
                     out += item.copy(atMillis = newAt)
                 }
             }
