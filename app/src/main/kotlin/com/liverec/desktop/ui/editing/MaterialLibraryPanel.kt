@@ -8,8 +8,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -52,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +75,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -202,6 +210,8 @@ fun MaterialLibraryPanel(
     selectedTab: MaterialTab? = null,
     onTabChange: ((MaterialTab) -> Unit)? = null,
     embedded: Boolean = false,
+    onCardHighlight: (() -> Unit)? = null,
+    dragCancelToken: Int = 0,
 ) {
     var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
     val tab = selectedTab ?: internalTab
@@ -210,6 +220,7 @@ fun MaterialLibraryPanel(
         onTabChange?.invoke(next)
     }
     var searchQuery by remember { mutableStateOf("") }
+    var highlightedId by remember { mutableStateOf<String?>(null) }
     val visible = remember(items, tab, searchQuery) { filterMaterials(items, tab, searchQuery) }
     val gridState = rememberLazyGridState()
 
@@ -402,12 +413,23 @@ fun MaterialLibraryPanel(
                         items(visible, key = { it.id }) { item ->
                             val isAdded = item.id in addedIds
                             val isBusy = item.id in busyItemIds
+                            val isHighlighted = item.id == highlightedId
                             MaterialCard(
                                 item = item,
                                 added = isAdded,
+                                highlighted = isHighlighted,
                                 busy = isBusy,
                                 coverCache = coverCache,
-                                onClick = { if (!isBusy) onAdd(item) },
+                                onHighlight = {
+                                    highlightedId = item.id
+                                    onCardHighlight?.invoke()
+                                },
+                                onAdd = {
+                                    if (!isBusy) {
+                                        highlightedId = item.id
+                                        onAdd(item)
+                                    }
+                                },
                                 onInsertAtPlayhead = onInsertAtPlayhead?.let { cb -> { if (!isBusy) cb(item) } },
                                 onOpenFolder = onOpenFolder?.let { cb -> { cb(item) } },
                                 onDeleteExternal = if (item.source.kind == ClipSourceKind.FILE && !isAdded && onDeleteExternal != null) {
@@ -418,6 +440,7 @@ fun MaterialLibraryPanel(
                                 onDrag = { dragged, offset -> if (!isBusy) onDrag(dragged, offset) },
                                 onDragEnd = { dragged, offset -> if (!isBusy) onDragEnd(dragged, offset) },
                                 onDragCancel = onDragCancel,
+                                dragCancelToken = dragCancelToken,
                             )
                         }
                     }
@@ -600,25 +623,33 @@ private fun TabChip(
 private fun MaterialCard(
     item: MaterialItem,
     added: Boolean,
+    highlighted: Boolean,
     busy: Boolean,
     coverCache: CoverFrameCache,
-    onClick: () -> Unit,
+    onHighlight: () -> Unit,
+    onAdd: () -> Unit,
     onInsertAtPlayhead: (() -> Unit)?,
     onOpenFolder: (() -> Unit)?,
     onDeleteExternal: (() -> Unit)?,
     onDrag: (MaterialItem, Offset) -> Unit,
     onDragEnd: (MaterialItem, Offset) -> Unit,
     onDragCancel: () -> Unit,
+    dragCancelToken: Int,
 ) {
     var originInRoot by remember { mutableStateOf(Offset.Zero) }
     var lastDrag by remember { mutableStateOf(Offset.Zero) }
     val cardInteraction = remember { MutableInteractionSource() }
     val hovered by cardInteraction.collectIsHoveredAsState()
     val cardBorder by animateColorAsState(
-        targetValue = if (hovered && !busy) EditorColors.Accent.copy(alpha = 0.65f) else EditorColors.Divider,
+        targetValue = when {
+            highlighted -> EditorColors.Accent
+            hovered && !busy -> EditorColors.Accent.copy(alpha = 0.65f)
+            else -> EditorColors.Divider
+        },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "mat_card_border",
     )
+    val borderWidth = if (highlighted) 1.4.dp else 0.8.dp
     // 优先直读已有封面图（含录播 cover.jpg 与静态图片），仅在缺失时才回退 FFmpeg 抽帧
     val bitmap = rememberCoverBitmap(
         cache = coverCache,
@@ -626,7 +657,8 @@ private fun MaterialCard(
         still = item.coverFile,
     )
 
-    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnHighlight by rememberUpdatedState(onHighlight)
+    val currentOnAdd by rememberUpdatedState(onAdd)
     val currentOnDrag by rememberUpdatedState(onDrag)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
@@ -635,7 +667,7 @@ private fun MaterialCard(
     ContextMenuArea(
         items = {
             buildList {
-                add(ContextMenuItem("追加到时间线末尾") { currentOnClick() })
+                add(ContextMenuItem("追加到时间线末尾") { currentOnAdd() })
                 if (onInsertAtPlayhead != null) {
                     add(ContextMenuItem("在播放头处插入") { onInsertAtPlayhead() })
                 }
@@ -648,41 +680,62 @@ private fun MaterialCard(
             }
         },
     ) {
-        AppTooltip(text = "${item.title} · ${item.subtitle}") {
+        AppTooltip(text = "${item.title} · ${item.subtitle}\n双击或点「+」添加到时间线，拖拽可插入指定位置") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { originInRoot = it.positionInRoot() }
                     .clip(cardShape)
-                    .background(EditorColors.Raised)
-                    .border(0.8.dp, cardBorder, cardShape)
+                    .background(if (highlighted) EditorColors.AccentSoft.copy(alpha = 0.25f) else EditorColors.Raised)
+                    .border(borderWidth, cardBorder, cardShape)
                     .hoverable(cardInteraction)
                     .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
                     .pointerInput(item.id, busy) {
-                        if (!busy) detectTapGestures { currentOnClick() }
-                    }
-                    .pointerInput(item.id, busy) {
                         if (busy) return@pointerInput
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                lastDrag = startOffset
-                                currentOnDrag(item, originInRoot + startOffset)
-                            },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                lastDrag = change.position
-                                currentOnDrag(item, originInRoot + lastDrag)
-                            },
-                            onDragEnd = {
+                        var lastTapUptime = 0L
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                            val now = up.uptimeMillis
+                            val isDouble = lastTapUptime > 0L && (now - lastTapUptime) <= viewConfiguration.doubleTapTimeoutMillis
+                            if (isDouble) {
+                                lastTapUptime = 0L
+                                currentOnAdd()
+                            } else {
+                                lastTapUptime = now
+                                currentOnHighlight()
+                            }
+                        }
+                    }
+                    .pointerInput(item.id, busy, dragCancelToken) {
+                        if (busy) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                            val dragChange = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                                ?: return@awaitEachGesture
+                            lastDrag = dragChange.position
+                            currentOnDrag(item, originInRoot + dragChange.position)
+                            try {
+                                val completed = drag(dragChange.id) { change ->
+                                    change.consume()
+                                    lastDrag = change.position
+                                    currentOnDrag(item, originInRoot + lastDrag)
+                                }
                                 val dropPos = originInRoot + lastDrag
                                 lastDrag = Offset.Zero
-                                currentOnDragEnd(item, dropPos)
-                            },
-                            onDragCancel = {
+                                if (completed) {
+                                    currentOnDragEnd(item, dropPos)
+                                } else {
+                                    currentOnDragCancel()
+                                }
+                            } catch (e: CancellationException) {
                                 lastDrag = Offset.Zero
                                 currentOnDragCancel()
-                            },
-                        )
+                                throw e
+                            }
+                        }
                     },
             ) {
                 Box(
@@ -720,6 +773,61 @@ private fun MaterialCard(
                                 .background(EditorColors.Accent)
                                 .padding(horizontal = 6.dp, vertical = 1.5.dp),
                         )
+                    }
+                    if ((hovered || highlighted) && !busy) {
+                        val addInteraction = remember { MutableInteractionSource() }
+                        val addHovered by addInteraction.collectIsHoveredAsState()
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(5.dp),
+                        ) {
+                            AppTooltip("添加到时间线末尾") {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (addHovered) EditorColors.Accent else EditorColors.OverlaySurface,
+                                        )
+                                        .border(
+                                            0.8.dp,
+                                            if (addHovered) EditorColors.Accent else EditorColors.Divider,
+                                            CircleShape,
+                                        )
+                                        .hoverable(addInteraction)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "添加到时间线末尾"
+                                            onClick {
+                                                currentOnAdd()
+                                                true
+                                            }
+                                        }
+                                        .pointerInput(item.id) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                                                down.consume()
+                                                val up = waitForUpOrCancellation()
+                                                if (up != null) {
+                                                    up.consume()
+                                                    currentOnAdd()
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "添加到时间线末尾",
+                                        tint = if (addHovered) EditorColors.OnAccent else EditorColors.TextPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (busy) {
                         Box(

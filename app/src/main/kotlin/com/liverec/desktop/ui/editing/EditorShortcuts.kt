@@ -97,6 +97,21 @@ enum class EditorShortcut {
 
     /** 跳到下一接缝（] / Down） */
     NEXT_SEAM,
+
+    /** 将播放头设为导出入点（I） */
+    MARK_IN,
+
+    /** 将播放头设为导出出点（O） */
+    MARK_OUT,
+
+    /** 清除入出点标记（Alt+X） */
+    CLEAR_MARKS,
+
+    /** 全选时间线片段（Ctrl+A） */
+    SELECT_ALL,
+
+    /** 切换时间线磁吸开关（N） */
+    TOGGLE_MAGNET,
     ;
 
     companion object {
@@ -127,8 +142,14 @@ enum class EditorShortcut {
             if (textEditing) {
                 return if (isEscape && !ctrl && !alt) EXIT_TEXT_EDIT else null
             }
+            val isX = normalized.equals("X", ignoreCase = true)
+            if (alt && !ctrl && !shift && isX) return CLEAR_MARKS
             if (alt) return null
 
+            val isA = normalized.equals("A", ignoreCase = true)
+            val isI = normalized.equals("I", ignoreCase = true)
+            val isO = normalized.equals("O", ignoreCase = true)
+            val isN = normalized.equals("N", ignoreCase = true)
             val isZ = normalized.equals("Z", ignoreCase = true)
             val isY = normalized.equals("Y", ignoreCase = true)
             val isS = normalized.equals("S", ignoreCase = true)
@@ -184,6 +205,7 @@ enum class EditorShortcut {
             return when {
                 ctrl && isZ -> if (shift) REDO else UNDO
                 ctrl && isY -> REDO
+                ctrl && !shift && isA -> SELECT_ALL
                 ctrl && !shift && isS -> SAVE
                 ctrl && !shift && isB -> SPLIT
                 ctrl && !shift && isD -> DUPLICATE
@@ -201,6 +223,9 @@ enum class EditorShortcut {
                 !ctrl && !shift && isL -> SHUTTLE_FORWARD
                 !ctrl && !shift && isV -> TOGGLE_DISABLE
                 !ctrl && !shift && isM -> TOGGLE_MUTE
+                !ctrl && !shift && isI -> MARK_IN
+                !ctrl && !shift && isO -> MARK_OUT
+                !ctrl && !shift && isN -> TOGGLE_MAGNET
                 !ctrl && isDelete -> DELETE
                 !ctrl && isLeft -> NUDGE_LEFT
                 !ctrl && isRight -> NUDGE_RIGHT
@@ -227,10 +252,12 @@ enum class EditorShortcut {
             if (textEditing) {
                 return if (key == Key.Escape && !ctrl && !alt) EXIT_TEXT_EDIT else null
             }
+            if (alt && !ctrl && !shift && key == Key.X) return CLEAR_MARKS
             if (alt) return null
             return when {
                 ctrl && key == Key.Z -> if (shift) REDO else UNDO
                 ctrl && key == Key.Y -> REDO
+                ctrl && !shift && key == Key.A -> SELECT_ALL
                 ctrl && !shift && key == Key.S -> SAVE
                 ctrl && !shift && key == Key.B -> SPLIT
                 ctrl && !shift && key == Key.D -> DUPLICATE
@@ -248,6 +275,9 @@ enum class EditorShortcut {
                 !ctrl && !shift && key == Key.L -> SHUTTLE_FORWARD
                 !ctrl && !shift && key == Key.V -> TOGGLE_DISABLE
                 !ctrl && !shift && key == Key.M -> TOGGLE_MUTE
+                !ctrl && !shift && key == Key.I -> MARK_IN
+                !ctrl && !shift && key == Key.O -> MARK_OUT
+                !ctrl && !shift && key == Key.N -> TOGGLE_MAGNET
                 !ctrl && (key == Key.Delete || key == Key.Backspace) -> DELETE
                 !ctrl && key == Key.DirectionLeft -> NUDGE_LEFT
                 !ctrl && key == Key.DirectionRight -> NUDGE_RIGHT

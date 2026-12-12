@@ -1,6 +1,7 @@
 package com.liverec.desktop.player
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -113,5 +114,65 @@ class PlayerKernelTest {
         val cost = System.currentTimeMillis() - started
         assertEquals(null, after)
         assertTrue("stop 后 readFrame 应立即返回，实际耗时 ${cost}ms", cost < 1_000L)
+    }
+
+    @Test
+    fun `computeScaledDimensions 按偶数对齐缩帧并在无需缩帧时保留原分辨率`() {
+        assertEquals(1920 to 1080, FfmpegVideoSource.computeScaledDimensions(1920, 1080, maxWidth = 0))
+        assertEquals(640 to 360, FfmpegVideoSource.computeScaledDimensions(640, 360, maxWidth = 960))
+        assertEquals(960 to 540, FfmpegVideoSource.computeScaledDimensions(1920, 1080, maxWidth = 960))
+        assertEquals(640 to 360, FfmpegVideoSource.computeScaledDimensions(1920, 1080, maxWidth = 640))
+        // 奇数宽高需向下取偶
+        assertEquals(640 to 360, FfmpegVideoSource.computeScaledDimensions(1281, 721, maxWidth = 641))
+        assertEquals(0 to 720, FfmpegVideoSource.computeScaledDimensions(0, 720, maxWidth = 640))
+    }
+
+    @Test
+    fun `buildFfmpegArgs 在缩帧与单帧快寻场景正确追加 scale 与 noaccurate_seek`() {
+        val local = MediaInput.LocalFile(File("sample.mp4"))
+        val fastArgs = FfmpegVideoSource.buildFfmpegArgs(
+            ffmpegPath = "ffmpeg",
+            input = local,
+            startMillis = 5_000L,
+            port = 12345,
+            singleFrame = true,
+            outputWidth = 640,
+            outputHeight = 360,
+            fastSeek = true,
+        )
+        assertTrue(fastArgs.contains("-noaccurate_seek"))
+        assertTrue(fastArgs.indexOf("-noaccurate_seek") < fastArgs.indexOf("-ss"))
+        val vfIdx = fastArgs.indexOf("-vf")
+        assertTrue(vfIdx >= 0)
+        assertEquals("scale=640:360:flags=fast_bilinear", fastArgs[vfIdx + 1])
+        val framesIdx = fastArgs.indexOf("-frames:v")
+        assertTrue(framesIdx >= 0 && fastArgs[framesIdx + 1] == "1")
+
+        // 默认不限宽且非单帧/零起点/直播流不注入 scale 与 -noaccurate_seek
+        val streamArgs = FfmpegVideoSource.buildFfmpegArgs(
+            ffmpegPath = "ffmpeg",
+            input = local,
+            startMillis = 5_000L,
+            port = 12345,
+            singleFrame = false,
+            outputWidth = 0,
+            outputHeight = 0,
+            fastSeek = true,
+        )
+        assertFalse(streamArgs.contains("-noaccurate_seek"))
+        assertFalse(streamArgs.contains("-vf"))
+
+        val liveArgs = FfmpegVideoSource.buildFfmpegArgs(
+            ffmpegPath = "ffmpeg",
+            input = MediaInput.RemoteSingle("https://example.com/live.flv", isLive = true),
+            startMillis = 5_000L,
+            port = 12345,
+            singleFrame = true,
+            outputWidth = 640,
+            outputHeight = 360,
+            fastSeek = true,
+        )
+        assertFalse(liveArgs.contains("-noaccurate_seek"))
+        assertTrue(liveArgs.contains("-vf"))
     }
 }

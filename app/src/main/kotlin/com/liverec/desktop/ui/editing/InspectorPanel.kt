@@ -80,6 +80,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -147,7 +148,7 @@ private val GPU_EXPORT_CHANNELS: List<Pair<String?, String>> = listOf(
     "amf" to "AMF",
 )
 
-private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+private val SPEED_PRESETS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)
 private val VIDEO_TRIM_STEP_CHOICES: List<Pair<Long, String>> = listOf(
     100L to "0.1s",
     1_000L to "1s",
@@ -340,6 +341,7 @@ fun InspectorPanel(
     onVideoTrimById: ((segmentId: String, edge: TrimEdge, deltaMillis: Long) -> Unit)? = null,
     onVideoResetTrimById: ((segmentId: String) -> Unit)? = null,
     onVideoAudioSpeedChangeById: ((segmentId: String, volume: Float, muted: Boolean, speed: Float) -> Unit)? = null,
+    onVideoAudioPreviewById: ((segmentId: String, volume: Float, muted: Boolean) -> Unit)? = null,
     canResetTrim: Boolean = false,
     canSplit: Boolean = false,
     onSplit: (() -> Unit)? = null,
@@ -377,6 +379,12 @@ fun InspectorPanel(
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     onOpenDanmakuSettings: (() -> Unit)? = null,
+    selectedCount: Int = if (selectedIndex in segments.indices) 1 else 0,
+    onBatchMute: (() -> Unit)? = null,
+    onBatchDisable: (() -> Unit)? = null,
+    onBatchDuplicate: (() -> Unit)? = null,
+    onBatchDelete: (() -> Unit)? = null,
+    onClearMultiSelect: (() -> Unit)? = null,
 ) {
     val segment = segments.getOrNull(selectedIndex)
     var currentTab by remember { mutableStateOf(activeTab) }
@@ -467,6 +475,16 @@ fun InspectorPanel(
                             if (segment == null) {
                                 EmptyState(segments)
                             } else {
+                                if (selectedCount > 1 && onBatchDelete != null) {
+                                    BatchSelectionCard(
+                                        selectedCount = selectedCount,
+                                        onBatchMute = onBatchMute,
+                                        onBatchDisable = onBatchDisable,
+                                        onBatchDuplicate = onBatchDuplicate,
+                                        onBatchDelete = onBatchDelete,
+                                        onClearMultiSelect = onClearMultiSelect,
+                                    )
+                                }
                                 SegmentDetails(
                                     index = selectedIndex,
                                     totalCount = segments.size,
@@ -480,6 +498,7 @@ fun InspectorPanel(
                                     onVideoTrimById = onVideoTrimById,
                                     onVideoResetTrimById = onVideoResetTrimById,
                                     onVideoAudioSpeedChangeById = onVideoAudioSpeedChangeById,
+                                    onVideoAudioPreviewById = onVideoAudioPreviewById,
                                     canResetTrim = canResetTrim,
                                     canSplit = canSplit,
                                     onSplit = onSplit,
@@ -962,10 +981,8 @@ private fun ExportInspectorTab(
     }
 }
 
-private fun exportRangeTimecode(millis: Long): String {
-    val seconds = millis.coerceAtLeast(0L) / 1000L
-    return String.format(Locale.ROOT, "%02d:%02d", seconds / 60L, seconds % 60L)
-}
+private fun exportRangeTimecode(millis: Long): String =
+    TimelineMetrics.formatRulerLabel(millis)
 
 private fun hardwareAccelerationLabel(hw: String?): String = when (hw) {
     "none" -> "CPU x264"
@@ -1081,6 +1098,56 @@ private fun EmptyState(segments: List<ClipSegment>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun BatchSelectionCard(
+    selectedCount: Int,
+    onBatchMute: (() -> Unit)?,
+    onBatchDisable: (() -> Unit)?,
+    onBatchDuplicate: (() -> Unit)?,
+    onBatchDelete: () -> Unit,
+    onClearMultiSelect: (() -> Unit)?,
+) {
+    InspectorCardGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "已选 $selectedCount 段",
+                color = EditorColors.Accent,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumberStyle,
+            )
+            if (onClearMultiSelect != null) {
+                InspectorChip(
+                    label = "取消多选",
+                    selected = false,
+                    onClick = onClearMultiSelect,
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (onBatchMute != null) {
+                InspectorChip(label = "批量静音 (M)", selected = false, onClick = onBatchMute)
+            }
+            if (onBatchDisable != null) {
+                InspectorChip(label = "批量隐藏 (V)", selected = false, onClick = onBatchDisable)
+            }
+            if (onBatchDuplicate != null) {
+                InspectorChip(label = "批量复制 (Ctrl+D)", selected = false, onClick = onBatchDuplicate)
+            }
+            InspectorChip(label = "批量删除 (Del)", selected = false, onClick = onBatchDelete)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun SegmentDetails(
     index: Int,
     totalCount: Int,
@@ -1094,6 +1161,7 @@ private fun SegmentDetails(
     onVideoTrimById: ((segmentId: String, edge: TrimEdge, deltaMillis: Long) -> Unit)?,
     onVideoResetTrimById: ((segmentId: String) -> Unit)?,
     onVideoAudioSpeedChangeById: ((segmentId: String, volume: Float, muted: Boolean, speed: Float) -> Unit)?,
+    onVideoAudioPreviewById: ((segmentId: String, volume: Float, muted: Boolean) -> Unit)? = null,
     canResetTrim: Boolean,
     canSplit: Boolean,
     onSplit: (() -> Unit)?,
@@ -1111,26 +1179,6 @@ private fun SegmentDetails(
     selectedSegmentHasSubtitles: Boolean = false,
     onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
 ) {
-    // 元信息卡：把「片段 + 类型」「成片时长 + 起点」在常规两两并列展示，大幅减少竖向高度占用
-    InspectorCardGroup {
-        InfoRow("片段 · 类型", "第 ${index + 1}/$totalCount 段 · ${if (segment is ClipSegment.Still) "图片" else "视频"}")
-        InspectorHairline()
-        InfoRow("成片时长", String.format(Locale.ROOT, "%.2f 秒", segment.durationMillis / 1000.0))
-        InspectorHairline()
-        InfoRow("时间线起点", timecode(offsetMs))
-        if (segment is ClipSegment.Video) {
-            InspectorHairline()
-            InfoBlockRow(
-                label = "素材区间",
-                value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
-            )
-        }
-        if (!materialLabel.isNullOrBlank()) {
-            InspectorHairline()
-            InfoRow("素材", materialLabel)
-        }
-    }
-
     // 快捷片段编排（分割 / 前移 / 后移）
     if (onSplit != null || onMoveLeft != null || onMoveRight != null) {
         Row(
@@ -1208,6 +1256,191 @@ private fun SegmentDetails(
         }
     }
 
+    when (segment) {
+        is ClipSegment.Still -> {
+            // 以片段 id 为 key 隔离实例：切换到另一张图片时旧实例在不接收新片段重组的前提下卸载，
+            // 未提交的输入只会按它自己的片段 id 落盘，绝不串写到新选中的片段。
+            key(segment.id) {
+                StillDurationSection(
+                    segment = segment,
+                    onStillDurationChange = onStillDurationChange,
+                    onStillDurationChangeById = onStillDurationChangeById,
+                    onTextEditingChange = onTextEditingChange,
+                )
+            }
+        }
+        is ClipSegment.Video -> {
+            if (onVideoAudioSpeedChangeById != null) {
+                // 音量与静音控制（拖动滑块先预览，松手再提交撤销栈与落盘）
+                InspectorCardGroup {
+                    var draftVolume by remember(segment.id, segment.volume, segment.muted) {
+                        mutableStateOf<Float?>(null)
+                    }
+                    var draftMuted by remember(segment.id, segment.volume, segment.muted) {
+                        mutableStateOf<Boolean?>(null)
+                    }
+                    val shownVol = draftVolume ?: segment.volume
+                    val shownMuted = draftMuted ?: segment.muted
+                    val effectiveVolume = if (shownMuted) 0f else shownVol
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("音量", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (shownMuted) "已静音" else "${(shownVol * 100f).roundToInt()}%",
+                                color = if (shownMuted) EditorColors.Danger else EditorColors.Accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TabularNumberStyle,
+                            )
+                            if (shownMuted || abs(shownVol - 1f) > 0.01f) {
+                                AppTooltip("重置为 100% 音量") {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(EditorColors.Raised)
+                                            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(6.dp))
+                                            .pointerHoverIcon(PointerIcon.Hand)
+                                            .clickable(role = Role.Button) {
+                                                draftVolume = null
+                                                draftMuted = null
+                                                onVideoAudioSpeedChangeById(segment.id, 1f, false, segment.speed)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "重置音量",
+                                            tint = EditorColors.TextSecondary,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            AppTooltip(if (shownMuted) "取消静音 (M)" else "静音当前片段 (M)") {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (shownMuted) EditorColors.Danger.copy(alpha = 0.16f) else EditorColors.Raised)
+                                        .border(
+                                            0.7.dp,
+                                            if (shownMuted) EditorColors.Danger.copy(alpha = 0.45f) else EditorColors.Divider,
+                                            RoundedCornerShape(6.dp),
+                                        )
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(role = Role.Switch) {
+                                            draftVolume = null
+                                            draftMuted = null
+                                            onVideoAudioSpeedChangeById(segment.id, segment.volume, !segment.muted, segment.speed)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (shownMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = if (shownMuted) "取消静音" else "静音",
+                                        tint = if (shownMuted) EditorColors.Danger else EditorColors.TextPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Slider(
+                        value = effectiveVolume.coerceIn(0f, 2f),
+                        onValueChange = { nextVol ->
+                            val snapped = ((nextVol * 20f).roundToInt() / 20f).coerceIn(0f, 2f)
+                            val nextMuted = snapped <= 0.001f
+                            val storedVol = if (nextMuted) (draftVolume ?: segment.volume).coerceAtLeast(0.05f) else snapped
+                            draftVolume = storedVol
+                            draftMuted = nextMuted
+                            val previewHandler = onVideoAudioPreviewById
+                            if (previewHandler != null) {
+                                previewHandler(segment.id, storedVol, nextMuted)
+                            } else {
+                                onVideoAudioSpeedChangeById(segment.id, storedVol, nextMuted, segment.speed)
+                            }
+                        },
+                        onValueChangeFinished = {
+                            val finalVol = draftVolume
+                            val finalMuted = draftMuted
+                            draftVolume = null
+                            draftMuted = null
+                            if (finalVol != null && finalMuted != null) {
+                                onVideoAudioSpeedChangeById(segment.id, finalVol, finalMuted, segment.speed)
+                            }
+                        },
+                        valueRange = 0f..2f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (shownMuted) EditorColors.TextSecondary else EditorColors.Accent,
+                            activeTrackColor = if (shownMuted) EditorColors.TextSecondary else EditorColors.Accent,
+                            inactiveTrackColor = EditorColors.Raised,
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(20.dp),
+                    )
+                }
+
+                // 倍速选择
+                InspectorCardGroup {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("倍速", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = formatSpeedLabel(segment.speed),
+                            color = EditorColors.Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TabularNumberStyle,
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        SPEED_PRESETS.forEach { preset ->
+                            val selected = abs(segment.speed - preset) < 0.01f
+                            InspectorChip(
+                                label = formatSpeedLabel(preset),
+                                selected = selected,
+                                onClick = {
+                                    if (!selected) {
+                                        onVideoAudioSpeedChangeById(segment.id, segment.volume, segment.muted, preset)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onVideoTrimById != null) {
+                var trimStepMillis by remember { mutableLongStateOf(1_000L) }
+                key(segment.id) {
+                    VideoTrimSection(
+                        segment = segment,
+                        stepMillis = trimStepMillis,
+                        onSelectStepMillis = { trimStepMillis = it },
+                        canResetTrim = canResetTrim,
+                        onVideoTrimById = onVideoTrimById,
+                        onVideoResetTrimById = onVideoResetTrimById,
+                        onTextEditingChange = onTextEditingChange,
+                    )
+                }
+            }
+        }
+    }
+
     if (onToggleDisabledById != null || (segment is ClipSegment.Video && onToggleReverseById != null)) {
         InspectorCardGroup {
             if (segment is ClipSegment.Video && onToggleReverseById != null) {
@@ -1270,204 +1503,66 @@ private fun SegmentDetails(
         }
     }
 
-    when (segment) {
-        is ClipSegment.Still -> {
-            // 以片段 id 为 key 隔离实例：切换到另一张图片时旧实例在不接收新片段重组的前提下卸载，
-            // 未提交的输入只会按它自己的片段 id 落盘，绝不串写到新选中的片段。
-            key(segment.id) {
-                StillDurationSection(
-                    segment = segment,
-                    onStillDurationChange = onStillDurationChange,
-                    onStillDurationChangeById = onStillDurationChangeById,
-                    onTextEditingChange = onTextEditingChange,
+    if (segment is ClipSegment.Video && onRecognizeSegmentSubtitles != null) {
+        InspectorCardGroup {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (selectedSegmentHasSubtitles) "已有字幕" else "未识别",
+                    color = if (selectedSegmentHasSubtitles) EditorColors.Accent else EditorColors.TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
-        }
-        is ClipSegment.Video -> {
-            if (onVideoTrimById != null) {
-                var trimStepMillis by remember { mutableLongStateOf(1_000L) }
-                key(segment.id) {
-                    VideoTrimSection(
-                        segment = segment,
-                        stepMillis = trimStepMillis,
-                        onSelectStepMillis = { trimStepMillis = it },
-                        canResetTrim = canResetTrim,
-                        onVideoTrimById = onVideoTrimById,
-                        onVideoResetTrimById = onVideoResetTrimById,
-                        onTextEditingChange = onTextEditingChange,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                InspectorMiniAction(
+                    icon = Icons.Default.Subtitles,
+                    label = if (subtitleRecognizing) "识别中…" else "识别当前片段",
+                    tooltip = "直连内置语音引擎识别第 ${index + 1} 段（${timecode(segment.durationMillis)}），保留其余段已有字幕",
+                    enabled = !subtitleRecognizing,
+                    onClick = { onRecognizeSegmentSubtitles(segment.id, false) },
+                    modifier = Modifier.weight(1f),
+                )
+                if (selectedSegmentHasSubtitles) {
+                    InspectorMiniAction(
+                        icon = Icons.Default.Refresh,
+                        label = "重识",
+                        tooltip = "忽略缓存，重新识别第 ${index + 1} 段字幕",
+                        enabled = !subtitleRecognizing,
+                        onClick = { onRecognizeSegmentSubtitles(segment.id, true) },
+                        modifier = Modifier.width(64.dp),
                     )
-                }
-            }
-
-            if (onVideoAudioSpeedChangeById != null) {
-                // 音量与静音控制
-                InspectorCardGroup {
-                    val effectiveVolume = if (segment.muted) 0f else segment.volume
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("音量", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = if (segment.muted) "已静音" else "${(segment.volume * 100f).roundToInt()}%",
-                                color = if (segment.muted) EditorColors.Danger else EditorColors.Accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TabularNumberStyle,
-                            )
-                            if (segment.muted || abs(segment.volume - 1f) > 0.01f) {
-                                AppTooltip("重置为 100% 音量") {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(EditorColors.Raised)
-                                            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(6.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable(role = Role.Button) {
-                                                onVideoAudioSpeedChangeById(segment.id, 1f, false, segment.speed)
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Refresh,
-                                            contentDescription = "重置音量",
-                                            tint = EditorColors.TextSecondary,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            AppTooltip(if (segment.muted) "取消静音" else "静音当前片段") {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (segment.muted) EditorColors.Danger.copy(alpha = 0.16f) else EditorColors.Raised)
-                                        .border(
-                                            0.7.dp,
-                                            if (segment.muted) EditorColors.Danger.copy(alpha = 0.45f) else EditorColors.Divider,
-                                            RoundedCornerShape(6.dp),
-                                        )
-                                        .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable(role = Role.Switch) {
-                                            onVideoAudioSpeedChangeById(segment.id, segment.volume, !segment.muted, segment.speed)
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (segment.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                        contentDescription = if (segment.muted) "取消静音" else "静音",
-                                        tint = if (segment.muted) EditorColors.Danger else EditorColors.TextPrimary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Slider(
-                        value = effectiveVolume.coerceIn(0f, 2f),
-                        onValueChange = { nextVol ->
-                            val snapped = ((nextVol * 20f).roundToInt() / 20f).coerceIn(0f, 2f)
-                            val nextMuted = snapped <= 0.001f
-                            val storedVol = if (nextMuted) segment.volume.coerceAtLeast(0.05f) else snapped
-                            onVideoAudioSpeedChangeById(segment.id, storedVol, nextMuted, segment.speed)
-                        },
-                        valueRange = 0f..2f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = if (segment.muted) EditorColors.TextSecondary else EditorColors.Accent,
-                            activeTrackColor = if (segment.muted) EditorColors.TextSecondary else EditorColors.Accent,
-                            inactiveTrackColor = EditorColors.Raised,
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(20.dp),
-                    )
-                }
-
-                // 倍速选择
-                InspectorCardGroup {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("倍速", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = formatSpeedLabel(segment.speed),
-                            color = EditorColors.Accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            style = TabularNumberStyle,
-                        )
-                    }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        SPEED_PRESETS.forEach { preset ->
-                            val selected = abs(segment.speed - preset) < 0.01f
-                            InspectorChip(
-                                label = formatSpeedLabel(preset),
-                                selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        onVideoAudioSpeedChangeById(segment.id, segment.volume, segment.muted, preset)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (onRecognizeSegmentSubtitles != null) {
-                InspectorCardGroup {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (selectedSegmentHasSubtitles) "已有字幕" else "未识别",
-                            color = if (selectedSegmentHasSubtitles) EditorColors.Accent else EditorColors.TextSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        InspectorMiniAction(
-                            icon = Icons.Default.Subtitles,
-                            label = if (subtitleRecognizing) "识别中…" else "识别当前片段",
-                            tooltip = "直连内置语音引擎识别第 ${index + 1} 段（${timecode(segment.durationMillis)}），保留其余段已有字幕",
-                            enabled = !subtitleRecognizing,
-                            onClick = { onRecognizeSegmentSubtitles(segment.id, false) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selectedSegmentHasSubtitles) {
-                            InspectorMiniAction(
-                                icon = Icons.Default.Refresh,
-                                label = "重识",
-                                tooltip = "忽略缓存，重新识别第 ${index + 1} 段字幕",
-                                enabled = !subtitleRecognizing,
-                                onClick = { onRecognizeSegmentSubtitles(segment.id, true) },
-                                modifier = Modifier.width(64.dp),
-                            )
-                        }
-                    }
                 }
             }
         }
     }
 
+    // 元信息卡置于底部：高频编排、音量、倍速与入出点优先触达，元信息保底查验
+    InspectorCardGroup {
+        InfoRow("片段 · 类型", "第 ${index + 1}/$totalCount 段 · ${if (segment is ClipSegment.Still) "图片" else "视频"}")
+        InspectorHairline()
+        InfoRow("成片时长", String.format(Locale.ROOT, "%.2f 秒", segment.durationMillis / 1000.0))
+        InspectorHairline()
+        InfoRow("时间线起点", timecode(offsetMs))
+        if (segment is ClipSegment.Video) {
+            InspectorHairline()
+            InfoBlockRow(
+                label = "素材区间",
+                value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
+            )
+        }
+        if (!materialLabel.isNullOrBlank()) {
+            InspectorHairline()
+            InfoRow("素材", materialLabel)
+        }
+    }
 }
 
 @Composable
@@ -1559,6 +1654,7 @@ private fun StillDurationSection(
     // 本实例只服务于创建它的那一个片段（外层 key(segment.id) 保证），显式捕获其 id，
     // 卸载时的收尾提交绝不依赖会被新选中片段刷新的 currentSegment.id。
     val ownerId = remember { segment.id }
+    val focusManager = LocalFocusManager.current
 
     fun commitStillDuration() {
         val latest = currentSegment
@@ -1576,6 +1672,11 @@ private fun StillDurationSection(
         } else if (latest.id == ownerId) {
             text = formatStillSecondsInput(latest.durationMillis)
         }
+    }
+
+    fun cancelStillInput() {
+        dirtyInput = false
+        text = formatStillSecondsInput(currentSegment.durationMillis)
     }
 
     DisposableEffect(ownerId) {
@@ -1603,12 +1704,32 @@ private fun StillDurationSection(
                 InspectorChip(
                     label = "-1s",
                     selected = false,
-                    onClick = { applyDuration(segment.id, segment.durationMillis - 1_000L) },
+                    onClick = {
+                        val base = if (dirtyInput) {
+                            parseStillDurationMillis(text) ?: currentSegment.durationMillis
+                        } else {
+                            currentSegment.durationMillis
+                        }
+                        val nextMillis = (base - 1_000L).coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS)
+                        dirtyInput = false
+                        text = formatStillSecondsInput(nextMillis)
+                        applyDuration(ownerId, nextMillis)
+                    },
                 )
                 InspectorChip(
                     label = "+1s",
                     selected = false,
-                    onClick = { applyDuration(segment.id, segment.durationMillis + 1_000L) },
+                    onClick = {
+                        val base = if (dirtyInput) {
+                            parseStillDurationMillis(text) ?: currentSegment.durationMillis
+                        } else {
+                            currentSegment.durationMillis
+                        }
+                        val nextMillis = (base + 1_000L).coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS)
+                        dirtyInput = false
+                        text = formatStillSecondsInput(nextMillis)
+                        applyDuration(ownerId, nextMillis)
+                    },
                 )
             }
         }
@@ -1630,7 +1751,10 @@ private fun StillDurationSection(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { commitStillDuration() }),
+            keyboardActions = KeyboardActions(onDone = {
+                commitStillDuration()
+                focusManager.clearFocus()
+            }),
             textStyle = inputStyle,
             cursorBrush = SolidColor(EditorColors.Accent),
             modifier = Modifier
@@ -1643,6 +1767,22 @@ private fun StillDurationSection(
                     wasFocused = isNowFocused
                     focused = isNowFocused
                     currentOnTextEditingChange(isNowFocused)
+                }
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.Enter, Key.NumPadEnter -> {
+                            commitStillDuration()
+                            focusManager.clearFocus()
+                            true
+                        }
+                        Key.Escape -> {
+                            cancelStillInput()
+                            focusManager.clearFocus()
+                            true
+                        }
+                        else -> false
+                    }
                 },
             decorationBox = { inner ->
                 Box(
@@ -1775,6 +1915,7 @@ private fun VideoTrimEdgeRow(
     val currentOnTrim by rememberUpdatedState(onVideoTrimById)
     val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
     val ownerId = remember { segment.id }
+    val focusManager = LocalFocusManager.current
 
     var text by remember(segment.id, valueMillis) {
         mutableStateOf(formatVideoTrimTimecode(valueMillis))
@@ -1854,7 +1995,13 @@ private fun VideoTrimEdgeRow(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { commitTrimInput() }),
+            keyboardActions = KeyboardActions(onDone = {
+                if (dirtyInput) {
+                    commitTrimInput()
+                } else {
+                    focusManager.clearFocus()
+                }
+            }),
             textStyle = TabularNumberStyle.copy(
                 fontFamily = DesktopFontFamily,
                 fontSize = 11.sp,
@@ -1877,11 +2024,16 @@ private fun VideoTrimEdgeRow(
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.Enter, Key.NumPadEnter -> {
-                            commitTrimInput()
+                            if (dirtyInput) {
+                                commitTrimInput()
+                            } else {
+                                focusManager.clearFocus()
+                            }
                             true
                         }
                         Key.Escape -> {
                             cancelTrimInput()
+                            focusManager.clearFocus()
                             true
                         }
                         else -> false

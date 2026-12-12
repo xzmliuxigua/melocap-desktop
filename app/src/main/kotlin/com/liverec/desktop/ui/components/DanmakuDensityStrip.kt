@@ -3,7 +3,9 @@ package com.liverec.desktop.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +33,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -87,6 +94,8 @@ fun DanmakuDensityStrip(
     onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)? = null,
     onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)? = null,
     playheadMillisProvider: (() -> Long?)? = null,
+    visibleWidthPx: Int? = null,
+    visibleLeftInStripProvider: (() -> Float)? = null,
 ) {
     if ((timestamps.isEmpty() && giftMarkers.isEmpty()) || totalMillis <= 0L) return
 
@@ -183,6 +192,8 @@ fun DanmakuDensityStrip(
                 onSeek = onSeek,
                 onGiftMarkerClick = onGiftMarkerClick,
                 onGiftMarkerClip = onGiftMarkerClip,
+                visibleWidthPx = visibleWidthPx,
+                visibleLeftInStripProvider = visibleLeftInStripProvider,
             )
         }
     }
@@ -323,6 +334,8 @@ private fun DanmakuDensityInteractionLayer(
     onSeek: ((Long) -> Unit)?,
     onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)?,
     onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)?,
+    visibleWidthPx: Int? = null,
+    visibleLeftInStripProvider: (() -> Float)? = null,
 ) {
     val measurer = rememberTextMeasurer()
     // 只保存指针位置；缩放、平移或标记刷新后立即用新视口重算，避免旧悬浮目标残留。
@@ -341,6 +354,8 @@ private fun DanmakuDensityInteractionLayer(
     val currentVisibleMarkers by rememberUpdatedState(visibleMarkers)
     val currentWindowStartMs by rememberUpdatedState(windowStartMs)
     val currentWindowEndMs by rememberUpdatedState(windowEndMs)
+    val currentVisibleWidthPx by rememberUpdatedState(visibleWidthPx)
+    val currentVisibleLeftProvider by rememberUpdatedState(visibleLeftInStripProvider)
 
     val tooltipStyle = remember(tooltipTextColor) {
         TextStyle(
@@ -358,16 +373,17 @@ private fun DanmakuDensityInteractionLayer(
             hoverBucket?.let { "${formatClock(it.startMillis)} · ${it.count} 条" }
         }
     }
-    val hoverTextLayout = remember(hoverLabel, widthPx, tooltipStyle, measurer) {
+    val tooltipBoundsWidthPx = if (visibleWidthPx != null) minOf(visibleWidthPx, widthPx) else widthPx
+    val hoverTextLayout = remember(hoverLabel, tooltipBoundsWidthPx, tooltipStyle, measurer) {
         val label = hoverLabel ?: return@remember null
-        if (widthPx <= 12) return@remember null
+        if (tooltipBoundsWidthPx <= 12) return@remember null
         val padding = 6f
         measurer.measure(
             label,
             tooltipStyle,
             overflow = TextOverflow.Ellipsis,
             maxLines = 3,
-            constraints = Constraints(maxWidth = (widthPx - padding * 2).toInt().coerceAtLeast(1)),
+            constraints = Constraints(maxWidth = (tooltipBoundsWidthPx - padding * 2).toInt().coerceAtLeast(1)),
         )
     }
 
@@ -385,8 +401,16 @@ private fun DanmakuDensityInteractionLayer(
                 .fillMaxSize()
                 .pointerHoverIcon(if (onSeek != null || onGiftMarkerClick != null || onGiftMarkerClip != null) PointerIcon.Hand else PointerIcon.Default)
                 .pointerInput(totalMillis, markerTolerancePx) {
-                    detectTapGestures { offset ->
-                        if (size.width <= 0) return@detectTapGestures
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val isPrimary = down.type != PointerType.Mouse ||
+                            (!currentEvent.buttons.isSecondaryPressed &&
+                                !currentEvent.buttons.isTertiaryPressed &&
+                                (currentEvent.buttons.isPrimaryPressed || !currentEvent.buttons.areAnyPressed))
+                        if (!isPrimary) return@awaitEachGesture
+                        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                        if (size.width <= 0) return@awaitEachGesture
+                        val offset = up.position
                         val wStart = currentWindowStartMs
                         val wEnd = currentWindowEndMs
                         val marker = giftMarkerAtPixel(
@@ -433,7 +457,10 @@ private fun DanmakuDensityInteractionLayer(
                         val padding = 6f
                         val boxW = layout.size.width + padding * 2f
                         val boxH = layout.size.height + padding
-                        val left = (hoveredX - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+                        val visLeft = currentVisibleLeftProvider?.invoke()?.coerceIn(0f, size.width) ?: 0f
+                        val visWidth = currentVisibleWidthPx?.toFloat() ?: size.width
+                        val visRight = (visLeft + visWidth).coerceIn(visLeft, size.width)
+                        val left = (hoveredX - boxW / 2f).coerceIn(visLeft, (visRight - boxW).coerceAtLeast(visLeft))
                         val top = 1f
                         drawRect(
                             color = tooltipBg,

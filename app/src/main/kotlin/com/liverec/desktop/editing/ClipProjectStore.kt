@@ -24,6 +24,9 @@ data class ClipProjectEntry(val id: String, val project: ClipProject, val update
 
 class ClipProjectStore(private val root: File) {
 
+    private val canonicalRootPath: String =
+        runCatching { root.toPath().toAbsolutePath().normalize().toString() }.getOrElse { root.absoluteFile.path }
+
     /** Reserved-write outcome so callers distinguish IO failure from superseded/deleted skips. */
     enum class WriteResult {
         WRITTEN,
@@ -35,8 +38,7 @@ class ClipProjectStore(private val root: File) {
     }
 
     private fun gateFor(id: String): WriteGate {
-        val dir = dirOf(id)
-        val key = runCatching { dir.canonicalFile.path }.getOrElse { dir.absoluteFile.path }
+        val key = "$canonicalRootPath${File.separator}$id"
         return sharedWriteGates.computeIfAbsent(key) { WriteGate() }
     }
 

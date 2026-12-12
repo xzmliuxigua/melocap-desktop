@@ -90,6 +90,7 @@ import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.WindowCaptionButtons
@@ -554,9 +555,8 @@ fun PlayerScreen(
     val hasGiftBanners = giftBanners.isNotEmpty()
     val hasSuperChat = danmakuMeta.hasSuperChat
     val hasNormalDanmaku = danmakuMeta.hasNormalDanmaku
-    val danmakuTimestamps = danmakuMeta.timestamps
 
-    val giftMarkers by produceState(
+    val rawGiftMarkers by produceState(
         initialValue = emptyList<GiftHighlightMarker>(),
         key1 = danmaku,
         key2 = state.durationMillis,
@@ -569,6 +569,13 @@ fun PlayerScreen(
                 GiftMarkers.extractMarkers(danmaku, state.durationMillis, sessionPlatform)
             }
         }
+    }
+    val danmakuOffsetMs = danmakuStyle.offsetMillis
+    val danmakuTimestamps = remember(danmakuMeta.timestamps, state.durationMillis, danmakuOffsetMs) {
+        shiftTimestampsForDensity(danmakuMeta.timestamps, state.durationMillis, danmakuOffsetMs)
+    }
+    val giftMarkers = remember(rawGiftMarkers, state.durationMillis, danmakuOffsetMs) {
+        GiftMarkers.shiftMarkers(rawGiftMarkers, state.durationMillis, danmakuOffsetMs)
     }
     LaunchedEffect(hasGiftBanners, clipBurnGiftTouched, playbackSourceAlreadyBurned) {
         if (playbackSourceAlreadyBurned) {
@@ -1315,7 +1322,7 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.weight(1f))
 
                         // 密度图在本场只有礼物打点时也可展开，继续同步弹幕过滤。
-                        if (rawDanmaku.isNotEmpty() || giftMarkers.isNotEmpty()) {
+                        if (rawDanmaku.isNotEmpty() || rawGiftMarkers.isNotEmpty()) {
                             PlayerIconButton(
                                 icon = Icons.Default.BarChart,
                                 onClick = { densityOpen = !densityOpen },

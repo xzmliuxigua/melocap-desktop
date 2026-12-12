@@ -78,6 +78,22 @@ object TimelineMetrics {
         return (ln(clamped / safeMin) / ln(ratio)).toFloat().coerceIn(0f, 1f)
     }
 
+    /** 按恒定倍率（如 `1.18f` / `1f / 1.18f`）缩放当前时间轴比例，保持长短视频滚轮缩放手感一致。 */
+    fun stepZoomPxPerSecond(
+        currentPxPerSecond: Float,
+        factor: Float,
+        minPxPerSecond: Float = MIN_PX_PER_SECOND,
+    ): Float {
+        val safeMin = minPxPerSecond.coerceIn(ABSOLUTE_MIN_PX_PER_SECOND, MAX_PX_PER_SECOND * 0.99f)
+        if (!currentPxPerSecond.isFinite() || currentPxPerSecond <= 0f) {
+            return DEFAULT_PX_PER_SECOND.coerceIn(safeMin, MAX_PX_PER_SECOND)
+        }
+        if (!factor.isFinite() || factor <= 0f) {
+            return currentPxPerSecond.coerceIn(safeMin, MAX_PX_PER_SECOND)
+        }
+        return (currentPxPerSecond * factor).coerceIn(safeMin, MAX_PX_PER_SECOND)
+    }
+
     /** 「适配」：把 [totalMillis] 完整装进 [viewportPx]。空项目回默认值。 */
     fun fitPxPerSecond(totalMillis: Long, viewportPx: Float): Float {
         if (totalMillis <= 0L || viewportPx <= 0f) return DEFAULT_PX_PER_SECOND
@@ -417,6 +433,42 @@ object TimelineMetrics {
         val draggedCenter = homeX[draggingIndex] + dragOffsetPx + widthsPx[draggingIndex] / 2f
         val otherIndices = (0 until n).filter { it != draggingIndex }
         val targetSlot = otherIndices.count { i -> (homeX[i] + widthsPx[i] / 2f) < draggedCenter }
+        val indicatorX = when {
+            targetSlot == 0 -> insetPx
+            targetSlot >= otherIndices.size -> {
+                val lastIdx = otherIndices.last()
+                homeX[lastIdx] + widthsPx[lastIdx] + gapPx / 2f
+            }
+            else -> {
+                val leftIdx = otherIndices[targetSlot - 1]
+                homeX[leftIdx] + widthsPx[leftIdx] + gapPx / 2f
+            }
+        }
+        return DropTarget(targetSlot, indicatorX)
+    }
+
+    /**
+     * 基于指针内容坐标 [pointerContentX] 计算拖拽重排的插入槽位与竖线位置。
+     *
+     * 当超长片段拖过短片段时，用指针位置越过目标中点即可换位，不必把超宽片段的几何中心拽出屏幕。
+     */
+    fun calculateDropTargetByPointerX(
+        homeX: FloatArray,
+        widthsPx: List<Float>,
+        draggingIndex: Int,
+        pointerContentX: Float,
+        gapPx: Float = 0f,
+        insetPx: Float = 0f,
+    ): DropTarget {
+        if (homeX.isEmpty() || widthsPx.isEmpty() || draggingIndex !in widthsPx.indices) {
+            return DropTarget(0, insetPx)
+        }
+        val n = widthsPx.size
+        if (n == 1) {
+            return DropTarget(0, homeX[0])
+        }
+        val otherIndices = (0 until n).filter { it != draggingIndex }
+        val targetSlot = otherIndices.count { i -> (homeX[i] + widthsPx[i] / 2f) < pointerContentX }
         val indicatorX = when {
             targetSlot == 0 -> insetPx
             targetSlot >= otherIndices.size -> {

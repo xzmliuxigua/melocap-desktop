@@ -50,6 +50,8 @@ class FfmpegVideoSource(
     private val info: MediaInfo,
     poolSize: Int = 8,
     private val singleFrame: Boolean = false,
+    maxWidth: Int = 0,
+    private val fastSeek: Boolean = false,
 ) {
     constructor(
         ffmpegPath: String,
@@ -57,13 +59,24 @@ class FfmpegVideoSource(
         info: MediaInfo,
         poolSize: Int = 8,
         singleFrame: Boolean = false,
-    ) : this(ffmpegPath, MediaInput.LocalFile(file), info, poolSize, singleFrame)
+        maxWidth: Int = 0,
+        fastSeek: Boolean = false,
+    ) : this(ffmpegPath, MediaInput.LocalFile(file), info, poolSize, singleFrame, maxWidth, fastSeek)
+
+    val outputWidth: Int
+    val outputHeight: Int
+
+    init {
+        val (scaledW, scaledH) = computeScaledDimensions(info.width, info.height, maxWidth)
+        outputWidth = scaledW
+        outputHeight = scaledH
+    }
 
     private val safeDimensions =
-        info.width > 0 && info.height > 0 && info.width.toLong() * info.height <= Int.MAX_VALUE / 4L
+        outputWidth > 0 && outputHeight > 0 && outputWidth.toLong() * outputHeight <= Int.MAX_VALUE / 4L
 
     /** 单帧字节数。BGRA 每像素 4 字节；无效分辨率时为 0。 */
-    val frameBytes: Int = if (safeDimensions) info.width * info.height * 4 else 0
+    val frameBytes: Int = if (safeDimensions) outputWidth * outputHeight * 4 else 0
 
     private val effectivePoolSize = poolSize.coerceAtLeast(1)
 
@@ -127,7 +140,18 @@ class FfmpegVideoSource(
                 server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
                 serverSocket = server
                 server.soTimeout = 300
-                val args = buildFfmpegArgs(ffmpegPath, input, this.startMillis, server.localPort, singleFrame)
+                val scaleW = if (outputWidth != info.width || outputHeight != info.height) outputWidth else 0
+                val scaleH = if (outputWidth != info.width || outputHeight != info.height) outputHeight else 0
+                val args = buildFfmpegArgs(
+                    ffmpegPath = ffmpegPath,
+                    input = input,
+                    startMillis = this.startMillis,
+                    port = server.localPort,
+                    singleFrame = singleFrame,
+                    outputWidth = scaleW,
+                    outputHeight = scaleH,
+                    fastSeek = fastSeek,
+                )
                 val builder = ProcessBuilder(args)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -237,18 +261,37 @@ class FfmpegVideoSource(
         /** 单帧追帧模式下的最小流缓冲（64KB）。 */
         private const val MIN_SINGLE_FRAME_BUFFER = 64 shl 10
 
+        internal fun computeScaledDimensions(width: Int, height: Int, maxWidth: Int): Pair<Int, Int> {
+            if (width <= 0 || height <= 0 || maxWidth <= 0 || width <= maxWidth) {
+                return width to height
+            }
+            val outW = (maxWidth / 2 * 2).coerceAtLeast(2)
+            val scaledH = ((height.toLong() * outW.toLong()) / width.toLong()).toInt()
+            val outH = (scaledH / 2 * 2).coerceAtLeast(2)
+            return outW to outH
+        }
+
         internal fun buildFfmpegArgs(
             ffmpegPath: String,
             input: MediaInput,
             startMillis: Long,
             port: Int,
             singleFrame: Boolean = false,
+            outputWidth: Int = 0,
+            outputHeight: Int = 0,
+            fastSeek: Boolean = false,
         ): List<String> = buildList {
             val location = input.videoLocation()
             addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+            if (fastSeek && singleFrame && !input.isLive && startMillis > 0L) {
+                add("-noaccurate_seek")
+            }
             addAll(input.decoderInputOptions(location, startMillis))
             val videoStream = if (input.isRemote) "0:V:0" else "0:v:0"
             addAll(listOf("-i", location, "-map", videoStream, "-an", "-sn", "-dn"))
+            if (outputWidth > 0 && outputHeight > 0) {
+                addAll(listOf("-vf", "scale=${outputWidth}:${outputHeight}:flags=fast_bilinear"))
+            }
             if (singleFrame) addAll(listOf("-frames:v", "1"))
             addAll(listOf("-f", "rawvideo", "-pix_fmt", "bgra", "tcp://127.0.0.1:$port"))
         }

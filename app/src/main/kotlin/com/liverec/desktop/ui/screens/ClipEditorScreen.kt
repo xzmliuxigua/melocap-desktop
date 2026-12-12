@@ -120,12 +120,15 @@ import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.danmaku.GiftMarkers
+import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.editing.ClipExportOptions
+import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipProjectStore.WriteResult
@@ -153,6 +156,7 @@ import com.liverec.desktop.editing.appendClipSegment
 import com.liverec.desktop.editing.applySpeechCut
 import com.liverec.desktop.editing.buildSpeechCutDocument
 import com.liverec.desktop.editing.canSplitAt
+import com.liverec.desktop.editing.canTrimSegmentAtPlayhead
 import com.liverec.desktop.editing.cleanProjectName
 import com.liverec.desktop.editing.clearProjectSubtitles
 import com.liverec.desktop.editing.clipOffsetOf
@@ -160,6 +164,8 @@ import com.liverec.desktop.editing.collectEntryCutRanges
 import com.liverec.desktop.editing.collectFillerCutRanges
 import com.liverec.desktop.editing.collectSilenceCutRanges
 import com.liverec.desktop.editing.deleteSegment
+import com.liverec.desktop.editing.deleteSegmentsByIds
+import com.liverec.desktop.editing.duplicateSegmentsByIds
 import com.liverec.desktop.editing.extractVideoFramePng
 import com.liverec.desktop.editing.importExternalMedia
 import com.liverec.desktop.editing.insertAtTime
@@ -179,6 +185,8 @@ import com.liverec.desktop.editing.resolvePlayheadSegment
 import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.sanitizeVolume
 import com.liverec.desktop.editing.saveProjectSubtitles
+import com.liverec.desktop.editing.toggleSegmentsDisabledByIds
+import com.liverec.desktop.editing.toggleSegmentsMutedByIds
 import com.liverec.desktop.editing.segmentTimelineRangeOf
 import com.liverec.desktop.editing.splitSegment
 import com.liverec.desktop.editing.splitSegmentsAtSpeechBoundary
@@ -228,6 +236,7 @@ import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialTab
 import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
+import com.liverec.desktop.ui.editing.slicesDifferOnlyByAudio
 import com.liverec.desktop.ui.editing.computeScrubLocalMillis
 import com.liverec.desktop.ui.editing.SUPPORTED_IMAGE_EXTENSIONS
 import com.liverec.desktop.ui.editing.SUPPORTED_VIDEO_EXTENSIONS
@@ -259,6 +268,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -288,6 +299,51 @@ private data class PlannedPreviewTimeline(
     val segments: List<ClipSegment> = emptyList(),
     val slices: List<ExportSlice> = emptyList(),
 )
+
+private fun structuralTimelineSegmentsEqual(a: List<ClipSegment>?, b: List<ClipSegment>?): Boolean {
+    if (a === b) return true
+    if (a == null || b == null || a.size != b.size) return false
+    for (i in a.indices) {
+        val s1 = a[i]
+        val s2 = b[i]
+        if (s1.id != s2.id || s1.source != s2.source || s1.disabled != s2.disabled) return false
+        when {
+            s1 is ClipSegment.Still && s2 is ClipSegment.Still ->
+                if (s1.durationMillis != s2.durationMillis) return false
+            s1 is ClipSegment.Video && s2 is ClipSegment.Video ->
+                if (s1.range != s2.range || s1.speed != s2.speed || s1.reversed != s2.reversed) return false
+            else -> return false
+        }
+    }
+    return true
+}
+
+private fun structuralPreviewSignature(segments: List<ClipSegment>): String =
+    segments.joinToString("|") { seg ->
+        when (seg) {
+            is ClipSegment.Still -> "${seg.id}:${seg.source.ref}:${seg.disabled}:${seg.durationMillis}:S"
+            is ClipSegment.Video -> "${seg.id}:${seg.source.ref}:${seg.disabled}:${seg.inMillis}-${seg.outMillis}:${seg.speed}:${seg.reversed}"
+        }
+    }
+
+private fun mapSliceAudioBySegmentIntervals(
+    slices: List<ExportSlice>,
+    segments: List<ClipSegment>,
+): List<ExportSlice> {
+    if (slices.isEmpty() || segments.isEmpty()) return slices
+    var segIdx = 0
+    var segStart = 0L
+    var segEnd = segments[0].durationMillis
+    return slices.map { slice ->
+        while (segIdx < segments.lastIndex && slice.atMillis >= segEnd) {
+            segStart = segEnd
+            segIdx++
+            segEnd = segStart + segments[segIdx].durationMillis
+        }
+        val seg = segments.getOrNull(segIdx) as? ClipSegment.Video
+        if (seg != null) slice.copy(volume = seg.volume, muted = seg.muted) else slice
+    }
+}
 
 /**
  * 剪辑工作台会话级弹幕缓存：按 `(sessionDir, fileSize, mtime)` 复用原始弹幕列表与场次平台，
@@ -780,6 +836,8 @@ fun ClipEditorScreen(
     var subtitlesTimelineRevision by remember(projectId) { mutableStateOf<Long?>(null) }
     var loading by remember(projectId) { mutableStateOf(true) }
     var selectedIndex by remember(projectId) { mutableIntStateOf(0) }
+    var selectedIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
+    var selectionAnchorIndex by remember(projectId) { mutableIntStateOf(0) }
     val playheadMsState = remember(projectId) { mutableLongStateOf(0L) }
     val readPlayheadMs = remember(playheadMsState) { { playheadMsState.longValue } }
     var pxPerSecond by remember(projectId) { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
@@ -799,6 +857,9 @@ fun ClipEditorScreen(
     var showDanmaku by remember(projectId) { mutableStateOf(true) }
     var showSubtitles by remember(projectId) { mutableStateOf(true) }
     var danmakuPopoverOpen by remember(projectId) { mutableStateOf(false) }
+    var highlightSource by remember(projectId) { mutableStateOf<ClipSegment.Video?>(null) }
+    var highlightFiles by remember(projectId) { mutableStateOf<List<File>>(emptyList()) }
+    var highlightDir by remember(projectId) { mutableStateOf<File?>(null) }
     var leftPanelMode by remember(projectId) { mutableStateOf(EditorLeftPanelMode.MATERIALS) }
     var speechCutOptions by remember(projectId) { mutableStateOf(SpeechCutOptions()) }
     var projectSubtitles by remember(projectId) { mutableStateOf<List<SubtitleCue>?>(null) }
@@ -818,8 +879,9 @@ fun ClipEditorScreen(
     val showFeedback by rememberUpdatedState<(FeedbackMessage) -> Unit>({ feedback = it })
     var dirty by remember(projectId) { mutableStateOf(false) }
     var saveFailed by remember(projectId) { mutableStateOf(false) }
-    var trackScrollPx by remember(projectId) { mutableFloatStateOf(0f) }
+    val trackScrollPxRef = remember(projectId) { floatArrayOf(0f) }
     var sourceMaxDurations by remember(projectId) { mutableStateOf<Map<ClipSource, Long>>(emptyMap()) }
+    val resolvedMaterials = remember(projectId) { mutableMapOf<ClipSource, ClipMaterial>() }
     var draftSubtitleStyle by remember(projectId) {
         mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
     }
@@ -847,20 +909,22 @@ fun ClipEditorScreen(
     // 按 segment.id 增量维护封面映射与签名，避免拖拽或改属性时整轨闪白
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
     val coverSignatures = remember(projectId) { mutableMapOf<String, String>() }
-    var danmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
+    var rawDanmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
     var rawProjectedDanmaku by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var previewDanmakuItems by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var rawSessionDanmakuCount by remember(projectId) { mutableIntStateOf(0) }
     var previewDanmakuEmotes by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    var giftMarkers by remember(projectId) { mutableStateOf<List<GiftHighlightMarker>>(emptyList()) }
-    LaunchedEffect(giftMarkers.isNotEmpty()) {
+    var rawGiftMarkers by remember(projectId) { mutableStateOf<List<GiftHighlightMarker>>(emptyList()) }
+    LaunchedEffect(rawGiftMarkers.isNotEmpty()) {
         if (!giftHighlightsUserToggled) {
-            showGiftHighlights = giftMarkers.isNotEmpty()
+            showGiftHighlights = rawGiftMarkers.isNotEmpty()
         }
     }
 
     var trackBounds by remember { mutableStateOf<Rect?>(null) }
+    var timelineBounds by remember { mutableStateOf<Rect?>(null) }
     var dragGhost by remember { mutableStateOf<Pair<MaterialItem, Offset>?>(null) }
+    var dragCancelSeq by remember(projectId) { mutableIntStateOf(0) }
     var editorRootOrigin by remember { mutableStateOf(Offset.Zero) }
     val density = LocalDensity.current
     val splitterThicknessPx = with(density) { 8.dp.toPx() }
@@ -892,7 +956,7 @@ fun ClipEditorScreen(
         inspectorWeight = i
     }
 
-    val undo = remember(projectId) { UndoStack<EditorUndoSnapshot>(capacity = 30) }
+    val undo = remember(projectId) { UndoStack<EditorUndoSnapshot>(capacity = 80) }
     var resizeSnapshot by remember(projectId) { mutableStateOf<EditorUndoSnapshot?>(null) }
 
     // 编辑器根节点焦点与多输入框编辑态（用 Set 隔离多个输入源，避免焦点交接竞争）
@@ -901,6 +965,121 @@ fun ClipEditorScreen(
     val textEditing = activeTextEditors.isNotEmpty()
     fun setTextEditing(source: String, editing: Boolean) {
         activeTextEditors = if (editing) activeTextEditors + source else activeTextEditors - source
+    }
+    fun clearTextFocusIfEditing() {
+        if (textEditing || renamingTitle) {
+            renamingTitle = false
+            focusManager.clearFocus()
+            activeTextEditors = emptySet()
+            runCatching { editorFocus.requestFocus() }
+        }
+    }
+
+    fun syncSingleSelection(
+        index: Int,
+        currentSegments: List<ClipSegment> = project?.segments.orEmpty(),
+    ) {
+        if (currentSegments.isEmpty()) {
+            selectedIndex = 0
+            selectedIds = emptySet()
+            selectionAnchorIndex = 0
+            return
+        }
+        val clamped = index.coerceIn(0, currentSegments.lastIndex)
+        selectedIndex = clamped
+        selectedIds = setOf(currentSegments[clamped].id)
+        selectionAnchorIndex = clamped
+    }
+
+    fun syncSelectionAfterSegmentsChange(
+        currentSegments: List<ClipSegment>,
+        fallbackIndex: Int = selectedIndex,
+    ) {
+        if (currentSegments.isEmpty()) {
+            selectedIndex = 0
+            selectedIds = emptySet()
+            selectionAnchorIndex = 0
+            return
+        }
+        val validIds = selectedIds.filterTo(LinkedHashSet()) { id -> currentSegments.any { it.id == id } }
+        if (validIds.isNotEmpty()) {
+            val primarySeg = currentSegments.getOrNull(fallbackIndex)
+            val primaryIdx = if (primarySeg != null && primarySeg.id in validIds) {
+                fallbackIndex
+            } else {
+                currentSegments.indexOfFirst { it.id in validIds }.coerceAtLeast(0)
+            }
+            selectedIndex = primaryIdx
+            selectedIds = validIds
+            selectionAnchorIndex = selectionAnchorIndex.coerceIn(0, currentSegments.lastIndex)
+        } else {
+            syncSingleSelection(fallbackIndex, currentSegments)
+        }
+    }
+
+    fun resolveBatchIds(currentSegments: List<ClipSegment>): Set<String> {
+        if (currentSegments.isEmpty()) return emptySet()
+        val valid = selectedIds.filterTo(LinkedHashSet()) { id -> currentSegments.any { it.id == id } }
+        if (valid.isNotEmpty()) return valid
+        val fallback = currentSegments.getOrNull(selectedIndex)?.id ?: return emptySet()
+        return setOf(fallback)
+    }
+
+    fun selectSegment(index: Int, ctrl: Boolean, shift: Boolean) {
+        val currentSegments = project?.segments.orEmpty()
+        if (index !in currentSegments.indices) return
+        when {
+            shift -> {
+                val anchor = selectionAnchorIndex.coerceIn(0, currentSegments.lastIndex)
+                val lo = minOf(anchor, index)
+                val hi = maxOf(anchor, index)
+                val rangeIds = currentSegments.subList(lo, hi + 1).mapTo(LinkedHashSet()) { it.id }
+                selectedIds = if (ctrl) {
+                    selectedIds.filterTo(LinkedHashSet()) { id -> currentSegments.any { it.id == id } } + rangeIds
+                } else {
+                    rangeIds
+                }
+                selectedIndex = index
+            }
+            ctrl -> {
+                val currentValid = resolveBatchIds(currentSegments).toMutableSet()
+                val clickedId = currentSegments[index].id
+                if (clickedId in currentValid) {
+                    if (currentValid.size > 1) {
+                        currentValid.remove(clickedId)
+                        selectedIds = currentValid
+                        if (selectedIndex == index) {
+                            selectedIndex = currentSegments.indexOfFirst { it.id in currentValid }.coerceAtLeast(0)
+                        }
+                        selectionAnchorIndex = selectedIndex
+                    }
+                } else {
+                    currentValid.add(clickedId)
+                    selectedIds = currentValid
+                    selectedIndex = index
+                    selectionAnchorIndex = index
+                }
+            }
+            else -> syncSingleSelection(index, currentSegments)
+        }
+    }
+
+    fun selectAllSegments() {
+        val currentSegments = project?.segments.orEmpty()
+        if (currentSegments.isEmpty()) return
+        selectedIds = currentSegments.mapTo(LinkedHashSet()) { it.id }
+        selectedIndex = selectedIndex.coerceIn(0, currentSegments.lastIndex)
+        selectionAnchorIndex = 0
+        val tip = if (currentSegments.size == 1) {
+            "已选中全部 1 段片段"
+        } else {
+            "已全选 ${currentSegments.size} 段片段（按 Esc 取消多选）"
+        }
+        feedback = FeedbackMessage(DesktopFeedbackTone.Info, tip)
+    }
+
+    fun clearMultiSelect() {
+        syncSingleSelection(selectedIndex, project?.segments.orEmpty())
     }
     LaunchedEffect(renamingTitle) {
         if (!renamingTitle) setTextEditing("title", false)
@@ -915,20 +1094,21 @@ fun ClipEditorScreen(
     LaunchedEffect(selectedIndex, activeInspectorTab) {
         if (activeInspectorTab != InspectorTab.CLIP) setTextEditing("still", false)
     }
-    LaunchedEffect(projectId, loading) {
-        if (!loading && project != null) runCatching { editorFocus.requestFocus() }
-    }
 
-    val jobs by EditingExportController.jobs.collectAsState()
-    val job = latestExportJobFor(jobs, projectId)
+    val exportRunning by remember(projectId) {
+        EditingExportController.jobs
+            .map { latestExportJobFor(it, projectId)?.phase == ExportPhase.RUNNING }
+            .distinctUntilChanged()
+    }.collectAsState(initial = false)
 
     fun undoSnapshot(currentProject: ClipProject): EditorUndoSnapshot = EditorUndoSnapshot(
         currentProject, projectSubtitles, speechCutDoc, timelineRevision, subtitlesTimelineRevision,
     )
 
-    // 所有时间线入口（含拖拽、Undo/Redo）统一在此递增，不能用回退版本号恢复历史状态。
+    // 所有时间线入口（含拖拽、Undo/Redo）统一在此递增，纯音量/静音调整保持时间线结构与标记不变。
     fun setTimelineProject(next: ClipProject?) {
-        if (project?.segments != next?.segments) {
+        val structuralChanged = !structuralTimelineSegmentsEqual(project?.segments, next?.segments)
+        if (structuralChanged) {
             timelineRevision++
             // 礼物区间属于当时的时间轴快照，改片段/倍速或撤销重做后必须重新选取。
             exportMarkedRangeOnly = false
@@ -950,7 +1130,7 @@ fun ClipEditorScreen(
         subtitlesTimelineRevision = loadedSubtitles?.let { timelineRevision }
         speechCutDoc = null
         loading = false
-        selectedIndex = 0
+        syncSingleSelection(0, loaded?.segments.orEmpty())
     }
 
     LaunchedEffect(mediaVersion, editorRoot, projectDir) {
@@ -961,9 +1141,11 @@ fun ClipEditorScreen(
         materialsLoading = false
     }
 
-    // 改动后 500ms 防抖落盘
-    LaunchedEffect(dirty, project) {
-        if (!dirty) return@LaunchedEffect
+    val latestProject by rememberUpdatedState(project)
+
+    // 改动后 500ms 防抖落盘（拖拽裁剪期间暂停落盘）
+    LaunchedEffect(dirty, project, resizeSnapshot) {
+        if (!dirty || resizeSnapshot != null) return@LaunchedEffect
         val snapshot = project ?: return@LaunchedEffect
         val version = store.reserveWrite(projectId) ?: return@LaunchedEffect
         delay(500)
@@ -972,8 +1154,10 @@ fun ClipEditorScreen(
         }
         when (result) {
             com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
-                dirty = false
-                saveFailed = false
+                if (latestProject === snapshot) {
+                    dirty = false
+                    saveFailed = false
+                }
             }
             com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
             com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> {
@@ -981,8 +1165,6 @@ fun ClipEditorScreen(
             }
         }
     }
-
-    val latestProject by rememberUpdatedState(project)
 
     fun saveNow(showToast: Boolean) {
         val snapshot = latestProject ?: return
@@ -993,8 +1175,10 @@ fun ClipEditorScreen(
             }
             when (result) {
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
-                    dirty = false
-                    saveFailed = false
+                    if (latestProject === snapshot) {
+                        dirty = false
+                        saveFailed = false
+                    }
                     if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Success, "草稿已保存")
                 }
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
@@ -1075,8 +1259,24 @@ fun ClipEditorScreen(
         setTimelineProject(stamped)
         speechCutDoc = null
         dirty = true
-        selectedIndex = selectedIndex.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0))
-        playheadMsState.longValue = playheadMsState.longValue.coerceIn(0L, stamped.durationMillis)
+        syncSelectionAfterSegmentsChange(stamped.segments)
+        val clampedPlayhead = playheadMsState.longValue.coerceIn(0L, stamped.durationMillis)
+        if (clampedPlayhead != playheadMsState.longValue) {
+            playheadMsState.longValue = clampedPlayhead
+            previewPlayer?.seekTo(clampedPlayhead)
+        }
+    }
+
+    fun mutateAudioOnly(transform: (ClipProject) -> ClipProject) {
+        val current = project ?: return
+        val next = transform(current)
+        if (next.segments == current.segments && next.name == current.name) return
+        undo.push(undoSnapshot(current))
+        resizeSnapshot = null
+        val stamped = next.copy(updatedAtMillis = System.currentTimeMillis())
+        setTimelineProject(stamped)
+        dirty = true
+        syncSelectionAfterSegmentsChange(stamped.segments)
     }
 
     fun renameProjectInline(newRawName: String) {
@@ -1214,7 +1414,8 @@ fun ClipEditorScreen(
     fun exportNow() {
         val current = project ?: return
         val activeResolver = resolver ?: return
-        if (planningExport || job?.phase == ExportPhase.RUNNING) return
+        val latestJobRunning = latestExportJobFor(EditingExportController.jobs.value, projectId)?.phase == ExportPhase.RUNNING
+        if (planningExport || exportRunning || latestJobRunning) return
 
         val inMs = markInMs
         val outMs = markOutMs
@@ -1345,7 +1546,8 @@ fun ClipEditorScreen(
                     val nextSegments = added.fold(proj.segments) { acc, seg -> appendClipSegment(acc, seg) }
                     proj.copy(segments = nextSegments)
                 }
-                selectedIndex = (project?.segments?.lastIndex ?: 0).coerceAtLeast(0)
+                val currentSegments = project?.segments.orEmpty()
+                syncSingleSelection((currentSegments.lastIndex).coerceAtLeast(0), currentSegments)
                 if (added.size > 1) {
                     feedback = FeedbackMessage(
                         DesktopFeedbackTone.Info,
@@ -1379,8 +1581,10 @@ fun ClipEditorScreen(
                 }
                 val updated = project?.segments.orEmpty()
                 if (insertedAt in updated.indices) {
-                    selectedIndex = insertedAt
-                    playheadMsState.longValue = clipOffsetOf(updated, insertedAt)
+                    syncSingleSelection(insertedAt, updated)
+                    val targetMs = clipOffsetOf(updated, insertedAt).coerceIn(0L, project?.durationMillis ?: 0L)
+                    playheadMsState.longValue = targetMs
+                    previewPlayer?.seekTo(targetMs)
                 }
                 if (added.size > 1) {
                     feedback = FeedbackMessage(
@@ -1399,12 +1603,13 @@ fun ClipEditorScreen(
         currentSegments: List<ClipSegment>,
         altBypass: Boolean = altPressed,
     ): ExternalDropPlacement? {
-        val rect = trackBounds ?: return null
-        if (!rect.contains(position)) return null
+        val hitRect = timelineBounds ?: trackBounds ?: return null
+        if (!hitRect.contains(position)) return null
+        val timeBaseRect = trackBounds ?: hitRect
         val rawTimeMs = TimelineMetrics.dropTimeForPointer(
             pointerX = position.x,
-            trackLeftPx = rect.left,
-            scrollPx = trackScrollPx,
+            trackLeftPx = timeBaseRect.left,
+            scrollPx = trackScrollPxRef[0],
             pxPerSecond = pxPerSecond,
         )
         return resolveExternalDropPlacement(
@@ -1420,31 +1625,34 @@ fun ClipEditorScreen(
     fun dropAt(item: MaterialItem, position: Offset) {
         val placement = externalPlacementAt(position, project?.segments.orEmpty(), altBypass = altPressed)
         if (placement == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "请将素材拖放到下方主轨区域，或单击素材直接追加")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "请将素材拖放到下方时间线区域，或双击素材 / 点击「+」追加")
             return
         }
         insertAt(item, placement.timeMs)
     }
 
     fun importExternalFiles(files: List<File>) {
-        val supported = files.filter { it.isFile && catalogTabOf(it.name) != null }
-        if (supported.isEmpty()) {
-            feedback = FeedbackMessage(
-                DesktopFeedbackTone.Warning,
-                "未找到支持的视频或图片文件（支持 MP4/FLV/MKV/MOV/TS/PNG/JPG/WEBP/GIF）",
-            )
-            return
-        }
+        if (files.isEmpty()) return
         if (activeImportJob?.isActive == true) {
             feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在导入素材，请等待当前批次完成")
             return
         }
-        val firstTab = catalogTabOf(supported.first().name)
         activeImportJob = scope.launch {
             var successCount = 0
             var failCount = 0
             var subtitleWarn: String? = null
             try {
+                val supported = withContext(Dispatchers.IO) {
+                    files.filter { it.isFile && catalogTabOf(it.name) != null }
+                }
+                if (supported.isEmpty()) {
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Warning,
+                        "未找到支持的视频或图片文件（支持 MP4/FLV/MKV/MOV/TS/PNG/JPG/WEBP/GIF）",
+                    )
+                    return@launch
+                }
+                val firstTab = catalogTabOf(supported.first().name)
                 for ((idx, picked) in supported.withIndex()) {
                     if (!isActive) break
                     importProgress = MaterialImportProgress(idx, supported.size, picked.name)
@@ -1522,21 +1730,27 @@ fun ClipEditorScreen(
             fileFilter = filter
             isAcceptAllFileFilterUsed = false
         }
-        if (chooser.showOpenDialog(parentWindow) != JFileChooser.APPROVE_OPTION) return
+        if (chooser.showOpenDialog(parentWindow) != JFileChooser.APPROVE_OPTION) {
+            if (!textEditing) runCatching { editorFocus.requestFocus() }
+            return
+        }
+        if (!textEditing) runCatching { editorFocus.requestFocus() }
         val picked = chooser.selectedFiles?.toList()?.takeIf { it.isNotEmpty() }
             ?: listOfNotNull(chooser.selectedFile)
         if (picked.isEmpty()) return
         importExternalFiles(picked)
     }
 
-    // 增量封面加载：按 segment.id 保留未改动段封面不闪白，视频段改用 frameForMaterial 按入点定位真实分片
+    // 增量封面加载：按 segment.id 保留未改动段封面不闪白，批量回传合并状态减少高频重组
     val previewProject = resizeSnapshot?.project ?: project
-    val coverKey = previewProject?.segments
-        ?.joinToString("|") { seg ->
-            val inMs = (seg as? ClipSegment.Video)?.inMillis ?: 0L
-            "${seg.id}:$inMs:${seg.source.ref}"
-        }
-        .orEmpty()
+    val coverKey = remember(previewProject?.segments) {
+        previewProject?.segments
+            ?.joinToString("|") { seg ->
+                val inMs = (seg as? ClipSegment.Video)?.inMillis ?: 0L
+                "${seg.id}:$inMs:${seg.source.ref}"
+            }
+            .orEmpty()
+    }
     LaunchedEffect(coverKey, projectDir, resolver) {
         val activeResolver = resolver ?: return@LaunchedEffect
         val segmentsList = previewProject?.segments.orEmpty().take(48)
@@ -1545,57 +1759,91 @@ fun ClipEditorScreen(
         if (segmentCovers.keys.any { it !in liveIds }) {
             segmentCovers = segmentCovers.filterKeys { it in liveIds }
         }
-        for (segment in segmentsList) {
-            val inMs = (segment as? ClipSegment.Video)?.inMillis ?: 0L
-            val sig = "$inMs:${segment.source.ref}"
-            if (coverSignatures[segment.id] == sig && segmentCovers[segment.id]?.isFile == true) {
-                continue
-            }
-            val frame: File? = when (segment) {
-                is ClipSegment.Still -> {
-                    if (segment.source.kind == ClipSourceKind.FILE) {
-                        withContext(Dispatchers.IO) {
-                            RecordingStorage.resolveRelative(projectDir, segment.source.ref)
-                                ?.takeIf { it.isFile }
-                        }
-                    } else null
+        val sigSnapshot = HashMap(coverSignatures)
+        val coversSnapshot = segmentCovers
+        val missingTargets = withContext(Dispatchers.IO) {
+            segmentsList.mapNotNull { seg ->
+                val inMs = (seg as? ClipSegment.Video)?.inMillis ?: 0L
+                val sig = "$inMs:${seg.source.ref}"
+                if (sigSnapshot[seg.id] == sig && coversSnapshot[seg.id]?.isFile == true) {
+                    null
+                } else {
+                    Triple(seg, inMs, sig)
                 }
-                is ClipSegment.Video -> {
-                    val material = withContext(Dispatchers.IO) { activeResolver.resolve(segment.source) }
-                    if (material != null) {
-                        coverCache.frameForMaterial(material, segment.inMillis)
-                    } else null
+            }
+        }
+        if (missingTargets.isEmpty()) return@LaunchedEffect
+        val batch = mutableMapOf<String, File>()
+        val batchSigs = mutableMapOf<String, String>()
+        for ((seg, inMs, sig) in missingTargets) {
+            val frame: File? = withContext(Dispatchers.IO) {
+                when (seg) {
+                    is ClipSegment.Still -> {
+                        if (seg.source.kind == ClipSourceKind.FILE) {
+                            RecordingStorage.resolveRelative(projectDir, seg.source.ref)?.takeIf { it.isFile }
+                        } else null
+                    }
+                    is ClipSegment.Video -> {
+                        val material = resolvedMaterials[seg.source] ?: activeResolver.resolve(seg.source)?.also {
+                            resolvedMaterials[seg.source] = it
+                        }
+                        if (material != null) coverCache.frameForMaterial(material, inMs) else null
+                    }
                 }
             }
             if (frame != null) {
-                coverSignatures[segment.id] = sig
-                segmentCovers = segmentCovers + (segment.id to frame)
+                batch[seg.id] = frame
+                batchSigs[seg.id] = sig
             }
+            if (batch.size >= 4) {
+                coverSignatures.putAll(batchSigs)
+                segmentCovers = segmentCovers + batch
+                batch.clear()
+                batchSigs.clear()
+            }
+        }
+        if (batch.isNotEmpty()) {
+            coverSignatures.putAll(batchSigs)
+            segmentCovers = segmentCovers + batch
         }
     }
 
     val current = project
     val segments = current?.segments.orEmpty()
+    val addedIds = remember(segments) { addedMaterialIds(segments) }
     LaunchedEffect(coverKey, resolver) {
         val activeResolver = resolver ?: return@LaunchedEffect
         val videoSources = segments.filterIsInstance<ClipSegment.Video>().map { it.source }.distinct()
-        val missing = videoSources.filter { it !in sourceMaxDurations }
+        val missing = videoSources.filter { it !in sourceMaxDurations || it !in resolvedMaterials }
         if (missing.isEmpty()) return@LaunchedEffect
-        val resolved = withContext(Dispatchers.IO) {
-            missing.mapNotNull { src ->
-                val mat = activeResolver.resolve(src) ?: return@mapNotNull null
+        val resolvedPair = withContext(Dispatchers.IO) {
+            val maxDur = mutableMapOf<ClipSource, Long>()
+            val mats = mutableMapOf<ClipSource, ClipMaterial>()
+            for (src in missing) {
+                val mat = activeResolver.resolve(src) ?: continue
+                mats[src] = mat
                 val maxEnd = mat.parts
                     .map { it.endMillis }
                     .filter { it > 0L && it < UNKNOWN_MATERIAL_MILLIS }
                     .maxOrNull() ?: 0L
-                if (maxEnd > 0L) src to maxEnd else null
-            }.toMap()
+                if (maxEnd > 0L) maxDur[src] = maxEnd
+            }
+            maxDur to mats
         }
-        if (resolved.isNotEmpty()) {
-            sourceMaxDurations = sourceMaxDurations + resolved
+        if (resolvedPair.second.isNotEmpty()) {
+            resolvedMaterials.putAll(resolvedPair.second)
+        }
+        if (resolvedPair.first.isNotEmpty()) {
+            sourceMaxDurations = sourceMaxDurations + resolvedPair.first
         }
     }
 
+    val effectiveSelectedIds = remember(segments, selectedIds, selectedIndex) {
+        val valid = selectedIds.filterTo(LinkedHashSet()) { id -> segments.any { it.id == id } }
+        valid.ifEmpty {
+            segments.getOrNull(selectedIndex)?.let { setOf(it.id) } ?: emptySet()
+        }
+    }
     val selectedSegment = segments.getOrNull(selectedIndex)
     val selectedMaterialLabel = remember(selectedSegment, materials) {
         selectedSegment?.let { seg ->
@@ -1613,10 +1861,10 @@ fun ClipEditorScreen(
         derivedStateOf { canSplitAt(segments, playheadMsState.longValue) }
     }
     val canTrimLeftNow by remember(segments) {
-        derivedStateOf { trimSegmentToPlayhead(segments, playheadMsState.longValue, TrimEdge.LEFT) != null }
+        derivedStateOf { canTrimSegmentAtPlayhead(segments, playheadMsState.longValue, TrimEdge.LEFT) }
     }
     val canTrimRightNow by remember(segments) {
-        derivedStateOf { trimSegmentToPlayhead(segments, playheadMsState.longValue, TrimEdge.RIGHT) != null }
+        derivedStateOf { canTrimSegmentAtPlayhead(segments, playheadMsState.longValue, TrimEdge.RIGHT) }
     }
     val currentSliceDisabled by remember(segments) {
         derivedStateOf {
@@ -1628,8 +1876,8 @@ fun ClipEditorScreen(
     // 外部素材库拖入轨道时实时解析磁吸落点与槽位高亮竖线：
     // 仅在 dragGhost != null 时才按需读取 playheadMsState.longValue，彻底消除预览播放期间 30fps 根重组泄漏
     val externalDropPlacement by remember(
+        timelineBounds,
         trackBounds,
-        trackScrollPx,
         pxPerSecond,
         segments,
         magnetEnabled,
@@ -1641,17 +1889,59 @@ fun ClipEditorScreen(
         }
     }
     val totalTrackDurationMs = remember(segments) { totalDurationMs(segments) }
+    val danmakuOffsetMs = config.danmakuStyle.sanitized().offsetMillis
+    val danmakuTimestamps = remember(rawDanmakuTimestamps, totalTrackDurationMs, danmakuOffsetMs) {
+        shiftTimestampsForDensity(rawDanmakuTimestamps, totalTrackDurationMs, danmakuOffsetMs)
+    }
+    val giftMarkers = remember(rawGiftMarkers, totalTrackDurationMs, danmakuOffsetMs) {
+        GiftMarkers.shiftMarkers(rawGiftMarkers, totalTrackDurationMs, danmakuOffsetMs)
+    }
     val externalDropInsertIndex = externalDropPlacement?.slotIndex
     val externalDropTimeMs = externalDropPlacement?.let { minOf(it.timeMs, totalTrackDurationMs) }
     val externalDropSnapped = externalDropPlacement?.snapped == true
 
-    // 预览与导出共用 planExport 切片表，与对应 segments 快照原子打包，避免弹幕/高能投影错位双触发
+    // 预览与导出共用 planExport 切片表，与对应 segments 快照原子打包；纯音量/静音修改直接热更新不重建管线
     var plannedPreview by remember(projectId) { mutableStateOf(PlannedPreviewTimeline()) }
     val previewSlices = plannedPreview.slices
+    val plannedStructuralKey = remember(plannedPreview.segments) {
+        structuralPreviewSignature(plannedPreview.segments)
+    }
+    fun previewAudioOnly(segId: String, volume: Float, muted: Boolean) {
+        val currentSlices = plannedPreview.slices
+        if (currentSlices.isEmpty()) return
+        val range = segmentTimelineRangeOf(plannedPreview.segments, segId) ?: return
+        val cleanVol = sanitizeVolume(volume)
+        var changed = false
+        val updatedSlices = currentSlices.map { slice ->
+            if (slice.atMillis in range.startMillis until range.endMillis &&
+                (slice.volume != cleanVol || slice.muted != muted)
+            ) {
+                changed = true
+                slice.copy(volume = cleanVol, muted = muted)
+            } else {
+                slice
+            }
+        }
+        if (!changed) return
+        plannedPreview = plannedPreview.copy(slices = updatedSlices)
+        val activePlayer = previewPlayer ?: return
+        if (!activePlayer.updateSliceAudio(updatedSlices)) {
+            activePlayer.setSlices(updatedSlices, project?.durationMillis ?: 0L)
+        }
+    }
     LaunchedEffect(previewProject?.segments, resolver, previewPlayer) {
         val p = previewProject ?: return@LaunchedEffect
         val activeResolver = resolver ?: return@LaunchedEffect
         val activePlayer = previewPlayer ?: return@LaunchedEffect
+        val prevPlanned = plannedPreview
+        if (prevPlanned.slices.isNotEmpty() && structuralTimelineSegmentsEqual(prevPlanned.segments, p.segments)) {
+            val updatedSlices = mapSliceAudioBySegmentIntervals(prevPlanned.slices, p.segments)
+            plannedPreview = PlannedPreviewTimeline(segments = p.segments, slices = updatedSlices)
+            if (!activePlayer.updateSliceAudio(updatedSlices)) {
+                activePlayer.setSlices(updatedSlices, p.durationMillis)
+            }
+            return@LaunchedEffect
+        }
         val slices = withContext(Dispatchers.IO) {
             val plan = planExport(p, { source -> activeResolver.resolve(source) }, includeDisabled = true)
             (plan as? ExportPlan.Ready)?.slices.orEmpty()
@@ -1670,9 +1960,8 @@ fun ClipEditorScreen(
         activePlayer.setSlices(slices, p.durationMillis)
     }
 
-    // 会话级缓存弹幕读盘 + 单次时间线投影：同一份内存弹幕同时产出原始投影列表与礼物高能打点，
-    // 不再每次编辑或拖动滑块反复从磁盘重读并投影 2-3 遍。
-    LaunchedEffect(plannedPreview, resolver, resolvedFfmpegPath) {
+    // 会话级缓存弹幕读盘 + 单次时间线投影：绑定结构签名，纯音量/静音调整零重读零重投
+    LaunchedEffect(plannedStructuralKey, resolver, resolvedFfmpegPath) {
         val activeResolver = resolver ?: return@LaunchedEffect
         val activeFfmpeg = resolvedFfmpegPath ?: return@LaunchedEffect
         val snapshotSegments = plannedPreview.segments
@@ -1680,7 +1969,7 @@ fun ClipEditorScreen(
         if (snapshotSlices.isEmpty() && snapshotSegments.isEmpty()) {
             rawProjectedDanmaku = emptyList()
             rawSessionDanmakuCount = 0
-            giftMarkers = emptyList()
+            rawGiftMarkers = emptyList()
             return@LaunchedEffect
         }
         val (projectedRaw, computedGifts) = withContext(Dispatchers.IO) {
@@ -1733,36 +2022,42 @@ fun ClipEditorScreen(
         }
         rawProjectedDanmaku = projectedRaw
         rawSessionDanmakuCount = projectedRaw.size
-        giftMarkers = computedGifts
+        rawGiftMarkers = computedGifts
     }
 
-    // 样式开关与过滤规则变更时，仅在后台内存过滤已投影弹幕（0 磁盘读、0 重投影；字号/透明度/速度调节零触发）
+    // 样式开关与过滤规则变更时，仅在后台内存过滤已投影弹幕（过滤变更 150ms 防抖；字号/透明度/速度调节零触发）
+    var lastFilteredProjectionRef by remember(projectId) { mutableStateOf<List<DanmakuItem>?>(null) }
     LaunchedEffect(
         rawProjectedDanmaku,
         config.danmakuStyle.showNormal,
         config.danmakuStyle.showSuperChat,
         config.danmakuFilter,
     ) {
-        if (rawProjectedDanmaku.isEmpty()) {
+        val currentRaw = rawProjectedDanmaku
+        if (currentRaw.isEmpty()) {
+            lastFilteredProjectionRef = currentRaw
             previewDanmakuItems = emptyList()
-            danmakuTimestamps = emptyList()
+            rawDanmakuTimestamps = emptyList()
             return@LaunchedEffect
         }
+        val isNewProjection = currentRaw !== lastFilteredProjectionRef
+        lastFilteredProjectionRef = currentRaw
+        if (!isNewProjection) delay(150)
         val showNormal = config.danmakuStyle.showNormal
         val showSuperChat = config.danmakuStyle.showSuperChat
         val filterSnap = config.danmakuFilter.sanitized()
         val (filteredItems, timestamps) = withContext(Dispatchers.Default) {
             val byKind = when {
                 !showNormal && !showSuperChat -> emptyList()
-                showNormal && showSuperChat -> rawProjectedDanmaku
-                showNormal -> rawProjectedDanmaku.filter { it.kind != DanmakuKind.SUPER_CHAT }
-                else -> rawProjectedDanmaku.filter { it.kind == DanmakuKind.SUPER_CHAT }
+                showNormal && showSuperChat -> currentRaw
+                showNormal -> currentRaw.filter { it.kind != DanmakuKind.SUPER_CHAT }
+                else -> currentRaw.filter { it.kind == DanmakuKind.SUPER_CHAT }
             }
             val filtered = DanmakuFilter.apply(byKind, filterSnap)
             filtered to filtered.map { it.atMillis }
         }
         previewDanmakuItems = filteredItems
-        danmakuTimestamps = timestamps
+        rawDanmakuTimestamps = timestamps
     }
 
     // 预览开启弹幕时渐进预载表情位图（与播放器及 Skia 压制保持 1:1 表情对齐）
@@ -1773,9 +2068,9 @@ fun ClipEditorScreen(
         }
     }
 
-    // 智能剪口播文档：保留已删条目快照（经由 applySpeechCut / Undo 维护），无快照时在后台线程构建
-    LaunchedEffect(speechCutDoc, activeSubtitles, totalTrackDurationMs, speechCutOptions) {
-        if (speechCutDoc != null) return@LaunchedEffect
+    // 智能剪口播文档：保留已删条目快照（经由 applySpeechCut / Undo 维护），无快照时在后台线程构建；裁剪拖拽期间暂停
+    LaunchedEffect(speechCutDoc, activeSubtitles, totalTrackDurationMs, speechCutOptions, resizeSnapshot) {
+        if (speechCutDoc != null || resizeSnapshot != null) return@LaunchedEffect
         if (activeSubtitles.isEmpty()) {
             autoSpeechCutDoc = SpeechCutDocument(emptyList(), totalTrackDurationMs.coerceAtLeast(0L))
             return@LaunchedEffect
@@ -1822,9 +2117,18 @@ fun ClipEditorScreen(
         playheadMsState.longValue = clamped
         previewPlayer?.seekTo(clamped)
         if (syncSelection) {
-            resolvePlayheadSegment(project?.segments.orEmpty(), clamped)?.let { (index, _) ->
-                selectedIndex = index
+            val currentSegments = project?.segments.orEmpty()
+            if (resolveBatchIds(currentSegments).size <= 1) {
+                resolvePlayheadSegment(currentSegments, clamped)?.let { (index, _) ->
+                    syncSingleSelection(index, currentSegments)
+                }
             }
+        }
+    }
+
+    LaunchedEffect(projectId, loading, textEditing, danmakuPopoverOpen, highlightSource, windowFocused) {
+        if (!loading && project != null && windowFocused && !textEditing && !danmakuPopoverOpen && highlightSource == null) {
+            runCatching { editorFocus.requestFocus() }
         }
     }
 
@@ -1834,9 +2138,10 @@ fun ClipEditorScreen(
             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先添加素材后再设置入点")
             return
         }
-        markInMs = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
-        exportMarkedRangeOnly = false
-        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已设入点 ${Format.formatClock(markInMs!!)}")
+        val nextIn = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
+        markInMs = nextIn
+        exportMarkedRangeOnly = markOutMs != null && markOutMs!! > nextIn
+        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已设入点 ${Format.formatClock(nextIn)}")
     }
 
     fun markOut() {
@@ -1845,14 +2150,15 @@ fun ClipEditorScreen(
             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先添加素材后再设置出点")
             return
         }
-        markOutMs = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
-        exportMarkedRangeOnly = false
+        val nextOut = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
+        markOutMs = nextOut
+        exportMarkedRangeOnly = markInMs != null && nextOut > markInMs!!
         feedback = FeedbackMessage(
-            if (markInMs != null && markOutMs!! > markInMs!!) DesktopFeedbackTone.Success else DesktopFeedbackTone.Warning,
-            if (markInMs != null && markOutMs!! > markInMs!!) {
-                "已设出点 ${Format.formatClock(markOutMs!!)}"
+            if (markInMs != null && nextOut > markInMs!!) DesktopFeedbackTone.Success else DesktopFeedbackTone.Warning,
+            if (markInMs != null && nextOut > markInMs!!) {
+                "已设出点 ${Format.formatClock(nextOut)}"
             } else {
-                "已设出点 ${Format.formatClock(markOutMs!!)}；出点必须晚于入点"
+                "已设出点 ${Format.formatClock(nextOut)}；出点必须晚于入点"
             },
         )
     }
@@ -1891,8 +2197,8 @@ fun ClipEditorScreen(
         val start = clipOffsetOf(currentSegments, index)
         markInMs = start
         markOutMs = start + currentSegments[index].durationMillis
-        selectedIndex = index
-        exportMarkedRangeOnly = false
+        syncSingleSelection(index, currentSegments)
+        exportMarkedRangeOnly = currentSegments[index].durationMillis > 0L
         feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已设第 ${index + 1} 段为入出点区间")
     }
 
@@ -1910,7 +2216,7 @@ fun ClipEditorScreen(
             return
         }
         mutate { it.copy(segments = extracted) }
-        selectedIndex = 0
+        syncSingleSelection(0, project?.segments.orEmpty())
         seekTo(0L)
         clearMarks()
         feedback = FeedbackMessage(
@@ -1939,9 +2245,6 @@ fun ClipEditorScreen(
         previewPlayer?.endScrub()
     }
 
-    var highlightSource by remember { mutableStateOf<ClipSegment.Video?>(null) }
-    var highlightFiles by remember { mutableStateOf<List<File>>(emptyList()) }
-    var highlightDir by remember { mutableStateOf<File?>(null) }
     highlightSource?.let { origin ->
         com.liverec.desktop.ui.components.HighlightAnalysisDialog(
             highlightFiles,
@@ -1962,9 +2265,9 @@ fun ClipEditorScreen(
         )
     }
 
-    fun splitAtPlayhead() {
+    fun splitAtTimelineMillis(targetMs: Long) {
         val currentSegments = project?.segments.orEmpty()
-        val located = resolvePlayheadSegment(currentSegments, playheadMsState.longValue)
+        val located = resolvePlayheadSegment(currentSegments, targetMs)
         val index = located?.first
         val target = index?.let { currentSegments.getOrNull(it) }
         val halves = located?.let { (_, offset) -> target?.let { splitSegment(it, offset) } }
@@ -1986,9 +2289,14 @@ fun ClipEditorScreen(
                     list.add(index + 1, second)
                     it.copy(segments = list)
                 }
-                selectedIndex = index + 1
+                syncSingleSelection(index + 1, project?.segments.orEmpty())
+                seekTo(targetMs, syncSelection = false)
             }
         }
+    }
+
+    fun splitAtPlayhead() {
+        splitAtTimelineMillis(playheadMsState.longValue)
     }
 
     fun applySpeechCutMutation(cutRanges: List<ClipRange>, actionLabel: String) {
@@ -2023,7 +2331,7 @@ fun ClipEditorScreen(
         speechCutDoc = res.document
         dirty = true
         persistProjectSubtitlesAsync(res.cues)
-        selectedIndex = selectedIndex.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0))
+        syncSelectionAfterSegmentsChange(stamped.segments)
         val projectedPlayhead = reprojectTimelineMillisAfterCuts(playheadMsState.longValue, res.appliedCutRanges)
             .coerceIn(0L, stamped.durationMillis)
         playheadMsState.longValue = projectedPlayhead
@@ -2064,17 +2372,67 @@ fun ClipEditorScreen(
         mutate { current ->
             current.copy(segments = current.segments.toMutableList().apply { add(index + 1, duplicate) })
         }
-        selectedIndex = index + 1
+        syncSingleSelection(index + 1, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已复制第 ${index + 1} 段")
+    }
+
+    fun duplicateSelected() {
+        val currentProj = project ?: return
+        val currentSegments = currentProj.segments
+        val ids = resolveBatchIds(currentSegments)
+        if (ids.size <= 1) {
+            val targetIdx = currentSegments.indexOfFirst { it.id in ids }
+                .takeIf { it >= 0 } ?: selectedIndex
+            duplicateSegmentAt(targetIdx)
+            return
+        }
+        val oldIds = currentSegments.mapTo(HashSet()) { it.id }
+        val nextSegments = duplicateSegmentsByIds(currentSegments, ids)
+        if (nextSegments == currentSegments) return
+        mutate { it.copy(segments = nextSegments) }
+        val updated = project?.segments.orEmpty()
+        val newIds = updated.filter { it.id !in oldIds }.mapTo(LinkedHashSet()) { it.id }
+        if (newIds.isNotEmpty()) {
+            val firstNew = updated.indexOfFirst { it.id in newIds }.coerceAtLeast(0)
+            selectedIds = newIds
+            selectedIndex = firstNew
+            selectionAnchorIndex = firstNew
+        }
+        if (!textEditing) runCatching { editorFocus.requestFocus() }
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已批量复制 ${newIds.size} 段")
     }
 
     fun deleteSelected() {
         val currentProj = project ?: return
         val currentSegments = currentProj.segments
-        val idx = selectedIndex
-        val target = currentSegments.getOrNull(idx) ?: return
-        val targetRange = segmentTimelineRangeOf(currentSegments, target.id)
+        if (currentSegments.isEmpty()) return
+        val ids = resolveBatchIds(currentSegments)
+        if (ids.size > 1) {
+            val firstIdx = currentSegments.indexOfFirst { it.id in ids }.coerceAtLeast(0)
+            val deletedStartMs = clipOffsetOf(currentSegments, firstIdx)
+            val nextSegments = deleteSegmentsByIds(currentSegments, ids)
+            if (nextSegments == currentSegments) return
+            undo.push(undoSnapshot(currentProj))
+            resizeSnapshot = null
+            speechCutRebuildJob?.cancel()
+            val stamped = currentProj.copy(segments = nextSegments, updatedAtMillis = System.currentTimeMillis())
+            setTimelineProject(stamped)
+            speechCutDoc = null
+            dirty = true
+            syncSingleSelection(
+                firstIdx.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0)),
+                stamped.segments,
+            )
+            seekTo(deletedStartMs.coerceIn(0L, stamped.durationMillis), syncSelection = false)
+            if (!textEditing) runCatching { editorFocus.requestFocus() }
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已批量删除 ${ids.size} 段（按 Ctrl+Z 可撤销）")
+            return
+        }
+        val idx = currentSegments.indexOfFirst { it.id in ids }
+            .takeIf { it >= 0 } ?: selectedIndex
+        if (idx !in currentSegments.indices) return
+        val deletedStartMs = clipOffsetOf(currentSegments, idx)
         val nextSegments = deleteSegment(currentSegments, idx)
         undo.push(undoSnapshot(currentProj))
         resizeSnapshot = null
@@ -2083,8 +2441,8 @@ fun ClipEditorScreen(
         setTimelineProject(stamped)
         speechCutDoc = null
         dirty = true
-        selectedIndex = selectedIndex.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0))
-        playheadMsState.longValue = playheadMsState.longValue.coerceIn(0L, stamped.durationMillis)
+        syncSingleSelection(idx.coerceIn(0, (stamped.segments.size - 1).coerceAtLeast(0)), stamped.segments)
+        seekTo(deletedStartMs.coerceIn(0L, stamped.durationMillis), syncSelection = false)
         if (!textEditing) runCatching { editorFocus.requestFocus() }
     }
 
@@ -2092,8 +2450,8 @@ fun ClipEditorScreen(
         mutate { it.copy(segments = reorderSegments(it.segments, from, to)) }
         val updatedSegments = project?.segments.orEmpty()
         if (to in updatedSegments.indices) {
-            selectedIndex = to
-            playheadMsState.longValue = clipOffsetOf(updatedSegments, to)
+            syncSingleSelection(to, updatedSegments)
+            seekTo(clipOffsetOf(updatedSegments, to), syncSelection = false)
         }
     }
 
@@ -2109,8 +2467,8 @@ fun ClipEditorScreen(
             speechCutDoc = restored.speechCutDoc
             dirty = true
             persistProjectSubtitlesAsync(restored.projectSubtitles)
-            selectedIndex = selectedIndex.coerceIn(0, (restored.project.segments.size - 1).coerceAtLeast(0))
-            playheadMsState.longValue = playheadMsState.longValue.coerceIn(0L, restored.project.durationMillis)
+            syncSelectionAfterSegmentsChange(restored.project.segments)
+            seekTo(playheadMsState.longValue.coerceIn(0L, restored.project.durationMillis), syncSelection = false)
         }
     }
 
@@ -2126,8 +2484,8 @@ fun ClipEditorScreen(
             speechCutDoc = restored.speechCutDoc
             dirty = true
             persistProjectSubtitlesAsync(restored.projectSubtitles)
-            selectedIndex = selectedIndex.coerceIn(0, (restored.project.segments.size - 1).coerceAtLeast(0))
-            playheadMsState.longValue = playheadMsState.longValue.coerceIn(0L, restored.project.durationMillis)
+            syncSelectionAfterSegmentsChange(restored.project.segments)
+            seekTo(playheadMsState.longValue.coerceIn(0L, restored.project.durationMillis), syncSelection = false)
         }
     }
 
@@ -2161,7 +2519,7 @@ fun ClipEditorScreen(
         val (nextSegments, nextPlayhead) = res
         val located = resolvePlayheadSegment(currentProj.segments, playheadMsState.longValue)
         mutate { it.copy(segments = nextSegments) }
-        located?.first?.let { idx -> selectedIndex = idx.coerceIn(0, (nextSegments.size - 1).coerceAtLeast(0)) }
+        located?.first?.let { idx -> syncSingleSelection(idx, project?.segments.orEmpty()) }
         seekTo(nextPlayhead, syncSelection = false)
         if (!textEditing) runCatching { editorFocus.requestFocus() }
     }
@@ -2170,7 +2528,7 @@ fun ClipEditorScreen(
         val currentSeg = project?.segments?.getOrNull(index) ?: return
         val nextHidden = !currentSeg.disabled
         mutate { it.copy(segments = toggleSegmentDisabled(it.segments, index)) }
-        selectedIndex = index
+        syncSingleSelection(index, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Info,
@@ -2178,11 +2536,31 @@ fun ClipEditorScreen(
         )
     }
 
+    fun toggleDisableSelected() {
+        val currentSegments = project?.segments.orEmpty()
+        val ids = resolveBatchIds(currentSegments)
+        if (ids.size <= 1) {
+            val targetIdx = currentSegments.indexOfFirst { it.id in ids }
+                .takeIf { it >= 0 } ?: selectedIndex
+            toggleDisableAt(targetIdx)
+            return
+        }
+        val nextSegments = toggleSegmentsDisabledByIds(currentSegments, ids)
+        if (nextSegments == currentSegments) return
+        val nextHidden = nextSegments.filter { it.id in ids }.all { it.disabled }
+        mutate { it.copy(segments = nextSegments) }
+        if (!textEditing) runCatching { editorFocus.requestFocus() }
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Info,
+            if (nextHidden) "已批量隐藏 ${ids.size} 段（导出时将跳过）" else "已批量启用 ${ids.size} 段",
+        )
+    }
+
     fun toggleReverseAt(index: Int) {
         val currentSeg = project?.segments?.getOrNull(index) as? ClipSegment.Video ?: return
         val turningOn = !currentSeg.reversed
         mutate { it.copy(segments = toggleSegmentReversed(it.segments, index)) }
-        selectedIndex = index
+        syncSingleSelection(index, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = if (turningOn && currentSeg.sourceDurationMillis > 180_000L) {
             FeedbackMessage(DesktopFeedbackTone.Warning, "已开启倒放（超过 3 分钟片段导出需更多内存与时间）")
@@ -2194,10 +2572,34 @@ fun ClipEditorScreen(
     fun toggleMuteAt(index: Int) {
         val currentSeg = project?.segments?.getOrNull(index) as? ClipSegment.Video ?: return
         val turningMuted = !currentSeg.muted
-        mutate { it.copy(segments = toggleSegmentMuted(it.segments, index)) }
-        selectedIndex = index
+        mutateAudioOnly { it.copy(segments = toggleSegmentMuted(it.segments, index)) }
+        syncSingleSelection(index, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(DesktopFeedbackTone.Info, if (turningMuted) "已静音第 ${index + 1} 段" else "已恢复第 ${index + 1} 段声音")
+    }
+
+    fun toggleMuteSelected() {
+        val currentSegments = project?.segments.orEmpty()
+        val ids = resolveBatchIds(currentSegments)
+        if (ids.size <= 1) {
+            val targetIdx = currentSegments.indexOfFirst { it.id in ids }
+                .takeIf { it >= 0 } ?: selectedIndex
+            toggleMuteAt(targetIdx)
+            return
+        }
+        val nextSegments = toggleSegmentsMutedByIds(currentSegments, ids)
+        if (nextSegments == currentSegments) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "所选片段均为图片，无音轨可静音")
+            return
+        }
+        val selectedVideos = nextSegments.filterIsInstance<ClipSegment.Video>().filter { it.id in ids }
+        val turningMuted = selectedVideos.all { it.muted }
+        mutateAudioOnly { it.copy(segments = nextSegments) }
+        if (!textEditing) runCatching { editorFocus.requestFocus() }
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Info,
+            if (turningMuted) "已批量静音 ${selectedVideos.size} 段视频" else "已批量恢复 ${selectedVideos.size} 段声音",
+        )
     }
 
     var freezingFrame by remember(projectId) { mutableStateOf(false) }
@@ -2263,8 +2665,8 @@ fun ClipEditorScreen(
                     proj.copy(segments = res.segments)
                 }
                 if (insertedIdx >= 0) {
-                    selectedIndex = insertedIdx
                     val updated = project?.segments.orEmpty()
+                    syncSingleSelection(insertedIdx, updated)
                     if (insertedIdx in updated.indices) {
                         seekTo(clipOffsetOf(updated, insertedIdx), syncSelection = false)
                     }
@@ -2303,13 +2705,24 @@ fun ClipEditorScreen(
             EditorShortcut.SHUTTLE_REVERSE -> previewPlayer?.shuttleBackward()
             EditorShortcut.SHUTTLE_PAUSE -> previewPlayer?.shuttlePause()
             EditorShortcut.SHUTTLE_FORWARD -> previewPlayer?.shuttleForward()
-            EditorShortcut.DUPLICATE -> duplicateSegmentAt(selectedIndex)
-            EditorShortcut.TOGGLE_DISABLE -> toggleDisableAt(selectedIndex)
-            EditorShortcut.TOGGLE_MUTE -> toggleMuteAt(selectedIndex)
+            EditorShortcut.DUPLICATE -> duplicateSelected()
+            EditorShortcut.TOGGLE_DISABLE -> toggleDisableSelected()
+            EditorShortcut.TOGGLE_MUTE -> toggleMuteSelected()
             EditorShortcut.JUMP_START -> seekTo(0L)
             EditorShortcut.JUMP_END -> seekTo(project?.durationMillis ?: 0L)
             EditorShortcut.PREV_SEAM -> seekTo(adjacentSeamMillis(project?.segments.orEmpty(), playheadMsState.longValue, forward = false))
             EditorShortcut.NEXT_SEAM -> seekTo(adjacentSeamMillis(project?.segments.orEmpty(), playheadMsState.longValue, forward = true))
+            EditorShortcut.MARK_IN -> markIn()
+            EditorShortcut.MARK_OUT -> markOut()
+            EditorShortcut.CLEAR_MARKS -> clearMarks()
+            EditorShortcut.SELECT_ALL -> selectAllSegments()
+            EditorShortcut.TOGGLE_MAGNET -> {
+                magnetEnabled = !magnetEnabled
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Info,
+                    if (magnetEnabled) "已开启时间线磁吸" else "已关闭时间线磁吸",
+                )
+            }
             EditorShortcut.EXIT_TEXT_EDIT -> {
                 renamingTitle = false
                 focusManager.clearFocus()
@@ -2317,14 +2730,43 @@ fun ClipEditorScreen(
                 runCatching { editorFocus.requestFocus() }
             }
             EditorShortcut.BACK -> {
-                if (danmakuPopoverOpen) {
-                    danmakuPopoverOpen = false
-                } else {
-                    flushIfDirty()
-                    onBack()
+                when {
+                    danmakuPopoverOpen -> danmakuPopoverOpen = false
+                    highlightSource != null -> highlightSource = null
+                    dragGhost != null -> {
+                        dragGhost = null
+                        dragCancelSeq++
+                    }
+                    resolveBatchIds(project?.segments.orEmpty()).size > 1 -> clearMultiSelect()
+                    markInMs != null || markOutMs != null -> clearMarks()
+                    else -> {
+                        flushIfDirty()
+                        onBack()
+                    }
                 }
             }
         }
+    }
+
+    fun previewTrimEdgeFrame(seg: ClipSegment?, edge: TrimEdge) {
+        val video = seg as? ClipSegment.Video ?: return
+        val mat = resolvedMaterials[video.source] ?: return
+        val targetMs = if (!video.reversed) {
+            when (edge) {
+                TrimEdge.LEFT -> video.inMillis
+                TrimEdge.RIGHT -> (video.outMillis - 40L).coerceAtLeast(video.inMillis)
+            }
+        } else {
+            when (edge) {
+                TrimEdge.LEFT -> (video.outMillis - 40L).coerceAtLeast(video.inMillis)
+                TrimEdge.RIGHT -> video.inMillis
+            }
+        }
+        val part = mat.parts.firstOrNull { targetMs >= it.startMillis && targetMs < it.endMillis }
+            ?: mat.parts.lastOrNull { it.endMillis > it.startMillis }
+            ?: return
+        val localMs = (targetMs - part.startMillis).coerceIn(0L, (part.endMillis - part.startMillis - 1L).coerceAtLeast(0L))
+        previewPlayer?.previewSourceFrame(part.file, localMs)
     }
 
     EditorTheme {
@@ -2363,6 +2805,34 @@ fun ClipEditorScreen(
                             }
                             if (altPressed != nextAlt) {
                                 altPressed = nextAlt
+                            }
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        var pressConsumed = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            when (event.type) {
+                                PointerEventType.Press -> {
+                                    pressConsumed = event.changes.any { it.isConsumed }
+                                }
+                                PointerEventType.Release -> {
+                                    if (!pressConsumed &&
+                                        (textEditing || renamingTitle) &&
+                                        event.changes.any { !it.isConsumed }
+                                    ) {
+                                        clearTextFocusIfEditing()
+                                    }
+                                    pressConsumed = false
+                                }
+                                PointerEventType.Exit -> {
+                                    if (!event.changes.any { it.pressed }) {
+                                        pressConsumed = false
+                                    }
+                                }
+                                else -> Unit
                             }
                         }
                     }
@@ -2452,8 +2922,8 @@ fun ClipEditorScreen(
                     showSubtitles = showSubtitles,
                     subtitleCount = activeSubtitles.size,
                     onToggleSubtitles = { showSubtitles = !showSubtitles },
-                    canExport = current != null && segments.isNotEmpty() && !planningExport && job?.phase != ExportPhase.RUNNING,
-                    exportRunning = job?.phase == ExportPhase.RUNNING,
+                    canExport = current != null && segments.isNotEmpty() && !planningExport && !exportRunning,
+                    exportRunning = exportRunning,
                     planningExport = planningExport,
                     onExportClick = { exportNow() },
                 )
@@ -2504,24 +2974,17 @@ fun ClipEditorScreen(
                             }
                         }
 
-                        job?.let { activeJob ->
-                            ExportBanner(
-                                phase = activeJob.phase,
-                                progress = activeJob.progress,
-                                message = activeJob.message,
-                                output = activeJob.output,
-                                onCancel = { EditingExportController.cancel(activeJob.id) },
-                                onDismiss = { EditingExportController.dismiss(activeJob.id) },
-                                onOpenFolder = { file ->
-                                    val dir = file.parentFile ?: ExportLibrary.root()
-                                    scope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(dir) }
-                                },
-                                onGoToExports = {
-                                    flushIfDirty()
-                                    onNavigateToExports()
-                                },
-                            )
-                        }
+                        ProjectExportBannerHost(
+                            projectId = projectId,
+                            onOpenFolder = { file ->
+                                val dir = file.parentFile ?: ExportLibrary.root()
+                                scope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(dir) }
+                            },
+                            onGoToExports = {
+                                flushIfDirty()
+                                onNavigateToExports()
+                            },
+                        )
 
                         if (subtitleProgress != null && leftPanelMode != EditorLeftPanelMode.SPEECH_CUT) {
                             SubtitleProgressBanner(
@@ -2569,9 +3032,9 @@ fun ClipEditorScreen(
                             }
                             else -> {
                                 val showDensityStripInTimeline = showDanmaku && (
-                                    danmakuTimestamps.isNotEmpty() || (showGiftHighlights && giftMarkers.isNotEmpty())
+                                    rawDanmakuTimestamps.isNotEmpty() || (showGiftHighlights && rawGiftMarkers.isNotEmpty())
                                 )
-                                val showGiftStripInTimeline = showGiftHighlights && giftMarkers.isNotEmpty()
+                                val showGiftStripInTimeline = showGiftHighlights && rawGiftMarkers.isNotEmpty()
                                 ClipEditorSplitLayout(
                                     hasDanmaku = showDensityStripInTimeline,
                                     modifier = Modifier.weight(1f),
@@ -2608,7 +3071,7 @@ fun ClipEditorScreen(
                                                         EditorLeftPanelMode.MATERIALS -> MaterialLibraryPanel(
                                                             items = materials,
                                                             loading = materialsLoading,
-                                                            addedIds = addedMaterialIds(segments),
+                                                            addedIds = addedIds,
                                                             coverCache = coverCache,
                                                             onAdd = { addToEnd(it) },
                                                             onImport = { importFile(it) },
@@ -2644,6 +3107,8 @@ fun ClipEditorScreen(
                                                             selectedTab = materialTab,
                                                             onTabChange = { materialTab = it },
                                                             embedded = true,
+                                                            onCardHighlight = { clearTextFocusIfEditing() },
+                                                            dragCancelToken = dragCancelSeq,
                                                         )
                                                         EditorLeftPanelMode.SPEECH_CUT -> SpeechCutPanel(
                                                             document = effectiveSpeechCutDoc,
@@ -2834,23 +3299,42 @@ fun ClipEditorScreen(
                                                     currentProject.copy(segments = list)
                                                 }
                                             },
+                                            onVideoAudioPreviewById = { segId, volume, muted ->
+                                                previewAudioOnly(segId, volume, muted)
+                                            },
                                             onVideoAudioSpeedChangeById = { segId, volume, muted, speed ->
-                                                mutate { currentProject ->
-                                                    val idx = currentProject.segments.indexOfFirst { it.id == segId }
-                                                    val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
-                                                        ?: return@mutate currentProject
-                                                    val cleanVol = sanitizeVolume(volume)
-                                                    val cleanSpeed = sanitizeSpeed(speed)
-                                                    if (target.volume == cleanVol && target.muted == muted && target.speed == cleanSpeed) {
-                                                        return@mutate currentProject
+                                                val cleanVol = sanitizeVolume(volume)
+                                                val cleanSpeed = sanitizeSpeed(speed)
+                                                val existing = project?.segments?.firstOrNull { it.id == segId } as? ClipSegment.Video
+                                                if (existing != null && existing.speed == cleanSpeed) {
+                                                    if (existing.volume == cleanVol && existing.muted == muted) {
+                                                        previewAudioOnly(segId, cleanVol, muted)
+                                                    } else {
+                                                        mutateAudioOnly { currentProject ->
+                                                            val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                            val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
+                                                                ?: return@mutateAudioOnly currentProject
+                                                            val list = currentProject.segments.toMutableList()
+                                                            list[idx] = target.copy(volume = cleanVol, muted = muted)
+                                                            currentProject.copy(segments = list)
+                                                        }
                                                     }
-                                                    val list = currentProject.segments.toMutableList()
-                                                    list[idx] = target.copy(
-                                                        volume = cleanVol,
-                                                        muted = muted,
-                                                        speed = cleanSpeed,
-                                                    )
-                                                    currentProject.copy(segments = list)
+                                                } else {
+                                                    mutate { currentProject ->
+                                                        val idx = currentProject.segments.indexOfFirst { it.id == segId }
+                                                        val target = currentProject.segments.getOrNull(idx) as? ClipSegment.Video
+                                                            ?: return@mutate currentProject
+                                                        if (target.volume == cleanVol && target.muted == muted && target.speed == cleanSpeed) {
+                                                            return@mutate currentProject
+                                                        }
+                                                        val list = currentProject.segments.toMutableList()
+                                                        list[idx] = target.copy(
+                                                            volume = cleanVol,
+                                                            muted = muted,
+                                                            speed = cleanSpeed,
+                                                        )
+                                                        currentProject.copy(segments = list)
+                                                    }
                                                 }
                                             },
                                             canResetTrim = canResetSelectedTrim,
@@ -2901,8 +3385,7 @@ fun ClipEditorScreen(
                                             exportOptions = exportOptions,
                                             onExportOptionsChange = { exportOptions = it },
                                             onExportClick = { exportNow() },
-                                            canExport = segments.isNotEmpty() && !planningExport &&
-                                                job?.phase != ExportPhase.RUNNING,
+                                            canExport = segments.isNotEmpty() && !planningExport && !exportRunning,
                                             globalHardwareAcceleration = config.hardwareAcceleration,
                                             exportMarkedRangeOnly = exportMarkedRangeOnly,
                                             exportMarkInMs = markInMs,
@@ -2913,6 +3396,16 @@ fun ClipEditorScreen(
                                             danmakuStyle = config.danmakuStyle,
                                             danmakuFilter = config.danmakuFilter,
                                             onOpenDanmakuSettings = { danmakuPopoverOpen = true },
+                                            selectedCount = effectiveSelectedIds.size,
+                                            onBatchMute = { toggleMuteSelected() }.takeIf {
+                                                segments.any { seg ->
+                                                    seg is ClipSegment.Video && seg.id in effectiveSelectedIds
+                                                }
+                                            },
+                                            onBatchDisable = { toggleDisableSelected() },
+                                            onBatchDuplicate = { duplicateSelected() },
+                                            onBatchDelete = { deleteSelected() },
+                                            onClearMultiSelect = { clearMultiSelect() },
                                             modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
                                         )
                                     }
@@ -2921,6 +3414,7 @@ fun ClipEditorScreen(
                                     TimelineView(
                                         segments = segments,
                                         selectedIndex = selectedIndex,
+                                        selectedIds = effectiveSelectedIds,
                                         playheadMsProvider = readPlayheadMs,
                                         pxPerSecond = pxPerSecond,
                                         magnetEnabled = magnetEnabled,
@@ -2930,12 +3424,26 @@ fun ClipEditorScreen(
                                         segmentCovers = segmentCovers,
                                         coverCache = coverCache,
                                         danmakuTimestamps = danmakuTimestamps,
-                                        onSelect = { index -> selectedIndex = index },
-                                        onSeek = { seekTo(it) },
-                                        onScrubStart = { beginTimelineScrub() },
+                                        onSelect = { index ->
+                                            clearTextFocusIfEditing()
+                                            syncSingleSelection(index, segments)
+                                        },
+                                        onSelectWithModifiers = { index, ctrl, shift ->
+                                            clearTextFocusIfEditing()
+                                            selectSegment(index, ctrl, shift)
+                                        },
+                                        onSeek = {
+                                            clearTextFocusIfEditing()
+                                            seekTo(it)
+                                        },
+                                        onScrubStart = {
+                                            clearTextFocusIfEditing()
+                                            beginTimelineScrub()
+                                        },
                                         onScrubEnd = { endTimelineScrub() },
                                         onMove = { from, to -> moveSegment(from, to) },
                                         onResizeStart = {
+                                            previewPlayer?.pause()
                                             if (resizeSnapshot == null) resizeSnapshot = project?.let(::undoSnapshot)
                                         },
                                         onResize = { index, edge, delta ->
@@ -2954,9 +3462,11 @@ fun ClipEditorScreen(
                                                     ),
                                                 )
                                                 dirty = true
+                                                previewTrimEdgeFrame(updated.getOrNull(index), edge)
                                             }
                                         },
                                         onResizeEnd = {
+                                            previewPlayer?.endTrimPreview()
                                             val snapshot = resizeSnapshot
                                             if (snapshot != null && snapshot.project.segments != project?.segments) {
                                                 undo.push(snapshot)
@@ -2964,7 +3474,7 @@ fun ClipEditorScreen(
                                                 speechCutDoc = null
                                             }
                                             resizeSnapshot = null
-                                            playheadMsState.longValue = playheadMsState.longValue.coerceIn(0L, project?.durationMillis ?: 0L)
+                                            seekTo(playheadMsState.longValue.coerceIn(0L, project?.durationMillis ?: 0L), syncSelection = false)
                                         },
                                         onZoomChange = { nextPxPerSecond ->
                                             pxPerSecond = nextPxPerSecond
@@ -2975,11 +3485,13 @@ fun ClipEditorScreen(
                                         },
                                         onToggleMagnet = { magnetEnabled = !magnetEnabled },
                                         onSplit = { splitAtPlayhead() },
+                                        onSplitAtMillis = { targetMs -> splitAtTimelineMillis(targetMs) },
                                         onDelete = { deleteSelected() },
                                         onUndo = { undoOnce() },
                                         onRedo = { redoOnce() },
                                         onTrackBounds = { trackBounds = it },
-                                        onTrackScrollPx = { trackScrollPx = it },
+                                        onTimelineBounds = { timelineBounds = it },
+                                        onTrackScrollPx = { trackScrollPxRef[0] = it },
                                         onViewportWidthPx = { timelineViewportPx = it },
                                         onQuickSave = { saveNow(showToast = true) },
                                         externalDropInsertIndex = externalDropInsertIndex,
@@ -3005,6 +3517,7 @@ fun ClipEditorScreen(
                                                         ),
                                                     )
                                                     dirty = true
+                                                    previewTrimEdgeFrame(updated.getOrNull(index), edge)
                                                 }
                                             }
                                         },
@@ -3013,6 +3526,8 @@ fun ClipEditorScreen(
                                         markOutMs = markOutMs,
                                         onMarkIn = { markIn() },
                                         onMarkOut = { markOut() },
+                                        onClearMarks = { clearMarks() },
+                                        isPlaying = previewPlaying,
                                         onExtractRange = { extractRangeFromMarks() },
                                         onDuplicate = { idx -> duplicateSegmentAt(idx) },
                                         onSetMarksToSegment = { idx -> setMarksToSegment(idx) },
@@ -3026,6 +3541,7 @@ fun ClipEditorScreen(
                                         onFreezeFrame = { freezeFrameAtPlayhead() },
                                         onToggleReverse = { idx -> toggleReverseAt(idx) },
                                         onToggleDisable = { idx -> toggleDisableAt(idx) },
+                                        onToggleDisableSelected = { toggleDisableSelected() },
                                         onToggleMute = { idx -> toggleMuteAt(idx) },
                                         canTrimLeft = canTrimLeftNow,
                                         canTrimRight = canTrimRightNow,
@@ -3059,8 +3575,8 @@ fun ClipEditorScreen(
                 }
                 val hintText = when {
                     snapped -> "松手插入 · 已吸附 ${Format.formatDuration(placement!!.timeMs)}"
-                    overTrack -> "松手插入到第 ${placement!!.slotIndex + 1} 位"
-                    else -> "拖到下方主轨释放"
+                    overTrack -> "松手插入 · ${Format.formatDuration(placement!!.timeMs)}"
+                    else -> "拖到下方时间线释放"
                 }
                 val hintColor = when {
                     snapped -> EditorColors.SnapGuide
@@ -3750,6 +4266,29 @@ private fun SubtitleProgressBanner(
             modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
             color = EditorColors.Accent,
             trackColor = EditorColors.Raised,
+        )
+    }
+}
+
+@Composable
+private fun ProjectExportBannerHost(
+    projectId: String,
+    onOpenFolder: (File) -> Unit,
+    onGoToExports: () -> Unit,
+) {
+    val activeJob by remember(projectId) {
+        EditingExportController.jobs.map { latestExportJobFor(it, projectId) }
+    }.collectAsState(initial = null)
+    activeJob?.let { job ->
+        ExportBanner(
+            phase = job.phase,
+            progress = job.progress,
+            message = job.message,
+            output = job.output,
+            onCancel = { EditingExportController.cancel(job.id) },
+            onDismiss = { EditingExportController.dismiss(job.id) },
+            onOpenFolder = onOpenFolder,
+            onGoToExports = onGoToExports,
         )
     }
 }

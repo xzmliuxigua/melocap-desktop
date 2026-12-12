@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -54,19 +55,19 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.areAnyPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextLayoutResult
@@ -269,6 +270,7 @@ fun PreviewPanel(
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
             currentSliceDisabled = currentSliceDisabled,
+            onTogglePlay = onTogglePlay,
         )
     }
 }
@@ -343,6 +345,7 @@ fun PreviewPanel(
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
             currentSliceDisabled = currentSliceDisabled,
+            onTogglePlay = onTogglePlay,
         )
     }
 }
@@ -365,6 +368,7 @@ private fun PreviewVideoViewport(
     canvasHeight: Int,
     shuttleSpeed: Float = 0f,
     currentSliceDisabled: Boolean = false,
+    onTogglePlay: (() -> Unit)? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
     val contentSize by remember(frameState, canvasWidth, canvasHeight) {
@@ -380,10 +384,22 @@ private fun PreviewVideoViewport(
     }
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
+    val currentCanTogglePlay by rememberUpdatedState(hasContent && !subtitleAdjusting && onTogglePlay != null)
+    val currentOnTogglePlay by rememberUpdatedState(onTogglePlay)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val up = waitForUpOrCancellation()
+                    if (up != null && !up.isConsumed && currentCanTogglePlay) {
+                        currentOnTogglePlay?.invoke()
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -640,7 +656,7 @@ private fun PreviewScrollingDanmakuLayer(
         // 首次构建或弹幕列表变化（切换过滤条件/编辑时间线）时立即重建，期间沿用旧轨道避免清屏 1–2 帧；
         // 仅窗口缩放或拖动样式滑块时防抖 80ms，避免后台频繁重建轨道。
         val existing = prepared
-        if (existing != null && existing.source === scrolling) {
+        if (existing != null) {
             delay(80L)
         }
         val fontPx = metrics.fontSizePx
@@ -768,7 +784,10 @@ private fun PreviewSuperChatLayer(
 
     val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
     val activeSCs by remember(scItems) {
-        derivedStateOf { SuperChatLogic.activeSuperChats(scItems, currentPlayheadProvider(), maxCount = 3) }
+        derivedStateOf {
+            val quantizedMs = (currentPlayheadProvider() / 250L) * 250L
+            SuperChatLogic.activeSuperChats(scItems, quantizedMs, maxCount = 3)
+        }
     }
     if (activeSCs.isEmpty()) return
 
@@ -1083,13 +1102,6 @@ internal fun PreviewProgressBar(
             .hoverable(interactionSource, enabled = enabled)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .semantics {
-                val dur = latestTotalMs
-                val frac = if (dur > 0L) {
-                    (latestPlayheadProvider().toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                progressBarRangeInfo = ProgressBarRangeInfo(frac, 0f..1f)
                 if (!enabled) {
                     disabled()
                 } else {

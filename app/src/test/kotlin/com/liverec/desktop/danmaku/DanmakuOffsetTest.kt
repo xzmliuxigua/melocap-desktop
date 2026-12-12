@@ -214,4 +214,65 @@ class DanmakuOffsetTest {
             img.close()
         }
     }
+
+    @Test
+    fun `shiftTimestampsForDensity 与 densityBuckets 随 offsetMillis 同步左右移动并丢弃出界波峰`() {
+        val raw = listOf(1_000L, 1_500L, 10_500L, 10_700L, 10_900L, 19_000L)
+        val total = 20_000L
+
+        assertEquals(raw, shiftTimestampsForDensity(raw, total, 0L))
+
+        // 提前 -5s：1_000 / 1_500 移出 <0 被丢弃（不堆在第 0 桶），10.5s..10.9s 波峰左移至 5.5s..5.9s 桶，19_000 左移至 14_000
+        val shiftedEarly = shiftTimestampsForDensity(raw, total, -5_000L)
+        assertEquals(listOf(5_500L, 5_700L, 5_900L, 14_000L), shiftedEarly)
+        val bucketsEarly = densityBuckets(shiftedEarly, total, targetBucketCount = 10)
+        assertEquals(0, bucketsEarly[0].count)
+        assertEquals(5_500L / 2_000L, bucketsEarly.indexOfFirst { it.ratio == 1f }.toLong())
+
+        // 延后 +5s：19_000 移出 >20_000 被丢弃（不堆在末尾桶），波峰右移至 15.5s..15.9s 桶
+        val shiftedLate = shiftTimestampsForDensity(raw, total, 5_000L)
+        assertEquals(listOf(6_000L, 6_500L, 15_500L, 15_700L, 15_900L), shiftedLate)
+        val bucketsLate = densityBuckets(shiftedLate, total, targetBucketCount = 10)
+        assertEquals(0, bucketsLate.last().count)
+        assertEquals(15_500L / 2_000L, bucketsLate.indexOfFirst { it.ratio == 1f }.toLong())
+    }
+
+    @Test
+    fun `GiftMarkers shiftMarkers 随 offsetMillis 平移打点时刻并丢弃越界打点`() {
+        val total = 60_000L
+        val items = listOf(
+            DanmakuItem(
+                atMillis = 2_000L,
+                text = "开场醒目留言",
+                user = "u1",
+                uid = 1L,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = 50,
+            ),
+            DanmakuItem(
+                atMillis = 30_000L,
+                text = "中段醒目留言",
+                user = "u2",
+                uid = 2L,
+                kind = DanmakuKind.SUPER_CHAT,
+                price = 100,
+            ),
+        )
+        val rawMarkers = GiftMarkers.extractMarkers(items, durationMillis = total, sessionPlatform = PlatformId.BILIBILI)
+        assertEquals(2, rawMarkers.size)
+        assertEquals(rawMarkers, GiftMarkers.shiftMarkers(rawMarkers, total, 0L))
+
+        // 提前 -5s：开场 2_000ms 移出 <0 被淘汰，中段 30_000ms 左移到 25_000ms，切片区间跟着左移至 [15_000..45_000]
+        val shiftedEarly = GiftMarkers.shiftMarkers(rawMarkers, total, -5_000L)
+        assertEquals(1, shiftedEarly.size)
+        assertEquals(25_000L, shiftedEarly.single().atMillis)
+        assertEquals(15_000L, shiftedEarly.single().clipStartMs)
+        assertEquals(45_000L, shiftedEarly.single().clipEndMs)
+
+        // 延后 +5s：两个打点均右移 +5_000ms
+        val shiftedLate = GiftMarkers.shiftMarkers(rawMarkers, total, 5_000L)
+        assertEquals(listOf(7_000L, 35_000L), shiftedLate.map { it.atMillis })
+        assertEquals(0L to 27_000L, shiftedLate[0].clipStartMs to shiftedLate[0].clipEndMs)
+        assertEquals(25_000L to 55_000L, shiftedLate[1].clipStartMs to shiftedLate[1].clipEndMs)
+    }
 }

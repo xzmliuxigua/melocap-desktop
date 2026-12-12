@@ -158,6 +158,30 @@ class EditorShortcutsTest {
     }
 
     @Test
+    fun `标记与多选磁吸快捷键映射且文本输入与无关 Alt 组合安全拦截`() {
+        assertEquals(EditorShortcut.MARK_IN, EditorShortcut.resolveKey(Key.I, ctrl = false, shift = false, alt = false, textEditing = false))
+        assertEquals(EditorShortcut.MARK_OUT, EditorShortcut.resolveKey(Key.O, ctrl = false, shift = false, alt = false, textEditing = false))
+        assertEquals(EditorShortcut.CLEAR_MARKS, EditorShortcut.resolveKey(Key.X, ctrl = false, shift = false, alt = true, textEditing = false))
+        assertEquals(EditorShortcut.SELECT_ALL, EditorShortcut.resolveKey(Key.A, ctrl = true, shift = false, alt = false, textEditing = false))
+        assertEquals(EditorShortcut.TOGGLE_MAGNET, EditorShortcut.resolveKey(Key.N, ctrl = false, shift = false, alt = false, textEditing = false))
+
+        // 无关 Alt 组合不应误触发
+        assertNull(EditorShortcut.resolveKey(Key.I, ctrl = false, shift = false, alt = true, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.O, ctrl = false, shift = false, alt = true, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.A, ctrl = true, shift = false, alt = true, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.S, ctrl = false, shift = false, alt = true, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.X, ctrl = true, shift = false, alt = true, textEditing = false))
+        assertNull(EditorShortcut.resolveKey(Key.X, ctrl = false, shift = false, alt = false, textEditing = false))
+
+        // 输入态一律放行输入字符
+        assertNull(EditorShortcut.resolveKey(Key.I, ctrl = false, shift = false, alt = false, textEditing = true))
+        assertNull(EditorShortcut.resolveKey(Key.O, ctrl = false, shift = false, alt = false, textEditing = true))
+        assertNull(EditorShortcut.resolveKey(Key.X, ctrl = false, shift = false, alt = true, textEditing = true))
+        assertNull(EditorShortcut.resolveKey(Key.A, ctrl = true, shift = false, alt = false, textEditing = true))
+        assertNull(EditorShortcut.resolveKey(Key.N, ctrl = false, shift = false, alt = false, textEditing = true))
+    }
+
+    @Test
     fun `Ctrl+S 映射为保存绝不误触发分割`() {
         assertEquals(
             EditorShortcut.SAVE,

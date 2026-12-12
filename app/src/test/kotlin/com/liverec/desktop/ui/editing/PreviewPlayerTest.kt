@@ -431,4 +431,93 @@ class PreviewPlayerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `FfmpegVideoSource 传入 maxWidth 按比例偶数缩帧并降低单帧字节数，默认 0 保留原尺寸`() {
+        val info = MediaInfo(
+            width = 1920,
+            height = 1080,
+            fps = 30.0,
+            durationMillis = 5_000L,
+            hasVideo = true,
+            hasAudio = false,
+            videoCodec = "h264",
+            audioCodec = "",
+        )
+        val scaled = FfmpegVideoSource(
+            ffmpegPath = "ffmpeg",
+            file = File("missing.mp4"),
+            info = info,
+            poolSize = 1,
+            singleFrame = true,
+            maxWidth = 640,
+            fastSeek = true,
+        )
+        val full = FfmpegVideoSource("ffmpeg", File("missing.mp4"), info, poolSize = 1)
+        try {
+            assertEquals(640, scaled.outputWidth)
+            assertEquals(360, scaled.outputHeight)
+            assertEquals(640 * 360 * 4, scaled.frameBytes)
+
+            assertEquals(1920, full.outputWidth)
+            assertEquals(1080, full.outputHeight)
+            assertEquals(1920 * 1080 * 4, full.frameBytes)
+        } finally {
+            scaled.stop()
+            full.stop()
+        }
+    }
+
+    @Test
+    fun `slicesDifferOnlyByAudio 仅音量或静音变化返回 true，结构或速率变更返回 false`() {
+        val base = ExportSlice(
+            file = File("a.mp4"),
+            inMillis = 1_000L,
+            outMillis = 9_000L,
+            atMillis = 0L,
+            isStill = false,
+            volume = 1.0f,
+            muted = false,
+            speed = 1.0f,
+            reversed = false,
+            disabled = false,
+        )
+        val oldList = listOf(base)
+
+        assertTrue(slicesDifferOnlyByAudio(oldList, listOf(base.copy(volume = 0.35f))))
+        assertTrue(slicesDifferOnlyByAudio(oldList, listOf(base.copy(muted = true))))
+        assertTrue(slicesDifferOnlyByAudio(oldList, listOf(base.copy(volume = 1.6f, muted = true))))
+
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(file = File("b.mp4")))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(inMillis = 1_500L))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(outMillis = 8_500L))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(atMillis = 500L))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(speed = 1.5f))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(reversed = true))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(disabled = true))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base.copy(isStill = true))))
+        assertFalse(slicesDifferOnlyByAudio(oldList, listOf(base, base.copy(atMillis = 8_000L))))
+    }
+
+    @Test
+    fun `updateSliceAudio 在未播放或起播窗口内零阻塞更新音频且结构变更返回 false`() {
+        val player = PreviewPlayer("nonexistent-ffmpeg")
+        try {
+            val slice0 = ExportSlice(File("missing-a.mp4"), inMillis = 0L, outMillis = 5_000L, atMillis = 0L, volume = 1.0f, muted = false)
+            val slice1 = ExportSlice(File("missing-b.mp4"), inMillis = 0L, outMillis = 5_000L, atMillis = 5_000L, volume = 1.0f, muted = false)
+            player.setSlices(listOf(slice0, slice1), 10_000L)
+
+            val t0 = System.nanoTime()
+            assertTrue(player.updateSliceAudio(listOf(slice0.copy(volume = 0.25f), slice1.copy(muted = true))))
+            // 即使处于起播期，updateSliceAudio 也绝不在调用线程触发阻塞 ffprobe
+            player.play()
+            assertTrue(player.updateSliceAudio(listOf(slice0.copy(muted = true), slice1.copy(volume = 0.8f))))
+            val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+            assertTrue("updateSliceAudio 不应阻塞调用线程，实际耗时 ${elapsedMs}ms", elapsedMs < 200L)
+
+            assertFalse(player.updateSliceAudio(listOf(slice0.copy(speed = 2.0f), slice1)))
+        } finally {
+            player.release()
+        }
+    }
 }

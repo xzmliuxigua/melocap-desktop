@@ -10,9 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -66,6 +67,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,18 +83,26 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.areAnyPressed
 import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -103,6 +113,7 @@ import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -118,6 +129,7 @@ import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.TrimEdge
+import com.liverec.desktop.editing.canSplitAt
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
@@ -131,9 +143,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.awt.Cursor
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -149,6 +163,12 @@ private class TimelineWheelDriver {
 }
 
 private class CoordsHolder(var coords: LayoutCoordinates? = null)
+
+private data class ActiveTrimOverlayInfo(
+    val segmentId: String,
+    val edge: TrimEdge,
+    val startDurationMs: Long,
+)
 
 /**
  * 通栏时间线：工具条 + 单 Canvas 时间标尺 + 视口级弹幕密度条 + 虚拟化主轨 + 播放头 + 水平滚动条。
@@ -227,6 +247,13 @@ fun TimelineView(
     onToggleMute: ((Int) -> Unit)? = null,
     canTrimLeft: Boolean = false,
     canTrimRight: Boolean = false,
+    isPlaying: Boolean = false,
+    onClearMarks: (() -> Unit)? = null,
+    selectedIds: Set<String> = emptySet(),
+    onSelectWithModifiers: ((index: Int, ctrl: Boolean, shift: Boolean) -> Unit)? = null,
+    onSplitAtMillis: ((Long) -> Unit)? = null,
+    onTimelineBounds: ((Rect) -> Unit)? = null,
+    onToggleDisableSelected: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -240,6 +267,7 @@ fun TimelineView(
 
     val segmentsState = rememberUpdatedState(segments)
     val pxState = rememberUpdatedState(pxPerSecond)
+    val isPlayingState = rememberUpdatedState(isPlaying)
     val rawMagnetState = rememberUpdatedState(magnetEnabled)
     val altPressedState = remember { mutableStateOf(false) }
     val altOverrideState = rememberUpdatedState(altBypassOverride)
@@ -254,16 +282,30 @@ fun TimelineView(
     val currentOnZoomChange by rememberUpdatedState(onZoomChange)
     val currentOnFit by rememberUpdatedState(onFit)
     val currentOnTrackScrollPx by rememberUpdatedState(onTrackScrollPx)
+    val currentOnTimelineBounds by rememberUpdatedState(onTimelineBounds)
 
     var viewportPx by remember { mutableFloatStateOf(0f) }
     var surfaceLeftInRoot by remember { mutableFloatStateOf(0f) }
     var viewportLeftInRoot by remember { mutableFloatStateOf(0f) }
-    var scrollPx by remember { mutableFloatStateOf(0f) }
-    var isUserScrubbing by remember { mutableStateOf(false) }
-    var isInternalDragging by remember { mutableStateOf(false) }
-    var snapGuideTimeMs by remember { mutableStateOf<Long?>(null) }
+    val rawScrollPxState = remember { mutableFloatStateOf(0f) }
+    val isUserScrubbingState = remember { mutableStateOf(false) }
+    val isInternalDraggingState = remember { mutableStateOf(false) }
+    val snapGuideTimeMsState = remember { mutableStateOf<Long?>(null) }
     val lastRawScrubMs = remember { mutableStateOf<Long?>(null) }
     val activeTrackReeval = remember { mutableStateOf<(() -> Unit)?>(null) }
+    val edgeScrollPointerRootX = remember { mutableStateOf<Float?>(null) }
+    val activeEdgeReeval = remember { mutableStateOf<(() -> Unit)?>(null) }
+    val edgeZonePx = with(density) { 40.dp.toPx() }
+    val edgeZonePxState = rememberUpdatedState(edgeZonePx)
+    val viewportLeftInRootState = rememberUpdatedState(viewportLeftInRoot)
+    val externalDropTimeMsState = rememberUpdatedState(externalDropTimeMs)
+    val externalDropSnappedState = rememberUpdatedState(externalDropSnapped)
+    val activeSnapGuideMsState = remember {
+        derivedStateOf {
+            snapGuideTimeMsState.value
+                ?: externalDropTimeMsState.value?.takeIf { !isInternalDraggingState.value && externalDropSnappedState.value }
+        }
+    }
 
     val totalMs = remember(segments) { totalDurationMs(segments) }
     val totalMsState = rememberUpdatedState(totalMs)
@@ -286,7 +328,10 @@ fun TimelineView(
     val danmakuPeakTargets = remember(danmakuPeakMillis) {
         danmakuPeakMillis.map { MagnetTarget(it, priority = 0) }
     }
-    val danmakuPeakTargetsState = rememberUpdatedState(danmakuPeakTargets)
+    val dragSnapTargets = remember(seamTargets, danmakuPeakTargets) {
+        seamTargets + danmakuPeakTargets
+    }
+    val dragSnapTargetsState = rememberUpdatedState(dragSnapTargets)
     val tailPaddingPx = with(density) { 48.dp.toPx() }
     val tailPaddingPxState = rememberUpdatedState(tailPaddingPx)
     val wheelStepPx = with(density) { 84.dp.toPx() }
@@ -302,7 +347,6 @@ fun TimelineView(
     val mediaWidthPxState = rememberUpdatedState(mediaWidthPx)
     val contentWidthPx = TimelineMetrics.scrollContentWidthPx(mediaWidthPx, viewportPx, usableViewportPx, tailPaddingPx)
     val maxScrollPx = (contentWidthPx - viewportPx).coerceAtLeast(0f)
-    val effectiveScrollPx = scrollPx.coerceIn(0f, maxScrollPx)
 
     LaunchedEffect(windowFocused) {
         if (!windowFocused) {
@@ -312,10 +356,11 @@ fun TimelineView(
 
     val viewportPxState = rememberUpdatedState(viewportPx)
     val onViewportWidthPxState by rememberUpdatedState(onViewportWidthPx)
-    val scrollPxState = rememberUpdatedState(effectiveScrollPx)
     val contentWidthPxState = rememberUpdatedState(contentWidthPx)
     val maxScrollPxState = rememberUpdatedState(maxScrollPx)
-    val scrubbingState = rememberUpdatedState(isUserScrubbing)
+    val scrollPxState = remember {
+        derivedStateOf { rawScrollPxState.floatValue.coerceIn(0f, maxScrollPxState.value) }
+    }
     var didInitialAutoFit by remember(segments.isEmpty()) { mutableStateOf(false) }
 
     // 记录前一次缩放与已主动锚定过的目标 pxPerSecond，让外部快捷键缩放（Ctrl++/-/0、适配）也能精准锚定
@@ -331,7 +376,7 @@ fun TimelineView(
             if (TimelineMetrics.exceedsFitWidth(defaultWidthPx, usableViewportPx) &&
                 abs(pxState.value - TimelineMetrics.DEFAULT_PX_PER_SECOND) < 0.05f
             ) {
-                scrollPx = 0f
+                rawScrollPxState.floatValue = 0f
                 pendingAnchoredPx = TimelineMetrics.fitPxPerSecond(totalMs, usableViewportPx)
                 currentOnFit(viewportPx)
             }
@@ -342,8 +387,8 @@ fun TimelineView(
         if (pxPerSecond != prevPxPerSecond) {
             if (pxPerSecond != pendingAnchoredPx) {
                 wheelDriver.cancel()
-                scrollPx = TimelineMetrics.externalZoomScrollPx(
-                    rawScrollPx = scrollPx,
+                rawScrollPxState.floatValue = TimelineMetrics.externalZoomScrollPx(
+                    rawScrollPx = rawScrollPxState.floatValue,
                     playheadMs = readPlayheadMs(),
                     totalMs = totalMs,
                     oldPxPerSecond = prevPxPerSecond,
@@ -359,40 +404,34 @@ fun TimelineView(
     }
 
     LaunchedEffect(maxScrollPx) {
-        if (scrollPx > maxScrollPx) {
-            scrollPx = maxScrollPx
+        if (rawScrollPxState.floatValue > maxScrollPx) {
+            rawScrollPxState.floatValue = maxScrollPx
         }
     }
 
-    LaunchedEffect(effectiveScrollPx) {
-        currentOnTrackScrollPx(effectiveScrollPx)
+    LaunchedEffect(Unit) {
+        snapshotFlow { scrollPxState.value }.collect { s ->
+            currentOnTrackScrollPx(s)
+        }
     }
 
     // 播放或键盘微调时自动跟随播放头（用户手动拖拽播放头时让位）
     LaunchedEffect(Unit) {
         var prevPos = -1L
-        var consecutiveForward = 0
         snapshotFlow { readPlayheadMs() }.collect { pos ->
             val vp = viewportPxState.value
-            if (prevPos >= 0L && pos != prevPos && !scrubbingState.value && vp > 0f) {
-                val delta = pos - prevPos
-                consecutiveForward = if (delta in 1L..150L) {
-                    (consecutiveForward + 1).coerceAtMost(10)
-                } else {
-                    0
-                }
-                val isPlaying = consecutiveForward >= 2
+            if (prevPos >= 0L && pos != prevPos && !isUserScrubbingState.value && vp > 0f) {
                 val phX = TimelineMetrics.xForTime(pos, pxState.value)
                 val nextScroll = TimelineMetrics.followPlayheadScrollPx(
                     playheadX = phX,
                     currentScrollPx = scrollPxState.value,
                     viewportWidthPx = vp,
                     contentWidthPx = contentWidthPxState.value,
-                    isPlaying = isPlaying,
+                    isPlaying = isPlayingState.value,
                 )
                 if (abs(nextScroll - scrollPxState.value) > 0.5f) {
                     wheelDriver.cancel()
-                    scrollPx = nextScroll
+                    rawScrollPxState.floatValue = nextScroll
                 }
             }
             prevPos = pos
@@ -405,10 +444,9 @@ fun TimelineView(
         lastRawScrubMs.value = if (isDrag) clampedRaw else null
         if (isMagnetCurrentlyActive()) {
             val res = if (isDrag) {
-                val targets = seamTargetsState.value + danmakuPeakTargetsState.value
                 MagnetSnap.snapTargetsDetailed(
                     edgeMillis = clampedRaw,
-                    targets = targets,
+                    targets = dragSnapTargetsState.value,
                     pxPerSecond = pxState.value,
                     thresholdPx = 10f,
                     maxThresholdMillis = 650L,
@@ -423,10 +461,10 @@ fun TimelineView(
                     maxThresholdMillis = 220L,
                 )
             }
-            snapGuideTimeMs = if (isDrag && res.snapped) res.millis else null
+            snapGuideTimeMsState.value = if (isDrag && res.snapped) res.millis else null
             currentOnSeek(res.millis)
         } else {
-            snapGuideTimeMs = null
+            snapGuideTimeMsState.value = null
             currentOnSeek(clampedRaw)
         }
     }
@@ -434,25 +472,23 @@ fun TimelineView(
     LaunchedEffect(effectiveMagnetEnabled) {
         val activeRaw = lastRawScrubMs.value
         val trackReeval = activeTrackReeval.value
-        if (isUserScrubbing && activeRaw != null) {
+        if (isUserScrubbingState.value && activeRaw != null) {
             seekWithSnap(activeRaw, isDrag = true)
         } else if (trackReeval != null) {
             trackReeval()
         } else if (!effectiveMagnetEnabled) {
-            snapGuideTimeMs = null
+            snapGuideTimeMsState.value = null
         }
     }
 
-    fun applyAnchoredZoom(newZoom: Float, anchorViewportX: Float) {
-        val clampedZoom = newZoom.coerceIn(0f, 1f)
+    fun applyAnchoredZoomPx(newPx: Float, anchorViewportX: Float) {
         val oldPx = pxState.value
-        val newPx = TimelineMetrics.pxPerSecondForZoom(clampedZoom, minPxState.value)
         val vp = viewportPxState.value
         val newMediaW = TimelineMetrics.xForTime(totalMsState.value, newPx)
         val newContentW = TimelineMetrics.scrollContentWidthPx(newMediaW, vp, usableViewportPxState.value, tailPaddingPxState.value)
         wheelDriver.cancel()
         pendingAnchoredPx = newPx
-        scrollPx = TimelineMetrics.anchoredScrollPx(
+        rawScrollPxState.floatValue = TimelineMetrics.anchoredScrollPx(
             currentScrollPx = scrollPxState.value,
             anchorViewportX = anchorViewportX,
             oldPxPerSecond = oldPx,
@@ -461,6 +497,12 @@ fun TimelineView(
             viewportWidthPx = vp,
         )
         currentOnZoomChange(newPx)
+    }
+
+    fun applyAnchoredZoom(newZoom: Float, anchorViewportX: Float) {
+        val clampedZoom = newZoom.coerceIn(0f, 1f)
+        val newPx = TimelineMetrics.pxPerSecondForZoom(clampedZoom, minPxState.value)
+        applyAnchoredZoomPx(newPx, anchorViewportX)
     }
 
     fun triggerSmoothHorizontalScroll(deltaPx: Float) {
@@ -506,9 +548,9 @@ fun TimelineView(
                     }
                     if (step != 0f) {
                         val limit = maxScrollPxState.value
-                        val before = scrollPx
+                        val before = rawScrollPxState.floatValue
                         val after = (before + step).coerceIn(0f, limit)
-                        scrollPx = after
+                        rawScrollPxState.floatValue = after
                         if (abs(after - before) < 0.01f && abs(step) >= 0.5f) {
                             wheelDriver.remainingPx = 0f
                             break
@@ -521,17 +563,64 @@ fun TimelineView(
 
     val handleScrubStart = remember {
         {
-            isUserScrubbing = true
+            isUserScrubbingState.value = true
             wheelDriver.cancel()
             currentOnScrubStart()
         }
     }
     val handleScrubEnd = remember {
         {
-            isUserScrubbing = false
+            isUserScrubbingState.value = false
             lastRawScrubMs.value = null
-            snapGuideTimeMs = null
+            snapGuideTimeMsState.value = null
             currentOnScrubEnd()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        snapshotFlow { edgeScrollPointerRootX.value != null }.collect { active ->
+            if (!active) return@collect
+            var lastNanos = 0L
+            while (edgeScrollPointerRootX.value != null) {
+                val pointerX = edgeScrollPointerRootX.value ?: break
+                withFrameNanos { frameNanos ->
+                    val dt = if (lastNanos == 0L) {
+                        1f / 60f
+                    } else {
+                        ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    }
+                    lastNanos = frameNanos
+                    val vp = viewportPxState.value
+                    val maxS = maxScrollPxState.value
+                    if (vp > 0f && maxS > 0f) {
+                        val vpLeft = viewportLeftInRootState.value
+                        val vpRight = vpLeft + vp
+                        val zone = edgeZonePxState.value.coerceAtMost(vp * 0.25f)
+                        if (zone > 1f) {
+                            val speedPxPerSec = when {
+                                pointerX < vpLeft + zone -> {
+                                    val depth = ((vpLeft + zone - pointerX) / zone).coerceIn(0f, 1f)
+                                    -(120f + 520f * depth)
+                                }
+                                pointerX > vpRight - zone -> {
+                                    val depth = ((pointerX - (vpRight - zone)) / zone).coerceIn(0f, 1f)
+                                    120f + 520f * depth
+                                }
+                                else -> 0f
+                            }
+                            if (speedPxPerSec != 0f) {
+                                val cur = rawScrollPxState.floatValue.coerceIn(0f, maxS)
+                                val next = (cur + speedPxPerSec * dt).coerceIn(0f, maxS)
+                                if (abs(next - cur) > 0.01f) {
+                                    wheelDriver.cancel()
+                                    rawScrollPxState.floatValue = next
+                                    activeEdgeReeval.value?.invoke()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -540,7 +629,11 @@ fun TimelineView(
         shape = AppDimens.RadiusCard,
         modifier = modifier
             .fillMaxSize()
-            .onGloballyPositioned { surfaceLeftInRoot = it.boundsInRoot().left }
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                surfaceLeftInRoot = bounds.left
+                currentOnTimelineBounds?.invoke(bounds)
+            }
             .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -555,37 +648,68 @@ fun TimelineView(
                         if (altPressedState.value != nextAlt) {
                             altPressedState.value = nextAlt
                         }
+                        if (event.type == PointerEventType.Scroll) {
+                            val firstChange = event.changes.firstOrNull() ?: continue
+                            val mods = event.keyboardModifiers
+                            if (mods.isCtrlPressed || mods.isMetaPressed) {
+                                val deltaY = event.changes.fold(0f) { acc, c -> acc + c.scrollDelta.y }
+                                if (deltaY != 0f) {
+                                    val vp = viewportPxState.value
+                                    val anchorInVp = (surfaceLeftInRoot + firstChange.position.x - viewportLeftInRoot)
+                                        .coerceIn(0f, vp.coerceAtLeast(1f))
+                                    val factor = 1.18f.pow((-deltaY).coerceIn(-3f, 3f))
+                                    val nextPx = TimelineMetrics.stepZoomPxPerSecond(pxState.value, factor, minPxState.value)
+                                    applyAnchoredZoomPx(nextPx, anchorInVp)
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                var dx = 0f
+                                var dy = 0f
+                                for (c in event.changes) {
+                                    dx += c.scrollDelta.x
+                                    dy += c.scrollDelta.y
+                                }
+                                val axisDelta = if (abs(dx) > abs(dy)) dx else dy
+                                if (axisDelta != 0f && maxScrollPxState.value > 0f) {
+                                    triggerSmoothHorizontalScroll(axisDelta * wheelStepPxState.value)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
                     }
                 }
             }
             .pointerInput(Unit) {
                 awaitPointerEventScope {
+                    var panning = false
+                    var lastX = 0f
                     while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.type != PointerEventType.Scroll) continue
-                        val firstChange = event.changes.firstOrNull() ?: continue
-                        val mods = event.keyboardModifiers
-                        if (mods.isCtrlPressed || mods.isMetaPressed) {
-                            val deltaY = event.changes.fold(0f) { acc, c -> acc + c.scrollDelta.y }
-                            if (deltaY != 0f) {
-                                val vp = viewportPxState.value
-                                val anchorInVp = (surfaceLeftInRoot + firstChange.position.x - viewportLeftInRoot)
-                                    .coerceIn(0f, vp.coerceAtLeast(1f))
-                                val oldZoom = TimelineMetrics.zoomForPxPerSecond(pxState.value, minPxState.value)
-                                applyAnchoredZoom(oldZoom - deltaY * 0.05f, anchorInVp)
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val first = event.changes.firstOrNull() ?: continue
+                        if (!panning) {
+                            if (event.type == PointerEventType.Press && event.buttons.isTertiaryPressed) {
+                                panning = true
+                                lastX = first.position.x
+                                wheelDriver.cancel()
                                 event.changes.forEach { it.consume() }
                             }
                         } else {
-                            // 未按 Ctrl 的普通滚轮 / Shift+滚轮 / 触控板横滑直接映射为时间线平滑横滚
-                            var dx = 0f
-                            var dy = 0f
-                            for (c in event.changes) {
-                                dx += c.scrollDelta.x
-                                dy += c.scrollDelta.y
-                            }
-                            val axisDelta = if (abs(dx) > abs(dy)) dx else dy
-                            if (axisDelta != 0f && maxScrollPxState.value > 0f) {
-                                triggerSmoothHorizontalScroll(axisDelta * wheelStepPxState.value)
+                            if (!event.buttons.isTertiaryPressed ||
+                                event.type == PointerEventType.Release ||
+                                event.type == PointerEventType.Exit
+                            ) {
+                                panning = false
+                                if (event.type == PointerEventType.Release) {
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (event.type == PointerEventType.Move) {
+                                val x = first.position.x
+                                val dx = x - lastX
+                                lastX = x
+                                if (dx != 0f && maxScrollPxState.value > 0f) {
+                                    rawScrollPxState.floatValue = (rawScrollPxState.floatValue - dx)
+                                        .coerceIn(0f, maxScrollPxState.value)
+                                }
                                 event.changes.forEach { it.consume() }
                             }
                         }
@@ -614,6 +738,7 @@ fun TimelineView(
                 onMarkIn = onMarkIn,
                 onMarkOut = onMarkOut,
                 onExtractRange = onExtractRange,
+                onClearMarks = onClearMarks,
                 onUndo = onUndo,
                 onRedo = onRedo,
                 onSplit = onSplit,
@@ -623,18 +748,19 @@ fun TimelineView(
                 onFreezeFrame = onFreezeFrame,
                 onToggleReverse = onToggleReverse,
                 onToggleDisable = onToggleDisable,
+                onToggleDisableSelected = onToggleDisableSelected,
                 onQuickSave = onQuickSave,
                 onToggleMagnet = onToggleMagnet,
                 onFit = {
                     wheelDriver.cancel()
-                    scrollPx = 0f
+                    rawScrollPxState.floatValue = 0f
                     pendingAnchoredPx = TimelineMetrics.fitPxPerSecond(totalMsState.value, usableViewportPx)
                     onFit(viewportPx)
                 },
                 onZoomChange = { newZoom ->
                     val vp = viewportPx
                     val phX = TimelineMetrics.xForTime(readPlayheadMs(), pxState.value)
-                    val phLocal = phX - effectiveScrollPx
+                    val phLocal = phX - scrollPxState.value
                     val anchor = if (phLocal in 0f..vp) phLocal else vp / 2f
                     applyAnchoredZoom(newZoom, anchor)
                 },
@@ -673,18 +799,50 @@ fun TimelineView(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     TimeRuler(
                                         pxPerSecond = pxPerSecond,
-                                        scrollPx = effectiveScrollPx,
+                                        scrollPxState = scrollPxState,
                                         viewportWidthPx = viewportPx,
                                         mediaWidthPxState = mediaWidthPxState,
                                         onScrubStart = handleScrubStart,
                                         onScrubEnd = handleScrubEnd,
                                         onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
+                                        onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
+                                        onRegisterEdgeReeval = { activeEdgeReeval.value = it },
                                     )
 
                                     if (showDensityStrip && totalMs > 0L && mediaWidthPx > 0f) {
-                                        val visStartPx = effectiveScrollPx.coerceIn(0f, mediaWidthPx)
-                                        val visEndPx = (effectiveScrollPx + effectiveViewport).coerceIn(0f, mediaWidthPx)
-                                        val visWidthPx = (visEndPx - visStartPx).coerceAtLeast(0f)
+                                        val maxBufferW = minOf(
+                                            mediaWidthPx,
+                                            maxOf(effectiveViewport * 3f, effectiveViewport).coerceAtMost(8000f),
+                                        )
+                                        fun computeDensityBufferWindow(scroll: Float): Pair<Float, Float> {
+                                            if (mediaWidthPx <= maxBufferW) return 0f to mediaWidthPx
+                                            val halfPad = ((maxBufferW - effectiveViewport) / 2f).coerceAtLeast(0f)
+                                            val start = (scroll - halfPad).coerceIn(0f, (mediaWidthPx - maxBufferW).coerceAtLeast(0f))
+                                            return start to (start + maxBufferW).coerceAtMost(mediaWidthPx)
+                                        }
+                                        var bakedWindow by remember(mediaWidthPx, effectiveViewport) {
+                                            mutableStateOf(
+                                                Snapshot.withoutReadObservation {
+                                                    computeDensityBufferWindow(scrollPxState.value)
+                                                },
+                                            )
+                                        }
+                                        LaunchedEffect(mediaWidthPx, effectiveViewport, maxBufferW) {
+                                            if (mediaWidthPx > maxBufferW) {
+                                                snapshotFlow {
+                                                    val s = scrollPxState.value
+                                                    val w = bakedWindow
+                                                    val vpEnd = (s + effectiveViewport).coerceAtMost(mediaWidthPx)
+                                                    val outLeft = s < w.first && w.first > 0f
+                                                    val outRight = vpEnd > w.second && w.second < mediaWidthPx
+                                                    if (outLeft || outRight) s else null
+                                                }.collect { needScroll ->
+                                                    if (needScroll != null) {
+                                                        bakedWindow = computeDensityBufferWindow(needScroll)
+                                                    }
+                                                }
+                                            }
+                                        }
                                         val isDarkTimeline = EditorColors.isDark
                                         Box(
                                             modifier = Modifier
@@ -695,17 +853,19 @@ fun TimelineView(
                                                 .clipToBounds()
                                                 .testTag("timeline_danmaku_strip"),
                                         ) {
-                                            if (visWidthPx >= 1f) {
-                                                val stripOffsetPx = visStartPx - effectiveScrollPx
-                                                val startFrac = (visStartPx / mediaWidthPx).coerceIn(0f, 1f)
-                                                val endFrac = (visEndPx / mediaWidthPx).coerceIn(startFrac, 1f)
+                                            val bakedStart = bakedWindow.first.coerceIn(0f, mediaWidthPx)
+                                            val bakedEnd = bakedWindow.second.coerceIn(bakedStart, mediaWidthPx)
+                                            val bakedWidthPx = (bakedEnd - bakedStart).coerceAtLeast(0f)
+                                            if (bakedWidthPx >= 1f) {
+                                                val startFrac = (bakedStart / mediaWidthPx).coerceIn(0f, 1f)
+                                                val endFrac = (bakedEnd / mediaWidthPx).coerceIn(startFrac, 1f)
                                                 DanmakuDensityStrip(
                                                     timestamps = danmakuTimestamps,
                                                     totalMillis = totalMs,
                                                     height = 30.dp,
                                                     playheadMillis = null,
                                                     onSeek = { targetMs ->
-                                                        snapGuideTimeMs = null
+                                                        snapGuideTimeMsState.value = null
                                                         val total = totalMsState.value
                                                         val directMs = if (total > 0L) {
                                                             targetMs.coerceIn(0L, total)
@@ -720,9 +880,12 @@ fun TimelineView(
                                                     giftMarkers = activeGiftMarkers,
                                                     onGiftMarkerClick = onGiftMarkerClick,
                                                     onGiftMarkerClip = onApplyGiftRange,
+                                                    visibleWidthPx = effectiveViewport.roundToInt().coerceAtLeast(1),
+                                                    visibleLeftInStripProvider = { (scrollPxState.value - bakedStart).coerceAtLeast(0f) },
                                                     modifier = Modifier
-                                                        .offset { IntOffset(stripOffsetPx.roundToInt(), 0) }
-                                                        .width(with(density) { visWidthPx.toDp() }.coerceAtLeast(1.dp)),
+                                                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                                                        .offset { IntOffset((bakedStart - scrollPxState.value).roundToInt(), 0) }
+                                                        .width(with(density) { bakedWidthPx.toDp() }.coerceAtLeast(1.dp)),
                                                 )
                                             }
                                         }
@@ -734,8 +897,8 @@ fun TimelineView(
                                             markers = activeGiftMarkers,
                                             totalMillis = totalMs,
                                             pxPerSecond = pxPerSecond,
-                                            scrollPx = effectiveScrollPx,
-                                            viewportWidthPx = effectiveViewport,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPxState = viewportPxState,
                                             onMarkerClick = onGiftMarkerClick,
                                             onApplyRange = onApplyGiftRange,
                                             modifier = Modifier.fillMaxWidth().testTag("timeline_gift_strip"),
@@ -750,13 +913,15 @@ fun TimelineView(
                                             seamsMillisState = seamsMillisState,
                                             danmakuPeakMillisState = danmakuPeakMillisState,
                                             selectedIndex = selectedIndex,
+                                            selectedIds = selectedIds,
                                             pxPerSecond = pxPerSecond,
-                                            scrollPx = effectiveScrollPx,
+                                            scrollPxState = scrollPxState,
                                             viewportWidthPx = viewportPx,
                                             mediaWidthPxState = mediaWidthPxState,
                                             segmentCovers = segmentCovers,
                                             coverCache = coverCache,
                                             onSelect = onSelect,
+                                            onSelectWithModifiers = onSelectWithModifiers,
                                             onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
                                             onScrubStart = handleScrubStart,
                                             onScrubEnd = handleScrubEnd,
@@ -768,15 +933,18 @@ fun TimelineView(
                                             onTrackBounds = onTrackBounds,
                                             isMagnetActive = isMagnetCurrentlyActive,
                                             readPlayheadMs = readPlayheadMs,
-                                            onSnapGuide = { snapGuideTimeMs = it },
-                                            onInternalDraggingChange = { isInternalDragging = it },
+                                            onSnapGuide = { snapGuideTimeMsState.value = it },
+                                            onInternalDraggingChange = { isInternalDraggingState.value = it },
                                             onRegisterActiveReeval = { activeTrackReeval.value = it },
+                                            onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
+                                            onRegisterEdgeReeval = { activeEdgeReeval.value = it },
                                             externalDropInsertIndex = externalDropInsertIndex,
                                             externalDropTimeMs = externalDropTimeMs,
                                             externalDropSnapped = externalDropSnapped,
                                             onDuplicate = onDuplicate,
                                             onSetMarksToSegment = onSetMarksToSegment,
                                             onSplit = onSplit,
+                                            onSplitAtMillis = onSplitAtMillis,
                                             onDelete = onDelete,
                                             canSplit = canSplit,
                                             onTrimLeftToPlayhead = onTrimLeftToPlayhead,
@@ -796,14 +964,11 @@ fun TimelineView(
                                         markInMs = markInMs,
                                         markOutMs = markOutMs,
                                         pxPerSecond = pxPerSecond,
-                                        scrollPx = effectiveScrollPx,
+                                        scrollPxState = scrollPxState,
                                         rulerHeight = 24.dp,
                                         modifier = Modifier.matchParentSize(),
                                     )
                                 }
-
-                                val activeSnapGuideMs = snapGuideTimeMs
-                                    ?: externalDropTimeMs?.takeIf { !isInternalDragging && externalDropSnapped }
 
                                 // 播放头：通过 readPlayheadMs 在 offset 阶段延迟读取，避免 30fps 重组整轨
                                 PlayheadOverlay(
@@ -811,25 +976,25 @@ fun TimelineView(
                                     pxPerSecond = pxPerSecond,
                                     scrollPxState = scrollPxState,
                                     mediaWidthPxState = mediaWidthPxState,
-                                    snapGuideTimeMs = activeSnapGuideMs,
-                                    isUserScrubbing = isUserScrubbing,
+                                    snapGuideTimeMsState = activeSnapGuideMsState,
+                                    isUserScrubbingState = isUserScrubbingState,
                                     onScrubStart = handleScrubStart,
                                     onScrubEnd = handleScrubEnd,
                                     onSeek = { timeMs -> seekWithSnap(timeMs, isDrag = true) },
+                                    onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
+                                    onRegisterEdgeReeval = { activeEdgeReeval.value = it },
                                     modifier = Modifier.matchParentSize(),
                                 )
 
                                 // 磁吸参考竖线（zIndex 22f 高于 PlayheadOverlay 的 20f）：跨出标尺底缘向下贯穿弹幕条与主轨
-                                activeSnapGuideMs?.let { guideMs ->
-                                    SnapGuideOverlay(
-                                        guideMs = guideMs,
-                                        pxPerSecond = pxPerSecond,
-                                        scrollPx = effectiveScrollPx,
-                                        viewportWidthPx = effectiveViewport,
-                                        rulerHeight = 24.dp,
-                                        modifier = Modifier.matchParentSize().zIndex(22f),
-                                    )
-                                }
+                                SnapGuideOverlay(
+                                    guideMsState = activeSnapGuideMsState,
+                                    pxPerSecond = pxPerSecond,
+                                    scrollPxState = scrollPxState,
+                                    viewportWidthPxState = viewportPxState,
+                                    rulerHeight = 24.dp,
+                                    modifier = Modifier.matchParentSize().zIndex(22f),
+                                )
                             }
                             }
                             if (trackScrollVert.maxValue > 0) {
@@ -841,12 +1006,12 @@ fun TimelineView(
                         }
 
                         TimelineHorizontalScrollbar(
-                            scrollPx = effectiveScrollPx,
+                            scrollPxState = scrollPxState,
                             contentWidthPx = contentWidthPx,
                             viewportWidthPx = viewportPx,
                             onScrollTo = { next ->
                                 wheelDriver.cancel()
-                                scrollPx = next.coerceIn(0f, maxScrollPx)
+                                rawScrollPxState.floatValue = next.coerceIn(0f, maxScrollPxState.value)
                             },
                             modifier = Modifier.fillMaxWidth().height(10.dp),
                         )
@@ -877,6 +1042,7 @@ private fun TimelineToolbar(
     onMarkIn: (() -> Unit)?,
     onMarkOut: (() -> Unit)?,
     onExtractRange: (() -> Unit)?,
+    onClearMarks: (() -> Unit)? = null,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSplit: () -> Unit,
@@ -886,6 +1052,7 @@ private fun TimelineToolbar(
     onFreezeFrame: (() -> Unit)?,
     onToggleReverse: ((Int) -> Unit)?,
     onToggleDisable: ((Int) -> Unit)?,
+    onToggleDisableSelected: (() -> Unit)? = null,
     onQuickSave: () -> Unit,
     onToggleMagnet: () -> Unit,
     onFit: () -> Unit,
@@ -920,37 +1087,70 @@ private fun TimelineToolbar(
                 active = selectedIsVideo && selectedReversed,
             )
         }
-        if (onToggleDisable != null) {
+        val toggleDisableHandler = onToggleDisableSelected ?: onToggleDisable?.let { cb -> { cb(selectedIndex) } }
+        if (toggleDisableHandler != null) {
             ToolIcon(
                 icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                 description = if (selectedDisabled) "启用选中片段 (V)" else "隐藏选中片段 (V)",
                 enabled = hasSelection,
-                onClick = { onToggleDisable(selectedIndex) },
+                onClick = toggleDisableHandler,
                 active = hasSelection && selectedDisabled,
             )
         }
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
         if (onMarkIn != null) {
-            AppTooltip(markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)}" } ?: "将播放头设为导出区间入点") {
-                TimelineToolChip("设入点", checked = markInMs != null, onClick = onMarkIn, action = true)
-            }
+            TimelineToolChip(
+                label = "设入点",
+                checked = markInMs != null,
+                onClick = onMarkIn,
+                action = true,
+                tooltip = markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)} (I)" } ?: "将播放头设为导出区间入点 (I)",
+            )
         }
         if (onMarkOut != null) {
-            AppTooltip(markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)}" } ?: "将播放头设为导出区间出点") {
-                TimelineToolChip("设出点", checked = markOutMs != null, onClick = onMarkOut, action = true)
-            }
+            TimelineToolChip(
+                label = "设出点",
+                checked = markOutMs != null,
+                onClick = onMarkOut,
+                action = true,
+                tooltip = markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)} (O)" } ?: "将播放头设为导出区间出点 (O)",
+            )
         }
         val hasValidMarkedRange = markInMs != null && markOutMs != null && markOutMs > markInMs
         if (hasValidMarkedRange && onExtractRange != null) {
-            AppTooltip("将标记区间提取成新的草稿时间线") {
-                TimelineToolChip("提取区间", checked = false, onClick = onExtractRange, action = true)
-            }
+            TimelineToolChip(
+                label = "提取区间",
+                checked = false,
+                onClick = onExtractRange,
+                action = true,
+                tooltip = "将标记区间提取成新的草稿时间线",
+            )
+        }
+        if ((markInMs != null || markOutMs != null) && onClearMarks != null) {
+            TimelineToolChip(
+                label = "清区间",
+                checked = false,
+                onClick = onClearMarks,
+                action = true,
+                tooltip = "清除入点与出点标记 (Alt+X)",
+            )
         }
         Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
-        TimelineToolChip("磁吸", checked = magnetEnabled, onClick = onToggleMagnet)
-        TimelineToolChip("适配", checked = false, onClick = onFit, action = true)
+        TimelineToolChip(
+            label = "磁吸",
+            checked = magnetEnabled,
+            onClick = onToggleMagnet,
+            tooltip = "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭，N 键切换）",
+        )
+        TimelineToolChip(
+            label = "适配",
+            checked = false,
+            onClick = onFit,
+            action = true,
+            tooltip = "适配：在视口中显示完整剪辑时间线 (Ctrl+0)",
+        )
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -1014,6 +1214,7 @@ internal fun TimelineToolChip(
     enabled: Boolean = true,
     /** 动作按钮（如「适配」）不是开关，不该亮绿底。 */
     action: Boolean = false,
+    tooltip: String? = null,
 ) {
     val background = when {
         action -> EditorColors.Raised
@@ -1028,7 +1229,7 @@ internal fun TimelineToolChip(
     var focused by remember { mutableStateOf(false) }
     val control = if (action) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
-    AppTooltip(if (action) "适配：在视口中显示完整剪辑时间线 (Ctrl+0)" else "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭）") {
+    val chipContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .height(24.dp)
@@ -1047,6 +1248,11 @@ internal fun TimelineToolChip(
             Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.35f), fontSize = 11.sp, lineHeight = 16.sp)
         }
     }
+    if (tooltip != null) {
+        AppTooltip(tooltip) { chipContent() }
+    } else {
+        chipContent()
+    }
 }
 
 /** 入出点范围覆盖在视口坐标上，不创建整条时间线宽度的布局节点。 */
@@ -1055,7 +1261,7 @@ private fun MarkRangeOverlay(
     markInMs: Long?,
     markOutMs: Long?,
     pxPerSecond: Float,
-    scrollPx: Float,
+    scrollPxState: State<Float>,
     rulerHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -1063,6 +1269,7 @@ private fun MarkRangeOverlay(
     val edge = EditorColors.Accent.copy(alpha = 0.92f)
     Canvas(modifier = modifier.clipToBounds()) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val scrollPx = scrollPxState.value
         val y = rulerHeight.toPx().coerceIn(0f, size.height)
         val startX = markInMs?.let { TimelineMetrics.xForTime(it.coerceAtLeast(0L), pxPerSecond) - scrollPx }
         val endX = markOutMs?.let { TimelineMetrics.xForTime(it.coerceAtLeast(0L), pxPerSecond) - scrollPx }
@@ -1087,8 +1294,8 @@ private fun GiftMarkerStrip(
     markers: List<GiftHighlightMarker>,
     totalMillis: Long,
     pxPerSecond: Float,
-    scrollPx: Float,
-    viewportWidthPx: Float,
+    scrollPxState: State<Float>,
+    viewportWidthPxState: State<Float>,
     onMarkerClick: ((GiftHighlightMarker) -> Unit)?,
     onApplyRange: ((GiftHighlightMarker) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -1098,6 +1305,7 @@ private fun GiftMarkerStrip(
     val markerColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
     val maxChipWidth = 112.dp
     val maxChipWidthPx = with(density) { maxChipWidth.toPx() }
+    val topOffsetPx = with(density) { 1.dp.roundToPx() }
     Box(
         modifier = modifier
             .height(24.dp)
@@ -1107,8 +1315,6 @@ private fun GiftMarkerStrip(
             .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(5.dp)),
     ) {
         markers.forEach { marker ->
-            val xPx = TimelineMetrics.xForTime(marker.atMillis.coerceIn(0L, totalMillis), pxPerSecond) - scrollPx
-            if (xPx < -maxChipWidthPx || xPx > viewportWidthPx) return@forEach
             key(marker.id) {
                 val amount = GiftBannerLogic.formatYuan(marker.totalYuan).removePrefix("¥")
                 val tooltip = buildString {
@@ -1121,7 +1327,19 @@ private fun GiftMarkerStrip(
                 }
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(xPx.roundToInt(), with(density) { 1.dp.roundToPx() }) }
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val xPx = TimelineMetrics.xForTime(marker.atMillis.coerceIn(0L, totalMillis), pxPerSecond) -
+                                scrollPxState.value
+                            val vp = viewportWidthPxState.value
+                            layout(placeable.width, placeable.height) {
+                                if (xPx >= -maxChipWidthPx && xPx <= vp) {
+                                    placeable.placeRelative(xPx.roundToInt(), topOffsetPx)
+                                } else {
+                                    placeable.placeRelative(-100_000, -100_000)
+                                }
+                            }
+                        }
                         .widthIn(max = maxChipWidth),
                 ) {
                     AppTooltip(text = tooltip) {
@@ -1206,18 +1424,22 @@ private fun TrackHead(segmentCount: Int, showGiftMarkerTrack: Boolean = false) {
 @Composable
 private fun TimeRuler(
     pxPerSecond: Float,
-    scrollPx: Float,
+    scrollPxState: State<Float>,
     viewportWidthPx: Float,
     mediaWidthPxState: State<Float>,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long, Boolean) -> Unit,
+    onEdgeDragRootX: (Float?) -> Unit = {},
+    onRegisterEdgeReeval: ((() -> Unit)?) -> Unit = {},
 ) {
-    val currentScrollPx by rememberUpdatedState(scrollPx)
     val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnEdgeDragRootX by rememberUpdatedState(onEdgeDragRootX)
+    val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
+    val rulerCoords = remember { CoordsHolder() }
 
     // 在 Composable 作用域捕获双主题颜色，安全传给非 Composable DrawScope
     val labelColor = EditorColors.TextSecondary
@@ -1233,64 +1455,83 @@ private fun TimeRuler(
             fontFeatureSettings = "tnum",
         )
     }
+    val labelLayoutCache = remember(measurer, labelStyle) {
+        object : LinkedHashMap<String, TextLayoutResult>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>?): Boolean =
+                size > 128
+        }
+    }
 
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(24.dp)
             .clipToBounds()
+            .onGloballyPositioned { rulerCoords.coords = it }
             .pointerHoverIcon(PointerIcon.Hand)
             .pointerInput(Unit) {
-                detectTapGestures { position ->
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
                     val contentX = TimelineMetrics.clampPlayheadContentX(
-                        position.x + currentScrollPx,
+                        up.position.x + scrollPxState.value,
                         mediaWidthPxState.value,
                     )
                     currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), false)
                 }
             }
             .pointerInput(Unit) {
-                var scrubActive = false
                 fun seekAt(localX: Float) {
                     val contentX = TimelineMetrics.clampPlayheadContentX(
-                        localX + currentScrollPx,
+                        localX + scrollPxState.value,
                         mediaWidthPxState.value,
                     )
                     currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), true)
                 }
-                try {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            scrubActive = true
-                            currentOnScrubStart()
-                            seekAt(offset.x)
-                        },
-                        onHorizontalDrag = { change, _ ->
+                fun seekAtRoot(rootX: Float) {
+                    val coords = rulerCoords.coords
+                    if (rootX.isFinite() && coords != null && coords.isAttached) {
+                        seekAt(rootX - coords.boundsInRoot().left)
+                    }
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                        change.consume()
+                    } ?: return@awaitEachGesture
+                    var scrubActive = true
+                    var lastRootX = Float.NaN
+                    try {
+                        val coords = rulerCoords.coords
+                        lastRootX = if (coords != null && coords.isAttached) coords.localToRoot(drag.position).x else Float.NaN
+                        if (lastRootX.isFinite()) currentOnEdgeDragRootX(lastRootX)
+                        currentOnRegisterEdgeReeval { if (lastRootX.isFinite()) seekAtRoot(lastRootX) }
+                        currentOnScrubStart()
+                        seekAt(drag.position.x)
+                        horizontalDrag(drag.id) { change ->
                             change.consume()
+                            val moveCoords = rulerCoords.coords
+                            if (moveCoords != null && moveCoords.isAttached) {
+                                lastRootX = moveCoords.localToRoot(change.position).x
+                                currentOnEdgeDragRootX(lastRootX)
+                            }
                             seekAt(change.position.x)
-                        },
-                        onDragEnd = {
-                            if (scrubActive) {
-                                scrubActive = false
-                                currentOnScrubEnd()
-                            }
-                        },
-                        onDragCancel = {
-                            if (scrubActive) {
-                                scrubActive = false
-                                currentOnScrubEnd()
-                            }
-                        },
-                    )
-                } finally {
-                    if (scrubActive) {
-                        scrubActive = false
-                        currentOnScrubEnd()
+                        }
+                    } finally {
+                        if (scrubActive) {
+                            scrubActive = false
+                            currentOnEdgeDragRootX(null)
+                            currentOnRegisterEdgeReeval(null)
+                            currentOnScrubEnd()
+                        }
                     }
                 }
             },
     ) {
         if (size.width <= 0f || pxPerSecond <= 0f) return@Canvas
+        val scrollPx = scrollPxState.value
         val stepSeconds = TimelineMetrics.rulerStepSeconds(pxPerSecond)
         val stepPx = stepSeconds * pxPerSecond
         val effectiveViewport = if (viewportWidthPx > 0f) viewportWidthPx else size.width
@@ -1313,7 +1554,9 @@ private fun TimeRuler(
             val screenX = TimelineMetrics.xForTime(timeMs, pxPerSecond) - scrollPx
 
             if (screenX in -120f..(size.width + 40f)) {
-                val layout = measurer.measure(TimelineMetrics.formatRulerLabel(timeMs), labelStyle)
+                val labelText = TimelineMetrics.formatRulerLabel(timeMs)
+                val layout = labelLayoutCache[labelText]
+                    ?: measurer.measure(labelText, labelStyle).also { labelLayoutCache[labelText] = it }
                 val drawLeft = screenX + labelPadX
                 if (drawLeft >= lastDrawnLabelRight + minLabelGapPx && drawLeft + layout.size.width <= size.width + 40f) {
                     drawText(layout, topLeft = Offset(drawLeft, labelTopY))
@@ -1351,13 +1594,15 @@ private fun TrackContent(
     seamsMillisState: State<List<Long>>,
     danmakuPeakMillisState: State<List<Long>>,
     selectedIndex: Int,
+    selectedIds: Set<String> = emptySet(),
     pxPerSecond: Float,
-    scrollPx: Float,
+    scrollPxState: State<Float>,
     viewportWidthPx: Float,
     mediaWidthPxState: State<Float>,
     segmentCovers: Map<String, File>,
     coverCache: CoverFrameCache,
     onSelect: (Int) -> Unit,
+    onSelectWithModifiers: ((index: Int, ctrl: Boolean, shift: Boolean) -> Unit)? = null,
     onSeek: (Long, Boolean) -> Unit,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
@@ -1372,12 +1617,15 @@ private fun TrackContent(
     onSnapGuide: (Long?) -> Unit,
     onInternalDraggingChange: (Boolean) -> Unit,
     onRegisterActiveReeval: ((() -> Unit)?) -> Unit,
+    onEdgeDragRootX: (Float?) -> Unit = {},
+    onRegisterEdgeReeval: ((() -> Unit)?) -> Unit = {},
     externalDropInsertIndex: Int?,
     externalDropTimeMs: Long?,
     externalDropSnapped: Boolean,
     onDuplicate: ((Int) -> Unit)?,
     onSetMarksToSegment: ((Int) -> Unit)?,
     onSplit: () -> Unit,
+    onSplitAtMillis: ((Long) -> Unit)? = null,
     onDelete: () -> Unit,
     canSplit: Boolean,
     onTrimLeftToPlayhead: (() -> Unit)? = null,
@@ -1393,6 +1641,8 @@ private fun TrackContent(
 
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var resizingIndex by remember { mutableIntStateOf(-1) }
+    var activeTrimOverlay by remember { mutableStateOf<ActiveTrimOverlayInfo?>(null) }
+    var hoveredSegmentId by remember { mutableStateOf<String?>(null) }
     var dropSlot by remember { mutableIntStateOf(-1) }
     var dropLineX by remember { mutableFloatStateOf(0f) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -1401,9 +1651,12 @@ private fun TrackContent(
     val gapPx = with(density) { 2.dp.toPx() }
     val minHitPx = with(density) { TimelineMetrics.MIN_HIT_WIDTH_DP.dp.toPx() }
     val handlePx = with(density) { 8.dp.toPx() }
-    val currentScrollPx by rememberUpdatedState(scrollPx)
+    val scrollPx = scrollPxState.value
+    var trackLeftInRoot by remember { mutableFloatStateOf(Float.NaN) }
+    val trackCoordsHolder = remember { CoordsHolder() }
     val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentOnSelectWithModifiers by rememberUpdatedState(onSelectWithModifiers)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
@@ -1411,6 +1664,7 @@ private fun TrackContent(
     val currentOnDuplicate by rememberUpdatedState(onDuplicate)
     val currentOnSetMarksToSegment by rememberUpdatedState(onSetMarksToSegment)
     val currentOnSplit by rememberUpdatedState(onSplit)
+    val currentOnSplitAtMillis by rememberUpdatedState(onSplitAtMillis)
     val currentOnDelete by rememberUpdatedState(onDelete)
     val currentCanSplit by rememberUpdatedState(canSplit)
     val currentOnTrimLeft by rememberUpdatedState(onTrimLeftToPlayhead)
@@ -1427,6 +1681,8 @@ private fun TrackContent(
     val currentOnSnapGuide by rememberUpdatedState(onSnapGuide)
     val currentOnInternalDraggingChange by rememberUpdatedState(onInternalDraggingChange)
     val currentOnRegisterActiveReeval by rememberUpdatedState(onRegisterActiveReeval)
+    val currentOnEdgeDragRootX by rememberUpdatedState(onEdgeDragRootX)
+    val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
 
     val emptyDropHighlight = segments.isEmpty() && (externalDropTimeMs != null || externalDropInsertIndex != null)
     val spans = remember(segments, pxPerSecond) {
@@ -1439,7 +1695,12 @@ private fun TrackContent(
             .fillMaxWidth()
             .height(76.dp)
             .clipToBounds()
-            .onGloballyPositioned { onTrackBounds(it.boundsInRoot()) }
+            .onGloballyPositioned { coords ->
+                trackCoordsHolder.coords = coords
+                val bounds = coords.boundsInRoot()
+                trackLeftInRoot = bounds.left
+                onTrackBounds(bounds)
+            }
             .background(EditorColors.Background, RoundedCornerShape(8.dp))
             .then(
                 if (emptyDropHighlight) {
@@ -1450,58 +1711,69 @@ private fun TrackContent(
                 },
             )
             .pointerInput(Unit) {
-                detectTapGestures { position ->
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
                     val contentX = TimelineMetrics.clampPlayheadContentX(
-                        position.x + currentScrollPx,
+                        up.position.x + scrollPxState.value,
                         mediaWidthPxState.value,
                     )
                     currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), false)
                 }
             }
             .pointerInput(Unit) {
-                var scrubActive = false
                 fun seekAt(localX: Float) {
                     val contentX = TimelineMetrics.clampPlayheadContentX(
-                        localX + currentScrollPx,
+                        localX + scrollPxState.value,
                         mediaWidthPxState.value,
                     )
                     currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), true)
                 }
-                try {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            scrubActive = true
-                            currentOnScrubStart()
-                            seekAt(offset.x)
-                        },
-                        onHorizontalDrag = { change, _ ->
+                fun seekAtRoot(rootX: Float) {
+                    val coords = trackCoordsHolder.coords
+                    if (rootX.isFinite() && coords != null && coords.isAttached) {
+                        seekAt(rootX - coords.boundsInRoot().left)
+                    }
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                        change.consume()
+                    } ?: return@awaitEachGesture
+                    var scrubActive = true
+                    var lastRootX = Float.NaN
+                    try {
+                        val coords = trackCoordsHolder.coords
+                        lastRootX = if (coords != null && coords.isAttached) coords.localToRoot(drag.position).x else Float.NaN
+                        if (lastRootX.isFinite()) currentOnEdgeDragRootX(lastRootX)
+                        currentOnRegisterEdgeReeval { if (lastRootX.isFinite()) seekAtRoot(lastRootX) }
+                        currentOnScrubStart()
+                        seekAt(drag.position.x)
+                        horizontalDrag(drag.id) { change ->
                             change.consume()
+                            val moveCoords = trackCoordsHolder.coords
+                            if (moveCoords != null && moveCoords.isAttached) {
+                                lastRootX = moveCoords.localToRoot(change.position).x
+                                currentOnEdgeDragRootX(lastRootX)
+                            }
                             seekAt(change.position.x)
-                        },
-                        onDragEnd = {
-                            if (scrubActive) {
-                                scrubActive = false
-                                currentOnScrubEnd()
-                            }
-                        },
-                        onDragCancel = {
-                            if (scrubActive) {
-                                scrubActive = false
-                                currentOnScrubEnd()
-                            }
-                        },
-                    )
-                } finally {
-                    if (scrubActive) {
-                        scrubActive = false
-                        currentOnScrubEnd()
+                        }
+                    } finally {
+                        if (scrubActive) {
+                            scrubActive = false
+                            currentOnEdgeDragRootX(null)
+                            currentOnRegisterEdgeReeval(null)
+                            currentOnScrubEnd()
+                        }
                     }
                 }
             },
     ) {
         if (segments.isEmpty()) {
             Text(
-                text = if (emptyDropHighlight) "松手添加到时间线" else "把左边的素材拖到这里，或单击素材追加到末尾",
+                text = if (emptyDropHighlight) "松手添加到时间线" else "把左边的素材拖到这里，或双击素材 / 点击「+」添加到时间线",
                 color = if (emptyDropHighlight) {
                     if (externalDropSnapped) EditorColors.SnapGuide else EditorColors.Accent
                 } else {
@@ -1578,6 +1850,8 @@ private fun TrackContent(
                         val w = widthsPx[index]
                         val isDragged = index == draggingIndex
                         val isResizingThis = index == resizingIndex
+                        val isSelected = index == selectedIndex || segment.id in selectedIds
+                        val isHoveredOrSelected = isSelected || hoveredSegmentId == segment.id || isResizingThis
                         val home = homeX[index]
                         val contentLeftPx = if (isDragged) home + dragOffsetPx else home
 
@@ -1592,7 +1866,7 @@ private fun TrackContent(
                         if (visualSlice != null) {
                             ClipBlock(
                                 index = index,
-                                selected = index == selectedIndex,
+                                selected = isSelected,
                                 width = with(density) { visualSlice.clippedWidthPx.toDp() },
                                 tilePhasePx = visualSlice.tilePhasePx,
                                 showsLeftEdge = visualSlice.showsLeftEdge,
@@ -1621,19 +1895,40 @@ private fun TrackContent(
                         // 起拖后即使完全移出视口也保留零宽输入节点，直到本次手势结束。
                         if (hitSlice.widthPx > 0f || isDragged) {
                             val hitBoxCoords = remember(segment.id) { CoordsHolder() }
+                            var lastTapCtrl by remember(segment.id) { mutableStateOf(false) }
+                            var lastTapShift by remember(segment.id) { mutableStateOf(false) }
+                            var lastRightClickTimeMs by remember(segment.id) { mutableStateOf<Long?>(null) }
                             ContextMenuArea(
                                 items = {
                                     val latest = segmentsState.value
                                     if (index !in latest.indices) emptyList() else buildList {
+                                        val rightClickMs = lastRightClickTimeMs
                                         add(ContextMenuItem("跳到此处") {
                                             val currentSegments = segmentsState.value
                                             if (index in currentSegments.indices) {
-                                                currentOnSelect(index)
-                                                currentOnSeek(clipOffsetOf(currentSegments, index), false)
+                                                currentOnSelectWithModifiers?.invoke(index, false, false) ?: currentOnSelect(index)
+                                                val segStart = clipOffsetOf(currentSegments, index)
+                                                val segEnd = segStart + currentSegments[index].durationMillis
+                                                val targetMs = rightClickMs?.coerceIn(segStart, segEnd) ?: segStart
+                                                currentOnSeek(targetMs, false)
                                             }
                                         })
-                                        add(ContextMenuItem("选择片段") { currentOnSelect(index) })
-                                        if (currentCanSplit || index == selectedIndex) {
+                                        add(ContextMenuItem("选择片段") {
+                                            currentOnSelectWithModifiers?.invoke(index, false, false) ?: currentOnSelect(index)
+                                        })
+                                        val splitTargetMs = rightClickMs ?: currentReadPlayheadMs()
+                                        val canSplitAtRightClick = rightClickMs != null && canSplitAt(latest, rightClickMs)
+                                        if (canSplitAtRightClick) {
+                                            add(ContextMenuItem("在此处分割 (S)") {
+                                                val handler = currentOnSplitAtMillis
+                                                if (handler != null) {
+                                                    handler(rightClickMs!!)
+                                                } else {
+                                                    currentOnSeek(rightClickMs!!, false)
+                                                    currentOnSplit()
+                                                }
+                                            })
+                                        } else if (currentCanSplit || index == selectedIndex) {
                                             add(ContextMenuItem("在播放头处分割 (S)") { currentOnSplit() })
                                         }
                                         val segNow = latest[index]
@@ -1687,20 +1982,61 @@ private fun TrackContent(
                                     .fillMaxHeight()
                                     .zIndex(if (isDragged) 11f else 2f)
                                     .onGloballyPositioned { hitBoxCoords.coords = it }
+                                    .pointerInput(segment.id, index) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                when (event.type) {
+                                                    PointerEventType.Enter -> hoveredSegmentId = segment.id
+                                                    PointerEventType.Exit -> if (hoveredSegmentId == segment.id) hoveredSegmentId = null
+                                                    PointerEventType.Press -> {
+                                                        lastTapCtrl = event.keyboardModifiers.isCtrlPressed ||
+                                                            event.keyboardModifiers.isMetaPressed
+                                                        lastTapShift = event.keyboardModifiers.isShiftPressed
+                                                        if (event.buttons.isSecondaryPressed) {
+                                                            val coords = hitBoxCoords.coords
+                                                            val firstPos = event.changes.firstOrNull()?.position
+                                                            val listNow = segmentsState.value
+                                                            if (coords != null && coords.isAttached &&
+                                                                firstPos != null && trackLeftInRoot.isFinite() &&
+                                                                index in listNow.indices
+                                                            ) {
+                                                                val rootX = coords.localToRoot(firstPos).x
+                                                                val contentX = (rootX - trackLeftInRoot + scrollPxState.value).coerceAtLeast(0f)
+                                                                val segStart = clipOffsetOf(listNow, index)
+                                                                val segEnd = segStart + listNow[index].durationMillis
+                                                                lastRightClickTimeMs = TimelineMetrics
+                                                                    .timeForX(contentX, currentPxPerSecond)
+                                                                    .coerceIn(segStart, segEnd)
+                                                            }
+                                                        }
+                                                    }
+                                                    else -> Unit
+                                                }
+                                            }
+                                        }
+                                    }
                                     .pointerInput(segment.id, index, pxPerSecond) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
                                             val downCoords = hitBoxCoords.coords
                                             val downRootX = if (downCoords != null && downCoords.isAttached) {
                                                 downCoords.localToRoot(down.position).x
                                             } else {
                                                 Float.NaN
                                             }
+                                            val downScrollPx = scrollPxState.value
                                             var total = 0f
+                                            var pointerRootX = downRootX
                                             var hasLeftOrigin = false
                                             var dragStarted = false
+                                            var singleScrubStarted = false
 
                                             fun applyClipDrag() {
+                                                if (downRootX.isFinite() && pointerRootX.isFinite()) {
+                                                    total = (pointerRootX - downRootX) + (scrollPxState.value - downScrollPx)
+                                                }
                                                 if (abs(total) > MagnetSnap.ORIGIN_HYSTERESIS_PX) {
                                                     hasLeftOrigin = true
                                                 }
@@ -1729,11 +2065,16 @@ private fun TrackContent(
                                                 }
                                                 val effectiveOffset = effectiveLeft - latestHome[index]
                                                 dragOffsetPx = effectiveOffset
-                                                val target = TimelineMetrics.calculateDropTarget(
+                                                val pointerContentX = if (pointerRootX.isFinite() && trackLeftInRoot.isFinite()) {
+                                                    (pointerRootX - trackLeftInRoot + scrollPxState.value).coerceAtLeast(0f)
+                                                } else {
+                                                    latestHome[index] + effectiveOffset + latestWidths[index] / 2f
+                                                }
+                                                val target = TimelineMetrics.calculateDropTargetByPointerX(
                                                     homeX = latestHome,
                                                     widthsPx = latestWidths,
                                                     draggingIndex = index,
-                                                    dragOffsetPx = effectiveOffset,
+                                                    pointerContentX = pointerContentX,
                                                     gapPx = 0f,
                                                     insetPx = 0f,
                                                 )
@@ -1741,47 +2082,103 @@ private fun TrackContent(
                                                 dropLineX = target.indicatorX
                                             }
 
+                                            fun seekSingleClipScrub() {
+                                                val contentX = if (pointerRootX.isFinite() && trackLeftInRoot.isFinite()) {
+                                                    TimelineMetrics.clampPlayheadContentX(
+                                                        pointerRootX - trackLeftInRoot + scrollPxState.value,
+                                                        mediaWidthPxState.value,
+                                                    )
+                                                } else {
+                                                    TimelineMetrics.clampPlayheadContentX(
+                                                        (currentHomeX.getOrElse(index) { 0f } + down.position.x + total).coerceAtLeast(0f),
+                                                        mediaWidthPxState.value,
+                                                    )
+                                                }
+                                                currentOnSeek(TimelineMetrics.timeForX(contentX, currentPxPerSecond), true)
+                                            }
+
                                             try {
                                                 val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
                                                     change.consume()
                                                 }
                                                 if (drag != null) {
-                                                    dragStarted = true
-                                                    draggingIndex = index
-                                                    currentOnInternalDraggingChange(true)
-                                                    dragOffsetPx = 0f
-                                                    dropSlot = index
-                                                    dropLineX = currentHomeX.getOrElse(index) { 0f }
-                                                    currentOnRegisterActiveReeval { applyClipDrag() }
+                                                    if (segmentsState.value.size <= 1) {
+                                                        singleScrubStarted = true
+                                                        currentOnScrubStart()
+                                                        if (pointerRootX.isFinite()) currentOnEdgeDragRootX(pointerRootX)
+                                                        currentOnRegisterEdgeReeval { seekSingleClipScrub() }
 
-                                                    fun updateFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
-                                                        val coords = hitBoxCoords.coords
-                                                        if (downRootX.isFinite() && coords != null && coords.isAttached) {
-                                                            total = coords.localToRoot(change.position).x - downRootX
-                                                        } else {
-                                                            total += fallbackDeltaX
+                                                        fun updateSingleScrub(change: PointerInputChange, fallbackDeltaX: Float) {
+                                                            val coords = hitBoxCoords.coords
+                                                            if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                                                val curRootX = coords.localToRoot(change.position).x
+                                                                pointerRootX = curRootX
+                                                                total = curRootX - downRootX
+                                                                currentOnEdgeDragRootX(curRootX)
+                                                            } else {
+                                                                total += fallbackDeltaX
+                                                                if (pointerRootX.isFinite()) pointerRootX += fallbackDeltaX
+                                                            }
+                                                            seekSingleClipScrub()
                                                         }
-                                                        applyClipDrag()
-                                                    }
 
-                                                    updateFromChange(drag, drag.position.x - down.position.x)
-                                                    val completed = horizontalDrag(drag.id) { change ->
-                                                        val dx = change.positionChange().x
-                                                        change.consume()
-                                                        updateFromChange(change, dx)
-                                                    }
-                                                    if (completed) {
-                                                        val from = draggingIndex
-                                                        val target = dropSlot
-                                                        val list = segmentsState.value
-                                                        if (from in list.indices && target in list.indices && target != from) {
-                                                            currentOnMove(from, target)
+                                                        updateSingleScrub(drag, drag.position.x - down.position.x)
+                                                        horizontalDrag(drag.id) { change ->
+                                                            val dx = change.positionChange().x
+                                                            change.consume()
+                                                            updateSingleScrub(change, dx)
+                                                        }
+                                                    } else {
+                                                        dragStarted = true
+                                                        draggingIndex = index
+                                                        currentOnInternalDraggingChange(true)
+                                                        dragOffsetPx = 0f
+                                                        dropSlot = index
+                                                        dropLineX = currentHomeX.getOrElse(index) { 0f }
+                                                        if (pointerRootX.isFinite()) currentOnEdgeDragRootX(pointerRootX)
+                                                        currentOnRegisterActiveReeval { applyClipDrag() }
+                                                        currentOnRegisterEdgeReeval { applyClipDrag() }
+
+                                                        fun updateFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
+                                                            val coords = hitBoxCoords.coords
+                                                            if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                                                val curRootX = coords.localToRoot(change.position).x
+                                                                pointerRootX = curRootX
+                                                                total = (curRootX - downRootX) + (scrollPxState.value - downScrollPx)
+                                                                currentOnEdgeDragRootX(curRootX)
+                                                            } else {
+                                                                total += fallbackDeltaX
+                                                                if (pointerRootX.isFinite()) pointerRootX += fallbackDeltaX
+                                                            }
+                                                            applyClipDrag()
+                                                        }
+
+                                                        updateFromChange(drag, drag.position.x - down.position.x)
+                                                        val completed = horizontalDrag(drag.id) { change ->
+                                                            val dx = change.positionChange().x
+                                                            change.consume()
+                                                            updateFromChange(change, dx)
+                                                        }
+                                                        if (completed) {
+                                                            val from = draggingIndex
+                                                            val target = dropSlot
+                                                            val list = segmentsState.value
+                                                            if (from in list.indices && target in list.indices && target != from) {
+                                                                currentOnMove(from, target)
+                                                            }
                                                         }
                                                     }
                                                 }
                                             } finally {
+                                                if (singleScrubStarted) {
+                                                    currentOnEdgeDragRootX(null)
+                                                    currentOnRegisterEdgeReeval(null)
+                                                    currentOnScrubEnd()
+                                                }
                                                 if (dragStarted) {
                                                     currentOnRegisterActiveReeval(null)
+                                                    currentOnEdgeDragRootX(null)
+                                                    currentOnRegisterEdgeReeval(null)
                                                     draggingIndex = -1
                                                     currentOnInternalDraggingChange(false)
                                                     dropSlot = -1
@@ -1792,15 +2189,38 @@ private fun TrackContent(
                                         }
                                     }
                                     .pointerInput(segment.id, index) {
-                                        detectTapGestures {
-                                            currentOnSelect(index)
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                                            val tapOffset = up.position
+                                            val modHandler = currentOnSelectWithModifiers
+                                            if ((lastTapCtrl || lastTapShift) && modHandler != null) {
+                                                modHandler(index, lastTapCtrl, lastTapShift)
+                                            } else {
+                                                modHandler?.invoke(index, false, false) ?: currentOnSelect(index)
+                                                val listNow = segmentsState.value
+                                                if (index in listNow.indices) {
+                                                    val segStart = clipOffsetOf(listNow, index)
+                                                    val segEnd = segStart + listNow[index].durationMillis
+                                                    val coords = hitBoxCoords.coords
+                                                    val clickedMs = if (coords != null && coords.isAttached && trackLeftInRoot.isFinite()) {
+                                                        val rootX = coords.localToRoot(tapOffset).x
+                                                        val contentX = (rootX - trackLeftInRoot + scrollPxState.value).coerceAtLeast(0f)
+                                                        TimelineMetrics.timeForX(contentX, currentPxPerSecond).coerceIn(segStart, segEnd)
+                                                    } else {
+                                                        segStart
+                                                    }
+                                                    currentOnSeek(clickedMs, false)
+                                                }
+                                            }
                                         }
                                     },
                             )
                             }
                         }
 
-                        // 左右裁剪手柄：仅在进入视口或正在裁剪该段时挂载
+                        // 左右裁剪手柄：常驻命中热区（未悬停/未选中时仅隐藏视觉条）
                         if (!isDragged) {
                             val leftHandle = viewportSlice(hit.leftHandlePx, hit.handleWidthPx)
                             if (leftHandle.widthPx > 0f || isResizingThis) {
@@ -1810,8 +2230,10 @@ private fun TrackContent(
                                     edge = TrimEdge.LEFT,
                                     widthDp = with(density) { leftHandle.widthPx.toDp() },
                                     pxPerSecond = pxPerSecond,
+                                    emphasized = isHoveredOrSelected,
                                     segmentsState = segmentsState,
                                     danmakuPeakMillisState = danmakuPeakMillisState,
+                                    scrollPxState = scrollPxState,
                                     isMagnetActive = currentIsMagnetActive,
                                     readPlayheadMs = currentReadPlayheadMs,
                                     modifier = Modifier
@@ -1819,6 +2241,7 @@ private fun TrackContent(
                                         .zIndex(3f),
                                     onResizeStart = {
                                         resizingIndex = index
+                                        activeTrimOverlay = ActiveTrimOverlayInfo(segment.id, TrimEdge.LEFT, segment.durationMillis)
                                         onResizeStart()
                                     },
                                     onResize = { delta -> onResize(index, TrimEdge.LEFT, delta) },
@@ -1827,11 +2250,14 @@ private fun TrackContent(
                                     },
                                     onResizeEnd = {
                                         resizingIndex = -1
+                                        activeTrimOverlay = null
                                         currentOnSnapGuide(null)
                                         onResizeEnd()
                                     },
                                     onSnapGuide = { currentOnSnapGuide(it) },
                                     onRegisterActiveReeval = currentOnRegisterActiveReeval,
+                                    onEdgeDragRootX = currentOnEdgeDragRootX,
+                                    onRegisterEdgeReeval = currentOnRegisterEdgeReeval,
                                 )
                             }
 
@@ -1843,8 +2269,10 @@ private fun TrackContent(
                                     edge = TrimEdge.RIGHT,
                                     widthDp = with(density) { rightHandle.widthPx.toDp() },
                                     pxPerSecond = pxPerSecond,
+                                    emphasized = isHoveredOrSelected,
                                     segmentsState = segmentsState,
                                     danmakuPeakMillisState = danmakuPeakMillisState,
+                                    scrollPxState = scrollPxState,
                                     isMagnetActive = currentIsMagnetActive,
                                     readPlayheadMs = currentReadPlayheadMs,
                                     modifier = Modifier
@@ -1852,6 +2280,7 @@ private fun TrackContent(
                                         .zIndex(3f),
                                     onResizeStart = {
                                         resizingIndex = index
+                                        activeTrimOverlay = ActiveTrimOverlayInfo(segment.id, TrimEdge.RIGHT, segment.durationMillis)
                                         onResizeStart()
                                     },
                                     onResize = { delta -> onResize(index, TrimEdge.RIGHT, delta) },
@@ -1860,11 +2289,14 @@ private fun TrackContent(
                                     },
                                     onResizeEnd = {
                                         resizingIndex = -1
+                                        activeTrimOverlay = null
                                         currentOnSnapGuide(null)
                                         onResizeEnd()
                                     },
                                     onSnapGuide = { currentOnSnapGuide(it) },
                                     onRegisterActiveReeval = currentOnRegisterActiveReeval,
+                                    onEdgeDragRootX = currentOnEdgeDragRootX,
+                                    onRegisterEdgeReeval = currentOnRegisterEdgeReeval,
                                 )
                             }
                         }
@@ -1884,6 +2316,49 @@ private fun TrackContent(
                                 .background(EditorColors.Accent),
                         )
                     }
+                }
+
+                // 拖动边缘裁剪时的实时时长/入出点浮标
+                val trimOverlay = activeTrimOverlay
+                val trimmedSeg = if (trimOverlay != null && resizingIndex in segments.indices) {
+                    segments[resizingIndex].takeIf { it.id == trimOverlay.segmentId }
+                } else {
+                    null
+                }
+                if (trimOverlay != null && trimmedSeg != null) {
+                    val deltaMs = trimmedSeg.durationMillis - trimOverlay.startDurationMs
+                    val deltaSign = if (deltaMs >= 0L) "+" else "-"
+                    val deltaSecText = String.format(Locale.ROOT, "%s%.1fs", deltaSign, abs(deltaMs) / 1000.0)
+                    val pillText = when (trimmedSeg) {
+                        is ClipSegment.Video -> {
+                            val srcMs = when {
+                                !trimmedSeg.reversed && trimOverlay.edge == TrimEdge.LEFT -> trimmedSeg.inMillis
+                                !trimmedSeg.reversed && trimOverlay.edge == TrimEdge.RIGHT -> trimmedSeg.outMillis
+                                trimOverlay.edge == TrimEdge.LEFT -> trimmedSeg.outMillis
+                                else -> trimmedSeg.inMillis
+                            }
+                            "${TimelineMetrics.formatSnapGuideTime(srcMs)} ($deltaSecText) · ${TimelineMetrics.formatSnapGuideTime(trimmedSeg.durationMillis)}"
+                        }
+                        is ClipSegment.Still -> "$deltaSecText · ${TimelineMetrics.formatSnapGuideTime(trimmedSeg.durationMillis)}"
+                    }
+                    val edgeContentX = if (trimOverlay.edge == TrimEdge.LEFT) homeX[resizingIndex] else homeX[resizingIndex] + widthsPx[resizingIndex]
+                    val maxPillX = (effectiveViewport - with(density) { 148.dp.toPx() }).coerceAtLeast(4f)
+                    val pillScreenX = (edgeContentX - scrollPx + with(density) { 6.dp.toPx() }).coerceIn(4f, maxPillX)
+                    Text(
+                        text = pillText,
+                        color = EditorColors.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        style = TabularNumberStyle,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .offset { IntOffset(pillScreenX.roundToInt(), with(density) { 4.dp.roundToPx() }) }
+                            .zIndex(18f)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(EditorColors.OverlaySurface)
+                            .border(0.8.dp, EditorColors.Accent.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -2102,8 +2577,10 @@ private fun TrimHandle(
     modifier: Modifier,
     widthDp: Dp,
     pxPerSecond: Float,
+    emphasized: Boolean,
     segmentsState: State<List<ClipSegment>>,
     danmakuPeakMillisState: State<List<Long>>,
+    scrollPxState: State<Float>,
     isMagnetActive: () -> Boolean,
     readPlayheadMs: () -> Long,
     onResizeStart: () -> Unit,
@@ -2112,6 +2589,8 @@ private fun TrimHandle(
     onResizeEnd: () -> Unit,
     onSnapGuide: (Long?) -> Unit,
     onRegisterActiveReeval: ((() -> Unit)?) -> Unit,
+    onEdgeDragRootX: (Float?) -> Unit = {},
+    onRegisterEdgeReeval: ((() -> Unit)?) -> Unit = {},
 ) {
     val currentIsMagnetActive by rememberUpdatedState(isMagnetActive)
     val currentReadPlayheadMs by rememberUpdatedState(readPlayheadMs)
@@ -2121,14 +2600,25 @@ private fun TrimHandle(
     val currentOnResizeEnd by rememberUpdatedState(onResizeEnd)
     val currentOnSnapGuide by rememberUpdatedState(onSnapGuide)
     val currentOnRegisterActiveReeval by rememberUpdatedState(onRegisterActiveReeval)
+    val currentOnEdgeDragRootX by rememberUpdatedState(onEdgeDragRootX)
+    val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
 
     val hoverInteraction = remember { MutableInteractionSource() }
     val hovered = hoverInteraction.collectIsHoveredAsState().value
+    val visibleBar = emphasized || hovered
     val handleBg = animateColorAsState(
-        if (hovered) EditorColors.Accent.copy(alpha = 0.22f) else EditorColors.ClipStroke.copy(alpha = 0.08f),
+        when {
+            hovered -> EditorColors.Accent.copy(alpha = 0.24f)
+            visibleBar -> EditorColors.ClipStroke.copy(alpha = 0.08f)
+            else -> Color.Transparent
+        },
     ).value
     val barColor = animateColorAsState(
-        if (hovered) EditorColors.Accent else EditorColors.ClipStroke.copy(alpha = 0.72f),
+        when {
+            hovered -> EditorColors.Accent
+            visibleBar -> EditorColors.ClipStroke.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        },
     ).value
 
     val handleCoords = remember(segmentId, edge) { CoordsHolder() }
@@ -2143,12 +2633,15 @@ private fun TrimHandle(
             .pointerInput(segmentId, index, edge, pxPerSecond) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
                     val downCoords = handleCoords.coords
                     val downRootX = if (downCoords != null && downCoords.isAttached) {
                         downCoords.localToRoot(down.position).x
                     } else {
                         Float.NaN
                     }
+                    val downScrollPx = scrollPxState.value
+                    var curRootX = downRootX
                     var totalDragPx = 0.0
                     var hasLeftOrigin = false
                     var startDurationMs = 0L
@@ -2256,15 +2749,26 @@ private fun TrimHandle(
                             segmentSpeed = (seg as? ClipSegment.Video)?.speed?.let { sanitizeSpeed(it) } ?: 1f
                             edgeStartMillis = MagnetSnap.edgeMillisOf(currentList, index, edge)
                             currentOnResizeStart()
-                            currentOnRegisterActiveReeval { applyTrim(lastEventUptime) }
+                            if (curRootX.isFinite()) currentOnEdgeDragRootX(curRootX)
+                            val reevalTrim = {
+                                if (downRootX.isFinite() && curRootX.isFinite()) {
+                                    totalDragPx = (curRootX - downRootX).toDouble() + (scrollPxState.value - downScrollPx).toDouble()
+                                }
+                                applyTrim(lastEventUptime)
+                            }
+                            currentOnRegisterActiveReeval(reevalTrim)
+                            currentOnRegisterEdgeReeval(reevalTrim)
 
                             fun updateFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
                                 lastEventUptime = change.uptimeMillis
                                 val coords = handleCoords.coords
                                 if (downRootX.isFinite() && coords != null && coords.isAttached) {
-                                    totalDragPx = (coords.localToRoot(change.position).x - downRootX).toDouble()
+                                    curRootX = coords.localToRoot(change.position).x
+                                    totalDragPx = (curRootX - downRootX).toDouble() + (scrollPxState.value - downScrollPx).toDouble()
+                                    currentOnEdgeDragRootX(curRootX)
                                 } else {
                                     totalDragPx += fallbackDeltaX.toDouble()
+                                    if (curRootX.isFinite()) curRootX += fallbackDeltaX
                                 }
                                 applyTrim(change.uptimeMillis)
                             }
@@ -2279,6 +2783,8 @@ private fun TrimHandle(
                     } finally {
                         if (resizeStarted) {
                             currentOnRegisterActiveReeval(null)
+                            currentOnEdgeDragRootX(null)
+                            currentOnRegisterEdgeReeval(null)
                             currentOnSnapGuide(null)
                             currentOnResizeEnd()
                         }
@@ -2309,19 +2815,21 @@ private fun PlayheadOverlay(
     pxPerSecond: Float,
     scrollPxState: State<Float>,
     mediaWidthPxState: State<Float>,
-    snapGuideTimeMs: Long?,
-    isUserScrubbing: Boolean,
+    snapGuideTimeMsState: State<Long?>,
+    isUserScrubbingState: State<Boolean>,
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long) -> Unit,
+    onEdgeDragRootX: (Float?) -> Unit = {},
+    onRegisterEdgeReeval: ((() -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier.fillMaxSize(),
 ) {
     val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
     val currentOnSeek by rememberUpdatedState(onSeek)
-    val currentSnapGuideTimeMs by rememberUpdatedState(snapGuideTimeMs)
-    val currentIsUserScrubbing by rememberUpdatedState(isUserScrubbing)
+    val currentOnEdgeDragRootX by rememberUpdatedState(onEdgeDragRootX)
+    val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
     val capHaloPad = 2.dp
@@ -2354,6 +2862,7 @@ private fun PlayheadOverlay(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
                         val initialContentX = TimelineMetrics.clampPlayheadContentX(
                             TimelineMetrics.xForTime(readPlayheadMs(), currentPxPerSecond),
                             mediaWidthPxState.value,
@@ -2366,6 +2875,7 @@ private fun PlayheadOverlay(
                             Float.NaN
                         }
                         var fallbackContentX = initialContentX
+                        var lastRootX = downRootX
                         var scrubStarted = false
                         try {
                             val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
@@ -2374,10 +2884,25 @@ private fun PlayheadOverlay(
                             if (drag != null) {
                                 scrubStarted = true
                                 currentOnScrubStart()
+                                if (lastRootX.isFinite()) currentOnEdgeDragRootX(lastRootX)
+                                currentOnRegisterEdgeReeval {
+                                    if (lastRootX.isFinite()) {
+                                        val deltaRoot = lastRootX - downRootX
+                                        val scrollDelta = scrollPxState.value - initialScrollPx
+                                        val nextContentX = TimelineMetrics.clampPlayheadContentX(
+                                            initialContentX + deltaRoot + scrollDelta,
+                                            mediaWidthPxState.value,
+                                        )
+                                        currentOnSeek(TimelineMetrics.timeForX(nextContentX, currentPxPerSecond))
+                                    }
+                                }
                                 fun seekFromChange(change: PointerInputChange, fallbackDeltaX: Float) {
                                     val coords = grabCoords.coords
                                     val nextContentX = if (downRootX.isFinite() && coords != null && coords.isAttached) {
-                                        val deltaRoot = coords.localToRoot(change.position).x - downRootX
+                                        val curRootX = coords.localToRoot(change.position).x
+                                        lastRootX = curRootX
+                                        currentOnEdgeDragRootX(curRootX)
+                                        val deltaRoot = curRootX - downRootX
                                         val scrollDelta = scrollPxState.value - initialScrollPx
                                         TimelineMetrics.clampPlayheadContentX(
                                             initialContentX + deltaRoot + scrollDelta,
@@ -2401,6 +2926,8 @@ private fun PlayheadOverlay(
                             }
                         } finally {
                             if (scrubStarted) {
+                                currentOnEdgeDragRootX(null)
+                                currentOnRegisterEdgeReeval(null)
                                 currentOnScrubEnd()
                             }
                         }
@@ -2447,9 +2974,9 @@ private fun PlayheadOverlay(
                 lineTo(left, top + 1.5.dp.toPx())
                 close()
             }
-            val guideMs = currentSnapGuideTimeMs
+            val guideMs = snapGuideTimeMsState.value
             val isSnapped = guideMs != null &&
-                (currentIsUserScrubbing || abs(guideMs - readPlayheadMs()) <= 1L)
+                (isUserScrubbingState.value || abs(guideMs - readPlayheadMs()) <= 1L)
             if (isSnapped) {
                 drawPath(
                     path = capPath,
@@ -2475,10 +3002,10 @@ private fun PlayheadOverlay(
  */
 @Composable
 private fun SnapGuideOverlay(
-    guideMs: Long,
+    guideMsState: State<Long?>,
     pxPerSecond: Float,
-    scrollPx: Float,
-    viewportWidthPx: Float,
+    scrollPxState: State<Float>,
+    viewportWidthPxState: State<Float>,
     rulerHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -2486,7 +3013,6 @@ private fun SnapGuideOverlay(
     val labelBg = EditorColors.OverlaySurface
     val outlineColor = EditorColors.Background
     val measurer = rememberTextMeasurer()
-    val labelText = remember(guideMs) { "吸附 ${TimelineMetrics.formatSnapGuideTime(guideMs)}" }
     val labelStyle = remember(snapColor) {
         TextStyle(
             fontFamily = DesktopFontFamily,
@@ -2496,10 +3022,18 @@ private fun SnapGuideOverlay(
             fontFeatureSettings = "tnum",
         )
     }
+    val labelCache = remember(measurer, labelStyle) {
+        object : LinkedHashMap<Long, TextLayoutResult>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TextLayoutResult>?): Boolean =
+                size > 64
+        }
+    }
 
     Canvas(modifier = modifier.clipToBounds()) {
+        val guideMs = guideMsState.value ?: return@Canvas
         if (size.width <= 0f || size.height <= 0f) return@Canvas
-        val guideX = TimelineMetrics.xForTime(guideMs, pxPerSecond) - scrollPx
+        val guideX = TimelineMetrics.xForTime(guideMs, pxPerSecond) - scrollPxState.value
+        val viewportWidthPx = viewportWidthPxState.value
         val effectiveVp = if (viewportWidthPx > 0f) minOf(viewportWidthPx, size.width) else size.width
         if (guideX !in -8f..(effectiveVp + 8f)) return@Canvas
 
@@ -2535,7 +3069,9 @@ private fun SnapGuideOverlay(
         drawPath(path = diamond, color = outlineColor.copy(alpha = 0.7f), style = Stroke(width = 1.dp.toPx()))
 
         // 导引线顶端旁极简时间码小标签（自动防越右边界）
-        val layout = measurer.measure(labelText, labelStyle)
+        val layout = labelCache[guideMs]
+            ?: measurer.measure("吸附 ${TimelineMetrics.formatSnapGuideTime(guideMs)}", labelStyle)
+                .also { labelCache[guideMs] = it }
         val padX = 5.dp.toPx()
         val padY = 2.dp.toPx()
         val pillW = layout.size.width + padX * 2f
@@ -2577,7 +3113,7 @@ private fun SnapGuideOverlay(
  */
 @Composable
 private fun TimelineHorizontalScrollbar(
-    scrollPx: Float,
+    scrollPxState: State<Float>,
     contentWidthPx: Float,
     viewportWidthPx: Float,
     onScrollTo: (Float) -> Unit,
@@ -2595,7 +3131,6 @@ private fun TimelineHorizontalScrollbar(
     val hovered by interaction.collectIsHoveredAsState()
     var dragging by remember { mutableStateOf(false) }
 
-    val currentScrollPx by rememberUpdatedState(scrollPx)
     val currentMaxScroll by rememberUpdatedState(maxScroll)
     val currentContentWidth by rememberUpdatedState(contentWidthPx)
     val currentViewportWidth by rememberUpdatedState(viewportWidthPx)
@@ -2616,55 +3151,72 @@ private fun TimelineHorizontalScrollbar(
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .semantics {
-                horizontalScrollAxisRange = ScrollAxisRange({ currentScrollPx }, { currentMaxScroll })
+                horizontalScrollAxisRange = ScrollAxisRange({ scrollPxState.value }, { currentMaxScroll })
                 scrollBy { x, _ ->
-                    val before = currentScrollPx
+                    val before = scrollPxState.value
                     val next = (before + x).coerceIn(0f, currentMaxScroll)
                     if (next != before) currentOnScrollTo(next)
                     next != before
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures { offset ->
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
                     val maxS = currentMaxScroll
-                    if (maxS <= 1f || size.width <= 0) return@detectTapGestures
+                    if (maxS <= 1f || size.width <= 0) return@awaitEachGesture
                     val trackW = size.width.toFloat()
                     val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
                     val travel = (trackW - thumbW).coerceAtLeast(1f)
-                    val fraction = ((offset.x - thumbW / 2f) / travel).coerceIn(0f, 1f)
+                    val fraction = ((up.position.x - thumbW / 2f) / travel).coerceIn(0f, 1f)
                     currentOnScrollTo(fraction * maxS)
                 }
             }
             .pointerInput(Unit) {
-                var startScroll = 0f
-                var totalDrag = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        dragging = true
-                        startScroll = currentScrollPx
-                        totalDrag = 0f
-                    },
-                    onHorizontalDrag = { change, amount ->
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
                         change.consume()
-                        val maxS = currentMaxScroll
-                        if (maxS <= 1f || size.width <= 0) return@detectHorizontalDragGestures
-                        totalDrag += amount
-                        val trackW = size.width.toFloat()
-                        val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
-                        val travel = (trackW - thumbW).coerceAtLeast(1f)
-                        val deltaScroll = (totalDrag / travel) * maxS
-                        currentOnScrollTo((startScroll + deltaScroll).coerceIn(0f, maxS))
-                    },
-                    onDragEnd = { dragging = false },
-                    onDragCancel = { dragging = false },
-                )
+                    } ?: return@awaitEachGesture
+                    dragging = true
+                    var startScroll = scrollPxState.value
+                    var totalDrag = drag.position.x - down.position.x
+                    try {
+                        val initMaxS = currentMaxScroll
+                        if (initMaxS > 1f && size.width > 0 && totalDrag != 0f) {
+                            val trackW = size.width.toFloat()
+                            val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
+                            val travel = (trackW - thumbW).coerceAtLeast(1f)
+                            val deltaScroll = (totalDrag / travel) * initMaxS
+                            currentOnScrollTo((startScroll + deltaScroll).coerceIn(0f, initMaxS))
+                        }
+                        horizontalDrag(drag.id) { change ->
+                            val amount = change.positionChange().x
+                            change.consume()
+                            val maxS = currentMaxScroll
+                            if (maxS <= 1f || size.width <= 0) return@horizontalDrag
+                            totalDrag += amount
+                            val trackW = size.width.toFloat()
+                            val thumbW = (currentViewportWidth / currentContentWidth * trackW).coerceIn(currentMinThumbPx, trackW)
+                            val travel = (trackW - thumbW).coerceAtLeast(1f)
+                            val deltaScroll = (totalDrag / travel) * maxS
+                            currentOnScrollTo((startScroll + deltaScroll).coerceIn(0f, maxS))
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
             },
     ) {
         val thumbW = (viewportWidthPx / contentWidthPx * viewportWidthPx).coerceIn(minThumbPx, viewportWidthPx)
-        val thumbX = (scrollPx / maxScroll).coerceIn(0f, 1f) * (viewportWidthPx - thumbW)
         Box(
             modifier = Modifier
-                .offset { IntOffset(thumbX.roundToInt(), 0) }
+                .offset {
+                    val thumbX = (scrollPxState.value / maxScroll).coerceIn(0f, 1f) * (viewportWidthPx - thumbW)
+                    IntOffset(thumbX.roundToInt(), 0)
+                }
                 .width(with(density) { thumbW.toDp() })
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(4.dp))
@@ -2683,3 +3235,9 @@ private fun boundariesOf(segments: List<ClipSegment>): List<Long> {
     }
     return result
 }
+
+internal fun PointerEvent.isPrimaryMouseOrTouch(down: PointerInputChange): Boolean =
+    down.type != PointerType.Mouse ||
+        (!buttons.isSecondaryPressed &&
+            !buttons.isTertiaryPressed &&
+            (buttons.isPrimaryPressed || !buttons.areAnyPressed))

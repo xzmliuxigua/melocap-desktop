@@ -249,5 +249,160 @@ fun toggleSegmentMuted(segments: List<ClipSegment>, index: Int): List<ClipSegmen
 fun canSplitAt(segments: List<ClipSegment>, playheadMs: Long): Boolean {
     val located = resolvePlayheadSegment(segments, playheadMs) ?: return false
     val target = segments.getOrNull(located.first) ?: return false
-    return splitSegment(target, located.second) != null
+    val splitOffsetMs = located.second
+    val duration = target.durationMillis
+    if (splitOffsetMs <= 0L || splitOffsetMs >= duration) return false
+    return when (target) {
+        is ClipSegment.Still ->
+            splitOffsetMs >= ClipProject.MIN_STILL_MILLIS &&
+                duration - splitOffsetMs >= ClipProject.MIN_STILL_MILLIS
+        is ClipSegment.Video -> {
+            if (splitOffsetMs < MIN_VIDEO_MILLIS || duration - splitOffsetMs < MIN_VIDEO_MILLIS) {
+                return false
+            }
+            val speed = sanitizeSpeed(target.speed)
+            val sourceDuration = target.sourceDurationMillis
+            val sourceOffset = if (speed == 1f) {
+                splitOffsetMs
+            } else {
+                kotlin.math.round(splitOffsetMs.toDouble() * speed.toDouble()).toLong()
+            }
+            if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return false
+            scaledDurationMillis(sourceOffset, speed) >= MIN_VIDEO_MILLIS &&
+                scaledDurationMillis(sourceDuration - sourceOffset, speed) >= MIN_VIDEO_MILLIS
+        }
+    }
 }
+
+/**
+ * 零分配判断播放头处能否向 [edge] 裁剪（与 [trimSegmentToPlayhead] 边界完全一致，
+ * 供播放器推进时每帧安全门控而不再克隆整条片段列表）。
+ */
+fun canTrimSegmentAtPlayhead(
+    segments: List<ClipSegment>,
+    playheadMillis: Long,
+    edge: TrimEdge,
+): Boolean {
+    val located = resolvePlayheadSegment(segments, playheadMillis) ?: return false
+    val target = segments.getOrNull(located.first) ?: return false
+    val offset = located.second
+    val segDuration = target.durationMillis
+    if (offset <= 0L || offset >= segDuration) return false
+    return when (target) {
+        is ClipSegment.Still -> {
+            val kept = if (edge == TrimEdge.LEFT) segDuration - offset else offset
+            kept >= ClipProject.MIN_STILL_MILLIS
+        }
+        is ClipSegment.Video -> {
+            val speed = sanitizeSpeed(target.speed)
+            val keptTimeline = if (edge == TrimEdge.LEFT) segDuration - offset else offset
+            if (keptTimeline < MIN_VIDEO_MILLIS) return false
+            val sourceOffset = if (speed == 1f) {
+                offset
+            } else {
+                kotlin.math.round(offset.toDouble() * speed.toDouble()).toLong()
+            }
+            val sourceDuration = target.sourceDurationMillis
+            if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return false
+            val keptSource = when (edge) {
+                TrimEdge.LEFT -> sourceDuration - sourceOffset
+                TrimEdge.RIGHT -> sourceOffset
+            }
+            scaledDurationMillis(keptSource, speed) >= MIN_VIDEO_MILLIS
+        }
+    }
+}
+
+/** 按片段 ID 集合批量删除时间线片段。 */
+fun deleteSegmentsByIds(
+    segments: List<ClipSegment>,
+    ids: Set<String>,
+): List<ClipSegment> {
+    if (ids.isEmpty() || segments.isEmpty()) return segments
+    val remaining = segments.filterNot { it.id in ids }
+    return if (remaining.size == segments.size) segments else remaining
+}
+
+/**
+ * 按片段 ID 集合批量切换「已禁用」状态。
+ *
+ * 规则：若选中片段中有任意一段处于启用状态，则整批设为禁用；若全部已禁用，则整批恢复启用。
+ */
+fun toggleSegmentsDisabledByIds(
+    segments: List<ClipSegment>,
+    ids: Set<String>,
+): List<ClipSegment> {
+    if (ids.isEmpty() || segments.isEmpty()) return segments
+    val selected = segments.filter { it.id in ids }
+    if (selected.isEmpty()) return segments
+    val targetDisabled = selected.any { !it.disabled }
+    var changed = false
+    val updated = segments.map { seg ->
+        if (seg.id !in ids || seg.disabled == targetDisabled) {
+            seg
+        } else {
+            changed = true
+            when (seg) {
+                is ClipSegment.Video -> seg.copy(disabled = targetDisabled)
+                is ClipSegment.Still -> seg.copy(disabled = targetDisabled)
+            }
+        }
+    }
+    return if (changed) updated else segments
+}
+
+/**
+ * 按片段 ID 集合批量切换视频片段「静音」状态（图片片段无音轨，自动跳过）。
+ *
+ * 规则：若选中视频中有任意一段未静音，则整批静音；若全部已静音，则整批取消静音。
+ */
+fun toggleSegmentsMutedByIds(
+    segments: List<ClipSegment>,
+    ids: Set<String>,
+): List<ClipSegment> {
+    if (ids.isEmpty() || segments.isEmpty()) return segments
+    val selectedVideos = segments.filterIsInstance<ClipSegment.Video>().filter { it.id in ids }
+    if (selectedVideos.isEmpty()) return segments
+    val targetMuted = selectedVideos.any { !it.muted }
+    var changed = false
+    val updated = segments.map { seg ->
+        if (seg is ClipSegment.Video && seg.id in ids && seg.muted != targetMuted) {
+            changed = true
+            seg.copy(muted = targetMuted)
+        } else {
+            seg
+        }
+    }
+    return if (changed) updated else segments
+}
+
+/**
+ * 按片段 ID 集合复制选中片段，并按原时间线顺序紧跟在最后一个被选片段之后插入。
+ */
+fun duplicateSegmentsByIds(
+    segments: List<ClipSegment>,
+    ids: Set<String>,
+): List<ClipSegment> {
+    if (ids.isEmpty() || segments.isEmpty()) return segments
+    var lastSelectedIndex = -1
+    val copies = mutableListOf<ClipSegment>()
+    segments.forEachIndexed { index, seg ->
+        if (seg.id in ids) {
+            lastSelectedIndex = index
+            val newId = java.util.UUID.randomUUID().toString()
+            copies += when (seg) {
+                is ClipSegment.Video -> seg.copy(id = newId)
+                is ClipSegment.Still -> seg.copy(id = newId)
+            }
+        }
+    }
+    if (copies.isEmpty() || lastSelectedIndex < 0) return segments
+    val result = ArrayList<ClipSegment>(segments.size + copies.size)
+    result.addAll(segments.subList(0, lastSelectedIndex + 1))
+    result.addAll(copies)
+    if (lastSelectedIndex + 1 < segments.size) {
+        result.addAll(segments.subList(lastSelectedIndex + 1, segments.size))
+    }
+    return result
+}
+

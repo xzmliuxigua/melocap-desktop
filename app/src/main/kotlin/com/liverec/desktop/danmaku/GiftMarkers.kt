@@ -110,6 +110,31 @@ object GiftMarkers {
         return waves.map { it.toMarker(durationMillis, preRollMs, postRollMs) }
     }
 
+    /** 按弹幕时间偏移量平移礼物高光打点与预设切片区间，完全移出 `[0, durationMillis]` 的打点会被剔除。 */
+    fun shiftMarkers(
+        markers: List<GiftHighlightMarker>,
+        durationMillis: Long,
+        offsetMillis: Long,
+        preRollMs: Long = DEFAULT_PRE_ROLL_MS,
+        postRollMs: Long = DEFAULT_POST_ROLL_MS,
+    ): List<GiftHighlightMarker> {
+        if (offsetMillis == 0L || markers.isEmpty() || durationMillis <= 0L) return markers
+        return markers.mapNotNull { marker ->
+            val shiftedAt = marker.atMillis + offsetMillis
+            val shiftedEnd = marker.endMillis + offsetMillis
+            if (shiftedEnd < 0L || shiftedAt > durationMillis) return@mapNotNull null
+            val clampedAt = shiftedAt.coerceIn(0L, durationMillis)
+            val clampedEnd = shiftedEnd.coerceIn(clampedAt, durationMillis)
+            val (clipStart, clipEnd) = clampClipRange(clampedAt, clampedEnd, durationMillis, preRollMs, postRollMs)
+            marker.copy(
+                atMillis = clampedAt,
+                endMillis = clampedEnd,
+                clipStartMs = clipStart,
+                clipEndMs = clipEnd,
+            )
+        }
+    }
+
     fun summarize(items: List<DanmakuItem>, sessionPlatform: PlatformId? = null): GiftSessionSummary {
         var giftCount = 0
         var giftCoin = 0L

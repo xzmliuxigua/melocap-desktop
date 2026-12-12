@@ -206,4 +206,104 @@ class TimelineDanmakuTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `大量已排序弹幕走二分定位与未排序回退结果完全一致`() {
+        val sortedTimes = List(4_000) { idx -> idx * 10L } // 0..39_990ms
+        val unsortedTimes = sortedTimes.asReversed() // 触发 isNonDecreasing = false 回退线性扫描
+        val segments = listOf(
+            ClipSegment.Video(
+                source = ClipSource.session("room/s1"),
+                range = ClipRange(2_500L, 12_500L),
+                speed = 2.0f,
+                reversed = false,
+            ),
+            ClipSegment.Video(
+                source = ClipSource.session("room/s1"),
+                range = ClipRange(20_000L, 30_000L),
+                speed = 1.0f,
+                reversed = true,
+            ),
+        )
+
+        val fastProjected = projectDanmakuTimestamps(
+            segments = segments,
+            sessionDirOf = { sessionDir },
+            reader = { sortedTimes },
+        ).sorted()
+
+        val fallbackProjected = projectDanmakuTimestamps(
+            segments = segments,
+            sessionDirOf = { sessionDir },
+            reader = { unsortedTimes },
+        ).sorted()
+
+        assertEquals(fallbackProjected, fastProjected)
+        assertTrue(fastProjected.isNotEmpty())
+        assertTrue(fastProjected.all { it in 0L..15_000L })
+    }
+
+    @Test
+    fun `projectSliceDanmakuItems 二分检索与跨切片 SC 留存期合并一致`() {
+        val root = Files.createTempDirectory("danmaku-slice-fastpath").toFile()
+        try {
+            val sortedDir = File(root, "sorted").apply { mkdirs() }
+            val unsortedDir = File(root, "unsorted").apply { mkdirs() }
+            val segSorted = File(sortedDir, "seg_000.flv").apply { writeText("stub") }
+            val segUnsorted = File(unsortedDir, "seg_000.flv").apply { writeText("stub") }
+
+            val items = buildList {
+                for (i in 0 until 2_000) {
+                    add(DanmakuItem(atMillis = i * 25L, text = "msg_$i", user = "u$i", uid = i.toLong()))
+                }
+                add(
+                    DanmakuItem(
+                        atMillis = 8_000L,
+                        text = "跨切点SC",
+                        user = "老板",
+                        uid = 9999L,
+                        kind = DanmakuKind.SUPER_CHAT,
+                        price = 100,
+                        holdMillis = 5_000L,
+                    ),
+                )
+            }
+            val sortedItems = items.sortedBy { it.atMillis }
+            val unsortedItems = items.asReversed()
+
+            fun writeSession(dir: File, list: List<DanmakuItem>) {
+                SessionMetaStore.write(
+                    dir,
+                    SessionMeta(
+                        platform = PlatformId.BILIBILI,
+                        roomId = "2",
+                        startedAtMillis = 1_000L,
+                        segments = listOf(SegmentSpan("seg_000.flv", 0L, 60_000L)),
+                    ),
+                )
+                val store = DanmakuStore.open(dir)
+                list.forEach { store.append(it) }
+                store.finish()
+            }
+
+            writeSession(sortedDir, sortedItems)
+            writeSession(unsortedDir, unsortedItems)
+
+            fun slicesFor(file: File) = listOf(
+                ExportSlice(file, inMillis = 2_000L, outMillis = 10_000L, atMillis = 0L),
+                ExportSlice(file, inMillis = 10_000L, outMillis = 20_000L, atMillis = 8_000L),
+            )
+
+            val fromSorted = projectSliceDanmakuItems(slicesFor(segSorted))
+            val fromUnsorted = projectSliceDanmakuItems(slicesFor(segUnsorted))
+            assertEquals(fromUnsorted, fromSorted)
+
+            val scList = fromSorted.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text == "跨切点SC" }
+            assertEquals(1, scList.size)
+            assertEquals(6_000L, scList[0].atMillis)
+            assertEquals(5_000L, scList[0].holdMillis)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

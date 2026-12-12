@@ -804,4 +804,58 @@ class TimelineMetricsTest {
             cacheDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `stepZoomPxPerSecond 按恒定倍率缩放并夹紧在动态下限与最大值之间`() {
+        val min4h = TimelineMetrics.effectiveMinPxPerSecond(totalMillis = 14_400_000L, viewportPx = 720f)
+        val zoomedIn = TimelineMetrics.stepZoomPxPerSecond(20f, 1.18f, min4h)
+        assertEquals(23.6f, zoomedIn, 0.01f)
+        val zoomedBack = TimelineMetrics.stepZoomPxPerSecond(zoomedIn, 1f / 1.18f, min4h)
+        assertEquals(20f, zoomedBack, 0.01f)
+
+        assertEquals(TimelineMetrics.MAX_PX_PER_SECOND, TimelineMetrics.stepZoomPxPerSecond(150f, 1.18f, min4h), 0.001f)
+        assertEquals(min4h, TimelineMetrics.stepZoomPxPerSecond(min4h * 1.05f, 1f / 1.18f, min4h), 0.001f)
+        assertEquals(TimelineMetrics.DEFAULT_PX_PER_SECOND, TimelineMetrics.stepZoomPxPerSecond(0f, 1.18f, min4h), 0.001f)
+        assertEquals(TimelineMetrics.DEFAULT_PX_PER_SECOND, TimelineMetrics.stepZoomPxPerSecond(Float.NaN, 1.18f, min4h), 0.001f)
+    }
+
+    @Test
+    fun `calculateDropTargetByPointerX 拖长片段越过短片段中点即可换位且不卡死`() {
+        val homeX = floatArrayOf(0f, 400f)
+        val widths = listOf(400f, 60f)
+
+        val stayBefore = TimelineMetrics.calculateDropTargetByPointerX(
+            homeX = homeX,
+            widthsPx = widths,
+            draggingIndex = 0,
+            pointerContentX = 420f,
+        )
+        assertEquals(0, stayBefore.slotIndex)
+
+        val swapAfter = TimelineMetrics.calculateDropTargetByPointerX(
+            homeX = homeX,
+            widthsPx = widths,
+            draggingIndex = 0,
+            pointerContentX = 435f,
+        )
+        assertEquals(1, swapAfter.slotIndex)
+        assertEquals(460f, swapAfter.indicatorX, 0.01f)
+
+        val dragLeftStay = TimelineMetrics.calculateDropTargetByPointerX(
+            homeX = homeX,
+            widthsPx = widths,
+            draggingIndex = 1,
+            pointerContentX = 210f,
+        )
+        assertEquals(1, dragLeftStay.slotIndex)
+
+        val dragLeftCross = TimelineMetrics.calculateDropTargetByPointerX(
+            homeX = homeX,
+            widthsPx = widths,
+            draggingIndex = 1,
+            pointerContentX = 190f,
+        )
+        assertEquals(0, dragLeftCross.slotIndex)
+        assertEquals(0f, dragLeftCross.indicatorX, 0.01f)
+    }
 }

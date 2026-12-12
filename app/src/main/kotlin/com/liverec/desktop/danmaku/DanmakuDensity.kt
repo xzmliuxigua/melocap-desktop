@@ -81,3 +81,21 @@ fun densityBucketsFor(timestamps: List<Long>, totalMillis: Long, viewportPx: Int
         totalMillis = totalMillis,
         targetBucketCount = (viewportPx / 2).coerceAtLeast(24),
     )
+
+/**
+ * 按弹幕时间偏移量（负值提前、正值延后）平移密度图时间戳，
+ * 并剔除移出 `[0, totalMillis]` 之外的时间戳，避免边界桶堆出假波峰。
+ */
+fun shiftTimestampsForDensity(
+    timestamps: List<Long>,
+    totalMillis: Long,
+    offsetMillis: Long,
+): List<Long> {
+    if (offsetMillis == 0L || timestamps.isEmpty() || totalMillis <= 0L) return timestamps
+    val out = ArrayList<Long>(timestamps.size)
+    for (ts in timestamps) {
+        val shifted = ts + offsetMillis
+        if (shifted in 0L..totalMillis) out.add(shifted)
+    }
+    return out
+}
