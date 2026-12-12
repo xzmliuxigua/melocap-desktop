@@ -37,8 +37,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -51,7 +51,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -92,10 +91,6 @@ import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
-import com.sun.jna.Function
-import com.sun.jna.NativeLibrary
-import com.sun.jna.Platform
-import com.sun.jna.ptr.IntByReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -449,22 +444,6 @@ fun MonitorScreen(
     }
 }
 
-@Composable
-private fun rememberRecordingPulseAllowed(): Boolean {
-    val appScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
-    // Refresh the read-only Windows preference when the user returns from system settings.
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
-    val systemAllowsAnimation = remember(windowFocused) {
-        if (!Platform.isWindows()) true else runCatching {
-            val enabled = IntByReference()
-            val getParameters = NativeLibrary.getInstance("user32").getFunction("SystemParametersInfoW", Function.ALT_CONVENTION)
-            val success = getParameters.invokeInt(arrayOf(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, enabled, 0))
-            success == 0 || enabled.value != 0
-        }.getOrDefault(true)
-    }
-    return systemAllowsAnimation && (appScale?.scaleFactor ?: 1f) > 0f
-}
-
 private sealed interface MonitorOverlay {
     data object Attention : MonitorOverlay
     data class Room(val streamerId: String) : MonitorOverlay
@@ -665,7 +644,8 @@ internal fun MonitorWorkbench(
             )
 
             val inspectorTargetVisible = wide && showInspector
-            val inspectorReservedEndDp = if (inspectorTargetVisible) 264.8.dp else 0.dp
+            val inspectorPanelWidth = 252.dp
+            val inspectorTotalSlotWidth = 252.8.dp
             val isWindowResizing = LocalIsWindowResizing.current
             LaunchedEffect(wide) {
                 if (!wide && !inspectorPinnedOverview) {
@@ -680,11 +660,33 @@ internal fun MonitorWorkbench(
                 }
             }
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // 同一进度同时驱动「左侧列表右留白」与「右侧边栏水平位移」，确保开合过程左/右边界 0 缝隙同速共推，彻底消除跳变与遮挡
+            val drawerAnim = remember { Animatable(if (inspectorTargetVisible) 1f else 0f) }
+            LaunchedEffect(inspectorTargetVisible, isWindowResizing) {
+                val target = if (inspectorTargetVisible) 1f else 0f
+                if (isWindowResizing) {
+                    drawerAnim.snapTo(target)
+                } else {
+                    drawerAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = tween(
+                            durationMillis = if (inspectorTargetVisible) 260 else 210,
+                            easing = AppMotion.EaseDrawer,
+                        ),
+                    )
+                }
+            }
+            val drawerProgress = if (wide) drawerAnim.value.coerceIn(0f, 1f) else 0f
+            val animatedReservedEndDp = inspectorTotalSlotWidth * drawerProgress
+            val settledReservedEndDp = if (inspectorTargetVisible) inspectorTotalSlotWidth else 0.dp
+            var drawerWasVisible by remember { mutableStateOf(inspectorTargetVisible) }
+            SideEffect { drawerWasVisible = inspectorTargetVisible }
+
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp + inspectorReservedEndDp, top = 12.dp),
+                        .padding(start = 24.dp, end = 24.dp + animatedReservedEndDp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     MonitorFilterSearchBar(
@@ -736,8 +738,9 @@ internal fun MonitorWorkbench(
                             },
                         )
                     } else {
-                        val gridAvailableWidth = this@BoxWithConstraints.maxWidth - 48.dp - inspectorReservedEndDp
-                        val colCount = if (gridAvailableWidth >= 560.dp) 2 else 1
+                        // 按终态可用宽度锁定列数，避免侧栏推开途中发生 2 列 ↔ 1 列整表坍塌跳动
+                        val settledGridWidth = this@BoxWithConstraints.maxWidth - 48.dp - settledReservedEndDp
+                        val colCount = if (settledGridWidth >= 516.dp) 2 else 1
                         val isDark = AppleColors.isDark
                         DraggableCardGrid(
                             items = visibleRows,
@@ -811,22 +814,7 @@ internal fun MonitorWorkbench(
                     }
                 }
 
-                // 右侧检视抽屉：左侧仅随开关状态单次预留槽位（零逐帧挤压），抽屉本体纯 GPU 图层滑入，既无遮挡又丝滑不抖
-                val drawerAnim = remember { Animatable(if (inspectorTargetVisible) 1f else 0f) }
-                LaunchedEffect(inspectorTargetVisible, isWindowResizing) {
-                    val target = if (inspectorTargetVisible) 1f else 0f
-                    if (isWindowResizing) {
-                        drawerAnim.snapTo(target)
-                    } else {
-                        drawerAnim.animateTo(
-                            targetValue = target,
-                            animationSpec = tween(
-                                durationMillis = if (inspectorTargetVisible) AppMotion.DrillEnterMs else AppMotion.DrillExitMs,
-                                easing = AppMotion.EaseDrawer,
-                            ),
-                        )
-                    }
-                }
+                // 右侧检视抽屉：与左侧列边距共用 drawerAnim，自带渐隐边界投射与纯 GPU 平滑推拉，刚开启时不叠内部水平位移
                 if (wide && (inspectorTargetVisible || drawerAnim.value > 0.002f)) {
                     val isDarkDrawer = AppleColors.isDark
                     Row(
@@ -835,18 +823,19 @@ internal fun MonitorWorkbench(
                             .fillMaxHeight()
                             .graphicsLayer {
                                 val p = drawerAnim.value
-                                translationX = (1f - p) * 265.dp.toPx()
-                                alpha = (p * 1.4f).coerceIn(0f, 1f)
+                                translationX = (1f - p) * inspectorTotalSlotWidth.toPx()
+                                alpha = (0.15f + p * 0.85f).coerceIn(0f, 1f)
                             },
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(8.dp)
+                                .width(14.dp)
                                 .fillMaxHeight()
                                 .background(
                                     Brush.horizontalGradient(
                                         0f to Color.Transparent,
-                                        1f to Color.Black.copy(alpha = if (isDarkDrawer) 0.14f else 0.045f),
+                                        0.62f to Color.Black.copy(alpha = if (isDarkDrawer) 0.04f else 0.018f),
+                                        1f to Color.Black.copy(alpha = if (isDarkDrawer) 0.16f else 0.065f),
                                     ),
                                 ),
                         )
@@ -854,51 +843,52 @@ internal fun MonitorWorkbench(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .focusProperties { canFocus = inspectorTargetVisible }
-                                .then(
-                                    if (inspectorTargetVisible) {
-                                        Modifier.pointerInput(Unit) {
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                                    event.changes.forEach { change ->
-                                                        if (!change.isConsumed) change.consume()
-                                                    }
+                                .pointerInput(inspectorTargetVisible) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            if (inspectorTargetVisible) {
+                                                // 展开停靠状态：让内部按钮先处理，仅兜底吞掉面板空白处防止穿透至底层
+                                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                                event.changes.forEach { change ->
+                                                    if (!change.isConsumed) change.consume()
                                                 }
+                                            } else {
+                                                // 收起滑出期间：在 Initial 通道直接拦截全部点击，杜绝误触退场中的主播操作按钮
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
                                             }
                                         }
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
+                                    }
+                                },
                         ) {
                             Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
-                            val panelModifier = Modifier.width(264.dp).fillMaxHeight().background(AppleColors.SidebarBackground)
+                            val panelModifier = Modifier.width(inspectorPanelWidth).fillMaxHeight().background(AppleColors.SidebarBackground)
                             AnimatedContent(
                                 targetState = if (inspectorTargetVisible) selectedId else lastDrawerTargetId,
                                 transitionSpec = {
-                                    if (isWindowResizing) {
+                                    if (isWindowResizing || !drawerWasVisible) {
                                         androidx.compose.animation.EnterTransition.None togetherWith
                                             androidx.compose.animation.ExitTransition.None
                                     } else when {
                                         initialState == null && targetState != null -> {
                                             (slideInHorizontally(
-                                                animationSpec = tween(180, easing = AppMotion.EaseOutFluid),
-                                                initialOffsetX = { 14 },
-                                            ) + fadeIn(tween(150, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
+                                                animationSpec = tween(175, easing = AppMotion.EaseOutFluid),
+                                                initialOffsetX = { 12 },
+                                            ) + fadeIn(tween(145, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
                                                 (slideOutHorizontally(
-                                                    animationSpec = tween(140, easing = AppMotion.EaseOutFluid),
-                                                    targetOffsetX = { -10 },
-                                                ) + fadeOut(tween(85, easing = AppMotion.EaseOutFluid)))
+                                                    animationSpec = tween(130, easing = AppMotion.EaseOutFluid),
+                                                    targetOffsetX = { -8 },
+                                                ) + fadeOut(tween(80, easing = AppMotion.EaseOutFluid)))
                                         }
                                         initialState != null && targetState == null -> {
                                             (slideInHorizontally(
-                                                animationSpec = tween(180, easing = AppMotion.EaseOutFluid),
-                                                initialOffsetX = { -14 },
-                                            ) + fadeIn(tween(150, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
+                                                animationSpec = tween(175, easing = AppMotion.EaseOutFluid),
+                                                initialOffsetX = { -12 },
+                                            ) + fadeIn(tween(145, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
                                                 (slideOutHorizontally(
-                                                    animationSpec = tween(160, easing = AppMotion.EaseOutFluid),
-                                                    targetOffsetX = { 14 },
-                                                ) + fadeOut(tween(90, easing = AppMotion.EaseOutFluid)))
+                                                    animationSpec = tween(150, easing = AppMotion.EaseOutFluid),
+                                                    targetOffsetX = { 12 },
+                                                ) + fadeOut(tween(85, easing = AppMotion.EaseOutFluid)))
                                         }
                                         else -> {
                                             fadeIn(tween(130, delayMillis = 15, easing = AppMotion.EaseOutFluid)) togetherWith

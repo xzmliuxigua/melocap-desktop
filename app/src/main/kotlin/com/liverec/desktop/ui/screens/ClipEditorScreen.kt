@@ -131,6 +131,7 @@ import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ClipMaterialResolver
 import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipProjectEntry
 import com.liverec.desktop.editing.ClipProjectStore.WriteResult
 import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.editing.ClipSegment
@@ -1143,17 +1144,26 @@ fun ClipEditorScreen(
 
     val latestProject by rememberUpdatedState(project)
 
+    val projectsRootKey = remember(editorRoot) {
+        MediaScreenCache.rootKeyFor(EditingStorage.projectsRoot(editorRoot))
+    }
+
     // 改动后 500ms 防抖落盘（拖拽裁剪期间暂停落盘）
     LaunchedEffect(dirty, project, resizeSnapshot) {
         if (!dirty || resizeSnapshot != null) return@LaunchedEffect
         val snapshot = project ?: return@LaunchedEffect
         val version = store.reserveWrite(projectId) ?: return@LaunchedEffect
         delay(500)
+        val stamped = snapshot.copy(updatedAtMillis = System.currentTimeMillis())
         val result = withContext(Dispatchers.IO) {
-            store.writeReserved(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
+            store.writeReserved(projectId, stamped, version)
         }
         when (result) {
             com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
+                MediaScreenCache.upsertEditingProjectEntry(
+                    projectsRootKey,
+                    ClipProjectEntry(projectId, stamped, stamped.updatedAtMillis),
+                )
                 if (latestProject === snapshot) {
                     dirty = false
                     saveFailed = false
@@ -1169,12 +1179,17 @@ fun ClipEditorScreen(
     fun saveNow(showToast: Boolean) {
         val snapshot = latestProject ?: return
         val version = store.reserveWrite(projectId) ?: return
-        scope.launch {
+        val stamped = snapshot.copy(updatedAtMillis = System.currentTimeMillis())
+        val saveJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                store.writeReserved(projectId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
+                store.writeReserved(projectId, stamped, version)
             }
             when (result) {
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.WRITTEN -> {
+                    MediaScreenCache.upsertEditingProjectEntry(
+                        projectsRootKey,
+                        ClipProjectEntry(projectId, stamped, stamped.updatedAtMillis),
+                    )
                     if (latestProject === snapshot) {
                         dirty = false
                         saveFailed = false
@@ -1188,6 +1203,7 @@ fun ClipEditorScreen(
                 }
             }
         }
+        MediaScreenCache.registerPendingProjectSave(projectsRootKey, saveJob)
     }
 
     fun flushIfDirty() {
@@ -1196,20 +1212,29 @@ fun ClipEditorScreen(
         val version = store.reserveWrite(projectId) ?: return
         dirty = false
         val targetId = projectId
+        val stamped = snapshot.copy(updatedAtMillis = System.currentTimeMillis())
         val pendingFlushToken = Any()
-        val pendingPaths = editingSessionPaths(editorRoot, snapshot)
+        val pendingPaths = editingSessionPaths(editorRoot, stamped)
         RecordingCleaner.registerEditingDraftPathsProvider(pendingFlushToken) { pendingPaths }
-        editorSaveScope.launch {
+        val flushJob = editorSaveScope.launch {
             var result: WriteResult? = null
             try {
-                result = store.writeReserved(targetId, snapshot.copy(updatedAtMillis = System.currentTimeMillis()), version)
-                if (result == WriteResult.FAILED) saveFailed = true
-            } finally {
-                if (result == WriteResult.WRITTEN || result == WriteResult.SKIPPED_STALE) {
-                    RecordingCleaner.unregisterEditingDraftPathsProvider(pendingFlushToken)
+                result = store.writeReserved(targetId, stamped, version)
+                when (result) {
+                    WriteResult.WRITTEN -> {
+                        MediaScreenCache.upsertEditingProjectEntry(
+                            projectsRootKey,
+                            ClipProjectEntry(targetId, stamped, stamped.updatedAtMillis),
+                        )
+                    }
+                    WriteResult.FAILED -> saveFailed = true
+                    WriteResult.SKIPPED_STALE -> Unit
                 }
+            } finally {
+                RecordingCleaner.unregisterEditingDraftPathsProvider(pendingFlushToken)
             }
         }
+        MediaScreenCache.registerPendingProjectSave(projectsRootKey, flushJob)
     }
 
     fun persistProjectSubtitlesAsync(cues: List<SubtitleCue>?) {

@@ -70,6 +70,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -372,6 +373,8 @@ fun DesktopConfirmDialog(
     dismissText: String = LocalAppStrings.current.actionCancel,
     danger: Boolean = false,
     confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
     onConfirm: () -> Unit,
     body: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -380,6 +383,7 @@ fun DesktopConfirmDialog(
         title = title,
         width = 420.dp,
         showCloseButton = false,
+        dismissOnClickOutside = dismissOnClickOutside,
         confirmButton = {
             if (danger) {
                 DesktopDangerPrimaryButton(
@@ -398,7 +402,10 @@ fun DesktopConfirmDialog(
             }
         },
         dismissButton = {
-            DesktopSecondaryButton(onClick = onDismissRequest) {
+            DesktopSecondaryButton(
+                onClick = onDismissRequest,
+                enabled = dismissEnabled,
+            ) {
                 Text(dismissText)
             }
         },
@@ -502,6 +509,127 @@ fun DesktopTextField(
     leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
+    DesktopTextFieldLayout(
+        isEmpty = value.isEmpty(),
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        isError = isError,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        textStyle = textStyle,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+    ) { mergedStyle, interaction, onFocusChange, decorationBox ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            readOnly = readOnly,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            textStyle = mergedStyle,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(if (isError) AppleColors.DangerText else AppleColors.Accent),
+            modifier = fieldModifier
+                .fillMaxWidth()
+                .onFocusChanged { onFocusChange(it.isFocused) },
+            decorationBox = decorationBox,
+        )
+    }
+}
+
+/**
+ * 支持选区控制（如重命名弹窗默认全选）的桌面端标准输入框重载。
+ */
+@Composable
+fun DesktopTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    modifier: Modifier = Modifier,
+    fieldModifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    supportingText: String? = null,
+    isError: Boolean = false,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    textStyle: TextStyle = LocalTextStyle.current,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
+    DesktopTextFieldLayout(
+        isEmpty = value.text.isEmpty(),
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        supportingText = supportingText,
+        isError = isError,
+        enabled = enabled,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        textStyle = textStyle,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+    ) { mergedStyle, interaction, onFocusChange, decorationBox ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            readOnly = readOnly,
+            singleLine = singleLine,
+            minLines = minLines,
+            maxLines = maxLines,
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            textStyle = mergedStyle,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(if (isError) AppleColors.DangerText else AppleColors.Accent),
+            modifier = fieldModifier
+                .fillMaxWidth()
+                .onFocusChanged { onFocusChange(it.isFocused) },
+            decorationBox = decorationBox,
+        )
+    }
+}
+
+@Composable
+private fun DesktopTextFieldLayout(
+    isEmpty: Boolean,
+    modifier: Modifier,
+    label: String?,
+    placeholder: String?,
+    supportingText: String?,
+    isError: Boolean,
+    enabled: Boolean,
+    singleLine: Boolean,
+    minLines: Int,
+    maxLines: Int,
+    textStyle: TextStyle,
+    leadingIcon: (@Composable () -> Unit)?,
+    trailingIcon: (@Composable () -> Unit)?,
+    fieldSlot: @Composable (
+        mergedStyle: TextStyle,
+        interaction: MutableInteractionSource,
+        onFocusChange: (Boolean) -> Unit,
+        decorationBox: @Composable (@Composable () -> Unit) -> Unit,
+    ) -> Unit,
+) {
     val isDark = AppleColors.isDark
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -553,77 +681,59 @@ fun DesktopTextField(
 
         val fieldShape = RoundedCornerShape(10.dp)
         val minHeight = if (singleLine) 34.dp else (minLines.coerceAtLeast(2) * 20 + 16).dp
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            enabled = enabled,
-            readOnly = readOnly,
-            singleLine = singleLine,
-            minLines = minLines,
-            maxLines = maxLines,
-            visualTransformation = visualTransformation,
-            keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
-            textStyle = mergedStyle,
-            interactionSource = interaction,
-            cursorBrush = SolidColor(if (isError) AppleColors.DangerText else AppleColors.Accent),
-            modifier = fieldModifier
-                .fillMaxWidth()
-                .onFocusChanged { focused = it.isFocused },
-            decorationBox = { innerTextField ->
-                val haloColor = AppleColors.Accent.copy(alpha = if (isDark) 0.22f else 0.16f)
-                Box(
+        fieldSlot(mergedStyle, interaction, { focused = it }) { innerTextField ->
+            val haloColor = AppleColors.Accent.copy(alpha = if (isDark) 0.22f else 0.16f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(2.dp),
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(2.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = minHeight)
-                            .drawBehind {
-                                if (focused && !isError) {
-                                    val inset = (-1).dp.toPx()
-                                    val radius = 11.dp.toPx()
-                                    drawRoundRect(
-                                        color = haloColor,
-                                        topLeft = Offset(inset, inset),
-                                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                                        cornerRadius = CornerRadius(radius, radius),
-                                        style = Stroke(width = 2.dp.toPx()),
-                                    )
-                                }
-                            }
-                            .clip(fieldShape)
-                            .background(wellBg)
-                            .border(if (focused || isError) 1.2.dp else 0.85.dp, borderColor, fieldShape)
-                            .padding(horizontal = 11.dp, vertical = if (singleLine) 6.5.dp else 8.5.dp),
-                        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (leadingIcon != null) {
-                            Box(contentAlignment = Alignment.Center) { leadingIcon() }
-                        }
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
-                        ) {
-                            if (value.isEmpty() && !placeholder.isNullOrBlank()) {
-                                Text(
-                                    text = placeholder,
-                                    style = mergedStyle.copy(color = AppleColors.LabelTertiary),
-                                    maxLines = if (singleLine) 1 else maxLines,
+                        .heightIn(min = minHeight)
+                        .drawBehind {
+                            if (focused && !isError) {
+                                val inset = (-1).dp.toPx()
+                                val radius = 11.dp.toPx()
+                                drawRoundRect(
+                                    color = haloColor,
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                                    cornerRadius = CornerRadius(radius, radius),
+                                    style = Stroke(width = 2.dp.toPx()),
                                 )
                             }
-                            innerTextField()
                         }
-                        if (trailingIcon != null) {
-                            Box(contentAlignment = Alignment.Center) { trailingIcon() }
+                        .clip(fieldShape)
+                        .background(wellBg)
+                        .border(if (focused || isError) 1.2.dp else 0.85.dp, borderColor, fieldShape)
+                        .padding(horizontal = 11.dp, vertical = if (singleLine) 6.5.dp else 8.5.dp),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (leadingIcon != null) {
+                        Box(contentAlignment = Alignment.Center) { leadingIcon() }
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+                    ) {
+                        if (isEmpty && !placeholder.isNullOrBlank()) {
+                            Text(
+                                text = placeholder,
+                                style = mergedStyle.copy(color = AppleColors.LabelTertiary),
+                                maxLines = if (singleLine) 1 else maxLines,
+                            )
                         }
+                        innerTextField()
+                    }
+                    if (trailingIcon != null) {
+                        Box(contentAlignment = Alignment.Center) { trailingIcon() }
                     }
                 }
-            },
-        )
+            }
+        }
 
         if (!supportingText.isNullOrBlank()) {
             Text(

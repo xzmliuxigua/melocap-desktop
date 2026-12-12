@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,14 +65,22 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -95,6 +104,10 @@ import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
+import org.jetbrains.skia.FilterBlurMode
+import org.jetbrains.skia.MaskFilter
+import org.jetbrains.skia.Paint as SkiaPaint
+import org.jetbrains.skia.RRect as SkiaRRect
 
 /**
  * 桌面端轻量筛选胶囊（替代直角感偏重的 Material 3 FilterChip）。
@@ -579,9 +592,154 @@ fun DesktopPrimaryButton(
     }
 }
 
+private class SoftCardShadowPaints private constructor(
+    val ambientPaint: SkiaPaint,
+    val ambientMask: MaskFilter,
+    val contactPaint: SkiaPaint,
+    val contactMask: MaskFilter,
+) : RememberObserver {
+    @Volatile
+    var isClosed: Boolean = false
+        private set
+
+    override fun onRemembered() = Unit
+
+    override fun onForgotten() {
+        close()
+    }
+
+    override fun onAbandoned() {
+        close()
+    }
+
+    fun close() {
+        if (isClosed) return
+        isClosed = true
+        runCatching { ambientPaint.close() }
+        runCatching { ambientMask.close() }
+        runCatching { contactPaint.close() }
+        runCatching { contactMask.close() }
+    }
+
+    companion object {
+        fun create(
+            ambientBlurPx: Float,
+            ambientColorArgb: Int,
+            contactBlurPx: Float,
+            contactColorArgb: Int,
+        ): SoftCardShadowPaints {
+            var ambientMask: MaskFilter? = null
+            var ambientPaint: SkiaPaint? = null
+            var contactMask: MaskFilter? = null
+            var contactPaint: SkiaPaint? = null
+            try {
+                ambientMask = MaskFilter.makeBlur(FilterBlurMode.NORMAL, ambientBlurPx)
+                ambientPaint = SkiaPaint().apply {
+                    isAntiAlias = true
+                    color = ambientColorArgb
+                    maskFilter = ambientMask
+                }
+                contactMask = MaskFilter.makeBlur(FilterBlurMode.NORMAL, contactBlurPx)
+                contactPaint = SkiaPaint().apply {
+                    isAntiAlias = true
+                    color = contactColorArgb
+                    maskFilter = contactMask
+                }
+                return SoftCardShadowPaints(ambientPaint, ambientMask, contactPaint, contactMask)
+            } catch (t: Throwable) {
+                runCatching { contactPaint?.close() }
+                runCatching { contactMask?.close() }
+                runCatching { ambientPaint?.close() }
+                runCatching { ambientMask?.close() }
+                throw t
+            }
+        }
+    }
+}
+
+/**
+ * 桌面卡片双层柔光漫反射投影（环境大光晕 + 贴底接触影）。
+ * 使用 Skia MaskFilter 直接在底层平面绘制高斯扩散轮廓，彻底规避多重 Modifier.shadow(clip=true) 叠加造成的圆角灰斑与边缘噪点。
+ */
+internal fun Modifier.softCardShadow(
+    shape: Shape,
+    ambientColor: Color,
+    ambientBlur: Dp,
+    ambientOffsetY: Dp,
+    contactColor: Color,
+    contactBlur: Dp,
+    contactOffsetY: Dp,
+): Modifier = composed {
+    val density = LocalDensity.current
+    val ambientSigma = with(density) { ambientBlur.toPx().coerceAtLeast(0.5f) }
+    val contactSigma = with(density) { contactBlur.toPx().coerceAtLeast(0.5f) }
+    val ambientDy = with(density) { ambientOffsetY.toPx() }
+    val contactDy = with(density) { contactOffsetY.toPx() }
+    val ambientArgb = ambientColor.toArgb()
+    val contactArgb = contactColor.toArgb()
+    val paints = remember(ambientSigma, ambientArgb, contactSigma, contactArgb) {
+        SoftCardShadowPaints.create(
+            ambientBlurPx = ambientSigma,
+            ambientColorArgb = ambientArgb,
+            contactBlurPx = contactSigma,
+            contactColorArgb = contactArgb,
+        )
+    }
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val rrect = when (outline) {
+            is Outline.Rounded -> {
+                val rr = outline.roundRect
+                if (rr.topLeftCornerRadius == rr.topRightCornerRadius &&
+                    rr.topLeftCornerRadius == rr.bottomRightCornerRadius &&
+                    rr.topLeftCornerRadius == rr.bottomLeftCornerRadius
+                ) {
+                    SkiaRRect.makeXYWH(rr.left, rr.top, rr.width, rr.height, rr.topLeftCornerRadius.x, rr.topLeftCornerRadius.y)
+                } else {
+                    SkiaRRect.makeComplexXYWH(
+                        rr.left,
+                        rr.top,
+                        rr.width,
+                        rr.height,
+                        floatArrayOf(
+                            rr.topLeftCornerRadius.x,
+                            rr.topLeftCornerRadius.y,
+                            rr.topRightCornerRadius.x,
+                            rr.topRightCornerRadius.y,
+                            rr.bottomRightCornerRadius.x,
+                            rr.bottomRightCornerRadius.y,
+                            rr.bottomLeftCornerRadius.x,
+                            rr.bottomLeftCornerRadius.y,
+                        ),
+                    )
+                }
+            }
+            is Outline.Rectangle -> SkiaRRect.makeXYWH(0f, 0f, size.width, size.height, 0f)
+            is Outline.Generic -> SkiaRRect.makeXYWH(0f, 0f, size.width, size.height, 0f)
+        }
+        onDrawBehind {
+            if (paints.isClosed || paints.ambientPaint.isClosed || paints.contactPaint.isClosed) {
+                return@onDrawBehind
+            }
+            drawIntoCanvas { canvas ->
+                val skCanvas = canvas.nativeCanvas
+                skCanvas.save()
+                skCanvas.translate(0f, ambientDy)
+                skCanvas.drawRRect(rrect, paints.ambientPaint)
+                skCanvas.restore()
+
+                skCanvas.save()
+                skCanvas.translate(0f, contactDy)
+                skCanvas.drawRRect(rrect, paints.contactPaint)
+                skCanvas.restore()
+            }
+        }
+    }
+}
+
 /**
  * 顶光微立体桌面卡片材质：
- * - 浅色模式：双层柔光漫反射投影 + 顶部极亮受光高光内描边
+ * - 浅色模式：Skia 双层柔光漫反射投影（环境大影 + 贴边接触影）+ 陶瓷微光泽底面 + 顶部微高光内沿
  * - 深色模式：精确色阶卡片底色 + 顶部微高光金属内边，告别扁平线框感
  */
 fun Modifier.appleCardSurface(
@@ -589,38 +747,70 @@ fun Modifier.appleCardSurface(
     elevated: Boolean = false,
 ): Modifier = composed {
     val dark = AppleColors.isDark
+    val shadowTone = Color(0xFF0F172A)
     val base = if (!dark) {
-        this.shadow(
-            elevation = if (elevated) 3.6.dp else 1.8.dp,
+        this.softCardShadow(
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (elevated) 0.036f else 0.020f),
-            spotColor = Color.Black.copy(alpha = if (elevated) 0.068f else 0.044f),
+            ambientColor = shadowTone.copy(alpha = if (elevated) 0.068f else 0.048f),
+            ambientBlur = if (elevated) 6.5.dp else 4.8.dp,
+            ambientOffsetY = if (elevated) 3.8.dp else 2.6.dp,
+            contactColor = shadowTone.copy(alpha = if (elevated) 0.065f else 0.052f),
+            contactBlur = if (elevated) 1.6.dp else 1.2.dp,
+            contactOffsetY = if (elevated) 1.2.dp else 0.9.dp,
         )
     } else {
         this
     }
     val topSpecAlpha = if (elevated) 0.14f else 0.085f
-    val styled = base
+    val borderColor = if (dark) AppleColors.HairlineBorder else Color(0xFFC5CFDD)
+    base
         .clip(shape)
         .background(AppleColors.CardBackground)
-        .border(0.8.dp, AppleColors.HairlineBorder, shape)
-    if (!dark) {
-        styled
-    } else {
-        styled.drawWithCache {
+        .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
             val strokeWidth = 1.dp.toPx()
-            val brush = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = topSpecAlpha),
-                0.45f to Color.White.copy(alpha = 0.01f),
-                1.0f to Color.Transparent,
-            )
+            val darkRimBrush = if (dark) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = topSpecAlpha),
+                    0.45f to Color.White.copy(alpha = 0.01f),
+                    1.0f to Color.Transparent,
+                )
+            } else null
+            val lightGlazeBrush = if (!dark) {
+                Brush.verticalGradient(
+                    0.0f to Color.White,
+                    0.62f to Color.White,
+                    1.0f to Color(0xFFF7F9FC),
+                )
+            } else null
+            val lightInnerBevel = if (!dark) {
+                Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = 0.92f),
+                    0.28f to Color.White.copy(alpha = 0.15f),
+                    0.50f to Color.Transparent,
+                )
+            } else null
             onDrawWithContent {
+                if (lightGlazeBrush != null) {
+                    drawRect(brush = lightGlazeBrush)
+                }
                 drawContent()
-                drawOutline(outline = outline, brush = brush, style = Stroke(width = strokeWidth))
+                if (darkRimBrush != null) {
+                    drawOutline(outline = outline, brush = darkRimBrush, style = Stroke(width = strokeWidth))
+                } else if (lightInnerBevel != null) {
+                    val insetPx = 0.9.dp.toPx() + strokeWidth * 0.5f
+                    val insetSize = Size(
+                        (size.width - insetPx * 2f).coerceAtLeast(1f),
+                        (size.height - insetPx * 2f).coerceAtLeast(1f),
+                    )
+                    val insetOutline = shape.createOutline(insetSize, layoutDirection, this)
+                    translate(insetPx, insetPx) {
+                        drawOutline(outline = insetOutline, brush = lightInnerBevel, style = Stroke(width = strokeWidth))
+                    }
+                }
             }
         }
-    }
+        .border(if (dark) 0.8.dp else 0.9.dp, borderColor, shape)
 }
 
 /**
@@ -757,8 +947,11 @@ private fun AppleContextMenuRow(
             item.label.contains("Remove", ignoreCase = true) ||
             item.label.contains("Delete", ignoreCase = true) ||
             item.label.contains("Quitar", ignoreCase = true) ||
+            item.label.contains("Eliminar", ignoreCase = true) ||
             item.label.contains("Retirer", ignoreCase = true) ||
+            item.label.contains("Supprimer", ignoreCase = true) ||
             item.label.contains("Entfernen", ignoreCase = true) ||
+            item.label.contains("löschen", ignoreCase = true) ||
             item.label.contains("Удалить", ignoreCase = true)
     }
     val interaction = remember(item.label) { MutableInteractionSource() }

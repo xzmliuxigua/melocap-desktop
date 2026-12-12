@@ -822,15 +822,19 @@ class PlatformPassCardTest {
                     return Triple((argb ushr 16) and 0xFF, (argb ushr 8) and 0xFF, argb and 0xFF)
                 }
 
-                // 1. Right-half reading surface must stay pure luminous white without pink/gray-cyan fog or avatar bleed
-                for ((dx, dy) in listOf(310 to 42, 355 to 42, 395 to 42, 230 to 118, 270 to 118)) {
+                // 1. Right-half reading surface must retain luminous tinted pastel aura (visibly colored, never flat dead white or dark mud)
+                val chromaSamples = listOf(310 to 42, 355 to 42, 395 to 42, 230 to 118, 270 to 118).map { (dx, dy) ->
                     val (r, g, b) = rgbAt(dx, dy)
-                    val chroma = maxOf(r, g, b) - minOf(r, g, b)
                     assertTrue(
-                        "Light card reading area ($dx,$dy) must stay clean white (rgb=$r,$g,$b)",
-                        r >= 248 && g >= 248 && b >= 248 && chroma <= 6,
+                        "Light card reading area ($dx,$dy) must stay luminous without muddy dark haze (rgb=$r,$g,$b)",
+                        r >= 195 && g >= 195 && b >= 205,
                     )
+                    maxOf(r, g, b) - minOf(r, g, b)
                 }
+                assertTrue(
+                    "Light card reading surface must carry visible pastel color bleed (chromas=$chromaSamples)",
+                    chromaSamples.any { it >= 10 },
+                )
 
                 // 2. Left, top, and bottom avatar edges inside the border must remain crisp and saturated (no milky washout)
                 for ((edge, pt) in listOf("left" to (4 to 87), "top" to (60 to 4), "bottom" to (60 to 169))) {
@@ -850,22 +854,74 @@ class PlatformPassCardTest {
                     crispestRed <= 232,
                 )
 
-                // 4. Room ID, offline status pill label, and ghost button ink must meet WCAG AA contrast on light surface
-                fun contrastOnWhite(color: Color): Double {
+                // 4. Room ID, offline status pill label, and ghost button ink must meet WCAG AA contrast against the REAL tinted background
+                fun luminance(r: Float, g: Float, b: Float): Double {
                     fun linear(c: Float): Double = if (c <= 0.04045f) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
-                    val lum = 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
-                    return (1.0 + 0.05) / (lum + 0.05)
+                    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+                }
+                fun contrastOnPixel(fg: Color, dx: Int, dy: Int): Double {
+                    val (br, bg, bb) = rgbAt(dx, dy)
+                    val lBg = luminance(br / 255f, bg / 255f, bb / 255f)
+                    val lFg = luminance(fg.red, fg.green, fg.blue)
+                    val hi = maxOf(lBg, lFg)
+                    val lo = minOf(lBg, lFg)
+                    return (hi + 0.05) / (lo + 0.05)
                 }
                 val roomColor = scene.layout("12345").layoutInput.style.color
                 val offlineColor = scene.layout("未开播").layoutInput.style.color
                 val openColor = scene.layout("在浏览器中打开").layoutInput.style.color
                 val checkColor = scene.layout("立即检测").layoutInput.style.color
-                assertTrue("Light roomId contrast must reach 4.5:1 (actual=${contrastOnWhite(roomColor)})", contrastOnWhite(roomColor) >= 4.5)
-                assertTrue("Light offline pill contrast must reach 4.5:1 (actual=${contrastOnWhite(offlineColor)})", contrastOnWhite(offlineColor) >= 4.5)
-                assertTrue("Light ghost action contrast must reach 4.5:1 (actual=${contrastOnWhite(openColor)})", contrastOnWhite(openColor) >= 4.5)
-                assertTrue("Light safe action contrast must reach 4.5:1 (actual=${contrastOnWhite(checkColor)})", contrastOnWhite(checkColor) >= 4.5)
+                assertTrue("Light roomId contrast on tinted bg must reach 4.5:1 (actual=${contrastOnPixel(roomColor, 310, 42)})", contrastOnPixel(roomColor, 310, 42) >= 4.5)
+                assertTrue("Light offline pill contrast must reach 4.5:1", contrastOnPixel(offlineColor, 260, 100) >= 4.5)
+                assertTrue("Light ghost action contrast on tinted bg must reach 4.5:1 (actual=${contrastOnPixel(openColor, 290, 146)})", contrastOnPixel(openColor, 290, 146) >= 4.5)
+                assertTrue("Light safe action contrast must reach 4.5:1", contrastOnPixel(checkColor, 395, 146) >= 4.5)
 
                 scene.capture("pass-card-light-cleanliness.png")
+            }
+        }
+
+        // 5. Narrow 256dp card (1030px desktop split with open inspector) must keep the text start zone free of dark avatar bleed
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(288, 206), 1f) {
+                LiveRecDesktopTheme(isDark = false) {
+                    Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(16.dp)) {
+                        PlatformPassCard(
+                            row = row,
+                            label = douyin.displayName,
+                            entry = null,
+                            session = null,
+                            allowMotion = false,
+                            selected = false,
+                            restoreFocus = false,
+                            onFocusRestored = {},
+                            onDetails = {},
+                            onAction = {},
+                            allowDiskAvatarLookup = false,
+                            previewBitmap = solidIndigo,
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val card = scene.semanticsNodes().single {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-row:${douyin.id}"
+                }
+                assertEquals(256, card.size.width)
+                val img = scene.snapshot()
+                val cardLeft = card.positionInRoot.x.toInt()
+                val cardTop = card.positionInRoot.y.toInt()
+                for (dx in listOf(80, 92, 108, 128)) {
+                    // dy=52 位于顶部房间号与中部主播名之间的纯背景留白带，精准确认窄卡正文起笔区无暗色头像渗入
+                    val argb = img.getRGB(cardLeft + dx, cardTop + 52)
+                    val r = (argb ushr 16) and 0xFF
+                    val g = (argb ushr 8) and 0xFF
+                    val b = argb and 0xFF
+                    assertTrue(
+                        "Narrow 256dp light card text start zone ($dx,52) must stay luminous free of dark indigo bleed (rgb=$r,$g,$b)",
+                        r >= 195 && g >= 195 && b >= 205,
+                    )
+                }
+                scene.capture("pass-card-light-narrow-256.png")
             }
         }
     }

@@ -3,6 +3,7 @@ package com.liverec.desktop.ui
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.SessionSummary
+import com.liverec.desktop.ui.i18n.LibraryStrings
 
 /**
  * 一个房间的两行文案。
@@ -39,6 +40,7 @@ fun roomLabels(
     anchorName: String?,
     roomTitle: String?,
     roomId: String,
+    roomWord: String = "房间",
 ): RoomLabels {
     val main = displayName?.takeIf { it.isNotBlank() }
         ?: anchorName?.takeIf { it.isNotBlank() }
@@ -48,7 +50,7 @@ fun roomLabels(
     val sub = buildString {
         append(platformName)
         roomTitle?.takeIf { it.isNotBlank() && it != main }?.let { append(" · ").append(it) }
-        roomId.takeIf { it.isNotBlank() }?.let { append(" · 房间 ").append(it) }
+        roomId.takeIf { it.isNotBlank() }?.let { append(" · ").append(roomWord).append(' ').append(it) }
     }
     return RoomLabels(main, sub)
 }
@@ -75,6 +77,24 @@ fun roomLabelsOf(summary: SessionSummary, directory: Map<String, RoomDirectory.E
     )
 }
 
+fun roomLabelsOf(
+    summary: SessionSummary,
+    directory: Map<String, RoomDirectory.Entry>,
+    strings: LibraryStrings,
+): RoomLabels {
+    val platform = PlatformId.fromKey(summary.platformKey)
+    val entry = platform?.let { directory[RoomDirectory.keyOf(it, summary.roomId)] }
+    val platformName = platform?.let { strings.platformNames[it] ?: it.displayName } ?: summary.platformKey
+    return roomLabels(
+        platformName = platformName,
+        displayName = summary.meta?.displayName,
+        anchorName = summary.meta?.anchorName ?: entry?.anchorName,
+        roomTitle = summary.meta?.roomTitle ?: entry?.title,
+        roomId = summary.roomId,
+        roomWord = strings.roomWord,
+    )
+}
+
 /**
  * 一条监控项的两行文案。
  *
@@ -95,5 +115,25 @@ fun roomLabelsOf(
         anchorName = entry?.anchorName,
         roomTitle = entry?.title,
         roomId = roomId,
+    )
+}
+
+fun roomLabelsOf(
+    platformKey: String,
+    roomId: String,
+    displayName: String?,
+    directory: Map<String, RoomDirectory.Entry>,
+    strings: LibraryStrings,
+): RoomLabels {
+    val platform = PlatformId.fromKey(platformKey)
+    val entry = platform?.let { directory[RoomDirectory.keyOf(it, roomId)] }
+    val platformName = platform?.let { strings.platformNames[it] ?: it.displayName } ?: platformKey
+    return roomLabels(
+        platformName = platformName,
+        displayName = displayName,
+        anchorName = entry?.anchorName,
+        roomTitle = entry?.title,
+        roomId = roomId,
+        roomWord = strings.roomWord,
     )
 }

@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithContent
@@ -31,8 +32,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -232,8 +231,10 @@ fun ThemeTransitionHost(
                         reducedMotion = reducedMotion,
                     )
                     latestCommit(normalizedTarget)
+                    // 等待新主题整树重排与底层首帧准备落位后再起跑过渡时钟，彻底消除起手重绘吞帧造成的瞬跳
+                    withFrameNanos { }
 
-                    // 3. Animatable 首帧自动锚定新主题重绘后的帧时钟，直接丝滑起跑，无多余空等帧
+                    // 3. 零掉帧起步丝滑过渡
                     if (reducedMotion) {
                         revealProgress.animateTo(
                             targetValue = 1f,
@@ -366,34 +367,31 @@ private fun DrawScope.drawDawnBloomTransition(
                 bottom = origin.y + radius,
             ),
         )
-        // 旧深色图层随晨光推开做 1.5% 极轻微向外景深漂移，赋予真实前后空间层次
-        val oldScale = 1f + 0.015f * progress
+        // 像素 1:1 锁定（取消整屏缩放偏移），保持文字与线条过渡期间全程锐利不发虚
         clipPath(path = holePath, clipOp = ClipOp.Difference) {
-            scale(scale = oldScale, pivot = origin) {
-                drawLayer(layer)
-            }
+            drawLayer(layer)
         }
     }
 
-    // 起点即时微光涟漪（前 36% 绽放，点击瞬间立刻给予触觉响应）
-    if (progress < 0.38f) {
-        val t = (progress / 0.38f).coerceIn(0f, 1f)
-        val pulseR = 10.dp.toPx() + 52.dp.toPx() * t
-        val pulseAlpha = (1f - t) * (1f - t) * 0.42f
+    // 点击圆心轻量瞬态微涟漪
+    if (progress < 0.28f) {
+        val t = (progress / 0.28f).coerceIn(0f, 1f)
+        val pulseR = 8.dp.toPx() + 34.dp.toPx() * t
+        val pulseAlpha = (1f - t) * (1f - t) * 0.26f
         drawCircle(
-            color = Color(0xFFFFF3D1).copy(alpha = pulseAlpha),
+            color = Color.White.copy(alpha = pulseAlpha),
             radius = pulseR,
             center = origin,
-            style = Stroke(width = 1.6.dp.toPx()),
+            style = Stroke(width = 1.2.dp.toPx()),
         )
     }
 
-    // 柔雾晨光前沿 + 慢速旋转液态棱镜高光线
+    // 克制干净的光学柔雾前沿 + 极细中性高光边
     val edgeStrength = sin(progress * PI).toFloat()
     if (edgeStrength > 0.01f && radius > 3f) {
-        val mistWidth = 64.dp.toPx()
-        val outerR = radius + mistWidth * 0.65f
-        val innerStop = ((radius - mistWidth * 0.55f) / outerR).coerceIn(0f, 0.90f)
+        val mistWidth = 24.dp.toPx()
+        val outerR = radius + mistWidth * 0.55f
+        val innerStop = ((radius - mistWidth * 0.45f) / outerR).coerceIn(0f, 0.90f)
         val peakStop = (radius / outerR).coerceIn(innerStop + 0.02f, 0.96f)
         val outerMid = ((peakStop + 1f) * 0.5f).coerceIn(peakStop + 0.01f, 0.99f)
 
@@ -401,8 +399,8 @@ private fun DrawScope.drawDawnBloomTransition(
             brush = Brush.radialGradient(
                 0f to Color.Transparent,
                 innerStop to Color.Transparent,
-                peakStop to Color(0xFFFFFBF0).copy(alpha = 0.36f * edgeStrength),
-                outerMid to Color(0xFFFFEAB8).copy(alpha = 0.14f * edgeStrength),
+                peakStop to Color.White.copy(alpha = 0.20f * edgeStrength),
+                outerMid to Color(0xFFF1F5F9).copy(alpha = 0.08f * edgeStrength),
                 1f to Color.Transparent,
                 center = origin,
                 radius = outerR,
@@ -410,34 +408,12 @@ private fun DrawScope.drawDawnBloomTransition(
             radius = outerR,
             center = origin,
         )
-
-        // 旋转珠光棱镜发丝边（白金 ↔ 浅香槟 ↔ 极淡薄荷）
-        rotate(degrees = progress * 110f, pivot = origin) {
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    0.0f to Color.White.copy(alpha = 0.54f * edgeStrength),
-                    0.30f to Color(0xFFFFE7B0).copy(alpha = 0.42f * edgeStrength),
-                    0.62f to Color(0xFFA7F3D0).copy(alpha = 0.28f * edgeStrength),
-                    0.85f to Color.White.copy(alpha = 0.48f * edgeStrength),
-                    1.0f to Color.White.copy(alpha = 0.54f * edgeStrength),
-                    center = origin,
-                ),
-                radius = radius,
-                center = origin,
-                style = Stroke(width = 1.35.dp.toPx()),
-            )
-        }
-
-        // 内侧次级微距折射光环（赋予光学玻璃质感）
-        val innerCausticR = radius - 11.dp.toPx()
-        if (innerCausticR > 4f) {
-            drawCircle(
-                color = Color.White.copy(alpha = 0.16f * edgeStrength),
-                radius = innerCausticR,
-                center = origin,
-                style = Stroke(width = 0.8.dp.toPx()),
-            )
-        }
+        drawCircle(
+            color = Color.White.copy(alpha = 0.30f * edgeStrength),
+            radius = radius,
+            center = origin,
+            style = Stroke(width = 1.dp.toPx()),
+        )
     }
 }
 
@@ -448,7 +424,7 @@ private fun DrawScope.drawVelvetEclipseTransition(
     progress: Float,
     orbPath: Path,
 ) {
-    // 浅色光球从全屏优雅收缩回按钮圆心，夜色从外围四周静谧合拢
+    // 浅色光球从全屏平滑收敛回按钮圆心，夜色自外围静谧合拢（像素 1:1 不缩放文字）
     val radius = (maxRadius * (1f - progress)).coerceAtLeast(0f)
     if (radius > 0.5f) {
         orbPath.reset()
@@ -460,33 +436,29 @@ private fun DrawScope.drawVelvetEclipseTransition(
                 bottom = origin.y + radius,
             ),
         )
-        // 收拢的旧浅色画面轻微内缩 1.4%，强化“收进月亮按钮”的物理吸附感
-        val oldScale = 1f - 0.014f * progress
         clipPath(path = orbPath, clipOp = ClipOp.Intersect) {
-            scale(scale = oldScale, pivot = origin) {
-                drawLayer(layer)
-            }
+            drawLayer(layer)
         }
     }
 
-    // 起点即时深空微脉冲
-    if (progress < 0.34f) {
-        val t = (progress / 0.34f).coerceIn(0f, 1f)
-        val pulseR = 10.dp.toPx() + 46.dp.toPx() * t
-        val pulseAlpha = (1f - t) * (1f - t) * 0.36f
+    // 点击瞬间轻量微脉冲
+    if (progress < 0.26f) {
+        val t = (progress / 0.26f).coerceIn(0f, 1f)
+        val pulseR = 8.dp.toPx() + 30.dp.toPx() * t
+        val pulseAlpha = (1f - t) * (1f - t) * 0.24f
         drawCircle(
-            color = Color(0xFF7DD3FC).copy(alpha = pulseAlpha),
+            color = Color(0xFF94A3B8).copy(alpha = pulseAlpha),
             radius = pulseR,
             center = origin,
-            style = Stroke(width = 1.4.dp.toPx()),
+            style = Stroke(width = 1.2.dp.toPx()),
         )
     }
 
-    // 暮色天鹅绒柔边 + 旋转银青月蚀细环
+    // 静谧夜幕柔雾收边 + 极细中性微光边（告别花哨彩色旋转环）
     val edgeStrength = sin(progress * PI).toFloat()
     if (edgeStrength > 0.01f && radius > 2f) {
-        val veilWidth = 72.dp.toPx()
-        val outerR = radius + veilWidth * 0.70f
+        val veilWidth = 28.dp.toPx()
+        val outerR = radius + veilWidth * 0.55f
         val innerStop = ((radius - veilWidth * 0.45f) / outerR).coerceIn(0f, 0.90f)
         val peakStop = (radius / outerR).coerceIn(innerStop + 0.02f, 0.96f)
         val outerMid = ((peakStop + 1f) * 0.5f).coerceIn(peakStop + 0.01f, 0.99f)
@@ -495,8 +467,8 @@ private fun DrawScope.drawVelvetEclipseTransition(
             brush = Brush.radialGradient(
                 0f to Color.Transparent,
                 innerStop to Color.Transparent,
-                peakStop to Color(0xFF0E1324).copy(alpha = 0.38f * edgeStrength),
-                outerMid to Color(0xFF1E293B).copy(alpha = 0.16f * edgeStrength),
+                peakStop to Color(0xFF0C1220).copy(alpha = 0.26f * edgeStrength),
+                outerMid to Color(0xFF1E293B).copy(alpha = 0.10f * edgeStrength),
                 1f to Color.Transparent,
                 center = origin,
                 radius = outerR,
@@ -504,40 +476,12 @@ private fun DrawScope.drawVelvetEclipseTransition(
             radius = outerR,
             center = origin,
         )
-
-        rotate(degrees = -progress * 120f, pivot = origin) {
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    0.0f to Color(0xFF93C5FD).copy(alpha = 0.38f * edgeStrength),
-                    0.35f to Color(0xFF34C759).copy(alpha = 0.32f * edgeStrength),
-                    0.68f to Color(0xFFE2E8F0).copy(alpha = 0.42f * edgeStrength),
-                    1.0f to Color(0xFF93C5FD).copy(alpha = 0.38f * edgeStrength),
-                    center = origin,
-                ),
-                radius = radius,
-                center = origin,
-                style = Stroke(width = 1.35.dp.toPx()),
-            )
-        }
-
-        // 收拢尾声：光球归入按钮时在圆心泛起一抹轻柔余晖再隐去
-        if (progress > 0.72f) {
-            val tailT = ((progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
-            val emberAlpha = sin(tailT * PI).toFloat() * 0.34f
-            val emberR = 34.dp.toPx() * (1f - tailT * 0.45f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFFB8F3D0).copy(alpha = emberAlpha),
-                        Color.Transparent,
-                    ),
-                    center = origin,
-                    radius = emberR,
-                ),
-                radius = emberR,
-                center = origin,
-            )
-        }
+        drawCircle(
+            color = Color(0xFFE2E8F0).copy(alpha = 0.24f * edgeStrength),
+            radius = radius,
+            center = origin,
+            style = Stroke(width = 1.dp.toPx()),
+        )
     }
 }
 

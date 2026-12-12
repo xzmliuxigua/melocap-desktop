@@ -85,6 +85,8 @@ data class AppStrings(
     val onboardingFooterHint: String,
     val onboardingCta: String,
     val monitor: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+    val library: LibraryStrings = libraryStringsFor(language),
+    val editing: EditingStrings = editingStringsFor(language),
 )
 
 val LocalAppLanguage = staticCompositionLocalOf { AppLanguage.ZH_CN }

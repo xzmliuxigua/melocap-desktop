@@ -48,26 +48,26 @@ class AppColors(
     val infoText: Color,
 )
 
-// 西瓜清润浅色主题 (Light Mode — 对齐移动端清润薄荷卡片阶梯)
+// 西瓜清润浅色主题 (Light Mode — 清透冷雾画布衬托浮雕白卡质感)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFF2F4F8),   // 清润灰白画布（与白卡片拉开层次）
+    windowBackground = Color(0xFFEDF1F7),   // 清润冷雾灰白画布（与纯白浮卡拉开层次，仍高于侧栏明度）
     sidebarBackground = Color(0xFFEAEEF4),  // 侧边栏柔和薄荷雾灰
     cardBackground = Color(0xFFFFFFFF),     // 纯净白浮层卡片
-    subPanelBackground = Color(0xFFF6F8FB), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
-    surfaceElevated = Color(0xFFE5E9F1),    // 控件/分段槽底色
-    surfaceHover = Color(0xFFD9DFE9),       // 悬浮反馈态
-    hairlineBorder = Color(0xFFDCE1EA),     // 清晰卡片柔边
-    hairlineBorderLight = Color(0xFFC6CEDB),
+    subPanelBackground = Color(0xFFF3F6FB), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
+    surfaceElevated = Color(0xFFE0E6F0),    // 控件/分段槽底色
+    surfaceHover = Color(0xFFD3DBE8),       // 悬浮反馈态
+    hairlineBorder = Color(0xFFCDD6E3),     // 清晰卡片柔边
+    hairlineBorderLight = Color(0xFFB8C3D6),
     hairlineActive = Color(0x59156E25),
     labelPrimary = Color(0xFF0D0D12),       // 一级墨黑文本
-    labelSecondary = Color(0xFF555866),     // 二级清晰描述
-    labelTertiary = Color(0xFF787C8B),      // 三级次要说明
-    labelQuaternary = Color(0xFFA6AAB6),    // 四级占位弱文本
-    cardHover = Color(0xFFF6F8FC),
+    labelSecondary = Color(0xFF525665),     // 二级清晰描述
+    labelTertiary = Color(0xFF727788),      // 三级次要说明
+    labelQuaternary = Color(0xFFA0A5B3),    // 四级占位弱文本
+    cardHover = Color(0xFFF6F9FD),
     popoverSurface = Color(0xFCFFFFFF),
-    inputWell = Color(0xFFF3F5F9),
-    inputWellHover = Color(0xFFF9FAFD),
+    inputWell = Color(0xFFF1F4F9),
+    inputWellHover = Color(0xFFF8FAFE),
     inputWellFocused = Color(0xFFFFFFFF),
     accentHover = Color(0xFF0E5A1C),
     infoText = Color(0xFF0B63CE),

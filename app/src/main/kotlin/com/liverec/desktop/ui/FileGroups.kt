@@ -2,6 +2,8 @@ package com.liverec.desktop.ui
 
 import com.liverec.desktop.recorder.SessionSummary
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.i18n.LibraryStrings
+import com.liverec.desktop.ui.i18n.localizedDurationText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +142,9 @@ fun roomKeyOf(session: SessionSummary): String = "${session.platformKey}:${sessi
  */
 fun roomGroupBadge(group: RoomGroup): String = "${group.count} 场"
 
+fun roomGroupBadge(group: RoomGroup, strings: LibraryStrings): String =
+    strings.badgeSessionsCount(group.count)
+
 /**
  * 每个平台**有几个主播**（= 有几行）。**不是场次数。**
  *
@@ -181,6 +186,13 @@ fun roomGroupRecentLine(group: RoomGroup): String = buildString {
     group.labelSource().meta?.durationMillis?.takeIf { it > 0 }?.let {
         append(" · 时长 ").append(formatDurationText(it))
     }
+}
+
+fun roomGroupRecentLine(group: RoomGroup, strings: LibraryStrings): String {
+    val stamp = shortStamp(group.latestAtMillis)
+    val durationText = group.labelSource().meta?.durationMillis?.takeIf { it > 0 }
+        ?.let { localizedDurationText(it, strings) }
+    return strings.recentTimeLine(stamp, durationText)
 }
 
 /**

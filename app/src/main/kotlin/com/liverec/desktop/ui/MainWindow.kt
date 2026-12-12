@@ -398,9 +398,16 @@ fun MainWindow(
                 if (editingProjectId != null) {
                     activeEditingProjectId = editingProjectId
                 }
+                var previousShellStage by remember { mutableStateOf(shellStage) }
                 LaunchedEffect(shellStage) {
+                    val wasFromEditor = previousShellStage == MainShellStage.EDITOR
+                    previousShellStage = shellStage
                     if (shellStage != MainShellStage.EDITOR) {
                         editorDropHandler = null
+                    }
+                    if (wasFromEditor && shellStage == MainShellStage.WORKSPACE) {
+                        withFrameNanos { }
+                        runCatching { shellFocusRequester.requestFocus() }
                     }
                 }
                 AnimatedContent(
@@ -525,6 +532,14 @@ fun MainWindow(
                                         NavItem.EDITING -> {
                                             EditingScreen(
                                                 onOpenEditor = { editingProjectId = it },
+                                                onNavigateToExports = {
+                                                    navChangedByKeyboard = false
+                                                    selectedNav = NavItem.EXPORT
+                                                },
+                                                onNavigateToQueue = {
+                                                    navChangedByKeyboard = false
+                                                    selectedNav = NavItem.CONVERSION
+                                                },
                                             )
                                         }
                                         NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })

@@ -40,12 +40,17 @@ val PLATFORM_TAB_ORDER: List<PlatformId> = listOf(
  * [totalCount] 必填而不是默认取 `counts.values.sum()`：因为**那正是出过错的地方** ——
  * 认不出平台的场次进不了任何一家的计数，而「全部」那一档是原样返回的。
  */
-fun platformTabsOf(counts: Map<PlatformId, Int>, totalCount: Int): List<PlatformTab> =
+fun platformTabsOf(
+    counts: Map<PlatformId, Int>,
+    totalCount: Int,
+    allLabel: String = "全部",
+    platformLabel: (PlatformId) -> String = { it.displayName },
+): List<PlatformTab> =
     buildList {
-        add(PlatformTab(platform = null, label = "全部", count = totalCount))
+        add(PlatformTab(platform = null, label = allLabel, count = totalCount))
         PLATFORM_TAB_ORDER.forEach { platform ->
             val count = counts[platform] ?: 0
-            if (count > 0) add(PlatformTab(platform, platform.displayName, count))
+            if (count > 0) add(PlatformTab(platform, platformLabel(platform), count))
         }
     }
 

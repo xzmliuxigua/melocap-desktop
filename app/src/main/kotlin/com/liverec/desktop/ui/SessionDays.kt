@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui
 
 import com.liverec.desktop.recorder.SessionSummary
+import com.liverec.desktop.ui.i18n.LibraryStrings
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -103,6 +104,33 @@ fun dayLabel(dayStartMillis: Long, nowMillis: Long, zone: TimeZone): String {
         "${day.get(Calendar.YEAR)}-$monthDay"
     }
     return "$prefix ${WEEKDAYS[day.get(Calendar.DAY_OF_WEEK) - 1]}"
+}
+
+fun dayLabel(
+    dayStartMillis: Long,
+    nowMillis: Long,
+    zone: TimeZone,
+    strings: LibraryStrings,
+): String {
+    val today = dayStartOf(nowMillis, zone)
+    if (dayStartMillis == today) return strings.dayToday
+
+    val yesterday = Calendar.getInstance(zone).apply {
+        timeInMillis = today
+        add(Calendar.DAY_OF_YEAR, -1)
+    }.timeInMillis
+    if (dayStartMillis == yesterday) return strings.dayYesterday
+
+    val day = Calendar.getInstance(zone).apply { timeInMillis = dayStartMillis }
+    val now = Calendar.getInstance(zone).apply { timeInMillis = nowMillis }
+    val monthDay = SimpleDateFormat("MM-dd", Locale.US).format(Date(dayStartMillis))
+    val prefix = if (day.get(Calendar.YEAR) == now.get(Calendar.YEAR)) {
+        monthDay
+    } else {
+        "${day.get(Calendar.YEAR)}-$monthDay"
+    }
+    val weekdays = strings.weekdays.takeIf { it.size == 7 } ?: WEEKDAYS
+    return "$prefix ${weekdays[day.get(Calendar.DAY_OF_WEEK) - 1]}"
 }
 
 /**

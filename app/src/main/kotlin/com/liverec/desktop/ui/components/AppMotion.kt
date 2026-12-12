@@ -20,11 +20,19 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.sun.jna.Function
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Platform
+import com.sun.jna.ptr.IntByReference
 
 /**
  * 桌面端动效规范中心：
@@ -41,7 +49,7 @@ object AppMotion {
     const val DrillEnterMs = 220
     const val DrillExitMs = 130
     const val ModalFadeMs = 190
-    const val ThemeRevealDurationMs = 420
+    const val ThemeRevealDurationMs = 500
     const val ThemeReducedFadeMs = 200
 
     /** 流体强减速曲线（Emil Kowalski / Apple UI 黄金曲线）：起势利落、尾段修长柔润。 */
@@ -53,8 +61,8 @@ object AppMotion {
     /** iOS / macOS 抽屉与层级推拉曲线：极具张力的弧度起势与绒面减速落地。 */
     val EaseDrawer: Easing = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 
-    /** 主题晨曦破晓 / 暮色收拢扩散缓动：即刻响应起势 + 柔顺绒面减速收尾，消除起步发粘感。 */
-    val ThemeRevealEasing: Easing = EaseOutFluid
+    /** 主题光学扩散/收拢缓动：柔和舒展起势、顺滑线性穿越主视野、安静绒面收尾，消除闪切突兀感。 */
+    val ThemeRevealEasing: Easing = CubicBezierEasing(0.32f, 0.08f, 0.22f, 1f)
 
     fun <T> quickTween(durationMs: Int = 120): TweenSpec<T> =
         tween(durationMillis = durationMs, easing = EaseOutFluid)
@@ -183,3 +191,19 @@ fun isDrillForwardTransition(fromOpen: Boolean, toOpen: Boolean): Boolean =
 /** Empty option lists and disabled controls must not open an unusable menu. */
 fun canOpenDropdown(options: List<*>, enabled: Boolean): Boolean =
     enabled && options.isNotEmpty()
+
+/** 读取 Windows 客户区动效与当前协程动画倍率，统一用于遵守系统「减弱动效」开关。 */
+@Composable
+fun rememberRecordingPulseAllowed(): Boolean {
+    val appScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val systemAllowsAnimation = remember(windowFocused) {
+        if (!Platform.isWindows()) true else runCatching {
+            val enabled = IntByReference()
+            val getParameters = NativeLibrary.getInstance("user32").getFunction("SystemParametersInfoW", Function.ALT_CONVENTION)
+            val success = getParameters.invokeInt(arrayOf(0x1042 /* SPI_GETCLIENTAREAANIMATION */, 0, enabled, 0))
+            success == 0 || enabled.value != 0
+        }.getOrDefault(true)
+    }
+    return systemAllowsAnimation && (appScale?.scaleFactor ?: 1f) > 0f
+}

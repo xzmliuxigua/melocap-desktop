@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -211,8 +213,16 @@ fun DesktopStatePanel(
                         textAlign = TextAlign.Center,
                     )
                     if (onRetry != null) {
-                        DesktopTonalButton(onClick = onRetry) {
-                            Text(state.retryLabel, color = AppleColors.Accent, fontSize = 12.sp)
+                        val retryText = if (state.retryLabel == "重试") {
+                            LocalAppStrings.current.actionRetry
+                        } else {
+                            state.retryLabel
+                        }
+                        DesktopTonalButton(
+                            onClick = onRetry,
+                            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Text(retryText, color = AppleColors.Accent, fontSize = 12.sp)
                         }
                     }
                     action?.invoke()

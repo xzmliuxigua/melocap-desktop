@@ -48,7 +48,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -165,6 +164,24 @@ private class PassCardHoverState {
     fun normY(): Float = if (heightPx > 1f) ((pointerY / heightPx) * 2f - 1f).coerceIn(-1f, 1f) else 0f
 }
 
+internal fun pastelLightCardTint(raw: Color, accent: Color): Color {
+    val maxC = maxOf(raw.red, raw.green, raw.blue)
+    val minC = minOf(raw.red, raw.green, raw.blue)
+    val chroma = maxC - minC
+    // 低饱和/暗灰头像先融入平台品牌色避免发灰发褐，再适度提亮作清透浅彩底色
+    val hueReady = if (chroma < 0.10f || maxC < 0.30f) {
+        lerp(raw, accent, 0.55f)
+    } else {
+        raw
+    }
+    val luma = 0.2126f * hueReady.red + 0.7152f * hueReady.green + 0.0722f * hueReady.blue
+    return if (luma < 0.48f) {
+        lerp(hueReady, Color.White, ((0.48f - luma) * 0.72f).coerceIn(0f, 0.42f))
+    } else {
+        hueReady
+    }
+}
+
 private fun computePassCardSplitPx(
     cardWidthPx: Int,
     density: Density,
@@ -178,8 +195,8 @@ private fun computePassCardSplitPx(
     val avatarBleedWidthDp = if (isDark) {
         (avatarWidthDp + 58.dp).coerceAtMost(maxWidthDp * 0.72f)
     } else {
-        // 浅色下严格在正文起点（avatarWidth + 8.dp）前收束溶出，避免头像灰影渗入文字底区
-        (avatarWidthDp + 8.dp).coerceAtMost(maxWidthDp * 0.56f)
+        // 浅色实体头像于右栏正文起笔（avatarWidthDp + 8dp）近旁完成溶出，窄双列卡下也不把暗头像渗到文本底下；整体柔彩由底层 1A 渐变渲染保证
+        (avatarWidthDp + 10.dp).coerceAtMost(maxWidthDp * 0.62f)
     }
     avatarWidthDp.roundToPx() to avatarBleedWidthDp.roundToPx()
 }
@@ -335,11 +352,15 @@ internal fun PlatformPassCard(
                 }
                 .let { mod ->
                     if (!isDark) {
-                        mod.shadow(
-                            elevation = 3.dp,
+                        val shadowAccent = lerp(Color(0xFF0F172A), platformAccent, 0.20f)
+                        mod.softCardShadow(
                             shape = PassCardShape,
-                            ambientColor = Color(0xFF141826).copy(alpha = 0.075f),
-                            spotColor = Color(0xFF141826).copy(alpha = 0.11f),
+                            ambientColor = shadowAccent.copy(alpha = if (selected || row.activeRecording) 0.075f else 0.052f),
+                            ambientBlur = 5.2.dp,
+                            ambientOffsetY = 3.0.dp,
+                            contactColor = Color(0xFF0F172A).copy(alpha = 0.055f),
+                            contactBlur = 1.3.dp,
+                            contactOffsetY = 1.0.dp,
                         )
                     } else mod
                 }
@@ -350,7 +371,7 @@ internal fun PlatformPassCard(
                     width = if (isDark) {
                         if (selected || row.activeRecording) 1.1.dp else 0.8.dp
                     } else {
-                        if (selected || row.activeRecording) 1.25.dp else 1.0.dp
+                        if (selected || row.activeRecording) 1.25.dp else 0.95.dp
                     },
                     color = if (isDark) {
                         when {
@@ -360,9 +381,9 @@ internal fun PlatformPassCard(
                         }
                     } else {
                         when {
-                            selected -> platformAccent.copy(alpha = 0.68f)
-                            row.activeRecording -> StatusColors.Recording.copy(alpha = 0.54f)
-                            else -> Color(0xFFD5DBE6)
+                            selected -> platformAccent.copy(alpha = 0.72f)
+                            row.activeRecording -> StatusColors.Recording.copy(alpha = 0.56f)
+                            else -> lerp(Color(0xFFC2CCDC), platformAccent, 0.18f)
                         }
                     },
                     shape = PassCardShape,
@@ -372,10 +393,9 @@ internal fun PlatformPassCard(
                 Layout(
                     modifier = Modifier.fillMaxSize(),
                     content = {
-                        // 1. 裁切艺术背景层（点击挂载在背景层而非最外层，避免 clickable(mergeDescendants=true) 吞掉 monitor-pulse testTag）
+                        // 1. 艺术背景层（点击挂载在背景层而非最外层，避免 clickable(mergeDescendants=true) 吞掉 monitor-pulse testTag）
                         Layout(
                             modifier = Modifier
-                                .clip(PassCardShape)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(
                                     interactionSource = cardInteraction,
@@ -387,6 +407,7 @@ internal fun PlatformPassCard(
                                 Spacer(
                                     modifier = Modifier.drawWithCache {
                                         val endColor = platformSecondary ?: platformAccent
+                                        val lightAvatarTint = pastelLightCardTint(avatarColor, endColor)
                                         val (avatarWidthPxInt, _) = computePassCardSplitPx(size.width.roundToInt(), this, isDark)
                                         val staticBrushes = if (isDark) {
                                             val selBoost = if (selected) 0.05f else 0f
@@ -409,28 +430,29 @@ internal fun PlatformPassCard(
                                                 ),
                                             )
                                         } else {
-                                            val selBoost = if (selected) 0.024f else 0f
+                                            val selBoost = if (selected) 0.05f else 0f
                                             listOf(
-                                                Brush.horizontalGradient(
-                                                    0.00f to Color.Transparent,
-                                                    0.72f to Color.Transparent,
-                                                    0.90f to platformAccent.copy(alpha = 0.022f + selBoost * 0.4f),
-                                                    1.00f to platformAccent.copy(alpha = 0.048f + selBoost * 0.7f),
-                                                    startX = 0f,
-                                                    endX = size.width,
+                                                Brush.linearGradient(
+                                                    0.00f to lightAvatarTint.copy(alpha = 0.24f + selBoost),
+                                                    0.36f to lightAvatarTint.copy(alpha = 0.19f + selBoost * 0.8f),
+                                                    0.58f to lerp(lightAvatarTint, endColor, 0.46f).copy(alpha = 0.145f + selBoost * 0.6f),
+                                                    0.80f to endColor.copy(alpha = 0.135f + selBoost * 0.6f),
+                                                    1.00f to platformAccent.copy(alpha = 0.175f + selBoost),
+                                                    start = Offset(0f, 0f),
+                                                    end = Offset(size.width, size.height * 0.34f),
                                                 ),
                                                 Brush.radialGradient(
-                                                    0.00f to platformAccent.copy(alpha = 0.055f + selBoost * 0.6f),
-                                                    0.55f to platformAccent.copy(alpha = 0.018f + selBoost * 0.25f),
+                                                    0.00f to lightAvatarTint.copy(alpha = 0.135f),
+                                                    0.55f to lerp(lightAvatarTint, endColor, 0.50f).copy(alpha = 0.055f),
                                                     1.00f to Color.Transparent,
-                                                    center = Offset(size.width, size.height * 0.92f),
-                                                    radius = (size.width * 0.30f).coerceAtLeast(1f),
+                                                    center = Offset(avatarWidthPxInt * 0.92f, size.height * 0.50f),
+                                                    radius = (size.width * 0.48f).coerceAtLeast(1f),
                                                 ),
                                             )
                                         }
-                                        val hoverRadius = (if (isDark) 240.dp else 210.dp).toPx()
-                                        val hoverTint = if (isDark) endColor else platformAccent
-                                        val hoverPeakAlpha = if (isDark) 0.22f else 0.065f
+                                        val hoverRadius = (if (isDark) 240.dp else 225.dp).toPx()
+                                        val hoverTint = if (isDark) endColor else lerp(lightAvatarTint, endColor, 0.50f)
+                                        val hoverPeakAlpha = if (isDark) 0.22f else 0.13f
                                         onDrawBehind {
                                             for (brush in staticBrushes) {
                                                 drawRect(brush = brush)
@@ -475,16 +497,12 @@ internal fun PlatformPassCard(
                                         val outerBorderPx = if (isDark) {
                                             if (selected || row.activeRecording) 1.1.dp else 0.8.dp
                                         } else {
-                                            if (selected || row.activeRecording) 1.25.dp else 1.0.dp
+                                            if (selected || row.activeRecording) 1.25.dp else 0.95.dp
                                         }.toPx()
-                                        val darkTopBrush = if (isDark) {
-                                            Brush.verticalGradient(
-                                                0.0f to Color.White.copy(alpha = 0.14f),
-                                                0.38f to Color.Transparent,
-                                            )
-                                        } else {
-                                            null
-                                        }
+                                        val topRimBrush = Brush.verticalGradient(
+                                            0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.76f),
+                                            0.38f to Color.Transparent,
+                                        )
                                         val stroke1 = Stroke(width = 1.dp.toPx())
                                         val strokeGlow = Stroke(width = (if (isDark) 1.6.dp else 1.4.dp).toPx())
                                         val innerInset = outerBorderPx + stroke1.width * 0.5f
@@ -529,15 +547,13 @@ internal fun PlatformPassCard(
                                             // 1D. 品牌水印层
                                             drawContent()
                                             // 1E. 顶部受光高光内描边与光标追光流光边框（整体内缩至外层不透明边框以内，确保真实可见）
-                                            if (darkTopBrush != null) {
-                                                drawRoundRect(
-                                                    brush = darkTopBrush,
-                                                    topLeft = innerTopLeft,
-                                                    size = innerSize,
-                                                    cornerRadius = innerRadius,
-                                                    style = stroke1,
-                                                )
-                                            }
+                                            drawRoundRect(
+                                                brush = topRimBrush,
+                                                topLeft = innerTopLeft,
+                                                size = innerSize,
+                                                cornerRadius = innerRadius,
+                                                style = stroke1,
+                                            )
                                             if (g > 0.01f) {
                                                 if (isDark) {
                                                     drawRoundRect(
@@ -672,7 +688,7 @@ internal fun PlatformPassCard(
                                     text = streamer.roomId,
                                     style = TabularNumberStyle,
                                     fontSize = 11.sp,
-                                    color = if (isDark) AppleColors.LabelTertiary else Color(0xFF565C6E),
+                                    color = if (isDark) AppleColors.LabelTertiary else Color(0xFF454B5C),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -715,7 +731,7 @@ internal fun PlatformPassCard(
                                     entry?.title?.takeIf { it.isNotBlank() && it != label }?.let { title ->
                                         Text(
                                             text = title,
-                                            color = if (isDark) AppleColors.LabelSecondary else Color(0xFF4F5566),
+                                            color = if (isDark) AppleColors.LabelSecondary else Color(0xFF474D5D),
                                             fontSize = 11.sp,
                                             lineHeight = 15.sp,
                                             maxLines = 1,
@@ -760,7 +776,7 @@ internal fun PlatformPassCard(
                                                             fontSize = 11.sp,
                                                             lineHeight = 14.sp,
                                                             style = TabularNumberStyle,
-                                                            color = if (isDark) AppleColors.LabelTertiary else Color(0xFF6B7182),
+                                                            color = if (isDark) AppleColors.LabelTertiary else Color(0xFF4F5566),
                                                         )
                                                     }
                                                     MonitorMetric(value)
@@ -1024,11 +1040,11 @@ private fun LightPassStatusBadge(
 ) {
     val palette = when (status.tone) {
         DesktopStatusTone.Neutral -> LightStatusBadgePalette(
-            background = Color(0xFFF2F4F8),
-            border = Color(0xFFD5DBE6),
-            iconBg = Color(0xFFE3E7F0),
-            iconTint = Color(0xFF5D6475),
-            labelColor = Color(0xFF2B303E),
+            background = Color(0xECFFFFFF),
+            border = Color(0xFFC4CEDE),
+            iconBg = Color(0xFFE7ECF5),
+            iconTint = Color(0xFF565E70),
+            labelColor = Color(0xFF232836),
         )
         DesktopStatusTone.Info -> LightStatusBadgePalette(
             background = Color(0xFFEEF5FF),
@@ -1129,10 +1145,10 @@ private fun LightPassCardButton(
     val bg by animateColorAsState(
         targetValue = when {
             ghost -> Color.Transparent
-            tonal && danger -> if (hovered) Color(0xFFFFE2DF) else Color(0xFFFFF0EF)
-            tonal -> if (hovered) lerp(Color(0xFFE7EBF3), accentTint, 0.08f) else Color(0xFFF1F3F8)
-            danger -> if (hovered) Color(0xFFFFF0EF) else AppleColors.CardBackground
-            else -> if (hovered) Color(0xFFF3F5FA) else AppleColors.CardBackground
+            tonal && danger -> if (hovered) Color(0xF5FFE2DF) else Color(0xEEFFF0EF)
+            tonal -> if (hovered) lerp(Color(0xFFFFFFFF), accentTint, 0.12f).copy(alpha = 0.96f) else Color.White.copy(alpha = 0.80f)
+            danger -> if (hovered) Color(0xF5FFF0EF) else Color.White.copy(alpha = 0.84f)
+            else -> if (hovered) Color(0xF5F6F8FC) else Color.White.copy(alpha = 0.84f)
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "light_pass_btn_bg",
@@ -1141,10 +1157,10 @@ private fun LightPassCardButton(
         targetValue = when {
             focused -> focusColor
             ghost -> Color.Transparent
-            tonal && danger -> if (hovered) AppleColors.SystemRed.copy(alpha = 0.54f) else Color(0xFFF3B8B3)
-            tonal -> if (hovered) lerp(Color(0xFFBAC3D4), accentTint, 0.32f) else Color(0xFFD2D8E4)
+            tonal && danger -> if (hovered) AppleColors.SystemRed.copy(alpha = 0.56f) else Color(0xFFF3B8B3)
+            tonal -> if (hovered) lerp(Color(0xFFB3BED0), accentTint, 0.42f) else lerp(Color(0xFFC4CEDE), accentTint, 0.18f)
             danger -> if (hovered) AppleColors.SystemRed.copy(alpha = 0.58f) else AppleColors.SystemRed.copy(alpha = 0.36f)
-            else -> if (hovered) Color(0xFFBAC3D4) else Color(0xFFD2D8E4)
+            else -> if (hovered) Color(0xFFB3BED0) else Color(0xFFC4CEDE)
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "light_pass_btn_border",
@@ -1692,8 +1708,8 @@ private fun PassAvatarBleedCore(
                             colors = intArrayOf(
                                 0x00000000,
                                 0x00000000,
-                                cardBg.copy(alpha = 0.45f).toArgb(),
-                                cardBg.copy(alpha = 0.92f).toArgb(),
+                                lerp(pastelLightCardTint(baseColor, blendAccent), blendAccent, 0.42f).copy(alpha = 0.18f).toArgb(),
+                                blendAccent.copy(alpha = 0.10f).toArgb(),
                             ),
                             rect = fullRect,
                         )

@@ -1,43 +1,89 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.screens.MediaLoadState
 import com.liverec.desktop.ui.screens.MediaViewMode
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DarkAppColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 @Composable
 internal fun MediaViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) -> Unit) {
-    DesktopSegmentedControl(MediaViewMode.entries, mode,
-        labelFor = { if (it == MediaViewMode.Grid) "缩略图" else "列表" }, onSelect = onChange, slotWidth = 64.dp)
+    val ls = LocalAppStrings.current.library
+    val gridLabel = ls.viewGrid
+    val listLabel = ls.viewList
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val minSlotWidth = when (ls.language) {
+        AppLanguage.ZH_CN, AppLanguage.ZH_TW, AppLanguage.KO -> 68.dp
+        AppLanguage.EN, AppLanguage.JA, AppLanguage.ES, AppLanguage.FR, AppLanguage.DE -> 82.dp
+        AppLanguage.RU -> 96.dp
+    }
+    val measuredSlotWidth = remember(gridLabel, listLabel, density) {
+        val style = TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        val maxTextPx = maxOf(
+            textMeasurer.measure(AnnotatedString(gridLabel), style = style).size.width,
+            textMeasurer.measure(AnnotatedString(listLabel), style = style).size.width,
+        )
+        with(density) { maxTextPx.toDp() } + 24.dp
+    }
+    DesktopSegmentedControl(
+        options = MediaViewMode.entries,
+        selected = mode,
+        labelFor = { if (it == MediaViewMode.Grid) gridLabel else listLabel },
+        onSelect = onChange,
+        slotWidth = maxOf(minSlotWidth, measuredSlotWidth),
+    )
 }
+
+internal enum class MediaLoadKind { LIBRARY, EXPORT }
 
 @Composable
 internal fun MediaLoadPanel(
@@ -47,17 +93,68 @@ internal fun MediaLoadPanel(
     modifier: Modifier = Modifier,
     onRetry: () -> Unit,
     onClear: () -> Unit,
+    loadKind: MediaLoadKind? = null,
+    emptyAction: (@Composable () -> Unit)? = null,
 ) {
+    val strings = LocalAppStrings.current
+    val ls = strings.library
+    val resolvedKind = loadKind ?: when {
+        kind == "录播" -> MediaLoadKind.LIBRARY
+        kind == "作品" || kind == "导出作品" -> MediaLoadKind.EXPORT
+        else -> null
+    }
+    val isRecordingKind = resolvedKind == MediaLoadKind.LIBRARY
+    val isExportKind = resolvedKind == MediaLoadKind.EXPORT
+
     when (state) {
         MediaLoadState.Loading -> DesktopStatePanel(DesktopContentState.Loading, modifier)
-        MediaLoadState.Error -> DesktopStatePanel(DesktopContentState.Error("无法读取$kind",
-            error?.message?.takeIf { it.isNotBlank() } ?: "请检查媒体目录是否可访问，再重试。"), modifier, onRetry)
-        MediaLoadState.NoMatch -> DesktopStatePanel(DesktopContentState.Empty(Icons.Default.SearchOff,
-            "没有符合条件的$kind", "更换关键词或清除当前筛选，已有文件不会被删除。"), modifier,
-            action = { TextButton(onClick = onClear) { Text("清除筛选") } })
-        MediaLoadState.Empty -> DesktopStatePanel(DesktopContentState.Empty(Icons.Default.VideoLibrary,
-            if (kind == "录播") "还没有录到任何文件" else "还没有导出作品",
-            if (kind == "录播") "去「主播监控」页添加直播间，开启录制。" else "在媒体库切片，或在剪辑专区导出成片后显示在这里。"), modifier)
+        MediaLoadState.Error -> {
+            val errorTitle = when {
+                isRecordingKind -> ls.loadErrorLibraryTitle
+                isExportKind -> ls.loadErrorExportTitle
+                ls.language == AppLanguage.ZH_CN -> "无法读取$kind"
+                else -> ls.loadErrorExportTitle
+            }
+            val errorMessage = error?.message?.takeIf { it.isNotBlank() } ?: ls.loadErrorDefaultSubtitle
+            DesktopStatePanel(
+                state = DesktopContentState.Error(
+                    title = errorTitle,
+                    message = errorMessage,
+                    retryLabel = strings.actionRetry,
+                ),
+                modifier = modifier,
+                onRetry = onRetry,
+            )
+        }
+        MediaLoadState.NoMatch -> {
+            val noMatchTitle = when {
+                isRecordingKind -> ls.noMatchLibraryTitle
+                isExportKind -> ls.noMatchExportTitle
+                ls.language == AppLanguage.ZH_CN -> "没有符合条件的$kind"
+                else -> ls.noMatchExportTitle
+            }
+            DesktopStatePanel(
+                state = DesktopContentState.Empty(Icons.Default.SearchOff, noMatchTitle, ls.noMatchSubtitle),
+                modifier = modifier,
+                action = {
+                    TextButton(
+                        onClick = onClear,
+                        modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
+                    ) {
+                        Text(ls.actionClearFilter)
+                    }
+                },
+            )
+        }
+        MediaLoadState.Empty -> {
+            val emptyTitle = if (isRecordingKind) ls.emptyLibraryTitle else ls.emptyExportTitle
+            val emptySubtitle = if (isRecordingKind) ls.emptyLibrarySubtitle else ls.emptyExportSubtitle
+            DesktopStatePanel(
+                state = DesktopContentState.Empty(Icons.Default.VideoLibrary, emptyTitle, emptySubtitle),
+                modifier = modifier,
+                action = emptyAction,
+            )
+        }
         MediaLoadState.Ready -> Unit
     }
 }
@@ -65,16 +162,24 @@ internal fun MediaLoadPanel(
 /** Honest placeholder: it never substitutes a stock picture for actual media. */
 @Composable
 internal fun MediaThumbnailPlaceholder(loading: Boolean, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.background(AppleColors.SurfaceElevated).padding(8.dp),
-        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    val ls = LocalAppStrings.current.library
+    Column(
+        modifier.background(AppleColors.SurfaceElevated).padding(8.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         if (loading) {
             CircularProgressIndicator(Modifier.size(18.dp), color = AppleColors.Accent, strokeWidth = 2.dp)
-            Text("缩略图生成中", color = AppleColors.LabelSecondary, fontSize = 11.sp, lineHeight = 16.sp)
+            Text(ls.thumbnailGenerating, color = AppleColors.LabelSecondary, fontSize = 11.sp, lineHeight = 16.sp)
         } else {
             Icon(Icons.Default.VideoLibrary, null, Modifier.size(20.dp), tint = AppleColors.LabelSecondary)
-            Text("缩略图不可用", color = AppleColors.LabelSecondary, fontSize = 11.sp, lineHeight = 16.sp)
-            TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) {
-                Text("重试缩略图", fontSize = 11.sp, lineHeight = 16.sp)
+            Text(ls.thumbnailUnavailable, color = AppleColors.LabelSecondary, fontSize = 11.sp, lineHeight = 16.sp)
+            TextButton(
+                onClick = onRetry,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                modifier = Modifier.height(26.dp).pointerHoverIcon(PointerIcon.Hand),
+            ) {
+                Text(ls.retryThumbnail, fontSize = 11.sp, lineHeight = 16.sp)
             }
         }
     }
@@ -93,14 +198,14 @@ internal fun VideoDurationBadge(
     val isDark = AppleColors.isDark
     val shape = RoundedCornerShape(if (compact) 5.dp else 7.dp)
     val bg = when {
-        onImage -> Color(0xE00B0D14)
-        isDark -> Color(0xFF202430)
+        onImage -> DarkAppColors.windowBackground.copy(alpha = 0.88f)
+        isDark -> AppleColors.SurfaceElevated
         else -> AppleColors.CardBackground.copy(alpha = 0.96f)
     }
     val border = when {
         onImage -> Color.White.copy(alpha = 0.24f)
         isDark -> Color.White.copy(alpha = 0.20f)
-        else -> Color(0xFF141826).copy(alpha = 0.18f)
+        else -> AppleColors.HairlineBorderLight
     }
     val ink = if (onImage) Color.White else AppleColors.LabelPrimary
     val iconTint = if (onImage) Color.White.copy(alpha = 0.92f) else AppleColors.Accent
@@ -152,20 +257,94 @@ internal fun MediaListItem(
     onRetryThumbnail: () -> Unit,
     modifier: Modifier = Modifier,
     playable: Boolean = true,
-    detailLabel: String = "详情",
+    detailLabel: String = LocalAppStrings.current.library.listItemDetail,
     onActivate: () -> Unit = onDetail,
     durationLabel: String? = null,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
 ) {
-    Row(modifier.fillMaxWidth().clip(AppDimens.RadiusCard).background(AppleColors.CardBackground)
-        .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusCard)
-        .semantics {
-            contentDescription = "$title · $description"
-            this[androidx.compose.ui.semantics.SemanticsProperties.Text] = listOf(androidx.compose.ui.text.AnnotatedString("$title · $description"))
+    val ls = LocalAppStrings.current.library
+    val isDark = AppleColors.isDark
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val activeSelected = selectionMode && selected
+    val bg by animateColorAsState(
+        targetValue = when {
+            activeSelected -> AppleColors.AccentSoft.copy(alpha = if (isDark) 0.58f else 0.78f)
+            hovered -> AppleColors.CardHover
+            else -> AppleColors.CardBackground
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "media_list_item_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            activeSelected -> AppleColors.Accent.copy(alpha = 0.68f)
+            hovered -> AppleColors.HairlineBorderLight
+            else -> AppleColors.HairlineBorder
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "media_list_item_border",
+    )
+    val effectiveOnClick = if (selectionMode && onToggleSelect != null) onToggleSelect else onActivate
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .desktopPressScale(interaction, targetScale = 0.992f)
+            .clip(AppDimens.RadiusCard)
+            .background(bg)
+            .border(if (activeSelected) 1.1.dp else 0.8.dp, border, AppDimens.RadiusCard)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .semantics {
+                contentDescription = "$title · $description"
+                this[SemanticsProperties.Text] = listOf(AnnotatedString("$title · $description"))
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = effectiveOnClick,
+            )
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selectionMode) {
+            val checkShape = RoundedCornerShape(6.dp)
+            val checkFill by animateColorAsState(
+                targetValue = if (selected) AppleColors.Accent else AppleColors.SurfaceElevated.copy(alpha = 0.65f),
+                animationSpec = AppMotion.quickTween(),
+                label = "media_list_item_check_bg",
+            )
+            val checkBorder by animateColorAsState(
+                targetValue = if (selected) AppleColors.Accent else AppleColors.HairlineBorderLight,
+                animationSpec = AppMotion.quickTween(),
+                label = "media_list_item_check_border",
+            )
+            AppTooltip(ls.selectionToggleTooltip) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(checkShape)
+                        .background(checkFill)
+                        .border(1.dp, checkBorder, checkShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = if (isDark) DarkAppColors.windowBackground else Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
         }
-        .clickable(role = Role.Button, onClick = onActivate).padding(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(128.dp).height(78.dp).clip(AppDimens.RadiusControl)) {
-            if (thumbnail != null) Image(thumbnail, "本文件缩略图", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (thumbnail != null) Image(thumbnail, ls.thumbnailSemanticDesc, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else MediaThumbnailPlaceholder(thumbnailLoading, onRetryThumbnail, Modifier.fillMaxSize())
             if (!durationLabel.isNullOrBlank()) {
                 VideoDurationBadge(
@@ -178,20 +357,49 @@ internal fun MediaListItem(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AppTooltip(title) {
-                Text(title, color = AppleColors.LabelPrimary, fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    title,
+                    color = AppleColors.LabelPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(description, color = AppleColors.LabelSecondary, fontSize = 12.sp, lineHeight = 18.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(metadata, color = AppleColors.LabelSecondary, style = TabularNumberStyle, fontSize = 11.sp, lineHeight = 17.sp)
+            Text(
+                description,
+                color = AppleColors.LabelSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                metadata,
+                color = AppleColors.LabelSecondary,
+                style = TabularNumberStyle,
+                fontSize = 11.sp,
+                lineHeight = 17.sp,
+            )
         }
-        AppTooltip("播放该文件") {
-            IconButton(onClick = onPlay, enabled = playable, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.PlayArrow, "播放该文件", tint = if (playable) AppleColors.Accent else AppleColors.LabelTertiary)
+        if (!selectionMode) {
+            AppTooltip(ls.listItemPlayTooltip) {
+                IconButton(
+                    onClick = onPlay,
+                    enabled = playable,
+                    modifier = Modifier.size(32.dp).pointerHoverIcon(if (playable) PointerIcon.Hand else PointerIcon.Default),
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        ls.listItemPlayTooltip,
+                        tint = if (playable) AppleColors.Accent else AppleColors.LabelTertiary,
+                    )
+                }
             }
-        }
-        DesktopSecondaryButton(onClick = onDetail, contentPadding = PaddingValues(horizontal = 8.dp)) {
-            Text(detailLabel, fontSize = 12.sp, lineHeight = 18.sp)
+            DesktopSecondaryButton(onClick = onDetail, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(detailLabel, fontSize = 12.sp, lineHeight = 18.sp)
+            }
         }
     }
 }

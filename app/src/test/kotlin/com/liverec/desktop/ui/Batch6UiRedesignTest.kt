@@ -827,4 +827,143 @@ class Batch6UiRedesignTest {
             awtWindow.dispose()
         }
     }
+
+    @Test
+    fun `monitor right drawer preserves two columns cleanly at 1030dp`() {
+        val streamers = sampleStreamers()
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(1030, 680), 1f) {
+                LiveRecDesktopTheme(isDark = false) {
+                    Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                        MonitorWorkbench(
+                            streamers = streamers,
+                            statuses = emptyMap(),
+                            activeSessions = emptyList(),
+                            directory = emptyMap(),
+                            config = MonitorConfig(),
+                            isMonitoring = true,
+                            allowRecordingPulse = false,
+                            onAdd = {},
+                            onBatchCheck = {},
+                            onManualRecord = {},
+                            onSniffer = {},
+                            onToggleScheduling = {},
+                            onRoomAction = { _, _ -> },
+                            onOpenSettings = {},
+                            wideThreshold = 820.dp,
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val s1Before = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s1"
+                }
+                val s2Before = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s2"
+                }
+                assertTrue("1030dp 下应找到 s1 详情入口", s1Before != null)
+                assertTrue("1030dp 下应找到 s2 详情入口", s2Before != null)
+                assertTrue(
+                    "打开检视栏前 1030dp 应呈双列并排布局",
+                    kotlin.math.abs(s1Before!!.boundsInRoot.top - s2Before!!.boundsInRoot.top) < 6f &&
+                        s2Before.boundsInRoot.left > s1Before.boundsInRoot.right,
+                )
+                scene.capture("batch6-monitor-light-1030.png")
+
+                s1Before.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke()
+                scene.render()
+
+                val detail = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-detail"
+                }
+                val s1After = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s1"
+                }
+                val s2After = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s2"
+                }
+                assertTrue("点击详情后应显示右侧检视栏", detail != null)
+                assertTrue("打开检视栏后 s1/s2 仍应存在", s1After != null && s2After != null)
+                assertTrue(
+                    "1030dp 展开检视栏后左区仍应保持双列不塌缩且不被检视栏遮挡",
+                    kotlin.math.abs(s1After!!.boundsInRoot.top - s2After!!.boundsInRoot.top) < 6f &&
+                        s2After.boundsInRoot.left > s1After.boundsInRoot.right &&
+                        s2After.boundsInRoot.right <= detail!!.boundsInRoot.left + 2f,
+                )
+                scene.capture("batch6-monitor-light-1030-detail.png")
+            }
+        }
+    }
+
+    @Test
+    fun `full desktop shell at 1030x680 with 196dp sidebar preserves two 255dp columns when inspector opens`() {
+        val streamers = sampleStreamers()
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(1030, 680), 1f) {
+                LiveRecDesktopTheme(isDark = false) {
+                    Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                        Box(Modifier.width(196.8.dp).fillMaxHeight().background(AppleColors.SidebarBackground))
+                        Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            MonitorWorkbench(
+                                streamers = streamers,
+                                statuses = emptyMap(),
+                                activeSessions = emptyList(),
+                                directory = emptyMap(),
+                                config = MonitorConfig(),
+                                isMonitoring = true,
+                                allowRecordingPulse = false,
+                                onAdd = {},
+                                onBatchCheck = {},
+                                onManualRecord = {},
+                                onSniffer = {},
+                                onToggleScheduling = {},
+                                onRoomAction = { _, _ -> },
+                                onOpenSettings = {},
+                                wideThreshold = 820.dp,
+                            )
+                        }
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val s1Before = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s1"
+                }
+                val s2Before = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s2"
+                }
+                assertTrue("全壳 1030x680 下应呈现 s1/s2", s1Before != null && s2Before != null)
+                assertTrue(
+                    "全壳 1030x680 开检视栏前应为双列布局",
+                    kotlin.math.abs(s1Before!!.boundsInRoot.top - s2Before!!.boundsInRoot.top) < 6f &&
+                        s2Before.boundsInRoot.left > s1Before.boundsInRoot.right,
+                )
+
+                s1Before.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke()
+                scene.render()
+
+                val detail = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-detail"
+                }
+                val s1After = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s1"
+                }
+                val s2After = scene.semanticsNodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-details:s2"
+                }
+                assertTrue("全壳 1030x680 点击后应展开右侧检视栏", detail != null)
+                assertTrue(
+                    "全壳 1030x680（含 196.8dp 侧栏）展开检视栏后 255dp 窄卡仍应保持双列不塌缩且不被检视栏遮挡",
+                    s1After != null &&
+                        s2After != null &&
+                        kotlin.math.abs(s1After.boundsInRoot.top - s2After.boundsInRoot.top) < 6f &&
+                        s2After.boundsInRoot.left > s1After.boundsInRoot.right &&
+                        s2After.boundsInRoot.right <= detail!!.boundsInRoot.left + 2f,
+                )
+                scene.capture("batch6-monitor-shell-light-1030-detail.png")
+            }
+        }
+    }
 }
