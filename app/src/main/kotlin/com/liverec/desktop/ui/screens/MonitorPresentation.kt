@@ -14,8 +14,12 @@ import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.DesktopStatusModel
 import com.liverec.desktop.ui.components.DesktopStatusTone
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.MonitorStrings
+import com.liverec.desktop.ui.i18n.monitorStringsFor
 
 enum class MonitorUiStatus(val label: String) {
     Offline("未开播"),
@@ -27,6 +31,77 @@ enum class MonitorUiStatus(val label: String) {
     WatchOnly("仅监听"),
     Backoff("连接重试"),
     Dead("暂不可用"),
+}
+
+fun MonitorUiStatus.localizedLabel(ms: MonitorStrings): String = when (this) {
+    MonitorUiStatus.Offline -> ms.statusOffline
+    MonitorUiStatus.Unknown -> ms.statusUnknown
+    MonitorUiStatus.Checking -> ms.statusChecking
+    MonitorUiStatus.Recording -> ms.statusRecording
+    MonitorUiStatus.ReplayBuffering -> ms.statusReplayBuffering
+    MonitorUiStatus.Queued -> ms.statusQueued
+    MonitorUiStatus.WatchOnly -> ms.statusWatchOnly
+    MonitorUiStatus.Backoff -> ms.statusBackoff
+    MonitorUiStatus.Dead -> ms.statusDead
+}
+
+private val QUEUE_FULL_NOTE_REGEX = Regex("""^已开播，但并发额度已满（(.+?)）$""")
+private val CONSECUTIVE_FAIL_NOTE_REGEX = Regex("""^连续失败\s*(\d+)\s*次，退避中$""")
+
+/**
+ * Localizes known backend status notes while passing unknown upstream diagnostics through unchanged.
+ */
+internal fun localizeMonitorNote(rawNote: String?, ms: MonitorStrings): String? {
+    val note = rawNote?.takeIf { it.isNotBlank() } ?: return null
+    if (ms.language == AppLanguage.ZH_CN) return note
+    return when (note) {
+        "未开播" -> ms.statusOffline
+        "已开播（设了只监控，不会自动录）" -> ms.noteWatchOnlyLive
+        "已开播，但当前条件不允许录制" -> ms.noteCannotRecord
+        "确认是否已下播…" -> ms.noteCheckingOffline
+        "平台报告该房间不可用" -> ms.noteRoomUnavailable
+        else -> {
+            QUEUE_FULL_NOTE_REGEX.matchEntire(note)?.let { match ->
+                return ms.noteQueueFull(match.groupValues[1])
+            }
+            CONSECUTIVE_FAIL_NOTE_REGEX.matchEntire(note)?.let { match ->
+                val count = match.groupValues[1].toIntOrNull()
+                if (count != null) return ms.noteConsecutiveFailures(count)
+            }
+            note
+        }
+    }
+}
+
+/**
+ * Localizes known quality labels pushed by streaming platforms (`原画`/`蓝光`/`超清`/`高清`/`自动`).
+ */
+internal fun localizeQualityLabel(rawQuality: String, ms: MonitorStrings): String = when (rawQuality.trim()) {
+    "原画" -> ms.qualityLabelSource
+    "蓝光" -> ms.qualityLabelBluRay
+    "超清" -> ms.qualityLabelUhd
+    "高清" -> ms.qualityLabelHd
+    "自动" -> ms.qualityLabelAuto
+    else -> rawQuality
+}
+
+/**
+ * Formats check timestamps into compact localized relative text so narrow inspector rows keep full streamer names.
+ */
+internal fun formatRelativeCheckTime(
+    epochMillis: Long,
+    ms: MonitorStrings,
+    nowMillis: Long = System.currentTimeMillis(),
+): String {
+    if (epochMillis <= 0L) return "-"
+    val diffSeconds = ((nowMillis - epochMillis) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSeconds < 10L -> ms.relativeJustNow
+        diffSeconds < 60L -> ms.relativeSecondsAgo(diffSeconds.toInt())
+        diffSeconds < 3600L -> ms.relativeMinutesAgo((diffSeconds / 60L).toInt())
+        diffSeconds < 86400L -> ms.relativeHoursAgo((diffSeconds / 3600L).toInt())
+        else -> Format.formatShortDate(epochMillis)
+    }
 }
 
 fun monitorUiStatus(
@@ -49,11 +124,15 @@ fun monitorUiStatus(
     }
 }
 
-fun monitorStatusModel(status: MonitorUiStatus, roomStatus: RoomStatus): DesktopStatusModel {
+fun monitorStatusModel(
+    status: MonitorUiStatus,
+    roomStatus: RoomStatus,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): DesktopStatusModel {
     val detail = listOfNotNull(
         roomStatus.lastError?.takeIf { it.isNotBlank() },
-        roomStatus.note?.takeIf { it.isNotBlank() },
-        "平台限流".takeIf { roomStatus.rateLimited },
+        localizeMonitorNote(roomStatus.note, ms),
+        ms.statusRateLimited.takeIf { roomStatus.rateLimited },
     ).distinct().joinToString("\n").ifEmpty { null }
     val (tone, icon) = when (status) {
         MonitorUiStatus.Offline -> DesktopStatusTone.Neutral to Icons.Default.RemoveCircleOutline
@@ -66,7 +145,7 @@ fun monitorStatusModel(status: MonitorUiStatus, roomStatus: RoomStatus): Desktop
         MonitorUiStatus.Backoff -> DesktopStatusTone.Warning to Icons.Default.Warning
         MonitorUiStatus.Dead -> DesktopStatusTone.Critical to Icons.Default.Error
     }
-    return DesktopStatusModel(status.label, tone, icon, detail)
+    return DesktopStatusModel(status.localizedLabel(ms), tone, icon, detail)
 }
 
 data class MonitorRowModel(
@@ -79,17 +158,19 @@ data class MonitorRowModel(
 )
 
 // The engine reserves a recording or replay slot before the controller publishes a session.
-internal fun MonitorRowModel.presentedStatus(): DesktopStatusModel {
-    val model = monitorStatusModel(uiStatus, roomStatus)
+internal fun MonitorRowModel.presentedStatus(
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): DesktopStatusModel {
+    val model = monitorStatusModel(uiStatus, roomStatus, ms)
     return when {
         uiStatus == MonitorUiStatus.Recording && !activeRecording ->
-            model.copy(label = "准备录制", tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
+            model.copy(label = ms.statusPreparingRecord, tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
         uiStatus == MonitorUiStatus.ReplayBuffering && !activeReplay ->
-            model.copy(label = "准备回放", tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
+            model.copy(label = ms.statusPreparingReplay, tone = DesktopStatusTone.Info, icon = Icons.Default.Schedule)
         activeRecording && roomStatus.phase != MonitorPhase.RECORDING ->
-            model.copy(detail = model.detail?.let { "上次检测：$it" })
+            model.copy(detail = model.detail?.let { ms.lastCheckPrefix(it) })
         activeReplay && roomStatus.phase != MonitorPhase.REPLAY_BUFFERING ->
-            model.copy(detail = model.detail?.let { "上次检测：$it" })
+            model.copy(detail = model.detail?.let { ms.lastCheckPrefix(it) })
         else -> model
     }
 }

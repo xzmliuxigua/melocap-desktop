@@ -64,12 +64,13 @@ internal fun StreamerDanmakuToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val ms = com.liverec.desktop.ui.i18n.LocalAppStrings.current.monitor
     StreamerToggleRow(
-        label = "录制直播弹幕",
+        label = ms.danmakuToggleLabel,
         hint = if (mode == LiveTriggerMode.INSTANT_REPLAY) {
-            "保存回放时附带同期 ASS 弹幕"
+            ms.danmakuToggleHintReplay
         } else {
-            "实时保存弹幕流，分段结束自动生成 ASS / XML"
+            ms.danmakuToggleHintRecord
         },
         checked = checked,
         onCheckedChange = onCheckedChange,

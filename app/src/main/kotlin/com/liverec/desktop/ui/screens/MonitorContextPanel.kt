@@ -73,8 +73,8 @@ import com.liverec.desktop.data.SWITCH_OFF
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveReplayDurationSeconds
-import com.liverec.desktop.data.formatReplayDurationLabel
-import com.liverec.desktop.data.formatReplaySurgeParamsSummary
+import com.liverec.desktop.data.formatLocalizedReplayDuration
+import com.liverec.desktop.data.formatLocalizedReplaySurgeSummary
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
@@ -94,10 +94,11 @@ import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
-import com.liverec.desktop.ui.components.canSaveFromUi
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.replayBufferedDurationLabel
 import com.liverec.desktop.ui.components.replayStopTooltip
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.MonitorStrings
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -108,6 +109,7 @@ internal val monitorAttentionStatuses = setOf(
     MonitorUiStatus.Backoff, MonitorUiStatus.Dead, MonitorUiStatus.Queued, MonitorUiStatus.WatchOnly,
 )
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun MonitorContextPanel(
     rows: List<MonitorRowModel>,
@@ -123,6 +125,7 @@ internal fun MonitorContextPanel(
     onRenameMarker: (RecordingSession, String, String) -> Unit = { _, _, _ -> },
     onRemoveMarker: (RecordingSession, String) -> Unit = { _, _ -> },
 ) {
+    val ms = LocalAppStrings.current.monitor
     val recent = remember(rows) {
         rows.filter { it.roomStatus.lastCheckAtMillis > 0 }.sortedByDescending { it.roomStatus.lastCheckAtMillis }.take(5)
     }
@@ -140,42 +143,14 @@ internal fun MonitorContextPanel(
         if (onToggleScheduling != null) {
             item {
                 WindowDragHandleArea(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PanelTitle("检视器")
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.14f) else AppleColors.SurfaceElevated)
-                                .border(0.6.dp, if (isMonitoring) AppleColors.SystemGreen.copy(alpha = 0.35f) else AppleColors.HairlineBorder, CircleShape)
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary),
-                            )
-                            Text(
-                                text = if (isMonitoring) "自动调度中" else "调度已暂停",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isMonitoring) AppleColors.SuccessText else AppleColors.LabelSecondary,
-                            )
-                        }
-                    }
+                    PanelTitle(ms.overviewTitle)
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
             }
         }
         if (recordingSessions.isNotEmpty()) {
-            item { PanelSectionLabel("正在录制 · 直播打点") }
+            item { PanelSectionLabel(ms.overviewSectionLiveMarks) }
             items(recordingSessions, key = { "live-marker:${it.recordingId}" }) { recSession ->
                 val recentMarkers = remember(recSession.markers) {
                     recSession.markers.sortedByDescending { it.createdAtMillis }.take(4)
@@ -202,13 +177,16 @@ internal fun MonitorContextPanel(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${Format.formatClock(recSession.stats.markerPositionMillis)} · ${recSession.markers.size} 个标签",
+                                text = ms.overviewLiveMarkStats(
+                                    Format.formatClock(recSession.stats.markerPositionMillis),
+                                    recSession.markers.size,
+                                ),
                                 fontSize = 11.sp,
                                 color = AppleColors.LabelSecondary,
                                 style = TabularNumberStyle,
                             )
                         }
-                        AppTooltip("一键在当前录制进度打点标记") {
+                        AppTooltip(ms.markPillTooltip) {
                             DesktopTonalButton(
                                 onClick = { onAddMarker(recSession) },
                                 contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
@@ -216,7 +194,13 @@ internal fun MonitorContextPanel(
                             ) {
                                 Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.Accent)
                                 Spacer(Modifier.width(4.dp))
-                                Text("打点", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.Accent, maxLines = 1)
+                                Text(
+                                    text = ms.markPillLabel,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleColors.Accent,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -234,7 +218,7 @@ internal fun MonitorContextPanel(
                             }
                             if (recSession.markers.size > recentMarkers.size) {
                                 Text(
-                                    text = "共 ${recSession.markers.size} 个标签 · 点开主播卡片查看全部",
+                                    text = ms.overviewMoreMarksHint(recSession.markers.size),
                                     fontSize = 10.5.sp,
                                     style = TabularNumberStyle,
                                     color = AppleColors.LabelTertiary,
@@ -248,18 +232,25 @@ internal fun MonitorContextPanel(
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
             }
         }
-        item { PanelSectionLabel("需要关注") }
+        item { PanelSectionLabel(ms.overviewSectionAttention) }
         if (attention.isEmpty()) {
             item {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(subCardShape)
                         .background(AppleColors.SurfaceElevated.copy(alpha = 0.48f))
                         .border(0.6.dp, AppleColors.HairlineBorder, subCardShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PanelText("当前没有待处理异常")
+                    PanelText(ms.overviewEmptyAttention)
+                    Text(
+                        text = ms.overviewEmptyHint,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = AppleColors.LabelTertiary,
+                    )
                 }
             }
         }
@@ -271,15 +262,30 @@ internal fun MonitorContextPanel(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(row.streamer.label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelPrimary)
-                RoomPlatform(row.streamer)
-                DesktopStatusBadge(row.presentedStatus())
+                Text(
+                    text = row.streamer.label,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                RoomPlatform(row.streamer, ms)
+                DesktopStatusBadge(row.presentedStatus(ms))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MonitorButton("重新检测", { onRoomAction(row.streamer, MonitorRoomAction.Check) },
-                        Modifier.testTag("monitor-retry:${row.streamer.id}"), tonal = true)
+                    MonitorButton(
+                        label = ms.actionCardRetryCheck,
+                        onClick = { onRoomAction(row.streamer, MonitorRoomAction.Check) },
+                        modifier = Modifier.testTag("monitor-retry:${row.streamer.id}"),
+                        tonal = true,
+                    )
                     if (row.uiStatus == MonitorUiStatus.WatchOnly) {
-                        MonitorButton("立即录制", { onRoomAction(row.streamer, MonitorRoomAction.Start) },
-                            Modifier.testTag("monitor-start:${row.streamer.id}"), tonal = true)
+                        MonitorButton(
+                            label = ms.actionCardStartRecord,
+                            onClick = { onRoomAction(row.streamer, MonitorRoomAction.Start) },
+                            modifier = Modifier.testTag("monitor-start:${row.streamer.id}"),
+                            tonal = true,
+                        )
                     }
                 }
             }
@@ -287,7 +293,7 @@ internal fun MonitorContextPanel(
         item {
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
             Spacer(Modifier.height(10.dp))
-            PanelSectionLabel("最近检测")
+            PanelSectionLabel(ms.overviewSectionRecentChecks)
             if (recent.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Box(
@@ -298,7 +304,7 @@ internal fun MonitorContextPanel(
                         .border(0.6.dp, AppleColors.HairlineBorder, subCardShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    PanelText("检测开始后显示记录")
+                    PanelText(ms.overviewEmptyRecentChecks)
                 }
             }
         }
@@ -322,24 +328,7 @@ internal fun MonitorContextPanel(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
-                PanelText(Format.formatTimestamp(row.roomStatus.lastCheckAtMillis))
-            }
-        }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
-                PanelSectionLabel("全局默认")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .appleCardSurface(subCardShape)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PanelText("礼物：${if (config.recordDanmakuGift) "≥ ${config.minGiftPriceRmb} 元" else "关闭"}\n" +
-                        "醒目留言：${if (config.recordDanmakuSuperChat) "开启" else "关闭"}\n单主播设置可覆盖全局")
-                    MonitorButton("录制与弹幕设置", onOpenSettings, tonal = true)
-                }
+                PanelText(formatRelativeCheckTime(row.roomStatus.lastCheckAtMillis, ms))
             }
         }
     }
@@ -363,10 +352,11 @@ internal fun MonitorRoomDetail(
     isReplayPinned: Boolean = false,
     allowReplayPulse: Boolean = true,
 ) {
+    val ms = LocalAppStrings.current.monitor
     val streamer = row.streamer
     val name = roomLabelsOf(streamer.platform.key, streamer.roomId, streamer.recordName, directory).main
     val entry = directory[streamer.sessionKey]
-    val telemetry = monitorTelemetry(session)
+    val telemetry = monitorTelemetry(session, ms)
     val detailScrollState = rememberScrollState()
     Column(modifier.testTag("monitor-detail")) {
         if (onClose != null) {
@@ -375,8 +365,16 @@ internal fun MonitorRoomDetail(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PanelTitle("主播检视")
-                MonitorButton("关闭详情", onClose, ghost = true)
+                Text(
+                    text = ms.inspectorTitle,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                )
+                MonitorButton(ms.detailCloseLabel, onClose, ghost = true)
             }
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.6.dp)
         }
@@ -405,10 +403,10 @@ internal fun MonitorRoomDetail(
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelPrimary)
-                    RoomPlatform(streamer)
+                    RoomPlatform(streamer, ms)
                 }
             }
-            val presented = row.presentedStatus()
+            val presented = row.presentedStatus(ms)
             val insetShape = RoundedCornerShape(12.dp)
             Column(
                 modifier = Modifier
@@ -432,21 +430,27 @@ internal fun MonitorRoomDetail(
                         onAction = onAction,
                     )
                 }
-                (entry?.anchorName ?: replaySession?.anchorName)?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("主播：$it") }
-                (entry?.title ?: replaySession?.title)?.takeIf { it.isNotBlank() && it != name }?.let { PanelText("直播标题：$it") }
+                (entry?.anchorName ?: replaySession?.anchorName)?.takeIf { it.isNotBlank() && it != name }?.let {
+                    PanelText(ms.detailAnchorLabel(it))
+                }
+                (entry?.title ?: replaySession?.title)?.takeIf { it.isNotBlank() && it != name }?.let {
+                    PanelText(ms.detailTitleLabel(it))
+                }
                 telemetry.connectionMessage?.let { PanelText(it) }
                 val metrics = listOfNotNull(
-                    telemetry.duration?.let { "已录时长：$it" },
-                    telemetry.bitrate?.let { "码率：$it" },
-                    telemetry.size?.let { "本场写入：$it" },
-                    session?.qualityLabel?.takeIf { it.isNotBlank() }?.let { "画质：$it" },
+                    telemetry.duration?.let { ms.detailDurationLabel(it) },
+                    telemetry.bitrate?.let { ms.detailBitrateLabel(it) },
+                    telemetry.size?.let { ms.detailSizeLabel(it) },
+                    session?.qualityLabel?.takeIf { it.isNotBlank() }?.let { ms.detailQualityLabel(localizeQualityLabel(it, ms)) },
                 )
                 if (metrics.isNotEmpty()) {
                     HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
-                    PanelSectionLabel("本场录制")
+                    PanelSectionLabel(ms.detailRecordingSection)
                     metrics.forEach { MonitorMetric(it) }
                 }
-                row.roomStatus.lastCheckAtMillis.takeIf { it > 0 }?.let { PanelText("最近检测：${Format.formatTimestamp(it)}") }
+                row.roomStatus.lastCheckAtMillis.takeIf { it > 0 }?.let {
+                    PanelText(ms.detailLastCheckLabel(formatRelativeCheckTime(it, ms)))
+                }
             }
             if (session != null && (session.phase == Phase.RECORDING || session.markers.isNotEmpty())) {
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
@@ -455,9 +459,9 @@ internal fun MonitorRoomDetail(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    PanelSectionLabel("直播打点标签")
+                    PanelSectionLabel(ms.detailMarkersTitle)
                     Text(
-                        text = "${session.markers.size} 个",
+                        text = ms.detailMarkersCount(session.markers.size),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = TabularNumberStyle,
@@ -465,7 +469,7 @@ internal fun MonitorRoomDetail(
                     )
                 }
                 if (session.phase == Phase.RECORDING && onAddMarker != null) {
-                    AppTooltip("立即在当前录制进度添加时间点标记") {
+                    AppTooltip(ms.detailMarkTooltip) {
                         DesktopTonalButton(
                             onClick = { onAddMarker(session) },
                             modifier = Modifier.fillMaxWidth().testTag("monitor-detail-mark:${streamer.id}"),
@@ -473,12 +477,13 @@ internal fun MonitorRoomDetail(
                             Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.Accent)
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "打点记标签 · ${Format.formatClock(session.stats.markerPositionMillis)}",
+                                text = ms.detailMarkNow(Format.formatClock(session.stats.markerPositionMillis)),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 style = TabularNumberStyle,
                                 color = AppleColors.Accent,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -512,30 +517,33 @@ internal fun MonitorRoomDetail(
                         }
                     }
                 } else {
-                    PanelText("点击上方「打点记标签」可快速记下精彩时刻，稍后在媒体库直接跳转播放。")
+                    PanelText(ms.detailMarkersEmptyHint)
                 }
             }
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
-            PanelSectionLabel("单主播策略")
+            PanelSectionLabel(ms.detailStrategyTitle)
             val liveMode = streamer.liveMode
+            val modeTitle = liveMode.localizedTitle(ms)
             val strategy = if (liveMode == LiveTriggerMode.INSTANT_REPLAY) {
                 val seconds = effectiveReplayDurationSeconds(streamer.replayDurationSeconds, config.replayDurationSeconds)
-                "${liveMode.displayName} · 最近 ${formatReplayDurationLabel(seconds)}"
-            } else liveMode.displayName
-            PanelText("开播策略：$strategy")
+                ms.detailReplayWindowDetail(modeTitle, formatLocalizedReplayDuration(seconds, ms))
+            } else {
+                modeTitle
+            }
+            PanelText(ms.detailLiveModePrefix(strategy))
             if (liveMode == LiveTriggerMode.INSTANT_REPLAY) {
                 val autoEnabled = streamer.effectiveReplayAutoSaveOnSurge(config.replayAutoSaveOnDanmakuSurge)
                 val surgeSummary = if (!autoEnabled) {
-                    if (streamer.replayAutoSaveOnSurge == SWITCH_OFF) "本房间已关闭自动抓拍" else "自动抓拍已关闭（跟随全局）"
+                    if (streamer.replayAutoSaveOnSurge == SWITCH_OFF) ms.detailSurgeOffRoom else ms.detailSurgeOffGlobal
                 } else {
                     val effectiveParams = streamer.effectiveReplaySurgeParams(config.effectiveReplaySurgeParams())
-                    val prefix = if (streamer.replaySurgeCustomEnabled) "本房独立" else "跟随全局"
-                    "$prefix（${formatReplaySurgeParamsSummary(effectiveParams)}）"
+                    val formatted = formatLocalizedReplaySurgeSummary(effectiveParams, ms)
+                    if (streamer.replaySurgeCustomEnabled) ms.detailSurgeCustom(formatted) else ms.detailSurgeGlobal(formatted)
                 }
-                PanelText("触发灵敏度：$surgeSummary")
+                PanelText(ms.detailSurgeTitle(surgeSummary))
             }
             val tileShape = RoundedCornerShape(10.dp)
-            compactDisplayBadgesOf(streamer, includeLiveMode = false).chunked(2).forEach { badgeRow ->
+            compactDisplayBadgesOf(streamer, includeLiveMode = false, ms = ms).chunked(2).forEach { badgeRow ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     badgeRow.forEach { badge ->
                         Box(
@@ -565,30 +573,30 @@ internal fun MonitorRoomDetail(
                 }
             }
             HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.6f), thickness = 0.6.dp)
-            PanelSectionLabel("快捷操作")
+            PanelSectionLabel(ms.detailQuickActions)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     row.activeRecording -> MonitorButton(
-                        "停止录制", { onAction(MonitorRoomAction.Stop) }, Modifier.weight(1f), danger = true, tonal = true,
+                        ms.actionCardStopRecord, { onAction(MonitorRoomAction.Stop) }, Modifier.weight(1f), danger = true, tonal = true,
                     )
                     replaySession == null && row.uiStatus == MonitorUiStatus.ReplayBuffering -> MonitorButton(
-                        "停止回放缓冲", { onAction(MonitorRoomAction.StopReplay) }, Modifier.weight(1f),
+                        ms.actionCardStopReplay, { onAction(MonitorRoomAction.StopReplay) }, Modifier.weight(1f),
                     )
                     replaySession == null -> MonitorButton(
-                        "立即录制", { onAction(MonitorRoomAction.Start) }, Modifier.weight(1f), tonal = true,
+                        ms.actionCardStartRecord, { onAction(MonitorRoomAction.Start) }, Modifier.weight(1f), tonal = true,
                     )
                 }
                 MonitorButton(
-                    label = "立即检测开播",
+                    label = ms.detailCheckNowButton,
                     onClick = { onAction(MonitorRoomAction.Check) },
                     modifier = Modifier.weight(1f),
                 )
             }
             if (row.canStartReplay(replaySession)) {
-                MonitorButton(MonitorRoomAction.StartReplay.label, { onAction(MonitorRoomAction.StartReplay) }, Modifier.fillMaxWidth())
+                MonitorButton(MonitorRoomAction.StartReplay.localizedLabel(ms), { onAction(MonitorRoomAction.StartReplay) }, Modifier.fillMaxWidth())
             }
             if (replaySession == null && isReplayPinned) {
-                MonitorButton("取消钉选热键目标", { onAction(MonitorRoomAction.ToggleReplayPin) }, Modifier.fillMaxWidth())
+                MonitorButton(ms.detailUnpinHotkeyButton, { onAction(MonitorRoomAction.ToggleReplayPin) }, Modifier.fillMaxWidth())
             }
 
             val groupShape = RoundedCornerShape(10.dp)
@@ -606,7 +614,7 @@ internal fun MonitorRoomDetail(
                             MonitorRoomAction.SetModeReplay -> Icons.Default.History
                             else -> Icons.Default.PlayCircleOutline
                         },
-                        label = if (action == MonitorRoomAction.Pause) "设为「仅检测提醒」" else action.label,
+                        label = if (action == MonitorRoomAction.Pause) ms.detailSetWatchOnlyCompact else action.localizedLabel(ms),
                         onClick = { onAction(action) },
                     )
                     HorizontalDivider(
@@ -617,7 +625,7 @@ internal fun MonitorRoomDetail(
                 }
                 InspectorActionRow(
                     icon = Icons.Default.Tune,
-                    label = MonitorRoomAction.Edit.label,
+                    label = MonitorRoomAction.Edit.localizedLabel(ms),
                     onClick = { onAction(MonitorRoomAction.Edit) },
                 )
                 HorizontalDivider(
@@ -627,7 +635,7 @@ internal fun MonitorRoomDetail(
                 )
                 InspectorActionRow(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    label = MonitorRoomAction.Open.label,
+                    label = MonitorRoomAction.Open.localizedLabel(ms),
                     onClick = { onAction(MonitorRoomAction.Open) },
                 )
                 HorizontalDivider(
@@ -637,7 +645,7 @@ internal fun MonitorRoomDetail(
                 )
                 InspectorActionRow(
                     icon = Icons.Default.ContentCopy,
-                    label = MonitorRoomAction.Copy.label,
+                    label = MonitorRoomAction.Copy.localizedLabel(ms),
                     onClick = { onAction(MonitorRoomAction.Copy) },
                 )
             }
@@ -651,7 +659,7 @@ internal fun MonitorRoomDetail(
             ) {
                 InspectorActionRow(
                     icon = Icons.Default.DeleteOutline,
-                    label = MonitorRoomAction.Remove.label,
+                    label = MonitorRoomAction.Remove.localizedLabel(ms),
                     tint = AppleColors.DangerText,
                     onClick = { onAction(MonitorRoomAction.Remove) },
                 )
@@ -670,8 +678,9 @@ internal fun MonitorReplayControls(
     allowReplayPulse: Boolean,
     onAction: (MonitorRoomAction) -> Unit,
 ) {
+    val ms = LocalAppStrings.current.monitor
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        PanelSectionLabel("即时回放")
+        PanelSectionLabel(ms.replaySectionTitle)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -680,9 +689,9 @@ internal fun MonitorReplayControls(
             ReplayStatusBadge(replaySession, allowReplayPulse)
             if (replaySession.surgeCapturing) {
                 val badgeText = if (replaySession.surgeCaptureExtended) {
-                    "智能延展中 +${replaySession.surgeCaptureElapsedSeconds}s"
+                    ms.replayExtendedBadge(replaySession.surgeCaptureElapsedSeconds)
                 } else {
-                    "高能续录中 +${replaySession.surgeCaptureElapsedSeconds}s"
+                    ms.replaySurgeBadge(replaySession.surgeCaptureElapsedSeconds)
                 }
                 val badgeColor = if (replaySession.surgeCaptureExtended) {
                     StatusColors.Recording
@@ -697,12 +706,10 @@ internal fun MonitorReplayControls(
                 )
             }
             if (replaySession.manualCapturing) {
-                val targetSeconds = replaySession.manualCaptureTargetSeconds
-                val badgeText = if (targetSeconds > 0) {
-                    "前瞻续录中 +${replaySession.manualCaptureElapsedSeconds}s / ${targetSeconds}s"
-                } else {
-                    "前瞻续录中 +${replaySession.manualCaptureElapsedSeconds}s"
-                }
+                val badgeText = ms.replayForwardShort(
+                    replaySession.manualCaptureElapsedSeconds,
+                    replaySession.manualCaptureTargetSeconds,
+                )
                 StatusBadgePill(
                     text = badgeText,
                     color = StatusColors.Live,
@@ -711,28 +718,28 @@ internal fun MonitorReplayControls(
                 )
             }
         }
-        MonitorMetric("已缓冲 ${replayBufferedDurationLabel(replaySession)}")
+        MonitorMetric(ms.replayBufferedFormat(replayBufferedDurationLabel(replaySession)))
         ReplayBufferProgress(replaySession)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                PanelText(if (replaySession.storageMode == ReplayBufferStorageMode.RAM) "内存占用" else "缓存占用")
+                PanelText(if (replaySession.storageMode == ReplayBufferStorageMode.RAM) ms.replayMemoryLabel else ms.replayDiskCacheLabel)
                 MonitorMetric(Format.formatBytes(replaySession.bufferBytes))
             }
             Column(Modifier.weight(1f)) {
-                PanelText("实时码率")
+                PanelText(ms.replayBitrateLabel)
                 MonitorMetric(Format.formatBitrate(replaySession.kbps * 1_000L))
             }
         }
         if (replaySession.ramSpilledToDisk) {
             Text(
-                text = "内存接近本机安全上限，部分画面已自动回落磁盘保护",
+                text = ms.replayRamSpilledNotice,
                 fontSize = 11.sp,
                 lineHeight = 16.sp,
                 color = AppleColors.WarningText,
                 modifier = Modifier.fillMaxWidth().testTag("monitor-replay-ram-spilled-notice"),
             )
         }
-        PanelText("已缓冲弹幕 ${replaySession.danmakuBufferedCount} 条")
+        PanelText(ms.replayDanmakuBuffered(replaySession.danmakuBufferedCount))
         replaySession.message?.takeIf { it.isNotBlank() }?.let { PanelText(it) }
 
         Column(
@@ -742,11 +749,11 @@ internal fun MonitorReplayControls(
             ReplaySaveButton(
                 replaySession = replaySession,
                 hotkeyLabel = hotkeyLabel,
-                label = monitorActionLabel(MonitorRoomAction.SaveReplay, replaySession, isReplayPinned),
+                label = monitorActionLabel(MonitorRoomAction.SaveReplay, replaySession, isReplayPinned, ms),
                 onClick = { onAction(MonitorRoomAction.SaveReplay) },
                 modifier = Modifier.fillMaxWidth(),
             )
-            AppTooltip("保留前面铺垫并继续往后录完整反应") {
+            AppTooltip(ms.replayForwardTooltip) {
                 DesktopSecondaryButton(
                     onClick = { onAction(MonitorRoomAction.ForwardCaptureReplay) },
                     enabled = canForwardCaptureReplay(replaySession),
@@ -754,27 +761,28 @@ internal fun MonitorReplayControls(
                     modifier = Modifier.fillMaxWidth().testTag("monitor-replay-forward-capture"),
                 ) {
                     Text(
-                        text = "抓拍前瞻",
+                        text = ms.replayForwardButton,
                         style = TabularNumberStyle,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
-        hotkeyLabel?.let { PanelText("全局热键：$it") }
+        hotkeyLabel?.let { PanelText(ms.replayHotkeyPrefix(it)) }
         if (replaySession.phase != ReplayPhase.STOPPING) {
-            AppTooltip(replayStopTooltip(replaySession, liveMode)) {
-                MonitorButton(MonitorRoomAction.StopReplay.label, { onAction(MonitorRoomAction.StopReplay) }, Modifier.fillMaxWidth())
+            AppTooltip(replayStopTooltip(replaySession, liveMode, ms)) {
+                MonitorButton(MonitorRoomAction.StopReplay.localizedLabel(ms), { onAction(MonitorRoomAction.StopReplay) }, Modifier.fillMaxWidth())
             }
         }
         if (replaySession.phase == ReplayPhase.BUFFERING || isReplayPinned) {
-            AppTooltip(if (isReplayPinned) "点击取消钉选" else "多路缓冲时，全局热键优先保存该主播的回放") {
+            AppTooltip(if (isReplayPinned) ms.detailUnpinTooltip else ms.detailPinTooltip) {
                 MonitorButton(
-                    label = if (isReplayPinned) "已钉选为热键目标" else "钉选为全局热键目标",
+                    label = if (isReplayPinned) ms.detailPinnedHotkeyRow else ms.detailPinHotkeyRow,
                     onClick = { onAction(MonitorRoomAction.ToggleReplayPin) },
                     modifier = Modifier.fillMaxWidth(),
                     tonal = isReplayPinned,
@@ -783,13 +791,13 @@ internal fun MonitorReplayControls(
         }
         if (replaySession.lastSavedFile != null) {
             MonitorButton(
-                MonitorRoomAction.OpenSavedReplay.label,
+                MonitorRoomAction.OpenSavedReplay.localizedLabel(ms),
                 { onAction(MonitorRoomAction.OpenSavedReplay) },
                 Modifier.fillMaxWidth(),
                 ghost = true,
             )
             MonitorButton(
-                MonitorRoomAction.OpenLibrary.label,
+                MonitorRoomAction.OpenLibrary.localizedLabel(ms),
                 { onAction(MonitorRoomAction.OpenLibrary) },
                 Modifier.fillMaxWidth(),
                 ghost = true,
@@ -901,7 +909,7 @@ internal fun MonitorDetailDialog(title: String, onDismiss: () -> Unit, content: 
                         onClick = onDismiss,
                         modifier = Modifier.focusRequester(closeFocus).testTag("monitor-dialog-close"),
                     ) {
-                        Text("关闭")
+                        Text(LocalAppStrings.current.actionClose)
                     }
                 }
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
@@ -916,10 +924,13 @@ internal fun MonitorDetailDialog(title: String, onDismiss: () -> Unit, content: 
 }
 
 @Composable
-private fun RoomPlatform(streamer: Streamer) {
+private fun RoomPlatform(
+    streamer: Streamer,
+    ms: MonitorStrings = LocalAppStrings.current.monitor,
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         PlatformBadge(streamer.platform)
-        PanelText("房间 ${streamer.roomId}")
+        PanelText(ms.roomIdLabel(streamer.roomId))
     }
 }
 
@@ -929,6 +940,7 @@ private fun LiveMarkerListRow(
     onRename: ((String) -> Unit)?,
     onRemove: (() -> Unit)?,
 ) {
+    val ms = LocalAppStrings.current.monitor
     var editing by remember(marker.id) { mutableStateOf(false) }
     var draft by remember(marker.id, marker.label) { mutableStateOf(marker.label) }
     val focusRequester = remember(marker.id) { FocusRequester() }
@@ -999,7 +1011,7 @@ private fun LiveMarkerListRow(
                         } else false
                     },
             )
-            AppTooltip("保存标签名") {
+            AppTooltip(ms.markerSaveTooltip) {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -1008,10 +1020,10 @@ private fun LiveMarkerListRow(
                         .clickable { commit() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = "保存", tint = AppleColors.Accent, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Default.Check, contentDescription = ms.markerSaveDesc, tint = AppleColors.Accent, modifier = Modifier.size(13.dp))
                 }
             }
-            AppTooltip("取消编辑") {
+            AppTooltip(ms.markerCancelTooltip) {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
@@ -1023,7 +1035,7 @@ private fun LiveMarkerListRow(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "取消", tint = AppleColors.LabelTertiary, modifier = Modifier.size(13.dp))
+                    Icon(Icons.Default.Close, contentDescription = ms.markerCancelDesc, tint = AppleColors.LabelTertiary, modifier = Modifier.size(13.dp))
                 }
             }
         } else {
@@ -1041,7 +1053,7 @@ private fun LiveMarkerListRow(
                 ),
             )
             if (onRename != null) {
-                AppTooltip("修改标签名称") {
+                AppTooltip(ms.markerRenameTooltip) {
                     Box(
                         modifier = Modifier
                             .size(22.dp)
@@ -1053,12 +1065,12 @@ private fun LiveMarkerListRow(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = "重命名", tint = AppleColors.LabelSecondary, modifier = Modifier.size(12.dp))
+                        Icon(Icons.Default.Edit, contentDescription = ms.markerRenameDesc, tint = AppleColors.LabelSecondary, modifier = Modifier.size(12.dp))
                     }
                 }
             }
             if (onRemove != null) {
-                AppTooltip("删除此标签") {
+                AppTooltip(ms.markerDeleteTooltip) {
                     Box(
                         modifier = Modifier
                             .size(22.dp)
@@ -1067,7 +1079,7 @@ private fun LiveMarkerListRow(
                             .clickable(onClick = onRemove),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "删除", tint = AppleColors.DangerText, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.DeleteOutline, contentDescription = ms.markerDeleteDesc, tint = AppleColors.DangerText, modifier = Modifier.size(13.dp))
                     }
                 }
             }

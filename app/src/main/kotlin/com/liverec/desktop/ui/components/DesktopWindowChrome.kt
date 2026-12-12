@@ -17,12 +17,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -37,20 +42,33 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.areAnyPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowScope
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppleColors
 import java.awt.Cursor
 import java.awt.MouseInfo
+import java.awt.Point
 import java.awt.Rectangle
 import java.awt.Window
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -64,18 +82,91 @@ data class WindowChromeActions(
     val onMinimize: () -> Unit,
     val onToggleMaximize: () -> Unit,
     val onClose: () -> Unit,
+    val minimizeToTrayOnClose: Boolean = false,
 )
 
 val LocalWindowChromeActions = compositionLocalOf<WindowChromeActions?> { null }
 val LocalWindowDragScope = staticCompositionLocalOf<WindowScope?> { null }
+val LocalIsWindowResizing = compositionLocalOf { false }
+
+private class ResizeFreezeTracker {
+    var initialized = false
+    var lastSize = IntSize.Zero
+    var lastChangeAtNs = 0L
+    var watcherJob: Job? = null
+}
 
 /**
- * 可拖拽窗口顶栏容器（内置双击最大化/还原），无 WindowScope 时零开销透传。
+ * 窗口尺寸变化监听宿主：首帧落位后，在连续拉伸期间向外广播 `LocalIsWindowResizing = true`，
+ * 静止超过 [settleDelayMs] 后自动恢复，中间帧不写 Compose 快照状态以保证零掉帧。
+ */
+@Composable
+fun WindowResizeFreezeHost(
+    modifier: Modifier = Modifier,
+    settleDelayMs: Long = 130L,
+    content: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val tracker = remember { ResizeFreezeTracker() }
+    var isResizing by remember { mutableStateOf(false) }
+    val latestSettleDelayMs by rememberUpdatedState(settleDelayMs)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            tracker.watcherJob?.cancel()
+            tracker.watcherJob = null
+        }
+    }
+
+    Box(
+        modifier = modifier.onSizeChanged { newSize ->
+            if (newSize.width <= 0 || newSize.height <= 0) return@onSizeChanged
+            if (!tracker.initialized) {
+                tracker.initialized = true
+                tracker.lastSize = newSize
+                return@onSizeChanged
+            }
+            if (newSize == tracker.lastSize) return@onSizeChanged
+            tracker.lastSize = newSize
+            tracker.lastChangeAtNs = System.nanoTime()
+            if (!isResizing) {
+                isResizing = true
+                tracker.watcherJob?.cancel()
+                tracker.watcherJob = scope.launch {
+                    while (isActive) {
+                        val settleNs = latestSettleDelayMs.coerceAtLeast(1L) * 1_000_000L
+                        val elapsedNs = System.nanoTime() - tracker.lastChangeAtNs
+                        val remainingMs = (settleNs - elapsedNs) / 1_000_000L
+                        if (remainingMs <= 0L) {
+                            isResizing = false
+                            break
+                        }
+                        delay(remainingMs.coerceIn(12L, 40L))
+                    }
+                    tracker.watcherJob = null
+                }
+            }
+        },
+    ) {
+        CompositionLocalProvider(LocalIsWindowResizing provides isResizing) {
+            content()
+        }
+    }
+}
+
+private val DefaultScreenPointerProvider: () -> Point? = {
+    runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull()
+}
+
+/**
+ * 可拖拽窗口顶栏容器（内置双击最大化/还原），使用屏幕绝对坐标与帧合并更新，
+ * 避免 Win32 子画布捕获拦截导致无法拖动，同时确保子按钮点击事件不被抢占。
  */
 @Composable
 fun WindowDragHandleArea(
     modifier: Modifier = Modifier,
     onDoubleClick: (() -> Unit)? = null,
+    pointerScreenProvider: () -> Point? = DefaultScreenPointerProvider,
     content: @Composable () -> Unit,
 ) {
     val scope = LocalWindowDragScope.current
@@ -83,37 +174,162 @@ fun WindowDragHandleArea(
         Box(modifier = modifier) { content() }
         return
     }
-    val doubleClickModifier = if (onDoubleClick != null) {
-        Modifier.pointerInput(onDoubleClick) {
-            awaitPointerEventScope {
-                var lastPressAt = 0L
-                var lastPressPos = Offset.Zero
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Main)
-                    if (event.type == PointerEventType.Press) {
-                        if (event.changes.any { it.isConsumed }) {
-                            lastPressAt = 0L
-                            continue
-                        }
-                        val pos = event.changes.firstOrNull()?.position ?: Offset.Zero
-                        val now = System.currentTimeMillis()
-                        val withinTime = now - lastPressAt in 40L..340L
-                        val withinDist = abs(pos.x - lastPressPos.x) < 10f && abs(pos.y - lastPressPos.y) < 10f
-                        if (withinTime && withinDist) {
-                            lastPressAt = 0L
-                            onDoubleClick()
-                        } else {
-                            lastPressAt = now
-                            lastPressPos = pos
+    val chromeActions = LocalWindowChromeActions.current
+    val latestOnDoubleClick by rememberUpdatedState(onDoubleClick)
+    val latestMaximized by rememberUpdatedState(chromeActions?.isMaximized == true)
+    // 拖拽阈值略大于系统 touchSlop，且放入 UpdatedState 避免跨不同 DPI 屏幕拖拽中途重启 pointerInput。
+    val dragSlopPx = maxOf(LocalViewConfiguration.current.touchSlop, with(LocalDensity.current) { 8.dp.toPx() }) +
+        with(LocalDensity.current) { 1.dp.toPx() }
+    val latestDragSlopPx by rememberUpdatedState(dragSlopPx)
+    val window = scope.window
+
+    val dragModifier = Modifier.pointerInput(window, pointerScreenProvider) {
+        coroutineScope {
+            var pendingLocation: Point? = null
+            var lastCommittedLocation: Point? = null
+            var moveFlushJob: Job? = null
+
+            fun commitLocation(nx: Int, ny: Int) {
+                val last = lastCommittedLocation
+                if (last != null && last.x == nx && last.y == ny) return
+                window.setLocation(nx, ny)
+                if (last == null) {
+                    lastCommittedLocation = Point(nx, ny)
+                } else {
+                    last.setLocation(nx, ny)
+                }
+            }
+
+            fun scheduleMove(nx: Int, ny: Int) {
+                val last = lastCommittedLocation
+                if (last != null && last.x == nx && last.y == ny) {
+                    pendingLocation = null
+                    return
+                }
+                val target = pendingLocation
+                if (target == null) {
+                    pendingLocation = Point(nx, ny)
+                } else {
+                    target.setLocation(nx, ny)
+                }
+                if (moveFlushJob?.isActive != true) {
+                    moveFlushJob = launch {
+                        while (true) {
+                            withFrameNanos { }
+                            val next = pendingLocation ?: break
+                            pendingLocation = null
+                            commitLocation(next.x, next.y)
+                            if (pendingLocation == null) break
                         }
                     }
                 }
             }
+
+            fun flushAndStopMove() {
+                moveFlushJob?.cancel()
+                moveFlushJob = null
+                val finalPos = pendingLocation
+                pendingLocation = null
+                if (finalPos != null) {
+                    commitLocation(finalPos.x, finalPos.y)
+                }
+            }
+
+            try {
+                awaitPointerEventScope {
+                    var lastUnconsumedReleaseAt = 0L
+                    var lastReleaseScreen = Point(Int.MIN_VALUE, Int.MIN_VALUE)
+                    var lastReleaseLocal = Offset.Zero
+                    while (true) {
+                        val down = awaitPointerEvent(PointerEventPass.Main)
+                        if (down.type != PointerEventType.Press) continue
+                        val buttons = down.buttons
+                        val isPrimary = !buttons.isSecondaryPressed &&
+                            !buttons.isTertiaryPressed &&
+                            (buttons.isPrimaryPressed || !buttons.areAnyPressed)
+                        if (!isPrimary || down.changes.any { it.isConsumed }) {
+                            lastUnconsumedReleaseAt = 0L
+                            continue
+                        }
+                        val pressLocal = down.changes.firstOrNull()?.position ?: Offset.Zero
+                        val pressScreen = pointerScreenProvider()
+
+                        var dragStarted = false
+                        var childConsumed = false
+                        var activeDragOrigin: Point? = null
+                        val startWinLoc = window.location
+                        lastCommittedLocation = Point(startWinLoc)
+                        try {
+                            while (true) {
+                                val move = awaitPointerEvent(PointerEventPass.Main)
+                                if (move.type == PointerEventType.Release || move.changes.none { it.pressed }) {
+                                    if (move.changes.any { it.isConsumed }) {
+                                        childConsumed = true
+                                    }
+                                    break
+                                }
+                                if (!dragStarted && move.changes.any { it.isConsumed }) {
+                                    childConsumed = true
+                                    break
+                                }
+                                if (!dragStarted) {
+                                    val moveLocal = move.changes.firstOrNull()?.position ?: continue
+                                    if ((moveLocal - pressLocal).getDistance() <= latestDragSlopPx) continue
+                                    val origin = pressScreen
+                                    if (latestMaximized || origin == null) {
+                                        lastUnconsumedReleaseAt = 0L
+                                        break
+                                    }
+                                    activeDragOrigin = origin
+                                    dragStarted = true
+                                    lastUnconsumedReleaseAt = 0L
+                                }
+                                val originScreen = activeDragOrigin ?: break
+                                move.changes.forEach { it.consume() }
+                                val currentScreen = pointerScreenProvider() ?: continue
+                                scheduleMove(
+                                    startWinLoc.x + (currentScreen.x - originScreen.x),
+                                    startWinLoc.y + (currentScreen.y - originScreen.y),
+                                )
+                            }
+                        } finally {
+                            flushAndStopMove()
+                        }
+
+                        if (!dragStarted) {
+                            if (childConsumed) {
+                                lastUnconsumedReleaseAt = 0L
+                                lastReleaseScreen = Point(Int.MIN_VALUE, Int.MIN_VALUE)
+                            } else {
+                                val now = System.currentTimeMillis()
+                                val releaseScreen = pointerScreenProvider() ?: pressScreen
+                                val withinTime = now - lastUnconsumedReleaseAt in 40L..450L
+                                val withinLocal = (pressLocal - lastReleaseLocal).getDistance() <= 14f
+                                val withinScreen = releaseScreen != null &&
+                                    lastReleaseScreen.x != Int.MIN_VALUE &&
+                                    abs(releaseScreen.x - lastReleaseScreen.x) < 12 &&
+                                    abs(releaseScreen.y - lastReleaseScreen.y) < 12
+                                val dblClick = latestOnDoubleClick
+                                if (dblClick != null && withinTime && (withinScreen || withinLocal)) {
+                                    lastUnconsumedReleaseAt = 0L
+                                    lastReleaseScreen = Point(Int.MIN_VALUE, Int.MIN_VALUE)
+                                    dblClick()
+                                } else {
+                                    lastUnconsumedReleaseAt = now
+                                    lastReleaseLocal = pressLocal
+                                    lastReleaseScreen = releaseScreen?.let(::Point) ?: Point(Int.MIN_VALUE, Int.MIN_VALUE)
+                                }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                moveFlushJob?.cancel()
+            }
         }
-    } else {
-        Modifier
     }
-    scope.WindowDraggableArea(modifier = modifier.then(doubleClickModifier)) {
+
+    Box(modifier = modifier.then(dragModifier)) {
         content()
     }
 }
@@ -127,13 +343,15 @@ fun WindowCaptionButtons(
     onDarkSurface: Boolean = false,
 ) {
     val actions = LocalWindowChromeActions.current ?: return
+    val strings = LocalAppStrings.current
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         CaptionButton(
-            description = "最小化窗口",
+            description = strings.windowMinimize,
+            tooltip = strings.windowMinimize,
             danger = false,
             onDarkSurface = onDarkSurface,
             onClick = actions.onMinimize,
@@ -151,8 +369,10 @@ fun WindowCaptionButtons(
             }
         }
 
+        val maxDesc = if (actions.isMaximized) strings.windowRestore else strings.windowMaximize
         CaptionButton(
-            description = if (actions.isMaximized) "向下还原窗口" else "最大化窗口",
+            description = maxDesc,
+            tooltip = maxDesc,
             danger = false,
             onDarkSurface = onDarkSurface,
             onClick = actions.onToggleMaximize,
@@ -189,7 +409,8 @@ fun WindowCaptionButtons(
         }
 
         CaptionButton(
-            description = "关闭窗口",
+            description = strings.windowClose,
+            tooltip = if (actions.minimizeToTrayOnClose) strings.windowMinimizeToTray else strings.windowClose,
             danger = true,
             onDarkSurface = onDarkSurface,
             onClick = actions.onClose,
@@ -219,6 +440,7 @@ fun WindowCaptionButtons(
 @Composable
 private fun CaptionButton(
     description: String,
+    tooltip: String,
     danger: Boolean,
     onDarkSurface: Boolean = false,
     onClick: () -> Unit,
@@ -233,7 +455,11 @@ private fun CaptionButton(
             tint = AppleColors.SystemRed,
             tintAlpha = 0.88f,
         )
-        onDarkSurface -> if (hovered) Color.White.copy(alpha = 0.14f) else Color.Transparent
+        onDarkSurface -> animateHoverWash(
+            hovered = hovered,
+            tint = Color.White,
+            tintAlpha = 0.14f,
+        )
         else -> animateHoverWash(hovered = hovered, lightAlpha = 0.07f, darkAlpha = 0.09f)
     }
     val tint = when {
@@ -242,23 +468,25 @@ private fun CaptionButton(
         hovered -> AppleColors.LabelPrimary
         else -> AppleColors.LabelSecondary
     }
-    Box(
-        modifier = Modifier
-            .size(width = 30.dp, height = 26.dp)
-            .desktopPressScale(interaction, targetScale = 0.92f)
-            .clip(shape)
-            .background(bg)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .semantics { contentDescription = description }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        icon(tint)
+    AppTooltip(text = tooltip) {
+        Box(
+            modifier = Modifier
+                .size(width = 30.dp, height = 26.dp)
+                .desktopPressScale(interaction, targetScale = 0.96f)
+                .clip(shape)
+                .background(bg)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .semantics { contentDescription = description }
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            icon(tint)
+        }
     }
 }
 
@@ -276,8 +504,8 @@ fun BoxScope.WindowEdgeResizeHandles(
     enabled: Boolean,
 ) {
     if (!enabled || window == null) return
-    val cornerSize = 10.dp
-    val edgeThickness = 5.dp
+    val cornerSize = 14.dp
+    val edgeThickness = 8.dp
 
     EdgeResizeStrip(
         window = window,
@@ -399,6 +627,11 @@ private fun EdgeResizeStrip(
                             while (true) {
                                 val down = awaitPointerEvent(PointerEventPass.Initial)
                                 if (down.type != PointerEventType.Press) continue
+                                val buttons = down.buttons
+                                val isPrimary = !buttons.isSecondaryPressed &&
+                                    !buttons.isTertiaryPressed &&
+                                    (buttons.isPrimaryPressed || !buttons.areAnyPressed)
+                                if (!isPrimary || down.changes.any { it.isConsumed }) continue
                                 val startPoint = runCatching { MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
                                 val startBounds = window.bounds
                                 lastAppliedBounds = Rectangle(startBounds)

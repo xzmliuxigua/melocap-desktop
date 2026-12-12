@@ -1,6 +1,7 @@
 package com.liverec.desktop.platform
 
 import com.liverec.desktop.platform.channels.ChannelsPlatform
+import com.liverec.desktop.ui.i18n.MonitorStrings
 import java.io.IOException
 
 enum class PlatformId(val displayName: String, val key: String) {
@@ -13,6 +14,12 @@ enum class PlatformId(val displayName: String, val key: String) {
     CHANNELS("视频号", "channels"),
     MISSEVAN("猫耳FM", "missevan"),
     ;
+
+    fun localizedName(ms: MonitorStrings): String = ms.platformNames[this] ?: displayName
+
+    fun localizedShortBadge(ms: MonitorStrings): String = ms.platformShortBadges[this] ?: localizedName(ms)
+
+    fun localizedRoomPlaceholder(ms: MonitorStrings): String = ms.platformPlaceholders[this].orEmpty()
 
     companion object {
         fun fromKey(key: String): PlatformId? = entries.firstOrNull { it.key == key }

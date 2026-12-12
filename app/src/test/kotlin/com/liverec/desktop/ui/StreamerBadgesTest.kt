@@ -160,7 +160,7 @@ class StreamerBadgesTest {
             }
             assertTrue(rows[1].texts().containsAll(listOf("在浏览器中打开", "停止录制")))
             assertTrue(rows[2].texts().containsAll(listOf("在浏览器中打开", "重新检测")))
-            assertTrue(scene.semanticsNodes().any { it.textsSelf().contains("1 路") })
+            assertTrue(scene.semanticsNodes().any { it.textsSelf().contains("录制中 1") })
             scene.capture(typographyCaptureName("monitor-compact", dark, scale))
         }
     }
@@ -180,15 +180,21 @@ class StreamerBadgesTest {
         }) { scene, dark, scale ->
             autoRecord.value = false
             scene.render()
-            for (label in listOf("在浏览器中打开", "自动录制")) {
+            for (label in listOf("在浏览器中打开", "立即检测")) {
                 val layout = scene.layout(label)
-                assertTrue("$label must fit: size=${layout.size}, lineRight=${layout.getLineRight(0)}, lineBottom=${layout.getLineBottom(0)}",
-                    layout.getLineRight(0) <= layout.size.width + 1f && layout.getLineBottom(0) <= layout.size.height + 1f && !layout.isLineEllipsized(0))
+                assertTrue(
+                    "$label must fit: size=${layout.size}, lineRight=${layout.getLineRight(0)}, lineBottom=${layout.getLineBottom(0)}",
+                    layout.getLineRight(0) <= layout.size.width + 1f &&
+                        layout.getLineBottom(0) <= layout.size.height + 1f &&
+                        !layout.isLineEllipsized(0),
+                )
             }
-            scene.click("自动录制")
-            assertEquals(MonitorRoomAction.Resume, actions.last())
-            val watchLayout = scene.layout("仅检测")
-            assertTrue("仅检测 must fit after toggling", watchLayout.getLineRight(0) <= watchLayout.size.width + 1f && !watchLayout.isLineEllipsized(0))
+            scene.click("立即检测")
+            assertEquals(MonitorRoomAction.Check, actions.last())
+            autoRecord.value = true
+            scene.render()
+            val checkAfterLayout = scene.layout("立即检测")
+            assertTrue("Idle auto-record card must retain safe Check button without flipping liveMode", checkAfterLayout.getLineRight(0) <= checkAfterLayout.size.width + 1f)
             scene.capture(typographyCaptureName("monitor-native-client", dark, scale))
         }
     }
@@ -292,6 +298,12 @@ class StreamerBadgesTest {
         SwingUtilities.invokeAndWait {
             TypographyScene(IntSize(1380, 640), 1f) { fixture(false, listOf(s), emptyMap()) }.use { scene ->
                 scene.render()
+                assertFalse("Default wide workbench collapses overview inspector until requested", scene.hasTag("monitor-context"))
+                val toggleNode = scene.semanticsNodes().single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("切换检视栏")
+                }
+                assertTrue(toggleNode.config[SemanticsActions.OnClick].action?.invoke() == true)
+                scene.render()
                 assertTrue(scene.hasTag("monitor-context"))
                 scene.tabTo("monitor-details:${s.id}")
                 scene.press(Key.Enter)
@@ -322,7 +334,7 @@ class StreamerBadgesTest {
                     fixture(dark, listOf(streamer), mapOf(streamer.id to RoomStatus(streamer.id, phase, note = "未开播")), sessions = listOf(session))
                 }) { scene, _, _ ->
                     assertTrue(scene.hasTag("monitor-row:${streamer.id}"))
-                    scene.click("在线 1 · 排队 0")
+                    scene.click("直播中 1")
                     assertTrue("Actual recording must stay in the all-live filter", scene.hasTag("monitor-row:${streamer.id}"))
                 }
             }

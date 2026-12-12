@@ -129,6 +129,7 @@ internal object ConfigCodec {
         put("autoLoadDanmaku", config.autoLoadDanmaku)
         put("preventSleepWhileRecording", config.preventSleepWhileRecording)
         put("themeMode", config.themeMode)
+        put("appLanguage", MonitorConfig.sanitizeAppLanguage(config.appLanguage))
         put("recordDanmakuGift", config.recordDanmakuGift)
         put("minGiftPriceRmb", config.minGiftPriceRmb)
         put("recordDanmakuSuperChat", config.recordDanmakuSuperChat)
@@ -339,6 +340,9 @@ internal object ConfigCodec {
         autoLoadDanmaku = json.optBoolean("autoLoadDanmaku", true),
         preventSleepWhileRecording = json.optBoolean("preventSleepWhileRecording", true),
         themeMode = json.optString("themeMode", "dark"),
+        appLanguage = MonitorConfig.sanitizeAppLanguage(
+            json.optString("appLanguage", MonitorConfig.DEFAULT_APP_LANGUAGE),
+        ),
         recordDanmakuGift = json.optBoolean("recordDanmakuGift", false),
         minGiftPriceRmb = json.optInt("minGiftPriceRmb", MonitorConfig.DEFAULT_MIN_GIFT_PRICE_RMB),
         recordDanmakuSuperChat = when {

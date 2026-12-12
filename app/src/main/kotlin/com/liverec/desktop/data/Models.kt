@@ -146,6 +146,27 @@ enum class LiveTriggerMode(val id: String, val displayName: String) {
     INSTANT_REPLAY("instant_replay", "即时回放缓冲"),
     WATCH_ONLY("watch_only", "仅检测提醒");
 
+    fun localizedTitle(ms: com.liverec.desktop.ui.i18n.MonitorStrings): String = when (this) {
+        FULL_RECORD -> ms.modeTitleFull
+        INSTANT_REPLAY -> ms.modeTitleReplay
+        WATCH_ONLY -> ms.modeTitleWatch
+    }
+
+    fun localizedCompactTitle(ms: com.liverec.desktop.ui.i18n.MonitorStrings): String = when (this) {
+        FULL_RECORD -> ms.modeCompactFull
+        INSTANT_REPLAY -> ms.modeCompactReplay
+        WATCH_ONLY -> ms.modeCompactWatch
+    }
+
+    fun localizedDescription(
+        ms: com.liverec.desktop.ui.i18n.MonitorStrings,
+        replayDurationSeconds: Int,
+    ): String = when (this) {
+        FULL_RECORD -> ms.modeDescFull
+        INSTANT_REPLAY -> ms.modeDescReplay(formatLocalizedReplayDuration(replayDurationSeconds, ms))
+        WATCH_ONLY -> ms.modeDescWatch
+    }
+
     companion object {
         fun fromId(id: String?): LiveTriggerMode? =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
@@ -577,6 +598,7 @@ data class MonitorConfig(
     val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
     val themeMode: String = "dark", // 界面视觉风格：dark (黑), light (白)
+    val appLanguage: String = DEFAULT_APP_LANGUAGE, // 界面显示语言：zh-CN 等 9 种支持语言
 
     val autoSubtitle: Boolean = false,
     val subtitleModuleEnabled: Boolean = true,
@@ -663,6 +685,7 @@ data class MonitorConfig(
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(replaySurgePostSeconds)
         return copy(
             aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
+            appLanguage = sanitizeAppLanguage(appLanguage),
             aiFrameCount = aiFrameCount.coerceIn(4, 24),
             minGiftPriceRmb = minGiftPriceRmb.coerceAtLeast(0),
             pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),
@@ -711,6 +734,12 @@ data class MonitorConfig(
         const val MIN_POLL_SECONDS = 10
         const val MAX_POLL_SECONDS = 1800
         const val DEFAULT_POLL_SECONDS = 30
+        const val DEFAULT_APP_LANGUAGE = "zh-CN"
+        val SUPPORTED_APP_LANGUAGES = setOf("zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "ru")
+
+        fun sanitizeAppLanguage(raw: String?): String =
+            SUPPORTED_APP_LANGUAGES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) }
+                ?: DEFAULT_APP_LANGUAGE
 
         const val UNLIMITED_CONCURRENCY = 0
 
@@ -829,6 +858,36 @@ fun formatCompactSecondsLabel(seconds: Int): String {
 fun formatReplayDurationLabel(seconds: Int, inheritLabel: String = "跟随全局默认"): String {
     if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
     return formatCompactSecondsLabel(sanitizeReplayDurationSeconds(seconds))
+}
+
+internal fun formatLocalizedCompactSeconds(
+    seconds: Int,
+    ms: com.liverec.desktop.ui.i18n.MonitorStrings,
+): String {
+    val clean = seconds.coerceAtLeast(0)
+    return when {
+        clean < 60 -> ms.unitSeconds(clean)
+        clean % 60 == 0 -> ms.unitMinutes(clean / 60)
+        else -> ms.unitMinSec(clean / 60, clean % 60)
+    }
+}
+
+internal fun formatLocalizedReplayDuration(
+    seconds: Int,
+    ms: com.liverec.desktop.ui.i18n.MonitorStrings,
+    inheritLabel: String = ms.inheritDefaultSimple,
+): String {
+    if (seconds == REPLAY_DURATION_INHERIT) return inheritLabel
+    return formatLocalizedCompactSeconds(sanitizeReplayDurationSeconds(seconds), ms)
+}
+
+internal fun formatLocalizedReplaySurgeSummary(
+    params: ReplaySurgeParams,
+    ms: com.liverec.desktop.ui.i18n.MonitorStrings,
+): String {
+    val clean = params.sanitized()
+    val mult = String.format(java.util.Locale.ROOT, "%.1f", clean.minMultiplier)
+    return ms.surgeParamsSummary(clean.windowSeconds, clean.minBurstCount, mult)
 }
 
 fun sanitizeReplaySurgeCooldownSeconds(seconds: Int): Int =
@@ -1009,6 +1068,16 @@ internal fun formatSegmentMinutesLabel(
     SEGMENT_INHERIT -> inheritLabel
     SEGMENT_NEVER -> "不切割"
     else -> "${sanitizeSegmentMinutes(minutes)} 分钟"
+}
+
+internal fun formatLocalizedSegmentMinutes(
+    minutes: Int,
+    ms: com.liverec.desktop.ui.i18n.MonitorStrings,
+    inheritLabel: String = ms.inheritDefaultSimple,
+): String = when (minutes) {
+    SEGMENT_INHERIT -> inheritLabel
+    SEGMENT_NEVER -> ms.badgeSegNever
+    else -> ms.unitMinutes(sanitizeSegmentMinutes(minutes))
 }
 
 internal fun sanitizePerRoomRecordDanmaku(value: Int): Int = when (value) {

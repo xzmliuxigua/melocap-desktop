@@ -1,18 +1,15 @@
 package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.ContextMenuArea
-import androidx.compose.foundation.ContextMenuItem
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,42 +18,44 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.RadioButtonChecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
@@ -79,12 +78,17 @@ import com.liverec.desktop.replay.selectHotkeyTarget
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.components.*
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.MonitorStrings
+import com.liverec.desktop.ui.i18n.monitorStringsFor
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.onOpenLibraryRoomRequested
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -92,10 +96,11 @@ import com.sun.jna.Function
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import com.sun.jna.ptr.IntByReference
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
-import kotlinx.coroutines.flow.StateFlow
 
 internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
@@ -103,7 +108,28 @@ internal enum class MonitorRoomAction(val label: String) {
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
     SaveReplay("保存即时回放"), ForwardCaptureReplay("前瞻抓拍（续录）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
-    OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库"),
+    OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库");
+
+    fun localizedLabel(ms: MonitorStrings): String = when (this) {
+        Open -> ms.roomActionOpen
+        Copy -> ms.roomActionCopy
+        Check -> ms.roomActionCheck
+        Start -> ms.roomActionStart
+        Stop -> ms.roomActionStop
+        Mark -> ms.roomActionMark
+        Pause -> ms.roomActionSetWatchOnly
+        Resume -> ms.roomActionSetAutoRecord
+        Edit -> ms.roomActionEdit
+        Remove -> ms.roomActionRemove
+        SaveReplay -> ms.roomActionSaveReplay
+        ForwardCaptureReplay -> ms.roomActionForwardCapture
+        StartReplay -> ms.roomActionStartReplay
+        StopReplay -> ms.roomActionStopReplay
+        ToggleReplayPin -> ms.roomActionPinReplay
+        SetModeReplay -> ms.roomActionSetReplayMode
+        OpenSavedReplay -> ms.roomActionOpenSavedReplay
+        OpenLibrary -> ms.roomActionOpenLibrary
+    }
 }
 
 @Composable
@@ -111,6 +137,7 @@ fun MonitorScreen(
     onRequestPlay: ((PlaybackRequest) -> Unit)? = null,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
 ) {
+    val ms = LocalAppStrings.current.monitor
     val streamers by MonitorHost.streamers.collectAsState()
     val isMonitoring by MonitorHost.running.collectAsState()
     val statuses by MonitorHost.statuses.collectAsState()
@@ -136,41 +163,42 @@ fun MonitorScreen(
         success: (T) -> FeedbackMessage,
     ) {
         if (request == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "录制已停止接收标签，未能${action}标签")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ms.markerRecordingStopped(action))
             return
         }
         coroutineScope.launch {
             try {
                 val result = request.await()
-                feedback = result?.let(success) ?: FeedbackMessage(DesktopFeedbackTone.Warning, "标签已不存在，未能${action}")
+                feedback = result?.let(success)
+                    ?: FeedbackMessage(DesktopFeedbackTone.Warning, ms.markerNotFound(action))
             } catch (_: java.io.IOException) {
-                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "标签${action}失败，请检查录制目录和标签文件")
+                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ms.markerIoFailed(action))
             }
         }
     }
 
     fun handleAddMarker(session: RecordingSession) {
         if (session.sessionDir == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "录制正在初始化，请稍候打点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.markerRecordingInit)
             return
         }
-        showMarkerResult(RecordingController.submitAddLiveMarker(session), "添加") { result ->
+        showMarkerResult(RecordingController.submitAddLiveMarker(session), ms.actionAdd) { result ->
             FeedbackMessage(
                 DesktopFeedbackTone.Success,
-                "已标记 ${Format.formatClock(result.marker.positionMillis)}（共 ${result.totalCount} 个标签）",
+                ms.markerAdded(Format.formatClock(result.marker.positionMillis), result.totalCount),
             )
         }
     }
 
     fun handleRenameMarker(session: RecordingSession, markerId: String, newLabel: String) {
-        showMarkerResult(RecordingController.submitRenameLiveMarker(session, markerId, newLabel), "更新") { updated ->
-            FeedbackMessage(DesktopFeedbackTone.Success, "已更新标签「${updated.label}」")
+        showMarkerResult(RecordingController.submitRenameLiveMarker(session, markerId, newLabel), ms.actionUpdate) { updated ->
+            FeedbackMessage(DesktopFeedbackTone.Success, ms.markerRenamed(updated.label))
         }
     }
 
     fun handleRemoveMarker(session: RecordingSession, markerId: String) {
-        showMarkerResult(RecordingController.submitRemoveLiveMarker(session, markerId), "删除") { removed ->
-            FeedbackMessage(DesktopFeedbackTone.Info, "已删除 ${Format.formatClock(removed.positionMillis)} 的标签")
+        showMarkerResult(RecordingController.submitRemoveLiveMarker(session, markerId), ms.actionDelete) { removed ->
+            FeedbackMessage(DesktopFeedbackTone.Info, ms.markerRemoved(Format.formatClock(removed.positionMillis)))
         }
     }
 
@@ -189,10 +217,10 @@ fun MonitorScreen(
             onAdd = { showAddDialog = true },
             onBatchCheck = {
                 if (streamers.isEmpty()) {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "当前尚未添加任何主播")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.batchCheckEmpty)
                 } else {
                     streamers.forEach { MonitorHost.checkNow(it.id) }
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已触发全部 ${streamers.size} 位主播即时开播检测")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.batchCheckTriggered(streamers.size))
                 }
             },
             onManualRecord = { showManualRecordDialog = true },
@@ -208,17 +236,20 @@ fun MonitorScreen(
                         try {
                             val url = webUrlOf(streamer.platform, streamer.roomId)
                             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(url), null)
-                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已复制 ${streamer.label} 的直播间网址")
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, ms.copyUrlSuccess(streamer.label))
                         } catch (_: Exception) {
-                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "未能复制直播间链接，请重试")
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ms.copyUrlFailed)
                         }
                     }
                     MonitorRoomAction.Check -> MonitorHost.checkNow(streamer.id)
                     MonitorRoomAction.Start -> {
                         val replay = ReplayController.session(streamer.sessionKey)
                         if (replay != null || MonitorHost.statuses.value[streamer.id]?.phase == MonitorPhase.REPLAY_BUFFERING) {
-                            val text = if (replay?.phase == ReplayPhase.STOPPING) "回放缓冲正在收尾，请稍后再开始录制"
-                            else "请先停止该主播的回放缓冲，再开始完整录制"
+                            val text = if (replay?.phase == ReplayPhase.STOPPING) {
+                                ms.replayStoppingWaitRecord
+                            } else {
+                                ms.stopReplayBeforeRecord
+                            }
                             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, text)
                         } else {
                             RecordingController.start(
@@ -261,11 +292,11 @@ fun MonitorScreen(
                         feedback = when {
                             recording != null || phase == MonitorPhase.RECORDING -> FeedbackMessage(
                                 DesktopFeedbackTone.Warning,
-                                "该主播正在完整录制中，请先停止录制后再开启即时回放",
+                                ms.stopRecordBeforeReplay,
                             )
                             replay != null || phase == MonitorPhase.REPLAY_BUFFERING -> FeedbackMessage(
                                 DesktopFeedbackTone.Info,
-                                if (replay?.phase == ReplayPhase.STOPPING) "回放缓冲正在收尾，请稍后再试" else "该主播已在准备或进行回放缓冲",
+                                if (replay?.phase == ReplayPhase.STOPPING) ms.replayStoppingWait else ms.replayAlreadyActive,
                             )
                             ReplayController.start(
                                 platform = streamer.platform,
@@ -278,8 +309,8 @@ fun MonitorScreen(
                                 perRoomReplayDurationSeconds = streamer.replayDurationSeconds,
                                 perRoomRecordDanmaku = streamer.recordDanmaku,
                                 overrides = RoomOverrides.of(streamer),
-                            ) -> FeedbackMessage(DesktopFeedbackTone.Info, "正在为「${streamer.label}」开启即时回放")
-                            else -> FeedbackMessage(DesktopFeedbackTone.Warning, "暂时无法开启即时回放，请稍后再试")
+                            ) -> FeedbackMessage(DesktopFeedbackTone.Info, ms.replayStarting(streamer.label))
+                            else -> FeedbackMessage(DesktopFeedbackTone.Warning, ms.replayStartFailed)
                         }
                     }
                     MonitorRoomAction.StopReplay -> {
@@ -290,11 +321,11 @@ fun MonitorScreen(
                             replay?.phase == ReplayPhase.STOPPING -> Unit
                             liveMode == LiveTriggerMode.INSTANT_REPLAY && (replay?.automatic ?: scheduled) -> {
                                 MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.WATCH_ONLY)
-                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已切换为仅检测提醒，不再自动开启回放缓冲")
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.replaySwitchedToWatchOnly)
                             }
                             replay != null -> {
                                 ReplayController.stop(streamer.sessionKey)
-                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在停止「${streamer.label}」的回放缓冲")
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.replayStopping(streamer.label))
                             }
                             else -> Unit
                         }
@@ -319,10 +350,7 @@ fun MonitorScreen(
                                 DesktopUtils.openFile(file)
                             }
                         } else {
-                            feedback = FeedbackMessage(
-                                DesktopFeedbackTone.Warning,
-                                "找不到最近保存的回放文件，请到「录播媒体库」查看",
-                            )
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ms.replayFileMissing)
                         }
                     }
                     MonitorRoomAction.OpenLibrary -> {
@@ -369,7 +397,7 @@ fun MonitorScreen(
                                 files = listOf(file),
                                 sessionDir = null,
                                 title = file.nameWithoutExtension.ifBlank { file.name },
-                                subtitle = "嗅探下载文件",
+                                subtitle = ms.snifferPlaybackSubtitle,
                             ),
                         )
                     } else {
@@ -378,7 +406,7 @@ fun MonitorScreen(
                 },
                 onStartChannelsRecord = { streamUrl, customName ->
                     val roomId = com.liverec.desktop.platform.channels.ChannelsPlatform.urlToRoomId(streamUrl)
-                    val label = customName?.takeIf { it.isNotBlank() } ?: "视频号直播"
+                    val label = customName?.takeIf { it.isNotBlank() } ?: ms.channelsDefaultLabel
                     val started = RecordingController.start(
                         platform = PlatformId.CHANNELS,
                         roomInput = roomId,
@@ -389,9 +417,9 @@ fun MonitorScreen(
                         quality = com.liverec.desktop.platform.QUALITY_AUTO,
                     )
                     feedback = if (started) {
-                        FeedbackMessage(DesktopFeedbackTone.Success, "已开始录制「$label」（已自动恢复系统代理）")
+                        FeedbackMessage(DesktopFeedbackTone.Success, ms.channelsRecordStarted(label))
                     } else {
-                        FeedbackMessage(DesktopFeedbackTone.Warning, "该视频号直播流已在录制中")
+                        FeedbackMessage(DesktopFeedbackTone.Warning, ms.channelsAlreadyRecording)
                     }
                 },
             )
@@ -403,9 +431,9 @@ fun MonitorScreen(
         streamerToDelete?.let { streamer ->
             DesktopConfirmDialog(
                 onDismissRequest = { streamerToDelete = null },
-                title = "确认移除主播",
-                message = "确定要从监控列表中移除「${streamer.label}」吗？",
-                confirmText = "删除",
+                title = ms.removeStreamerTitle,
+                message = ms.removeStreamerMessage(streamer.label),
+                confirmText = ms.removeConfirmText,
                 danger = true,
                 onConfirm = {
                     MonitorHost.removeStreamer(streamer.id)
@@ -442,9 +470,7 @@ private sealed interface MonitorOverlay {
     data class Room(val streamerId: String) : MonitorOverlay
 }
 
-private data class MonitorStatusFilter(val label: String, val status: MonitorUiStatus? = null, val liveOnly: Boolean = false)
-private val monitorStatusFilters = listOf(MonitorStatusFilter("全部"), MonitorStatusFilter("直播中（全部）", liveOnly = true)) +
-    MonitorUiStatus.entries.map { MonitorStatusFilter(if (it == MonitorUiStatus.Recording) "录制（含准备）" else it.label, it) }
+private enum class MonitorFilterKind { ALL, LIVE, RECORDING, REPLAY }
 
 private val MonitorPhase.isLive: Boolean
     get() = this == MonitorPhase.RECORDING || this == MonitorPhase.REPLAY_BUFFERING ||
@@ -483,9 +509,12 @@ internal fun MonitorWorkbench(
     onReplayTargetSelected: (String?) -> Unit = {},
     onReorderStreamers: (List<String>) -> Unit = {},
 ) {
-    var statusFilter by remember { mutableStateOf(monitorStatusFilters.first()) }
+    val ms = LocalAppStrings.current.monitor
+    var filterKind by remember { mutableStateOf(MonitorFilterKind.ALL) }
+    var searchQuery by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf<String?>(null) }
-    var showInspector by remember { mutableStateOf(true) }
+    var showInspector by remember { mutableStateOf(false) }
+    var inspectorPinnedOverview by remember { mutableStateOf(false) }
     var overlay by remember { mutableStateOf<MonitorOverlay?>(null) }
     var restoreFocusTo by remember { mutableStateOf<MonitorOverlay?>(null) }
     val gridState = rememberLazyGridState()
@@ -503,13 +532,17 @@ internal fun MonitorWorkbench(
     val rows = remember(streamers, statuses, sessionKeys, directoryText, replayByKey.keys) {
         stableMonitorRows(streamers, statuses, sessionKeys, directoryText, activeReplayKeys = replayByKey.keys)
     }
-    val visibleRows = remember(rows, statusFilter, bufferingReplayKeys) {
-        val scope = when {
-            statusFilter.liveOnly -> rows.filter { it.isLive }
-            statusFilter.status == MonitorUiStatus.ReplayBuffering -> rows.filter { it.streamer.sessionKey in bufferingReplayKeys }
-            else -> rows
+    val visibleRows = remember(rows, filterKind, searchQuery, bufferingReplayKeys) {
+        val scope = when (filterKind) {
+            MonitorFilterKind.ALL -> rows
+            MonitorFilterKind.LIVE -> rows.filter { it.isLive }
+            MonitorFilterKind.RECORDING -> rows.filter { it.uiStatus == MonitorUiStatus.Recording }
+            MonitorFilterKind.REPLAY -> rows.filter {
+                it.uiStatus == MonitorUiStatus.ReplayBuffering &&
+                    (it.streamer.sessionKey in bufferingReplayKeys || it.streamer.legacyMonitorSessionKey in bufferingReplayKeys)
+            }
         }
-        filterMonitorRows(scope, query = "", platform = null, status = statusFilter.status)
+        filterMonitorRows(scope, query = searchQuery, platform = null, status = null)
     }
     fun sessionFor(row: MonitorRowModel): RecordingSession? =
         sessionsByKey[row.streamer.sessionKey] ?: sessionsByKey[row.streamer.legacyMonitorSessionKey]
@@ -522,6 +555,12 @@ internal fun MonitorWorkbench(
     val overlayRoomId = (overlay as? MonitorOverlay.Room)?.streamerId
     val overlayRow = rows.firstOrNull { it.streamer.id == overlayRoomId }
     val selectedRow = rows.firstOrNull { it.streamer.id == selectedId }
+    LaunchedEffect(selectedId, selectedRow != null) {
+        if (selectedId != null && selectedRow == null) {
+            selectedId = null
+            if (!inspectorPinnedOverview) showInspector = false
+        }
+    }
     val selectedReplayKey = (overlayRow ?: selectedRow)?.streamer?.sessionKey
     LaunchedEffect(selectedReplayKey) {
         onReplayTargetSelected(selectedReplayKey)
@@ -536,6 +575,7 @@ internal fun MonitorWorkbench(
     }
     fun dismissOverlay() {
         restoreFocusTo = overlay
+        if (overlay is MonitorOverlay.Room) selectedId = null
         overlay = null
     }
     LaunchedEffect(overlayRoomId, overlayRow != null) {
@@ -559,69 +599,57 @@ internal fun MonitorWorkbench(
         }
         Column(Modifier.fillMaxSize()) {
             DesktopTopBar(
-                title = "主播监控",
-                subtitle = "${streamers.size} 位主播 · ${if (isMonitoring) "自动调度中" else "调度已暂停"}",
+                title = ms.topBarTitle,
+                subtitle = ms.topBarStreamerCount(streamers.size),
                 actions = {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AppleColors.SurfaceElevated.copy(alpha = 0.55f))
-                            .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    AppTooltip(
+                        if (isMonitoring) ms.schedulingToggleToPauseTooltip else ms.schedulingToggleToStartTooltip,
                     ) {
-                        DesktopGhostButton(
-                            onClick = onBatchCheck,
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                        DesktopTonalButton(
+                            onClick = onToggleScheduling,
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                         ) {
-                            Icon(Icons.Outlined.Radar, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                            Spacer(Modifier.width(4.dp))
-                            Text("批量检测", fontSize = 12.sp, maxLines = 1)
-                        }
-                        DesktopGhostButton(
-                            onClick = onManualRecord,
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                        ) {
-                            Icon(Icons.Outlined.RadioButtonChecked, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                            Spacer(Modifier.width(4.dp))
-                            Text("手动录制", fontSize = 12.sp, maxLines = 1)
-                        }
-                        DesktopGhostButton(
-                            onClick = onSniffer,
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                        ) {
-                            Icon(Icons.Outlined.Download, null, Modifier.size(14.dp), tint = AppleColors.LabelTertiary)
-                            Spacer(Modifier.width(4.dp))
-                            Text("嗅探下载", fontSize = 12.sp, maxLines = 1)
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isMonitoring) ms.schedulingActive else ms.schedulingPaused,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleColors.LabelPrimary,
+                                maxLines = 1,
+                            )
                         }
                     }
-                    DesktopTonalButton(
-                        onClick = onToggleScheduling,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (isMonitoring) AppleColors.SystemGreen else AppleColors.LabelTertiary),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isMonitoring) "暂停调度" else "启动调度",
-                            fontSize = 12.sp,
-                            lineHeight = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelPrimary,
-                            maxLines = 1,
-                        )
-                    }
+                    MonitorToolsDropdown(
+                        ms = ms,
+                        onBatchCheck = onBatchCheck,
+                        onManualRecord = onManualRecord,
+                        onSniffer = onSniffer,
+                    )
                     if (wide) {
-                        AppTooltip(if (showInspector) "收起右侧检视栏" else "展开右侧检视栏") {
-                            DesktopGhostButton(onClick = { showInspector = !showInspector }) {
+                        AppTooltip(if (showInspector) ms.inspectorHideTooltip else ms.inspectorShowTooltip) {
+                            DesktopGhostButton(
+                                onClick = {
+                                    if (showInspector) {
+                                        showInspector = false
+                                        selectedId = null
+                                        inspectorPinnedOverview = false
+                                    } else {
+                                        inspectorPinnedOverview = true
+                                        showInspector = true
+                                    }
+                                },
+                                hoverWash = true,
+                            ) {
                                 Icon(
                                     Icons.AutoMirrored.Outlined.ViewSidebar,
-                                    contentDescription = "切换检视栏",
+                                    contentDescription = ms.inspectorToggleDesc,
                                     tint = if (showInspector) AppleColors.Accent else AppleColors.LabelSecondary,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -631,202 +659,300 @@ internal fun MonitorWorkbench(
                     DesktopPrimaryButton(onClick = onAdd) {
                         Icon(Icons.Default.Add, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("添加主播", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(ms.addStreamerLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 },
             )
 
-            Row(Modifier.weight(1f).fillMaxWidth()) {
+            val inspectorTargetVisible = wide && showInspector
+            val inspectorReservedEndDp = if (inspectorTargetVisible) 264.8.dp else 0.dp
+            val isWindowResizing = LocalIsWindowResizing.current
+            LaunchedEffect(wide) {
+                if (!wide && !inspectorPinnedOverview) {
+                    showInspector = false
+                }
+            }
+            // 收起动画期间冻结最近展示的抽屉 ID，避免 selectedId 置空后中途闪切为总览面板。
+            var lastDrawerTargetId by remember { mutableStateOf(selectedId) }
+            LaunchedEffect(inspectorTargetVisible, selectedId) {
+                if (inspectorTargetVisible) {
+                    lastDrawerTargetId = selectedId
+                }
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 24.dp, vertical = 14.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 24.dp, end = 24.dp + inspectorReservedEndDp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (visibleRows.isEmpty()) {
-                        val emptyConfig = streamers.isEmpty()
-                        DesktopStatePanel(
-                            state = DesktopContentState.Empty(
-                                Icons.Default.LiveTv,
-                                if (emptyConfig) "尚未添加任何监控主播" else "没有符合条件的主播",
-                                if (emptyConfig) "添加需要检测开播或自动录制的直播间。" else "试试点击左下角状态栏切换查看全部主播。",
-                            ),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                                .appleCardSurface(AppDimens.RadiusCard),
-                            action = if (emptyConfig) null else {
-                                {
-                                    MonitorButton("清除筛选", {
-                                        statusFilter = monitorStatusFilters.first()
-                                    }, tonal = true)
-                                }
-                            },
-                        )
-                    } else {
-                        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                            val colCount = if (maxWidth >= 560.dp) 2 else 1
-                            val isDark = AppleColors.isDark
-                            DraggableCardGrid(
-                                items = visibleRows,
-                                key = { it.streamer.id },
-                                columns = colCount,
-                                gridState = gridState,
-                                dragEnabled = visibleRows.size > 1,
-                                allowMotion = allowRecordingPulse,
-                                itemBorderColor = { row -> PlatformBrand.accentBarOf(row.streamer.platform, isDark) },
-                                onReorderCommit = { reorderedVisibleIds ->
-                                    val nextAllIds = applyVisibleSubsetOrder(
-                                        allIds = streamers.map { it.id },
-                                        reorderedVisibleIds = reorderedVisibleIds,
-                                    )
-                                    onReorderStreamers(nextAllIds)
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            ) { row, isPlaceholder, isDragOverlay, dragActive ->
-                                val streamer = row.streamer
-                                val replay = replayFor(row)
-                                val cardLabel = roomLabelsOf(
-                                    streamer.platform.key,
-                                    streamer.roomId,
-                                    streamer.recordName,
-                                    directory,
-                                ).main
-                                val activeSession = sessionFor(row)
-                                Box(modifier = Modifier.fillMaxWidth()) {
-                                    PlatformPassCard(
-                                        row = row,
-                                        label = cardLabel,
-                                        entry = directory[streamer.sessionKey],
-                                        session = activeSession,
-                                        allowMotion = allowRecordingPulse,
-                                        selected = wide && showInspector && streamer.id == selectedId,
-                                        restoreFocus = restoreRoomId == streamer.id,
-                                        onFocusRestored = { restoreFocusTo = null },
-                                        onDetails = { openRoom(streamer.id, wide) },
-                                        onAction = { action ->
-                                            if (action == MonitorRoomAction.Mark) {
-                                                activeSession?.let(onAddMarker)
-                                            } else {
-                                                onRoomAction(streamer, action)
-                                            }
-                                        },
-                                        replaySession = replay,
-                                        isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
-                                        hotkeyLabel = hotkeyLabel,
-                                        isReplayPinned = streamer.sessionKey == pinnedReplayKey,
-                                        isDragOverlay = isDragOverlay,
-                                        suppressHover = dragActive || isPlaceholder,
-                                        showDragHint = visibleRows.size > 1,
-                                    )
-                                    if (activeSession != null && activeSession.phase == Phase.RECORDING) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 9.dp, end = 12.dp),
-                                        ) {
-                                            LiveCardMarkPill(
-                                                markerCount = activeSession.markers.size,
-                                                onClick = { onAddMarker(activeSession) },
-                                                modifier = if (isDragOverlay) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.testTag("monitor-mark:${streamer.id}")
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    MonitorBottomStatusDock(
+                    MonitorFilterSearchBar(
                         totalCount = streamers.size,
                         liveCount = rows.count { it.isLive },
                         recordingCount = activeSessions.count { it.phase == Phase.RECORDING || it.phase == Phase.PREPARING },
                         replayCount = bufferingReplayKeys.size,
                         queuedCount = statuses.values.count { it.phase == MonitorPhase.QUEUED },
                         attentionCount = attention.size,
-                        concurrencyLabel = if (config.maxConcurrentRecordings == 0) "不限并发" else "上限 ${config.maxConcurrentRecordings} 路",
-                        statusFilter = statusFilter,
+                        maxConcurrentRecordings = config.maxConcurrentRecordings,
+                        selectedFilter = filterKind,
+                        searchQuery = searchQuery,
                         allowRecordingPulse = allowRecordingPulse,
                         attentionFocus = attentionFocus,
-                        onSelectFilter = { statusFilter = it },
+                        onSelectFilter = { filterKind = it },
+                        onSearchQueryChange = { searchQuery = it },
                         onAttentionClick = {
                             selectedId = null
                             if (wide) {
+                                inspectorPinnedOverview = true
                                 showInspector = true
                             } else {
                                 overlay = MonitorOverlay.Attention
                             }
                         },
+                        ms = ms,
                     )
+
+                    if (visibleRows.isEmpty()) {
+                        val emptyConfig = streamers.isEmpty()
+                        DesktopStatePanel(
+                            state = DesktopContentState.Empty(
+                                Icons.Default.LiveTv,
+                                if (emptyConfig) ms.emptyNoStreamersTitle else ms.emptyNoMatchesTitle,
+                                if (emptyConfig) ms.emptyNoStreamersBody else ms.emptyNoMatchesBody,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(bottom = 18.dp)
+                                .appleCardSurface(AppDimens.RadiusCard),
+                            action = if (emptyConfig) null else {
+                                {
+                                    MonitorButton(ms.clearFiltersLabel, {
+                                        filterKind = MonitorFilterKind.ALL
+                                        searchQuery = ""
+                                    }, tonal = true)
+                                }
+                            },
+                        )
+                    } else {
+                        val gridAvailableWidth = this@BoxWithConstraints.maxWidth - 48.dp - inspectorReservedEndDp
+                        val colCount = if (gridAvailableWidth >= 560.dp) 2 else 1
+                        val isDark = AppleColors.isDark
+                        DraggableCardGrid(
+                            items = visibleRows,
+                            key = { it.streamer.id },
+                            columns = colCount,
+                            gridState = gridState,
+                            contentPadding = PaddingValues(end = 10.dp, bottom = 20.dp),
+                            dragEnabled = visibleRows.size > 1,
+                            allowMotion = allowRecordingPulse,
+                            itemBorderColor = { row -> PlatformBrand.accentBarOf(row.streamer.platform, isDark) },
+                            onReorderCommit = { reorderedVisibleIds ->
+                                val nextAllIds = applyVisibleSubsetOrder(
+                                    allIds = streamers.map { it.id },
+                                    reorderedVisibleIds = reorderedVisibleIds,
+                                )
+                                onReorderStreamers(nextAllIds)
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        ) { row, isPlaceholder, isDragOverlay, dragActive ->
+                            val streamer = row.streamer
+                            val replay = replayFor(row)
+                            val cardLabel = roomLabelsOf(
+                                streamer.platform.key,
+                                streamer.roomId,
+                                streamer.recordName,
+                                directory,
+                            ).main
+                            val activeSession = sessionFor(row)
+                            PlatformPassCard(
+                                row = row,
+                                label = cardLabel,
+                                entry = directory[streamer.sessionKey],
+                                session = activeSession,
+                                allowMotion = allowRecordingPulse,
+                                selected = wide && showInspector && streamer.id == selectedId,
+                                restoreFocus = restoreRoomId == streamer.id,
+                                onFocusRestored = { restoreFocusTo = null },
+                                onDetails = { openRoom(streamer.id, wide) },
+                                onAction = { action ->
+                                    if (action == MonitorRoomAction.Mark) {
+                                        activeSession?.let(onAddMarker)
+                                    } else {
+                                        onRoomAction(streamer, action)
+                                    }
+                                },
+                                replaySession = replay,
+                                isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                hotkeyLabel = hotkeyLabel,
+                                isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                                isDragOverlay = isDragOverlay,
+                                suppressHover = dragActive || isPlaceholder,
+                                showDragHint = visibleRows.size > 1,
+                                markOverlay = if (activeSession != null && activeSession.phase == Phase.RECORDING) {
+                                    {
+                                        LiveCardMarkPill(
+                                            markerCount = activeSession.markers.size,
+                                            allowMotion = allowRecordingPulse,
+                                            onClick = { onAddMarker(activeSession) },
+                                            modifier = if (isDragOverlay) {
+                                                Modifier
+                                            } else {
+                                                Modifier.testTag("monitor-mark:${streamer.id}")
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    }
                 }
 
-                AnimatedVisibility(
-                    visible = wide && showInspector,
-                    enter = expandHorizontally(
-                        expandFrom = Alignment.End,
-                        animationSpec = tween(AppMotion.DrillEnterMs, easing = AppMotion.EaseDrawer),
-                    ) + fadeIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid)),
-                    exit = shrinkHorizontally(
-                        shrinkTowards = Alignment.End,
-                        animationSpec = tween(AppMotion.DrillExitMs, easing = AppMotion.EaseDrawer),
-                    ) + fadeOut(tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid)),
-                ) {
-                    Row(Modifier.fillMaxHeight()) {
-                        Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
-                        val panelModifier = Modifier.width(264.dp).fillMaxHeight().background(AppleColors.SidebarBackground)
-                        AnimatedContent(
-                            targetState = selectedRow?.streamer?.id,
-                            transitionSpec = {
-                                (slideInHorizontally(
-                                    animationSpec = tween(AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
-                                    initialOffsetX = { (it * 0.12f).toInt().coerceAtLeast(18) },
-                                ) + fadeIn(tween(AppMotion.TabEnterMs, easing = AppMotion.EaseOutFluid)) +
-                                    androidx.compose.animation.scaleIn(
-                                        tween(AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
-                                        initialScale = 0.988f,
-                                    )) togetherWith
-                                    (slideOutHorizontally(
-                                        animationSpec = tween(AppMotion.PageExitMs, easing = AppMotion.EaseOutFluid),
-                                        targetOffsetX = { -(it * 0.08f).toInt().coerceAtLeast(12) },
-                                    ) + fadeOut(tween(AppMotion.TabExitMs, easing = AppMotion.EaseOutFluid)))
+                // 右侧检视抽屉：左侧仅随开关状态单次预留槽位（零逐帧挤压），抽屉本体纯 GPU 图层滑入，既无遮挡又丝滑不抖
+                val drawerAnim = remember { Animatable(if (inspectorTargetVisible) 1f else 0f) }
+                LaunchedEffect(inspectorTargetVisible, isWindowResizing) {
+                    val target = if (inspectorTargetVisible) 1f else 0f
+                    if (isWindowResizing) {
+                        drawerAnim.snapTo(target)
+                    } else {
+                        drawerAnim.animateTo(
+                            targetValue = target,
+                            animationSpec = tween(
+                                durationMillis = if (inspectorTargetVisible) AppMotion.DrillEnterMs else AppMotion.DrillExitMs,
+                                easing = AppMotion.EaseDrawer,
+                            ),
+                        )
+                    }
+                }
+                if (wide && (inspectorTargetVisible || drawerAnim.value > 0.002f)) {
+                    val isDarkDrawer = AppleColors.isDark
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                val p = drawerAnim.value
+                                translationX = (1f - p) * 265.dp.toPx()
+                                alpha = (p * 1.4f).coerceIn(0f, 1f)
                             },
-                            label = "monitor_inspector_switch",
-                        ) { targetStreamerId ->
-                            val inspectorRow = targetStreamerId?.let { id -> rows.firstOrNull { it.streamer.id == id } }
-                            if (inspectorRow == null) {
-                                MonitorContextPanel(
-                                    rows = rows,
-                                    attention = attention,
-                                    config = config,
-                                    onRoomAction = onRoomAction,
-                                    onOpenSettings = onOpenSettings,
-                                    modifier = panelModifier,
-                                    isMonitoring = isMonitoring,
-                                    onToggleScheduling = onToggleScheduling,
-                                    activeSessions = activeSessions,
-                                    onAddMarker = onAddMarker,
-                                    onRenameMarker = onRenameMarker,
-                                    onRemoveMarker = onRemoveMarker,
-                                )
-                            } else {
-                                val streamer = inspectorRow.streamer
-                                MonitorRoomDetail(
-                                    row = inspectorRow,
-                                    directory = directory,
-                                    session = sessionFor(inspectorRow),
-                                    onAction = { onRoomAction(streamer, it) },
-                                    onClose = { selectedId = null },
-                                    modifier = panelModifier,
-                                    onAddMarker = onAddMarker,
-                                    onRenameMarker = onRenameMarker,
-                                    onRemoveMarker = onRemoveMarker,
-                                    config = config,
-                                    replaySession = replayFor(inspectorRow),
-                                    isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
-                                    hotkeyLabel = hotkeyLabel,
-                                    isReplayPinned = streamer.sessionKey == pinnedReplayKey,
-                                    allowReplayPulse = allowRecordingPulse,
-                                )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(8.dp)
+                                .fillMaxHeight()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        1f to Color.Black.copy(alpha = if (isDarkDrawer) 0.14f else 0.045f),
+                                    ),
+                                ),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .focusProperties { canFocus = inspectorTargetVisible }
+                                .then(
+                                    if (inspectorTargetVisible) {
+                                        Modifier.pointerInput(Unit) {
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                                    event.changes.forEach { change ->
+                                                        if (!change.isConsumed) change.consume()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        ) {
+                            Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
+                            val panelModifier = Modifier.width(264.dp).fillMaxHeight().background(AppleColors.SidebarBackground)
+                            AnimatedContent(
+                                targetState = if (inspectorTargetVisible) selectedId else lastDrawerTargetId,
+                                transitionSpec = {
+                                    if (isWindowResizing) {
+                                        androidx.compose.animation.EnterTransition.None togetherWith
+                                            androidx.compose.animation.ExitTransition.None
+                                    } else when {
+                                        initialState == null && targetState != null -> {
+                                            (slideInHorizontally(
+                                                animationSpec = tween(180, easing = AppMotion.EaseOutFluid),
+                                                initialOffsetX = { 14 },
+                                            ) + fadeIn(tween(150, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
+                                                (slideOutHorizontally(
+                                                    animationSpec = tween(140, easing = AppMotion.EaseOutFluid),
+                                                    targetOffsetX = { -10 },
+                                                ) + fadeOut(tween(85, easing = AppMotion.EaseOutFluid)))
+                                        }
+                                        initialState != null && targetState == null -> {
+                                            (slideInHorizontally(
+                                                animationSpec = tween(180, easing = AppMotion.EaseOutFluid),
+                                                initialOffsetX = { -14 },
+                                            ) + fadeIn(tween(150, delayMillis = 20, easing = AppMotion.EaseOutFluid))) togetherWith
+                                                (slideOutHorizontally(
+                                                    animationSpec = tween(160, easing = AppMotion.EaseOutFluid),
+                                                    targetOffsetX = { 14 },
+                                                ) + fadeOut(tween(90, easing = AppMotion.EaseOutFluid)))
+                                        }
+                                        else -> {
+                                            fadeIn(tween(130, delayMillis = 15, easing = AppMotion.EaseOutFluid)) togetherWith
+                                                fadeOut(tween(80, easing = AppMotion.EaseOutFluid))
+                                        }
+                                    }
+                                },
+                                label = "monitor_inspector_switch",
+                            ) { targetStreamerId ->
+                                val inspectorRow = targetStreamerId?.let { id -> rows.firstOrNull { it.streamer.id == id } }
+                                if (inspectorRow == null) {
+                                    MonitorContextPanel(
+                                        rows = rows,
+                                        attention = attention,
+                                        config = config,
+                                        onRoomAction = onRoomAction,
+                                        onOpenSettings = onOpenSettings,
+                                        modifier = panelModifier,
+                                        isMonitoring = isMonitoring,
+                                        onToggleScheduling = onToggleScheduling,
+                                        activeSessions = activeSessions,
+                                        onAddMarker = onAddMarker,
+                                        onRenameMarker = onRenameMarker,
+                                        onRemoveMarker = onRemoveMarker,
+                                    )
+                                } else {
+                                    val streamer = inspectorRow.streamer
+                                    MonitorRoomDetail(
+                                        row = inspectorRow,
+                                        directory = directory,
+                                        session = sessionFor(inspectorRow),
+                                        onAction = { onRoomAction(streamer, it) },
+                                        onClose = {
+                                            val closingId = selectedId
+                                            selectedId = null
+                                            if (!inspectorPinnedOverview) {
+                                                showInspector = false
+                                                if (closingId != null) {
+                                                    restoreFocusTo = MonitorOverlay.Room(closingId)
+                                                }
+                                            }
+                                        },
+                                        modifier = panelModifier,
+                                        onAddMarker = onAddMarker,
+                                        onRenameMarker = onRenameMarker,
+                                        onRemoveMarker = onRemoveMarker,
+                                        config = config,
+                                        replaySession = replayFor(inspectorRow),
+                                        isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                        hotkeyLabel = hotkeyLabel,
+                                        isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                                        allowReplayPulse = allowRecordingPulse,
+                                    )
+                                }
                             }
                         }
                     }
@@ -834,7 +960,7 @@ internal fun MonitorWorkbench(
             }
         }
         when (overlay) {
-            MonitorOverlay.Attention -> MonitorDetailDialog("运行概况", ::dismissOverlay) {
+            MonitorOverlay.Attention -> MonitorDetailDialog(ms.overviewTitle, ::dismissOverlay) {
                 MonitorContextPanel(
                     rows, attention, config, onRoomAction, onOpenSettings,
                     Modifier.fillMaxWidth().weight(1f),
@@ -846,7 +972,7 @@ internal fun MonitorWorkbench(
             }
             is MonitorOverlay.Room -> if (overlayRow != null) {
                 val streamer = overlayRow.streamer
-                MonitorDetailDialog("主播详情", ::dismissOverlay) {
+                MonitorDetailDialog(ms.detailDialogTitle, ::dismissOverlay) {
                     MonitorRoomDetail(
                         row = overlayRow,
                         directory = directory,
@@ -872,188 +998,326 @@ internal fun MonitorWorkbench(
 }
 
 @Composable
-private fun MonitorBottomStatusDock(
+private fun MonitorToolsDropdown(
+    ms: MonitorStrings,
+    onBatchCheck: () -> Unit,
+    onManualRecord: () -> Unit,
+    onSniffer: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val isDark = AppleColors.isDark
+    val menuItems = remember(ms, onBatchCheck, onManualRecord, onSniffer) {
+        listOf(
+            Triple(Icons.Outlined.Radar, ms.batchCheckLabel, onBatchCheck),
+            Triple(Icons.Outlined.RadioButtonChecked, ms.manualRecordLabel, onManualRecord),
+            Triple(Icons.Outlined.Download, ms.snifferLabel, onSniffer),
+        )
+    }
+    Box {
+        DesktopGhostButton(
+            onClick = { expanded = true },
+            hoverWash = true,
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Build,
+                contentDescription = null,
+                tint = if (expanded) AppleColors.Accent else AppleColors.LabelSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = ms.toolsMenuLabel,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(3.dp))
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (expanded) AppleColors.Accent else AppleColors.LabelSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        val menuShape = RoundedCornerShape(12.dp)
+        val menuBorder = if (isDark) Color.White.copy(alpha = 0.13f) else AppleColors.HairlineBorderLight
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = menuShape,
+            containerColor = AppleColors.PopoverSurface,
+            tonalElevation = 0.dp,
+            shadowElevation = if (isDark) 16.dp else 10.dp,
+            border = BorderStroke(0.8.dp, menuBorder),
+            modifier = Modifier.widthIn(min = 160.dp),
+        ) {
+            menuItems.forEach { (icon, label, action) ->
+                MonitorToolsMenuItem(
+                    icon = icon,
+                    label = label,
+                    onClick = {
+                        expanded = false
+                        action()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitorToolsMenuItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember(label) { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val hoverBg = animateHoverWash(hovered = hovered, lightAlpha = 0.05f, darkAlpha = 0.07f)
+    DropdownMenuItem(
+        modifier = Modifier
+            .height(34.dp)
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(hoverBg)
+            .pointerHoverIcon(PointerIcon.Hand),
+        interactionSource = interaction,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = AppleColors.LabelSecondary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = label,
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 12.5.sp,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun MonitorFilterSearchBar(
     totalCount: Int,
     liveCount: Int,
     recordingCount: Int,
     replayCount: Int,
     queuedCount: Int,
     attentionCount: Int,
-    concurrencyLabel: String,
-    statusFilter: MonitorStatusFilter,
+    maxConcurrentRecordings: Int,
+    selectedFilter: MonitorFilterKind,
+    searchQuery: String,
     allowRecordingPulse: Boolean,
     attentionFocus: FocusRequester,
-    onSelectFilter: (MonitorStatusFilter) -> Unit,
+    onSelectFilter: (MonitorFilterKind) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
     onAttentionClick: () -> Unit,
+    ms: MonitorStrings,
 ) {
-    val allFilter = monitorStatusFilters.first()
-    val liveFilter = monitorStatusFilters[1]
-    val recFilter = monitorStatusFilters.first { it.status == MonitorUiStatus.Recording }
-    val replayFilter = monitorStatusFilters.first { it.status == MonitorUiStatus.ReplayBuffering }
-    val dockShape = RoundedCornerShape(12.dp)
-
-    WindowDragHandleArea(modifier = Modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Row(
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .horizontalScroll(rememberScrollState())
-                .let { mod ->
-                    if (!AppleColors.isDark) {
-                        mod.shadow(
-                            elevation = 1.5.dp,
-                            shape = dockShape,
-                            ambientColor = Color.Black.copy(alpha = 0.05f),
-                            spotColor = Color.Black.copy(alpha = 0.08f),
-                        )
-                    } else mod
-                }
-                .clip(dockShape)
-                .background(AppleColors.CardBackground)
-                .border(0.8.dp, AppleColors.HairlineBorder, dockShape)
-                .padding(3.dp),
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MonitorDockSegment(
-                selected = statusFilter == allFilter,
-                selectedBg = AppleColors.SurfaceElevated,
-                onClick = { onSelectFilter(allFilter) },
-            ) {
-                Text("监控", fontSize = 11.5.sp, color = AppleColors.LabelSecondary, maxLines = 1)
-                Text(
-                    "$totalCount 位",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TabularNumberStyle,
-                    color = AppleColors.LabelPrimary,
-                    maxLines = 1,
-                )
-            }
-
-            MonitorDockDivider()
-
-            MonitorDockSegment(
-                selected = statusFilter == recFilter,
-                selectedBg = StatusColors.RecordingBg,
-                onClick = { onSelectFilter(if (statusFilter == recFilter) allFilter else recFilter) },
-                modifier = Modifier.testTag("monitor-kpi-recording"),
-            ) {
-                PulsingDot(color = StatusColors.Recording, size = 5.dp, pulsing = recordingCount > 0 && allowRecordingPulse)
-                Text("录制中", fontSize = 11.5.sp, color = if (recordingCount > 0) AppleColors.DangerText else AppleColors.LabelSecondary, maxLines = 1)
-                Text(
-                    "$recordingCount 路",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TabularNumberStyle,
-                    color = if (recordingCount > 0) AppleColors.DangerText else AppleColors.LabelPrimary,
-                    maxLines = 1,
-                )
-                Text("· $concurrencyLabel", fontSize = 11.sp, style = TabularNumberStyle, color = AppleColors.LabelTertiary, maxLines = 1)
-            }
-
-            MonitorDockDivider()
-
-            AppTooltip("筛选回放缓冲中") {
-                MonitorDockSegment(
-                    selected = statusFilter == replayFilter,
-                    selectedBg = StatusColors.InfoBg,
-                    onClick = { onSelectFilter(if (statusFilter == replayFilter) allFilter else replayFilter) },
-                    modifier = Modifier.testTag("monitor-kpi-replay"),
-                ) {
-                    PulsingDot(color = StatusColors.Info, size = 5.dp, pulsing = replayCount > 0 && allowRecordingPulse)
-                    Text(
-                        "回放缓冲 $replayCount 路",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        style = TabularNumberStyle,
-                        color = AppleColors.LabelPrimary,
-                        maxLines = 1,
+            MonitorToolbarPill(
+                selected = selectedFilter == MonitorFilterKind.ALL,
+                label = ms.filterAllLabel(totalCount),
+                onClick = { onSelectFilter(MonitorFilterKind.ALL) },
+            )
+            MonitorToolbarPill(
+                selected = selectedFilter == MonitorFilterKind.LIVE,
+                label = ms.filterLiveLabel(liveCount, queuedCount),
+                onClick = {
+                    onSelectFilter(
+                        if (selectedFilter == MonitorFilterKind.LIVE) MonitorFilterKind.ALL else MonitorFilterKind.LIVE,
                     )
-                }
-            }
-
-            MonitorDockDivider()
-
-            MonitorDockSegment(
-                selected = statusFilter == liveFilter,
-                selectedBg = AppleColors.AccentSoft,
-                onClick = { onSelectFilter(if (statusFilter == liveFilter) allFilter else liveFilter) },
-            ) {
-                Box(Modifier.size(5.5.dp).clip(CircleShape).background(AppleColors.SystemGreen))
-                Text(
-                    "在线 $liveCount · 排队 $queuedCount",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = TabularNumberStyle,
-                    color = if (statusFilter == liveFilter) AppleColors.Accent else AppleColors.LabelPrimary,
-                    maxLines = 1,
+                },
+                leading = {
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(AppleColors.SystemGreen))
+                },
+            )
+            AppTooltip(ms.concurrencyTooltipFormat(maxConcurrentRecordings)) {
+                MonitorToolbarPill(
+                    selected = selectedFilter == MonitorFilterKind.RECORDING,
+                    label = ms.filterRecordingLabel(recordingCount),
+                    accentColor = StatusColors.Recording,
+                    accentBg = StatusColors.RecordingBg,
+                    onClick = {
+                        onSelectFilter(
+                            if (selectedFilter == MonitorFilterKind.RECORDING) {
+                                MonitorFilterKind.ALL
+                            } else {
+                                MonitorFilterKind.RECORDING
+                            },
+                        )
+                    },
+                    modifier = Modifier.testTag("monitor-kpi-recording"),
+                    leading = {
+                        PulsingDot(
+                            color = StatusColors.Recording,
+                            size = 5.5.dp,
+                            pulsing = recordingCount > 0 && allowRecordingPulse,
+                        )
+                    },
                 )
             }
-
-            MonitorDockDivider()
-
-            MonitorDockSegment(
-                selected = false,
-                selectedBg = StatusColors.QueuedBg,
-                onClick = onAttentionClick,
-                modifier = Modifier.focusRequester(attentionFocus).testTag("monitor-attention"),
-            ) {
-                if (attentionCount > 0) {
-                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(StatusColors.Queued))
-                } else {
-                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(AppleColors.SystemGreen))
-                }
-                Text(
-                    text = if (attentionCount == 0) "运行正常" else "需关注 $attentionCount",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    style = TabularNumberStyle,
-                    color = if (attentionCount > 0) AppleColors.WarningText else AppleColors.LabelSecondary,
-                    maxLines = 1,
+            AppTooltip(ms.filterReplayTooltip) {
+                MonitorToolbarPill(
+                    selected = selectedFilter == MonitorFilterKind.REPLAY,
+                    label = ms.filterReplayLabel(replayCount),
+                    accentColor = StatusColors.Info,
+                    accentBg = StatusColors.InfoBg,
+                    onClick = {
+                        onSelectFilter(
+                            if (selectedFilter == MonitorFilterKind.REPLAY) {
+                                MonitorFilterKind.ALL
+                            } else {
+                                MonitorFilterKind.REPLAY
+                            },
+                        )
+                    },
+                    modifier = Modifier.testTag("monitor-kpi-replay"),
+                    leading = {
+                        PulsingDot(
+                            color = StatusColors.Info,
+                            size = 5.5.dp,
+                            pulsing = replayCount > 0 && allowRecordingPulse,
+                        )
+                    },
                 )
             }
         }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MonitorToolbarPill(
+                selected = false,
+                label = if (attentionCount == 0) ms.attentionIdleLabel else ms.attentionCountLabel(attentionCount),
+                textColorOverride = if (attentionCount > 0) AppleColors.WarningText else null,
+                onClick = onAttentionClick,
+                modifier = Modifier
+                    .focusRequester(attentionFocus)
+                    .testTag("monitor-attention"),
+                leading = {
+                    Box(
+                        Modifier
+                            .size(5.5.dp)
+                            .clip(CircleShape)
+                            .background(if (attentionCount > 0) StatusColors.Queued else AppleColors.SystemGreen),
+                    )
+                },
+            )
+            AppSearchField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = ms.searchPlaceholder,
+                shape = AppDimens.RadiusPill,
+                modifier = Modifier.widthIn(min = 160.dp, max = 230.dp),
+            )
         }
     }
 }
 
 @Composable
-private fun MonitorDockDivider() {
-    Box(
-        modifier = Modifier
-            .width(0.7.dp)
-            .height(14.dp)
-            .background(AppleColors.HairlineBorder.copy(alpha = 0.75f)),
-    )
-}
-
-@Composable
-private fun MonitorDockSegment(
+private fun MonitorToolbarPill(
     selected: Boolean,
-    selectedBg: Color,
+    label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    content: @Composable RowScope.() -> Unit,
+    accentColor: Color = AppleColors.Accent,
+    accentBg: Color = AppleColors.AccentSoft,
+    textColorOverride: Color? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val segShape = RoundedCornerShape(9.dp)
-    val hoverWash = com.liverec.desktop.ui.components.animateHoverWash(hovered = !selected && hovered)
-    val bg = if (selected) selectedBg else hoverWash
+    var focused by remember { mutableStateOf(false) }
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> accentBg
+            hovered -> AppleColors.CardHover
+            else -> AppleColors.CardBackground
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "monitor_pill_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            focused -> AppleColors.Accent.copy(alpha = 0.65f)
+            selected -> accentColor.copy(alpha = 0.42f)
+            hovered -> AppleColors.HairlineBorderLight
+            else -> AppleColors.HairlineBorder
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "monitor_pill_border",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            textColorOverride != null -> textColorOverride
+            selected -> accentColor
+            hovered -> AppleColors.LabelPrimary
+            else -> AppleColors.LabelSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "monitor_pill_text",
+    )
+
     Row(
         modifier = modifier
-            .height(27.dp)
+            .height(30.dp)
+            .onFocusChanged { focused = it.isFocused }
             .desktopPressScale(interaction, targetScale = 0.97f)
-            .clip(segShape)
+            .clip(CircleShape)
             .background(bg)
+            .border(if (focused) 1.2.dp else 0.7.dp, border, CircleShape)
+            .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
-        content = content,
-    )
+    ) {
+        if (leading != null) {
+            leading()
+        }
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            style = TabularNumberStyle,
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
 }
 
 internal fun MonitorRowModel.canStartReplay(replaySession: ReplaySession?): Boolean =
@@ -1101,33 +1365,68 @@ internal fun monitorActions(
 internal fun canForwardCaptureReplay(replaySession: ReplaySession): Boolean =
     replaySession.phase == ReplayPhase.BUFFERING && !replaySession.manualCapturing
 
-internal fun monitorActionLabel(action: MonitorRoomAction, replaySession: ReplaySession?, isReplayPinned: Boolean): String =
-    when (action) {
-        MonitorRoomAction.SaveReplay -> replaySession?.let { "保存最近 ${formatReplayDurationLabel(it.targetWindowSeconds)}回放" } ?: action.label
-        MonitorRoomAction.ToggleReplayPin -> if (isReplayPinned) "取消热键目标" else "设为热键目标"
-        else -> action.label
-    }
+internal fun monitorActionLabel(
+    action: MonitorRoomAction,
+    replaySession: ReplaySession?,
+    isReplayPinned: Boolean,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): String = when (action) {
+    MonitorRoomAction.SaveReplay -> replaySession?.let {
+        ms.replaySaveRecentLabel(formatLocalizedReplayDuration(it.targetWindowSeconds, ms))
+    } ?: action.localizedLabel(ms)
+    MonitorRoomAction.ToggleReplayPin -> if (isReplayPinned) ms.roomActionUnpinReplay else ms.roomActionPinReplay
+    else -> action.localizedLabel(ms)
+}
 
 @Composable
 private fun LiveCardMarkPill(
     markerCount: Int,
+    allowMotion: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ms = LocalAppStrings.current.monitor
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var donePulseNonce by remember { mutableIntStateOf(0) }
+    var showDoneFeedback by remember { mutableStateOf(false) }
+    if (allowMotion) {
+        LaunchedEffect(donePulseNonce) {
+            if (donePulseNonce > 0) {
+                showDoneFeedback = true
+                delay(600L)
+                showDoneFeedback = false
+            }
+        }
+    } else if (showDoneFeedback) {
+        showDoneFeedback = false
+    }
     val pillShape = RoundedCornerShape(8.dp)
+    val accentInk = if (showDoneFeedback) AppleColors.SuccessText else AppleColors.Accent
     val bg by animateColorAsState(
-        targetValue = if (hovered) AppleColors.AccentSoft else AppleColors.CardBackground.copy(alpha = 0.92f),
+        targetValue = when {
+            showDoneFeedback -> AppleColors.AccentSoft
+            hovered -> AppleColors.AccentSoft
+            else -> AppleColors.CardBackground.copy(alpha = 0.92f)
+        },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "card_mark_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (hovered) AppleColors.Accent else AppleColors.Accent.copy(alpha = 0.48f),
+        targetValue = when {
+            showDoneFeedback -> AppleColors.SystemGreen.copy(alpha = 0.65f)
+            hovered -> AppleColors.Accent
+            else -> AppleColors.Accent.copy(alpha = 0.48f)
+        },
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "card_mark_border",
     )
-    AppTooltip("一键打点标记当前录制进度") {
+    val pillLabel = when {
+        showDoneFeedback -> ms.markPillDone
+        markerCount > 0 -> ms.markPillCount(markerCount)
+        else -> ms.markPillLabel
+    }
+    AppTooltip(ms.markPillTooltip) {
         Row(
             modifier = modifier
                 .height(24.dp)
@@ -1137,24 +1436,33 @@ private fun LiveCardMarkPill(
                 .border(0.8.dp, border, pillShape)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onClick = {
+                        if (allowMotion) donePulseNonce++
+                        onClick()
+                    },
+                )
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                imageVector = Icons.Default.BookmarkAdd,
-                contentDescription = "打点",
-                tint = AppleColors.Accent,
+                imageVector = if (showDoneFeedback) Icons.Default.Check else Icons.Default.BookmarkAdd,
+                contentDescription = if (showDoneFeedback) ms.markPillDone else ms.markPillLabel,
+                tint = accentInk,
                 modifier = Modifier.size(13.dp),
             )
             Text(
-                text = if (markerCount > 0) "打点 · $markerCount" else "打点",
+                text = pillLabel,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
-                color = AppleColors.Accent,
+                color = accentInk,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1176,7 +1484,14 @@ internal fun MonitorButton(
         .then(if (focused) Modifier.border(1.2.dp, focusColor, AppDimens.RadiusControl) else Modifier)
     val padding = PaddingValues(horizontal = 7.dp)
     val labelText: @Composable RowScope.() -> Unit = {
-        Text(label, style = TabularNumberStyle, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 1)
+        Text(
+            text = label,
+            style = TabularNumberStyle,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
     when {
         ghost -> DesktopGhostButton(onClick = onClick, modifier = buttonModifier, danger = danger, contentPadding = padding, content = labelText)
@@ -1187,11 +1502,14 @@ internal fun MonitorButton(
 
 internal data class MonitorTelemetry(val duration: String?, val bitrate: String?, val size: String?, val connectionMessage: String?)
 
-internal fun monitorTelemetry(session: RecordingSession?): MonitorTelemetry {
+internal fun monitorTelemetry(
+    session: RecordingSession?,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): MonitorTelemetry {
     val stats = session?.stats
     if (session == null || stats == null) return MonitorTelemetry(null, null, null, null)
     if (session.phase == Phase.PREPARING && stats.outputDurationMillis <= 0L) {
-        return MonitorTelemetry(null, null, null, "正在连接直播流…")
+        return MonitorTelemetry(null, null, null, ms.telemetryConnecting)
     }
     return MonitorTelemetry(
         Format.formatClock(stats.outputDurationMillis),
@@ -1219,56 +1537,63 @@ data class StreamerBadge(
     val text: String,
     val active: Boolean = false,
     val isProtected: Boolean = false,
+    val isInheritedDefault: Boolean = false,
 )
 
-internal fun streamerBadgesOf(streamer: Streamer, includeLiveMode: Boolean = true): List<StreamerBadge> = buildList {
+internal fun streamerBadgesOf(
+    streamer: Streamer,
+    includeLiveMode: Boolean = true,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): List<StreamerBadge> = buildList {
     if (streamer.keepForever) {
-        add(StreamerBadge("永久保留", active = true, isProtected = true))
+        add(StreamerBadge(ms.badgeKeepForever, active = true, isProtected = true))
     }
     if (includeLiveMode) {
         val badge = when {
-            streamer.isInstantReplay -> StreamerBadge(LiveTriggerMode.INSTANT_REPLAY.displayName, active = true)
-            streamer.autoRecord -> StreamerBadge("自动录制", active = true)
-            else -> StreamerBadge("仅检测提醒")
+            streamer.isInstantReplay -> StreamerBadge(streamer.liveMode.localizedTitle(ms), active = true)
+            streamer.autoRecord -> StreamerBadge(ms.badgeAutoRecord, active = true)
+            else -> StreamerBadge(ms.badgeWatchOnly)
         }
         add(badge)
     }
 
-    val segText = when (streamer.segmentMinutes) {
-        SEGMENT_INHERIT -> "分段:默认"
-        SEGMENT_NEVER -> "不切割"
-        else -> "${streamer.segmentMinutes}m分段"
+    when (streamer.segmentMinutes) {
+        SEGMENT_INHERIT -> add(StreamerBadge(ms.badgeSegInherit, active = false, isInheritedDefault = true))
+        SEGMENT_NEVER -> add(StreamerBadge(ms.badgeSegNever, active = false))
+        else -> add(StreamerBadge(ms.badgeSegMinutes(streamer.segmentMinutes), active = false))
     }
-    add(StreamerBadge(segText, active = false))
 
-    val danmakuText = when (streamer.recordDanmaku) {
-        DANMAKU_ON -> "弹幕:开"
-        DANMAKU_OFF -> "弹幕:关"
-        else -> "弹幕:默认"
+    when (streamer.recordDanmaku) {
+        DANMAKU_ON -> add(StreamerBadge(ms.badgeDanmakuOn, active = true))
+        DANMAKU_OFF -> add(StreamerBadge(ms.badgeDanmakuOff, active = false))
+        else -> add(StreamerBadge(ms.badgeDanmakuInherit, active = false, isInheritedDefault = true))
     }
-    add(StreamerBadge(danmakuText, active = streamer.recordDanmaku == DANMAKU_ON))
 
     if (streamer.recordDanmakuGift == SWITCH_OFF) {
-        add(StreamerBadge("不录礼物", active = false))
+        add(StreamerBadge(ms.badgeGiftOff, active = false))
     } else if (streamer.recordDanmakuGift == SWITCH_ON) {
-        add(StreamerBadge("录礼物", active = true))
+        add(StreamerBadge(ms.badgeGiftOn, active = true))
     }
 
     if (streamer.recordDanmakuSuperChat == SWITCH_OFF) {
-        add(StreamerBadge("不录SC", active = false))
+        add(StreamerBadge(ms.badgeScOff, active = false))
     } else if (streamer.recordDanmakuSuperChat == SWITCH_ON) {
-        add(StreamerBadge("录SC", active = true))
+        add(StreamerBadge(ms.badgeScOn, active = true))
     }
 
     if (streamer.autoConvertToMp4 == SWITCH_ON) {
-        add(StreamerBadge("自动转MP4", active = true))
+        add(StreamerBadge(ms.badgeAutoMp4On, active = true))
     } else if (streamer.autoConvertToMp4 == SWITCH_OFF) {
-        add(StreamerBadge("不转MP4", active = false))
+        add(StreamerBadge(ms.badgeAutoMp4Off, active = false))
     }
 }
 
 /** Keep every user override visible without repeating inherited defaults. */
-internal fun compactDisplayBadgesOf(streamer: Streamer, includeLiveMode: Boolean = true): List<StreamerBadge> {
+internal fun compactDisplayBadgesOf(
+    streamer: Streamer,
+    includeLiveMode: Boolean = true,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): List<StreamerBadge> {
     val allDefault = streamer.autoRecord && !streamer.isInstantReplay &&
         !streamer.keepForever &&
         streamer.segmentMinutes == SEGMENT_INHERIT &&
@@ -1277,9 +1602,7 @@ internal fun compactDisplayBadgesOf(streamer: Streamer, includeLiveMode: Boolean
         streamer.recordDanmakuSuperChat == INHERIT_SWITCH &&
         streamer.autoConvertToMp4 == INHERIT_SWITCH
     if (allDefault) {
-        return if (includeLiveMode) listOf(StreamerBadge("自动录 · 默认策略", active = true)) else emptyList()
+        return if (includeLiveMode) listOf(StreamerBadge(ms.badgeAllDefault, active = true)) else emptyList()
     }
-    return streamerBadgesOf(streamer, includeLiveMode).filter { badge ->
-        badge.text != "分段:默认" && badge.text != "弹幕:默认"
-    }
+    return streamerBadgesOf(streamer, includeLiveMode, ms).filter { !it.isInheritedDefault }
 }

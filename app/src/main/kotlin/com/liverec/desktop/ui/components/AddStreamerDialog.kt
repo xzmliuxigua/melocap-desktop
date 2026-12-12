@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -20,6 +23,8 @@ import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +38,10 @@ internal fun StreamerLiveModeControl(
     replayDurationSeconds: Int,
     onSelect: (LiveTriggerMode) -> Unit,
 ) {
+    val ms = LocalAppStrings.current.monitor
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "开播触发动作",
+            text = ms.addDialogModeLabel,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = AppleColors.LabelSecondary,
@@ -43,13 +49,7 @@ internal fun StreamerLiveModeControl(
         DesktopSegmentedControl(
             options = LiveTriggerMode.entries,
             selected = mode,
-            labelFor = {
-                when (it) {
-                    LiveTriggerMode.FULL_RECORD -> "自动录制"
-                    LiveTriggerMode.INSTANT_REPLAY -> "即时回放"
-                    LiveTriggerMode.WATCH_ONLY -> "仅检测提醒"
-                }
-            },
+            labelFor = { it.localizedCompactTitle(ms) },
             iconFor = {
                 when (it) {
                     LiveTriggerMode.FULL_RECORD -> Icons.Default.Check
@@ -62,11 +62,7 @@ internal fun StreamerLiveModeControl(
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            text = when (mode) {
-                LiveTriggerMode.FULL_RECORD -> "开播后自动录制整场直播，按分段设置保存"
-                LiveTriggerMode.INSTANT_REPLAY -> "后台滚动缓存最近 ${formatReplayDurationLabel(replayDurationSeconds)}，可一键或按热键保存"
-                LiveTriggerMode.WATCH_ONLY -> "仅检测开播并提醒，不录制或缓存"
-            },
+            text = mode.localizedDescription(ms, replayDurationSeconds),
             fontSize = 11.sp,
             style = TabularNumberStyle,
             color = AppleColors.LabelSecondary,
@@ -80,12 +76,13 @@ internal fun StreamerReplayDurationControl(
     globalDurationSeconds: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val ms = LocalAppStrings.current.monitor
     val presets = remember {
         listOf(REPLAY_DURATION_INHERIT) + MonitorConfig.REPLAY_DURATION_CHOICES
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "回放缓冲时长",
+            text = ms.addDialogReplayDurationLabel,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = AppleColors.LabelSecondary,
@@ -100,9 +97,12 @@ internal fun StreamerReplayDurationControl(
             largeStep = 60,
             customSeedValue = effectiveReplayDurationSeconds(selected, globalDurationSeconds),
             labelFor = {
-                formatReplayDurationLabel(
-                    it,
-                    inheritLabel = "跟随全局默认（${formatReplayDurationLabel(globalDurationSeconds)}）",
+                formatLocalizedReplayDuration(
+                    seconds = it,
+                    ms = ms,
+                    inheritLabel = ms.inheritDefaultWithValue(
+                        formatLocalizedReplayDuration(globalDurationSeconds, ms),
+                    ),
                 )
             },
             onSelect = onSelect,
@@ -117,6 +117,7 @@ internal fun StreamerSegmentDurationControl(
     globalSegmentMinutes: Int,
     onSelect: (Int) -> Unit,
 ) {
+    val ms = LocalAppStrings.current.monitor
     val presets = remember {
         listOf(SEGMENT_INHERIT) + MonitorConfig.SEGMENT_MINUTE_CHOICES
     }
@@ -127,7 +128,7 @@ internal fun StreamerSegmentDurationControl(
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "录制分段时长",
+            text = ms.addDialogSegmentDurationLabel,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = AppleColors.LabelSecondary,
@@ -142,9 +143,12 @@ internal fun StreamerSegmentDurationControl(
             largeStep = 30,
             customSeedValue = seed,
             labelFor = { mins ->
-                formatSegmentMinutesLabel(
-                    mins,
-                    inheritLabel = "跟随全局默认（${formatSegmentMinutesLabel(globalSegmentMinutes)}）",
+                formatLocalizedSegmentMinutes(
+                    minutes = mins,
+                    ms = ms,
+                    inheritLabel = ms.inheritDefaultWithValue(
+                        formatLocalizedSegmentMinutes(globalSegmentMinutes, ms),
+                    ),
                 )
             },
             onSelect = onSelect,
@@ -158,8 +162,10 @@ fun AddStreamerDialog(
     onDismissRequest: () -> Unit,
     initialRoomInput: String = "",
 ) {
+    val appStrings = LocalAppStrings.current
+    val ms = appStrings.monitor
     val coroutineScope = rememberCoroutineScope()
-    val initialGlobal = remember { MonitorHost.config.value }
+    val initialGlobal = remember { MonitorHost.currentConfigOrNull() ?: MonitorConfig() }
     var selectedPlatform by remember(initialRoomInput) {
         mutableStateOf(
             when {
@@ -179,9 +185,9 @@ fun AddStreamerDialog(
     var segmentMinutes by remember { mutableIntStateOf(SEGMENT_INHERIT) }
     var replayDurationSeconds by remember { mutableIntStateOf(REPLAY_DURATION_INHERIT) }
     val initialGlobalSurge = remember(initialGlobal) { initialGlobal.effectiveReplaySurgeParams() }
-    var replayAutoSaveOnSurge by remember { mutableIntStateOf(INHERIT_SWITCH) }
-    var replaySurgeCustomEnabled by remember { mutableStateOf(false) }
-    var replaySurgeParams by remember { mutableStateOf(initialGlobalSurge) }
+    val replayAutoSaveOnSurge = INHERIT_SWITCH
+    val replaySurgeCustomEnabled = false
+    val replaySurgeParams = initialGlobalSurge
     var recordDanmaku by remember { mutableStateOf(initialGlobal.recordDanmaku) }
     var danmakuTouched by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -191,15 +197,17 @@ fun AddStreamerDialog(
 
     DesktopModalDialog(
         onDismissRequest = { if (!isAdding) onDismissRequest() },
-        title = "添加监控主播",
-        subtitle = "填入房间号或分享链接，开播自动监测与抓取",
+        title = ms.addDialogTitle,
+        subtitle = ms.addDialogSubtitle,
         width = 500.dp,
+        showCloseButton = !isAdding,
+        dismissOnClickOutside = !isAdding,
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
                     val trimmed = roomInput.trim()
                     if (trimmed.isEmpty()) {
-                        errorMessage = "请输入房间号或链接"
+                        errorMessage = ms.dialogRoomEmptyError
                         return@DesktopPrimaryButton
                     }
                     isAdding = true
@@ -209,7 +217,7 @@ fun AddStreamerDialog(
                                 Platforms.get(selectedPlatform).normalizeRoomId(trimmed)
                             }
                             if (normalizedId == null) {
-                                errorMessage = "无法识别该 ${selectedPlatform.displayName} 房间号或链接"
+                                errorMessage = ms.dialogRoomInvalidError(selectedPlatform.localizedName(ms))
                                 return@launch
                             }
 
@@ -240,7 +248,7 @@ fun AddStreamerDialog(
                             }
                             onDismissRequest()
                         } catch (e: Exception) {
-                            errorMessage = "解析失败：${e.message}"
+                            errorMessage = ms.addDialogParseFailed(e.message.orEmpty())
                         } finally {
                             isAdding = false
                         }
@@ -255,9 +263,9 @@ fun AddStreamerDialog(
                         color = LocalContentColor.current,
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("添加中…")
+                    Text(ms.addDialogAdding)
                 } else {
-                    Text("添加")
+                    Text(ms.addDialogConfirm)
                 }
             }
         },
@@ -266,7 +274,7 @@ fun AddStreamerDialog(
                 onClick = onDismissRequest,
                 enabled = !isAdding,
             ) {
-                Text("取消")
+                Text(appStrings.actionCancel)
             }
         },
     ) {
@@ -286,7 +294,7 @@ fun AddStreamerDialog(
                 // 平台选择
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "直播平台",
+                        text = ms.dialogPlatformLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppleColors.LabelSecondary,
@@ -294,22 +302,16 @@ fun AddStreamerDialog(
                     DesktopDropdown(
                         options = PlatformId.entries,
                         selected = selectedPlatform,
-                        labelFor = { it.displayName },
-                        onSelect = { selectedPlatform = it },
+                        labelFor = { it.localizedName(ms) },
+                        onSelect = {
+                            selectedPlatform = it
+                            errorMessage = null
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
-                val roomPlaceholder = when (selectedPlatform) {
-                    PlatformId.BILIBILI -> "例如 21452505 或 live.bilibili.com/21452505"
-                    PlatformId.DOUYIN -> "例如 738123456 或 live.douyin.com/xxx"
-                    PlatformId.KUAISHOU -> "例如 5529681094 或 live.kuaishou.com/u/xxx"
-                    PlatformId.HUYA -> "例如 991111 或 huya.com/xxx"
-                    PlatformId.DOUYU -> "例如 123456 或 douyu.com/xxx"
-                    PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
-                    PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
-                    PlatformId.MISSEVAN -> "例如 363869647 或 fm.missevan.com/live/363869647"
-                }
+                val roomPlaceholder = selectedPlatform.localizedRoomPlaceholder(ms)
 
                 // 房间号/链接
                 DesktopTextField(
@@ -318,7 +320,7 @@ fun AddStreamerDialog(
                         roomInput = it
                         errorMessage = null
                     },
-                    label = "房间号或直播间分享链接",
+                    label = ms.dialogRoomInputLabel,
                     placeholder = roomPlaceholder,
                     singleLine = true,
                     isError = errorMessage != null,
@@ -330,8 +332,8 @@ fun AddStreamerDialog(
                 DesktopTextField(
                     value = displayName,
                     onValueChange = { displayName = it },
-                    label = "主播备注名称（选填）",
-                    placeholder = "留空自动抓取房间标题",
+                    label = ms.addDialogAliasLabel,
+                    placeholder = ms.addDialogAliasPlaceholder,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -354,17 +356,21 @@ fun AddStreamerDialog(
                             globalDurationSeconds = initialGlobal.replayDurationSeconds,
                             onSelect = { replayDurationSeconds = it },
                         )
-                        StreamerReplaySurgeSection(
-                            autoSave = replayAutoSaveOnSurge,
-                            onAutoSaveChange = { replayAutoSaveOnSurge = it },
-                            customEnabled = replaySurgeCustomEnabled,
-                            onCustomEnabledChange = { replaySurgeCustomEnabled = it },
-                            params = replaySurgeParams,
-                            onParamsChange = { replaySurgeParams = it },
-                            globalAutoSave = initialGlobal.replayAutoSaveOnDanmakuSurge,
-                            globalParams = initialGlobalSurge,
-                            recordDanmakuEnabled = recordDanmaku,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(AppDimens.RadiusControl)
+                                .background(AppleColors.SurfaceElevated.copy(alpha = 0.55f))
+                                .border(0.7.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = ms.addDialogReplaySurgeHint,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = AppleColors.LabelSecondary,
+                            )
+                        }
                     }
                     LiveTriggerMode.WATCH_ONLY -> Unit
                 }

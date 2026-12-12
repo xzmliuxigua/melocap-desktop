@@ -50,17 +50,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -126,17 +130,17 @@ fun DesktopModalDialog(
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (entered) 1f else 0.965f,
         animationSpec = AppMotion.ModalScaleSpring,
         label = "modal_scale",
     )
-    val liftOffsetY by animateDpAsState(
+    val liftOffsetYState = animateDpAsState(
         targetValue = if (entered) 0.dp else 12.dp,
         animationSpec = AppMotion.ModalOffsetSpring,
         label = "modal_offset_y",
     )
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
         animationSpec = tween(durationMillis = AppMotion.ModalFadeMs, easing = AppMotion.EaseOutFluid),
         label = "modal_alpha",
@@ -146,7 +150,7 @@ fun DesktopModalDialog(
     val chromeActions = LocalWindowChromeActions.current
     val dragScope = LocalWindowDragScope.current
     val modalShape = RoundedCornerShape(20.dp)
-    val frostedBg = if (isDark) Color(0xF21B1E28) else Color(0xFAFFFFFF)
+    val frostedBg = AppleColors.PopoverSurface
     val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.95f)
     val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorderLight
 
@@ -166,7 +170,9 @@ fun DesktopModalDialog(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = (if (isDark) 0.46f else 0.22f) * alpha))
+                    .drawBehind {
+                        drawRect(Color.Black.copy(alpha = (if (isDark) 0.46f else 0.22f) * alphaState.value))
+                    }
                     .clickable(
                         interactionSource = scrimInteraction,
                         indication = null,
@@ -174,19 +180,20 @@ fun DesktopModalDialog(
                         onClick = onDismissRequest,
                     ),
             )
-            // 保留无边框主窗口顶部拖拽区与最小化/最大化/关闭按钮，弹窗打开期间依然可自由移动、缩放与最小化主窗口
+            // 保持与主顶栏完全一致的 56dp 窗控基准高度，弹出弹窗期间右上角最小化/最大化/关闭按钮零垂直跳位
             if (chromeActions != null || dragScope != null) {
+                val captionEndPad = if (chromeActions?.isMaximized == true) 6.dp else 14.dp
                 WindowDragHandleArea(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(38.dp),
+                        .height(56.dp),
                     onDoubleClick = chromeActions?.onToggleMaximize,
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(end = 14.dp),
+                            .padding(end = captionEndPad),
                         contentAlignment = Alignment.CenterEnd,
                     ) {
                         WindowCaptionButtons(onDarkSurface = isDark)
@@ -198,17 +205,18 @@ fun DesktopModalDialog(
                     .padding(
                         start = 20.dp,
                         end = 20.dp,
-                        top = if (chromeActions != null || dragScope != null) 38.dp else 20.dp,
+                        top = if (chromeActions != null || dragScope != null) 56.dp else 20.dp,
                         bottom = 16.dp,
                     )
                     .widthIn(max = width)
                     .fillMaxWidth()
                     .heightIn(max = maxHeight)
                     .graphicsLayer {
-                        this.scaleX = scale
-                        this.scaleY = scale
-                        this.translationY = liftOffsetY.toPx()
-                        this.alpha = alpha
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                        translationY = liftOffsetYState.value.toPx()
+                        alpha = alphaState.value
                     }
                     .shadow(
                         elevation = if (isDark) 28.dp else 22.dp,
@@ -330,21 +338,24 @@ private fun ModalCloseButton(onClick: () -> Unit) {
     val hovered by interaction.collectIsHoveredAsState()
     val bg = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
     val ink = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary
-    Box(
-        modifier = Modifier
-            .size(28.dp)
-            .desktopPressScale(interaction, targetScale = 0.92f)
-            .clip(CircleShape)
-            .background(bg)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(10.dp)) {
-            val stroke = 1.4.dp.toPx()
-            val pad = 1.dp.toPx()
-            drawLine(ink, Offset(pad, pad), Offset(size.width - pad, size.height - pad), stroke, StrokeCap.Round)
-            drawLine(ink, Offset(size.width - pad, pad), Offset(pad, size.height - pad), stroke, StrokeCap.Round)
+    val strings = LocalAppStrings.current
+    AppTooltip(text = strings.actionClose) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .desktopPressScale(interaction, targetScale = 0.96f)
+                .clip(CircleShape)
+                .background(bg)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(10.dp)) {
+                val stroke = 1.4.dp.toPx()
+                val pad = 1.dp.toPx()
+                drawLine(ink, Offset(pad, pad), Offset(size.width - pad, size.height - pad), stroke, StrokeCap.Round)
+                drawLine(ink, Offset(size.width - pad, pad), Offset(pad, size.height - pad), stroke, StrokeCap.Round)
+            }
         }
     }
 }
@@ -357,8 +368,8 @@ fun DesktopConfirmDialog(
     onDismissRequest: () -> Unit,
     title: String,
     message: String? = null,
-    confirmText: String = "确认",
-    dismissText: String = "取消",
+    confirmText: String = LocalAppStrings.current.actionConfirm,
+    dismissText: String = LocalAppStrings.current.actionCancel,
     danger: Boolean = false,
     confirmEnabled: Boolean = true,
     onConfirm: () -> Unit,
@@ -419,14 +430,14 @@ fun DesktopDangerPrimaryButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val resting = AppleColors.SystemRed
-    val hoveredBg = Color(0xFFFF5E54)
+    val hoveredBg = lerp(resting, Color.White, 0.16f)
     val bg by animateColorAsState(
         targetValue = when {
             !enabled -> resting.copy(alpha = 0.42f)
             hovered -> hoveredBg
             else -> resting
         },
-        animationSpec = tween(AppMotion.QuickDurationMs),
+        animationSpec = AppMotion.quickTween(),
         label = "danger_primary_bg",
     )
     Row(
@@ -499,11 +510,11 @@ fun DesktopTextField(
     val wellBg by animateColorAsState(
         targetValue = when {
             !enabled -> AppleColors.SurfaceElevated.copy(alpha = 0.55f)
-            focused -> if (isDark) Color(0xFF1E212D) else Color.White
-            hovered -> if (isDark) Color(0xFF181A24) else Color(0xFFF9FAFD)
-            else -> if (isDark) Color(0xFF13151D) else Color(0xFFF3F5F9)
+            focused -> AppleColors.InputWellFocused
+            hovered -> AppleColors.InputWellHover
+            else -> AppleColors.InputWell
         },
-        animationSpec = tween(AppMotion.QuickDurationMs),
+        animationSpec = AppMotion.quickTween(),
         label = "textfield_bg",
     )
     val borderColor by animateColorAsState(
@@ -513,7 +524,7 @@ fun DesktopTextField(
             hovered && enabled -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorderLight.copy(alpha = if (isDark) 0.72f else 0.85f)
         },
-        animationSpec = tween(AppMotion.QuickDurationMs),
+        animationSpec = AppMotion.quickTween(),
         label = "textfield_border",
     )
 
@@ -541,7 +552,7 @@ fun DesktopTextField(
         }
 
         val fieldShape = RoundedCornerShape(10.dp)
-        val minHeight = if (singleLine) 36.dp else (minLines.coerceAtLeast(2) * 20 + 18).dp
+        val minHeight = if (singleLine) 34.dp else (minLines.coerceAtLeast(2) * 20 + 16).dp
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
@@ -560,47 +571,55 @@ fun DesktopTextField(
                 .fillMaxWidth()
                 .onFocusChanged { focused = it.isFocused },
             decorationBox = { innerTextField ->
-                Row(
+                val haloColor = AppleColors.Accent.copy(alpha = if (isDark) 0.22f else 0.16f)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = minHeight)
-                        .then(
-                            if (focused && !isError) {
-                                Modifier.border(
-                                    width = 2.5.dp,
-                                    color = AppleColors.Accent.copy(alpha = if (isDark) 0.18f else 0.14f),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                            } else {
-                                Modifier
-                            },
-                        )
-                        .padding(if (focused && !isError) 1.5.dp else 0.dp)
-                        .clip(fieldShape)
-                        .background(wellBg)
-                        .border(if (focused || isError) 1.2.dp else 0.85.dp, borderColor, fieldShape)
-                        .padding(horizontal = 11.dp, vertical = if (singleLine) 7.dp else 9.dp),
-                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(2.dp),
                 ) {
-                    if (leadingIcon != null) {
-                        Box(contentAlignment = Alignment.Center) { leadingIcon() }
-                    }
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = minHeight)
+                            .drawBehind {
+                                if (focused && !isError) {
+                                    val inset = (-1).dp.toPx()
+                                    val radius = 11.dp.toPx()
+                                    drawRoundRect(
+                                        color = haloColor,
+                                        topLeft = Offset(inset, inset),
+                                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                                        cornerRadius = CornerRadius(radius, radius),
+                                        style = Stroke(width = 2.dp.toPx()),
+                                    )
+                                }
+                            }
+                            .clip(fieldShape)
+                            .background(wellBg)
+                            .border(if (focused || isError) 1.2.dp else 0.85.dp, borderColor, fieldShape)
+                            .padding(horizontal = 11.dp, vertical = if (singleLine) 6.5.dp else 8.5.dp),
+                        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (value.isEmpty() && !placeholder.isNullOrBlank()) {
-                            Text(
-                                text = placeholder,
-                                style = mergedStyle.copy(color = AppleColors.LabelTertiary),
-                                maxLines = if (singleLine) 1 else maxLines,
-                            )
+                        if (leadingIcon != null) {
+                            Box(contentAlignment = Alignment.Center) { leadingIcon() }
                         }
-                        innerTextField()
-                    }
-                    if (trailingIcon != null) {
-                        Box(contentAlignment = Alignment.Center) { trailingIcon() }
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+                        ) {
+                            if (value.isEmpty() && !placeholder.isNullOrBlank()) {
+                                Text(
+                                    text = placeholder,
+                                    style = mergedStyle.copy(color = AppleColors.LabelTertiary),
+                                    maxLines = if (singleLine) 1 else maxLines,
+                                )
+                            }
+                            innerTextField()
+                        }
+                        if (trailingIcon != null) {
+                            Box(contentAlignment = Alignment.Center) { trailingIcon() }
+                        }
                     }
                 }
             },

@@ -30,7 +30,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -208,9 +207,9 @@ internal class DraggableCardGridState<K : Any>(
     private val gridState: LazyGridState,
     private val scope: CoroutineScope,
 ) {
-    var containerPositionInRoot by mutableStateOf(Offset.Zero)
-    var viewportSize by mutableStateOf(IntSize.Zero)
-    val itemBounds = mutableStateMapOf<K, Rect>()
+    var containerPositionInRoot: Offset = Offset.Zero
+    var viewportSize: IntSize = IntSize.Zero
+    val itemBounds = LinkedHashMap<K, Rect>()
 
     var draggedKey by mutableStateOf<K?>(null)
         private set
@@ -604,6 +603,8 @@ internal fun <T, K : Any> DraggableCardGrid(
     val edgeZonePx = with(density) { 56.dp.toPx() }
     val maxAutoScrollPxPerFrame = with(density) { 14.dp.toPx() }
     val isDark = AppleColors.isDark
+    val isWindowResizing = LocalIsWindowResizing.current
+    val effectiveItemMotion = allowMotion && !isWindowResizing
     val gridFocusRequester = remember { FocusRequester() }
 
     Box(
@@ -737,9 +738,9 @@ internal fun <T, K : Any> DraggableCardGrid(
                 val accent = itemBorderColor(item)
                 val itemModifier = Modifier
                     .animateItem(
-                        fadeInSpec = if (allowMotion) tween(AppMotion.PageEnterMs) else null,
-                        placementSpec = if (allowMotion) AppMotion.PlacementSpring else null,
-                        fadeOutSpec = if (allowMotion) tween(AppMotion.QuickDurationMs) else null,
+                        fadeInSpec = if (effectiveItemMotion) tween(AppMotion.PageEnterMs) else null,
+                        placementSpec = if (effectiveItemMotion) AppMotion.PlacementSpring else null,
+                        fadeOutSpec = if (effectiveItemMotion) tween(AppMotion.QuickDurationMs) else null,
                     )
                     .onGloballyPositioned { coords ->
                         val relTopLeft = coords.positionInRoot() - dragState.containerPositionInRoot

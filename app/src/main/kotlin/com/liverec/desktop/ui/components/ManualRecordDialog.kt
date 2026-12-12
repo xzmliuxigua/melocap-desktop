@@ -9,12 +9,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +36,8 @@ fun ManualRecordDialog(
     onStarted: (String) -> Unit,
     onOpenChannelsSniffer: (() -> Unit)? = null,
 ) {
+    val appStrings = LocalAppStrings.current
+    val ms = appStrings.monitor
     val coroutineScope = rememberCoroutineScope()
     var selectedPlatform by remember { mutableStateOf(PlatformId.BILIBILI) }
     var roomInput by remember { mutableStateOf("") }
@@ -42,8 +46,8 @@ fun ManualRecordDialog(
 
     DesktopModalDialog(
         onDismissRequest = { if (!isStarting) onDismissRequest() },
-        title = "手动录制",
-        subtitle = "输入房间号或直播链接即可开录，不需要先添加到监控列表",
+        title = ms.manualDialogTitle,
+        subtitle = ms.manualDialogSubtitle,
         width = 450.dp,
         showCloseButton = !isStarting,
         dismissOnClickOutside = !isStarting,
@@ -52,7 +56,7 @@ fun ManualRecordDialog(
                 onClick = {
                     val trimmed = roomInput.trim()
                     if (trimmed.isEmpty()) {
-                        errorMessage = "请输入房间号或链接"
+                        errorMessage = ms.dialogRoomEmptyError
                         return@DesktopPrimaryButton
                     }
                     isStarting = true
@@ -62,7 +66,7 @@ fun ManualRecordDialog(
                                 Platforms.get(selectedPlatform).normalizeRoomId(trimmed)
                             }
                             if (normalizedId == null) {
-                                errorMessage = "无法识别该 ${selectedPlatform.displayName} 房间号或链接"
+                                errorMessage = ms.dialogRoomInvalidError(selectedPlatform.localizedName(ms))
                                 isStarting = false
                                 return@launch
                             }
@@ -77,32 +81,32 @@ fun ManualRecordDialog(
                                 quality = QUALITY_AUTO,
                             )
                             if (started) {
-                                onStarted("${selectedPlatform.displayName} 房间 $normalizedId 已开始录制")
+                                onStarted(ms.manualDialogStartedToast(selectedPlatform.localizedName(ms), normalizedId))
                                 onDismissRequest()
                             } else {
-                                errorMessage = "该房间已在录制中"
+                                errorMessage = ms.manualDialogAlreadyRecording
                                 isStarting = false
                             }
                         } catch (e: Exception) {
-                            errorMessage = "启动失败：${e.message}"
+                            errorMessage = ms.manualDialogStartFailed(e.message.orEmpty())
                             isStarting = false
                         }
                     }
                 },
                 enabled = !isStarting,
             ) {
-                Text(if (isStarting) "启动中…" else "开始录制")
+                Text(if (isStarting) ms.manualDialogStarting else ms.manualDialogConfirm)
             }
         },
         dismissButton = {
             DesktopSecondaryButton(onClick = onDismissRequest, enabled = !isStarting) {
-                Text("取消")
+                Text(appStrings.actionCancel)
             }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "直播平台",
+                text = ms.dialogPlatformLabel,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AppleColors.LabelSecondary,
@@ -110,7 +114,7 @@ fun ManualRecordDialog(
             DesktopDropdown(
                 options = PlatformId.entries,
                 selected = selectedPlatform,
-                labelFor = { it.displayName },
+                labelFor = { it.localizedName(ms) },
                 onSelect = {
                     selectedPlatform = it
                     errorMessage = null
@@ -119,16 +123,7 @@ fun ManualRecordDialog(
             )
         }
 
-        val roomPlaceholder = when (selectedPlatform) {
-            PlatformId.BILIBILI -> "例如 21452505 或 https://live.bilibili.com/21452505"
-            PlatformId.DOUYIN -> "例如 738123456 或 https://live.douyin.com/xxx"
-            PlatformId.KUAISHOU -> "例如 5529681094 或 https://live.kuaishou.com/u/xxx"
-            PlatformId.HUYA -> "例如 991111 或 https://www.huya.com/xxx"
-            PlatformId.DOUYU -> "例如 123456 或 https://www.douyu.com/xxx"
-            PlatformId.XIAOHONGSHU -> "例如 xhslink.com 分享短链或直播间网址"
-            PlatformId.CHANNELS -> "粘贴微信视频号嗅探直链或任意 FLV/M3U8 网址"
-            PlatformId.MISSEVAN -> "例如 363869647 或 https://fm.missevan.com/live/363869647"
-        }
+        val roomPlaceholder = selectedPlatform.localizedRoomPlaceholder(ms)
 
         DesktopTextField(
             value = roomInput,
@@ -136,7 +131,7 @@ fun ManualRecordDialog(
                 roomInput = it
                 errorMessage = null
             },
-            label = "房间号 / 链接",
+            label = ms.dialogRoomPlaceholderShortLabel,
             placeholder = roomPlaceholder,
             singleLine = true,
             isError = errorMessage != null,
@@ -156,7 +151,7 @@ fun ManualRecordDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "不知道怎么拿视频号 FLV 直链？打开内置监听，在电脑微信进直播间即可自动抓流",
+                    text = ms.manualDialogChannelsHint,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
                     color = AppleColors.LabelPrimary,
@@ -168,7 +163,13 @@ fun ManualRecordDialog(
                     modifier = Modifier.height(28.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    Text("一键监听", fontSize = 11.sp)
+                    Text(
+                        text = ms.manualDialogChannelsButton,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

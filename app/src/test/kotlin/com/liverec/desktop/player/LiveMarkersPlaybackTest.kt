@@ -461,13 +461,20 @@ class LiveMarkersPlaybackTest {
                 }
             }.use { scene ->
                 scene.render()
-                val nodes = scene.semanticsNodes()
-                val cardMarkNode = nodes.findByTag("monitor-mark:${streamer.id}")
-                val contextMarkNode = nodes.findByTag("context-mark:${session.key}")
-                assertTrue(nodes.any { it.allTexts().any { t -> t.contains("开播首秀") } })
-
+                val initialNodes = scene.semanticsNodes()
+                val cardMarkNode = initialNodes.findByTag("monitor-mark:${streamer.id}")
+                assertTrue(cardMarkNode.allTexts().any { t -> t.contains("打点 · 1") })
                 assertTrue(cardMarkNode.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true)
                 scene.render()
+
+                val toggleNode = scene.semanticsNodes().single {
+                    it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("切换检视栏")
+                }
+                assertTrue(toggleNode.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true)
+                scene.render()
+
+                assertTrue(scene.semanticsNodes().any { it.allTexts().any { t -> t.contains("开播首秀") } })
+                val contextMarkNode = scene.semanticsNodes().findByTag("context-mark:${session.key}")
                 assertTrue(contextMarkNode.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true)
                 scene.render()
                 assertEquals(2, cardClicks)

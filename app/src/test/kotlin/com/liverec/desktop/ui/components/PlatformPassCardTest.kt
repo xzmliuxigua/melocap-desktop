@@ -58,6 +58,7 @@ import org.jetbrains.skia.ImageInfo
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import javax.imageio.ImageIO
@@ -571,6 +572,7 @@ class PlatformPassCardTest {
                         "WatchOnly card must omit redundant small caption",
                         allTexts.none { "设了只监控" in it || "不会自动录" in it },
                     )
+                    assertTrue("Cards must keep platform badges", allTexts.containsAll(listOf("抖音", "B站", "视频号")))
                     assertTrue("Non-recording Douyin card must retain DOUYIN watermark", allTexts.contains("DOUYIN"))
                     assertTrue("Non-recording Channels card must retain Channels watermark", allTexts.contains("Channels"))
                     assertFalse("Recording card must hide bilibili watermark cleanly", allTexts.contains("bilibili"))
@@ -657,16 +659,11 @@ class PlatformPassCardTest {
             assertEquals("Fixture must be a 280dp narrow card", 280f * scale, card.size.width.toFloat(), 1f)
             for (label in listOf("在浏览器中打开", "停止录制")) {
                 val layout = scene.layout(label)
-                // 不用 hasVisualOverflow：语义通道返回的 TextLayoutResult 会按父级最大宽度重建 MultiParagraph
-                // （实测 multiParagraph.width=162、size.width=84），收缩包裹的按钮文字 didOverflowWidth 恒为 true。
-                // isLineEllipsized 在 Skia 上也不可靠（见下一条用例），真正兜底的是整段排在首行 + 高度方向未溢出（含 didExceedMaxLines）
                 assertTrue(
                     "$label must render completely in a 280dp card (scale=$scale, size=${layout.size}, " +
                         "lineRight=${layout.getLineRight(0)}, lineEnd=${layout.getLineEnd(0)}, overflowHeight=${layout.didOverflowHeight})",
                     layout.getLineRight(0) <= layout.size.width + 1f &&
                         !layout.isLineEllipsized(0) &&
-                        // 按钮文字 maxLines=1 且允许软换行：被挤窄时首行只剩「停止」也能满足前两条，
-                        // 所以还要确认整段文字都排在首行、没有被截掉
                         layout.getLineEnd(0) == label.length &&
                         !layout.didOverflowHeight,
                 )
@@ -677,7 +674,7 @@ class PlatformPassCardTest {
 
     @Test
     fun `recording card room id stops left of the mark pill as the marker count grows`() {
-        val roomId = "aHR0cHM6Ly9leGFtcGxlLmNvbS9saXZl"
+        val roomId = "aHR0cHM6Ly9leGFtcGxlLmNvbS9saXZlL3Jvb20vMjAyNjEyMTFfdGVzdF9sb25nX3Jvb21faWQ"
         val streamer = Streamer(
             id = "mark-yield",
             platform = PlatformId.CHANNELS,
@@ -826,7 +823,7 @@ class PlatformPassCardTest {
                 }
 
                 // 1. Right-half reading surface must stay pure luminous white without pink/gray-cyan fog or avatar bleed
-                for ((dx, dy) in listOf(230 to 42, 275 to 42, 305 to 42, 230 to 120, 270 to 120)) {
+                for ((dx, dy) in listOf(310 to 42, 355 to 42, 395 to 42, 230 to 118, 270 to 118)) {
                     val (r, g, b) = rgbAt(dx, dy)
                     val chroma = maxOf(r, g, b) - minOf(r, g, b)
                     assertTrue(
@@ -862,9 +859,11 @@ class PlatformPassCardTest {
                 val roomColor = scene.layout("12345").layoutInput.style.color
                 val offlineColor = scene.layout("未开播").layoutInput.style.color
                 val openColor = scene.layout("在浏览器中打开").layoutInput.style.color
+                val checkColor = scene.layout("立即检测").layoutInput.style.color
                 assertTrue("Light roomId contrast must reach 4.5:1 (actual=${contrastOnWhite(roomColor)})", contrastOnWhite(roomColor) >= 4.5)
                 assertTrue("Light offline pill contrast must reach 4.5:1 (actual=${contrastOnWhite(offlineColor)})", contrastOnWhite(offlineColor) >= 4.5)
                 assertTrue("Light ghost action contrast must reach 4.5:1 (actual=${contrastOnWhite(openColor)})", contrastOnWhite(openColor) >= 4.5)
+                assertTrue("Light safe action contrast must reach 4.5:1 (actual=${contrastOnWhite(checkColor)})", contrastOnWhite(checkColor) >= 4.5)
 
                 scene.capture("pass-card-light-cleanliness.png")
             }
@@ -881,6 +880,125 @@ class PlatformPassCardTest {
             bytes[idx + 1] = g.toByte()
             bytes[idx + 2] = r.toByte()
             bytes[idx + 3] = 255.toByte()
+        }
+        val bmp = Bitmap()
+        bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))
+        bmp.installPixels(bytes)
+        return bmp.asComposeImageBitmap()
+    }
+
+    @Test
+    fun `portrait bitmap preserves 1to1 square geometry across wide and narrow card widths`() {
+        val targetBitmap = createSquareTargetAvatarBitmap()
+        val streamer = Streamer(
+            id = "aspect-check",
+            platform = PlatformId.BILIBILI,
+            roomInput = "21452505",
+            roomId = "21452505",
+            displayName = "等比头像验证",
+            autoRecord = true,
+        )
+        val row = MonitorRowModel(
+            streamer = streamer,
+            roomStatus = RoomStatus(streamer.id, MonitorPhase.RECORDING),
+            uiStatus = MonitorUiStatus.Recording,
+            activeRecording = true,
+            searchableText = streamer.displayName,
+        )
+        val cardWidthDp = androidx.compose.runtime.mutableStateOf(540.dp)
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(560, 200), 1f) {
+                LiveRecDesktopTheme(false) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AppleColors.WindowBackground)
+                            .padding(8.dp),
+                    ) {
+                        PlatformPassCard(
+                            row = row,
+                            label = "等比头像验证",
+                            entry = null,
+                            session = null,
+                            allowMotion = false,
+                            selected = false,
+                            restoreFocus = false,
+                            onFocusRestored = {},
+                            onDetails = {},
+                            onAction = {},
+                            allowDiskAvatarLookup = false,
+                            previewBitmap = targetBitmap,
+                            modifier = Modifier.width(cardWidthDp.value),
+                        )
+                    }
+                }
+            }.use { scene ->
+                fun measureSquareAspect(widthTag: String): Float {
+                    scene.render()
+                    val card = scene.semanticsNodes().first {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "monitor-row:aspect-check"
+                    }
+                    val img = scene.snapshot()
+                    val left0 = card.boundsInRoot.left.toInt().coerceAtLeast(0)
+                    val top0 = card.boundsInRoot.top.toInt().coerceAtLeast(0)
+                    val scanW = (card.boundsInRoot.width * 0.45f).toInt().coerceAtLeast(40)
+                    val scanH = card.boundsInRoot.height.toInt().coerceAtLeast(80)
+                    var minX = Int.MAX_VALUE
+                    var maxX = Int.MIN_VALUE
+                    var minY = Int.MAX_VALUE
+                    var maxY = Int.MIN_VALUE
+                    for (dy in 0 until scanH) {
+                        for (dx in 0 until scanW) {
+                            val argb = img.getRGB(left0 + dx, top0 + dy)
+                            val r = (argb ushr 16) and 0xFF
+                            val g = (argb ushr 8) and 0xFF
+                            val b = argb and 0xFF
+                            if (g >= 200 && b >= 200 && r <= 75) {
+                                if (dx < minX) minX = dx
+                                if (dx > maxX) maxX = dx
+                                if (dy < minY) minY = dy
+                                if (dy > maxY) maxY = dy
+                            }
+                        }
+                    }
+                    assertTrue("$widthTag 下居中青色标定方框应完整可见", maxX > minX && maxY > minY)
+                    val boxW = maxX - minX + 1
+                    val boxH = maxY - minY + 1
+                    assertTrue("$widthTag 标定方框尺寸应足够采样 (${boxW}x${boxH})", boxW >= 24 && boxH >= 24)
+                    return boxW.toFloat() / boxH.toFloat()
+                }
+
+                val wideRatio = measureSquareAspect("540dp")
+                assertTrue("540dp 宽卡头像中心标定方框应保持 1:1 比例 (actual=$wideRatio)", wideRatio in 0.90f..1.11f)
+
+                // 模拟抽屉展开或窗口窄化动态缩小卡片宽度，验证实时重算源裁剪区间零拉伸变形
+                cardWidthDp.value = 300.dp
+                val narrowRatio = measureSquareAspect("300dp")
+                assertTrue("300dp 窄卡头像中心标定方框仍应保持 1:1 比例 (actual=$narrowRatio)", narrowRatio in 0.90f..1.11f)
+            }
+        }
+    }
+
+    private fun createSquareTargetAvatarBitmap(): ImageBitmap {
+        val w = 120
+        val h = 120
+        val bytes = ByteArray(w * h * 4)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val idx = (y * w + x) * 4
+                val onBorder = (x in 42..77 && (y in 42..45 || y in 74..77)) ||
+                    (y in 42..77 && (x in 42..45 || x in 74..77))
+                if (onBorder) {
+                    bytes[idx] = 255.toByte()
+                    bytes[idx + 1] = 255.toByte()
+                    bytes[idx + 2] = 0.toByte()
+                } else {
+                    bytes[idx] = 56.toByte()
+                    bytes[idx + 1] = 34.toByte()
+                    bytes[idx + 2] = 26.toByte()
+                }
+                bytes[idx + 3] = 255.toByte()
+            }
         }
         val bmp = Bitmap()
         bmp.allocPixels(ImageInfo(w, h, ColorType.BGRA_8888, ColorAlphaType.PREMUL))

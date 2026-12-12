@@ -46,6 +46,7 @@ import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import com.sun.jna.ptr.IntByReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -117,6 +118,11 @@ internal fun computeMaxRevealRadius(origin: Offset, canvasSize: Size): Float {
     return maxOf(dTopLeft, dTopRight, dBottomLeft, dBottomRight) + 6f
 }
 
+private class HostGeometryHolder {
+    var originInRoot: Offset = Offset.Zero
+    var size: IntSize = IntSize.Zero
+}
+
 /**
  * 全窗口主题创意切换宿主容器。
  */
@@ -137,8 +143,7 @@ fun ThemeTransitionHost(
     val systemMotionAllowed = rememberThemeTransitionMotionAllowed()
     val latestAllowMotion by rememberUpdatedState(allowMotionOverride ?: systemMotionAllowed)
 
-    var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    var hostSize by remember { mutableStateOf(IntSize.Zero) }
+    val hostGeometry = remember { HostGeometryHolder() }
     var pendingCapture by remember { mutableStateOf<PendingLayerCapture?>(null) }
     var activeOverlay by remember { mutableStateOf<ThemeRevealOverlay?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -175,11 +180,11 @@ fun ThemeTransitionHost(
             inFlightTargetMode = normalizedTarget
 
             lateinit var launched: Job
-            launched = scope.launch {
+            launched = scope.launch(start = CoroutineStart.LAZY) {
                 var ownedHandle: EphemeralLayer? = null
                 try {
-                    val width = hostSize.width
-                    val height = hostSize.height
+                    val width = hostGeometry.size.width
+                    val height = hostGeometry.size.height
                     if (width <= 0 || height <= 0) {
                         latestCommit(normalizedTarget)
                         return@launch
@@ -208,7 +213,7 @@ fun ThemeTransitionHost(
                     }
 
                     val rawLocal = if (originInRoot != null) {
-                        originInRoot - hostOriginInRoot
+                        originInRoot - hostGeometry.originInRoot
                     } else {
                         Offset(width * 0.5f, height * 0.5f)
                     }
@@ -263,14 +268,15 @@ fun ThemeTransitionHost(
                 }
             }
             activeJob = launched
+            launched.start()
         }
     }
 
     CompositionLocalProvider(LocalThemeTransitionController provides controller) {
         Box(
             modifier = modifier.onGloballyPositioned { coords ->
-                hostOriginInRoot = coords.positionInRoot()
-                hostSize = coords.size
+                hostGeometry.originInRoot = coords.positionInRoot()
+                hostGeometry.size = coords.size
             },
         ) {
             // 仅包裹 content() —— 浮层 Canvas 处于外部同级，录制永远不会把旧浮层录进去，从结构上杜绝循环引用
@@ -299,7 +305,8 @@ fun ThemeTransitionHost(
 
             val overlay = activeOverlay
             if (overlay != null && !overlay.handle.isReleased) {
-                // 不消费指针事件；在 Canvas draw 阶段读取 progress，全程 100% GPU 绘制零重组
+                val maskPath = remember { Path() }
+                // 不消费指针事件；在 Canvas draw 阶段读取 progress 并复用 Path，全程 100% GPU 绘制零重组零 GC
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     if (overlay.handle.isReleased) return@Canvas
                     val layer = overlay.handle.layer
@@ -321,6 +328,7 @@ fun ThemeTransitionHost(
                             origin = overlay.origin,
                             maxRadius = maxRadius,
                             progress = p,
+                            holePath = maskPath,
                         )
                     } else {
                         // === 浅 → 深：「暮色收拢 · Velvet Eclipse」浅色化作光球收拢回按钮，沉静夜色自四角漫入 ===
@@ -329,6 +337,7 @@ fun ThemeTransitionHost(
                             origin = overlay.origin,
                             maxRadius = maxRadius,
                             progress = p,
+                            orbPath = maskPath,
                         )
                     }
                 }
@@ -342,21 +351,21 @@ private fun DrawScope.drawDawnBloomTransition(
     origin: Offset,
     maxRadius: Float,
     progress: Float,
+    holePath: Path,
 ) {
     val radius = maxRadius * progress
     if (radius <= 0.5f) {
         drawLayer(layer)
     } else {
-        val holePath = Path().apply {
-            addOval(
-                Rect(
-                    left = origin.x - radius,
-                    top = origin.y - radius,
-                    right = origin.x + radius,
-                    bottom = origin.y + radius,
-                ),
-            )
-        }
+        holePath.reset()
+        holePath.addOval(
+            Rect(
+                left = origin.x - radius,
+                top = origin.y - radius,
+                right = origin.x + radius,
+                bottom = origin.y + radius,
+            ),
+        )
         // 旧深色图层随晨光推开做 1.5% 极轻微向外景深漂移，赋予真实前后空间层次
         val oldScale = 1f + 0.015f * progress
         clipPath(path = holePath, clipOp = ClipOp.Difference) {
@@ -437,20 +446,20 @@ private fun DrawScope.drawVelvetEclipseTransition(
     origin: Offset,
     maxRadius: Float,
     progress: Float,
+    orbPath: Path,
 ) {
     // 浅色光球从全屏优雅收缩回按钮圆心，夜色从外围四周静谧合拢
     val radius = (maxRadius * (1f - progress)).coerceAtLeast(0f)
     if (radius > 0.5f) {
-        val orbPath = Path().apply {
-            addOval(
-                Rect(
-                    left = origin.x - radius,
-                    top = origin.y - radius,
-                    right = origin.x + radius,
-                    bottom = origin.y + radius,
-                ),
-            )
-        }
+        orbPath.reset()
+        orbPath.addOval(
+            Rect(
+                left = origin.x - radius,
+                top = origin.y - radius,
+                right = origin.x + radius,
+                bottom = origin.y + radius,
+            ),
+        )
         // 收拢的旧浅色画面轻微内缩 1.4%，强化“收进月亮按钮”的物理吸附感
         val oldScale = 1f - 0.014f * progress
         clipPath(path = orbPath, clipOp = ClipOp.Intersect) {

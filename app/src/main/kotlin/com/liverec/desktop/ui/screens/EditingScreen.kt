@@ -112,6 +112,7 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
@@ -196,6 +197,7 @@ fun EditingScreen(
                     }
                 } else {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val isWindowResizing = LocalIsWindowResizing.current
                         val columns = if (maxWidth >= 560.dp) 2 else 1
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
@@ -239,9 +241,9 @@ fun EditingScreen(
                                     val isExporting = projectJob?.phase == ExportPhase.RUNNING
                                     Box(
                                         modifier = Modifier.animateItem(
-                                            fadeInSpec = tween(AppMotion.PageEnterMs),
-                                            placementSpec = AppMotion.PlacementSpring,
-                                            fadeOutSpec = tween(AppMotion.QuickDurationMs),
+                                            fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                                            placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
+                                            fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
                                         ),
                                     ) {
                                         EditingProjectCard(

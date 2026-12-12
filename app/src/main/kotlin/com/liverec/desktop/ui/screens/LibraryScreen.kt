@@ -136,6 +136,7 @@ import com.liverec.desktop.ui.components.DesktopTonalButton
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.DraggableCardGrid
 import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadPanel
 import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
@@ -1564,6 +1565,7 @@ private fun RoomSessionsGrid(
     val now = remember(group.key) { System.currentTimeMillis() }
     // 非快照线程安全缓存：滚回屏幕时单卡独立命中，彻底消除 SnapshotStateMap 扇出 O(N²) 重组与先闪白一次
     val mediaCache = remember(group.key, ffmpegPath) { ConcurrentHashMap<String, SessionMedia>() }
+    val isWindowResizing = LocalIsWindowResizing.current
 
     LazyVerticalGrid(
         state = state,
@@ -1595,9 +1597,9 @@ private fun RoomSessionsGrid(
                 val path = summary.dir.absolutePath
                 Box(
                     modifier = Modifier.animateItem(
-                        fadeInSpec = tween(AppMotion.PageEnterMs),
-                        placementSpec = AppMotion.PlacementSpring,
-                        fadeOutSpec = tween(AppMotion.QuickDurationMs),
+                        fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                        placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
+                        fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
                     ),
                 ) {
                     SessionGridCard(

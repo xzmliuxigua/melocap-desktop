@@ -36,6 +36,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -126,7 +127,8 @@ fun AppSearchField(
         )
 
         if (value.isNotEmpty()) {
-            AppTooltip("清除搜索 (Esc)") {
+            val ms = LocalAppStrings.current.monitor
+            AppTooltip(ms.searchClearTooltip) {
                 Box(
                     modifier = Modifier
                         .size(20.dp)
@@ -138,7 +140,7 @@ fun AppSearchField(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Clear,
-                        contentDescription = "清除搜索",
+                        contentDescription = ms.searchClearDesc,
                         modifier = Modifier.size(12.dp),
                         tint = AppleColors.LabelSecondary,
                     )

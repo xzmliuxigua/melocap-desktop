@@ -15,6 +15,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 import com.liverec.desktop.ui.components.AppleContextMenuRepresentation
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.appStringsFor
 
 /**
  * 动态应用配色契约（支持方案 A 剪映暗黑风 与 方案 B macOS 磨砂白 一键即时无缝切换）。
@@ -35,6 +39,13 @@ class AppColors(
     val labelSecondary: Color,
     val labelTertiary: Color,
     val labelQuaternary: Color,
+    val cardHover: Color,
+    val popoverSurface: Color,
+    val inputWell: Color,
+    val inputWellHover: Color,
+    val inputWellFocused: Color,
+    val accentHover: Color,
+    val infoText: Color,
 )
 
 // 西瓜清润浅色主题 (Light Mode — 对齐移动端清润薄荷卡片阶梯)
@@ -53,6 +64,13 @@ val LightAppColors = AppColors(
     labelSecondary = Color(0xFF555866),     // 二级清晰描述
     labelTertiary = Color(0xFF787C8B),      // 三级次要说明
     labelQuaternary = Color(0xFFA6AAB6),    // 四级占位弱文本
+    cardHover = Color(0xFFF6F8FC),
+    popoverSurface = Color(0xFCFFFFFF),
+    inputWell = Color(0xFFF3F5F9),
+    inputWellHover = Color(0xFFF9FAFD),
+    inputWellFocused = Color(0xFFFFFFFF),
+    accentHover = Color(0xFF0E5A1C),
+    infoText = Color(0xFF0B63CE),
 )
 
 // 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑并强化层级边界与可读对比)
@@ -71,6 +89,13 @@ val DarkAppColors = AppColors(
     labelSecondary = Color(0xFFA8AAB8),     // 更清晰易读的次级描述灰
     labelTertiary = Color(0xFF818496),      // 弱化标注
     labelQuaternary = Color(0xFF5D6072),    // 占位弱文本
+    cardHover = Color(0xFF222531),
+    popoverSurface = Color(0xF51D202B),
+    inputWell = Color(0xFF13151D),
+    inputWellHover = Color(0xFF181B25),
+    inputWellFocused = Color(0xFF1E212E),
+    accentHover = Color(0xFF4AD96E),
+    infoText = Color(0xFF60A5FA),
 )
 
 val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
@@ -98,6 +123,13 @@ object AppleColors {
     val LabelSecondary: Color @Composable get() = LocalAppColors.current.labelSecondary
     val LabelTertiary: Color @Composable get() = LocalAppColors.current.labelTertiary
     val LabelQuaternary: Color @Composable get() = LocalAppColors.current.labelQuaternary
+    val CardHover: Color @Composable get() = LocalAppColors.current.cardHover
+    val PopoverSurface: Color @Composable get() = LocalAppColors.current.popoverSurface
+    val InputWell: Color @Composable get() = LocalAppColors.current.inputWell
+    val InputWellHover: Color @Composable get() = LocalAppColors.current.inputWellHover
+    val InputWellFocused: Color @Composable get() = LocalAppColors.current.inputWellFocused
+    val AccentHover: Color @Composable get() = LocalAppColors.current.accentHover
+    val InfoText: Color @Composable get() = LocalAppColors.current.infoText
 
     // 西瓜皮绿主点缀色 + 在线/录制语义色
     val AccentLight = Color(0xFF156E25)
@@ -226,6 +258,8 @@ private val DarkMaterialColorScheme = darkColorScheme(
     surfaceContainerHigh = DarkAppColors.cardBackground,
     surfaceContainerHighest = DarkAppColors.surfaceElevated,
     outline = DarkAppColors.hairlineBorder,
+    inverseSurface = Color(0xFFF4F5F7),
+    inverseOnSurface = Color(0xFF13151C),
     error = AppleColors.SystemRed,
     onError = Color.White,
 )
@@ -246,6 +280,8 @@ private val LightMaterialColorScheme = lightColorScheme(
     surfaceContainerHigh = LightAppColors.cardBackground,
     surfaceContainerHighest = LightAppColors.surfaceElevated,
     outline = LightAppColors.hairlineBorder,
+    inverseSurface = Color(0xFF1D202B),
+    inverseOnSurface = Color(0xFFF4F5F7),
     error = AppleColors.SystemRed,
     onError = Color.White,
 )
@@ -259,14 +295,18 @@ private val DesktopShapes = androidx.compose.material3.Shapes(
 @Composable
 fun LiveRecDesktopTheme(
     isDark: Boolean = true,
+    language: AppLanguage = AppLanguage.ZH_CN,
     content: @Composable () -> Unit,
 ) {
     val colors = if (isDark) DarkAppColors else LightAppColors
     val materialScheme = if (isDark) DarkMaterialColorScheme else LightMaterialColorScheme
     val contextMenuRep = remember(isDark) { AppleContextMenuRepresentation(isDark) }
+    val strings = remember(language) { appStringsFor(language) }
 
     CompositionLocalProvider(
         LocalAppColors provides colors,
+        LocalAppLanguage provides language,
+        LocalAppStrings provides strings,
         LocalContextMenuRepresentation provides contextMenuRep,
         androidx.compose.material3.LocalContentColor provides colors.labelPrimary,
     ) {

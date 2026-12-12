@@ -8,10 +8,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,12 +30,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -43,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppleColors
 import java.awt.Component
 import java.awt.Container
@@ -146,16 +145,17 @@ fun InstallWindowDropTarget(
 /**
  * 外部链接 / 配置文件 / 视频文件拖入时的全屏毛玻璃高亮引导遮罩。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopDropOverlay(
     visible: Boolean,
     modifier: Modifier = Modifier,
-    title: String = "松手导入到西瓜录制",
-    subtitle: String = "松开鼠标后将自动识别类型并打开对应操作",
-    hints: List<String> = listOf("直播间分享/链接", ".json 跨端配置", "本地视频直接播放"),
+    title: String = LocalAppStrings.current.dropTitleDefault,
+    subtitle: String = LocalAppStrings.current.dropSubtitleDefault,
+    hints: List<String> = LocalAppStrings.current.dropHintsDefault,
 ) {
     val isDark = AppleColors.isDark
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (visible) 1f else 0.96f,
         animationSpec = AppMotion.PressSpring,
         label = "drop_overlay_scale",
@@ -164,8 +164,8 @@ fun DesktopDropOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(130)),
-        exit = fadeOut(tween(110)),
+        enter = fadeIn(tween(130, easing = AppMotion.EaseOutFluid)),
+        exit = fadeOut(tween(90, easing = AppMotion.EaseOutFluid)),
         modifier = modifier,
     ) {
         Box(
@@ -174,35 +174,36 @@ fun DesktopDropOverlay(
                 .background(if (isDark) Color(0x9E0B0D13) else Color(0x88EBF0F7)),
             contentAlignment = Alignment.Center,
         ) {
-            val cardShape = RoundedCornerShape(24.dp)
+            val cardShape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
                     .padding(24.dp)
-                    .widthIn(max = 480.dp)
+                    .widthIn(max = 500.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
                     }
                     .shadow(
-                        elevation = 16.dp,
+                        elevation = if (isDark) 24.dp else 16.dp,
                         shape = cardShape,
-                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.28f else 0.08f),
-                        spotColor = accent.copy(alpha = if (isDark) 0.26f else 0.14f),
+                        ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.08f),
+                        spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.14f),
                     )
                     .clip(cardShape)
-                    .background(if (isDark) Color(0xF01B1E28) else Color(0xFAFFFFFF))
-                    .border(1.dp, accent.copy(alpha = 0.45f), cardShape)
+                    .background(AppleColors.PopoverSurface)
+                    .border(0.8.dp, AppleColors.HairlineBorderLight, cardShape)
                     .padding(14.dp),
             ) {
                 Canvas(modifier = Modifier.matchParentSize()) {
-                    val corner = 16.dp.toPx()
+                    val corner = 14.dp.toPx()
                     drawRoundRect(
-                        color = accent.copy(alpha = if (isDark) 0.42f else 0.34f),
+                        color = accent.copy(alpha = if (isDark) 0.40f else 0.32f),
                         cornerRadius = CornerRadius(corner, corner),
                         style = Stroke(
-                            width = 1.4.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                            width = 1.2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f),
                         ),
                     )
                 }
@@ -210,30 +211,22 @@ fun DesktopDropOverlay(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 30.dp),
+                        .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        accent.copy(alpha = if (isDark) 0.26f else 0.18f),
-                                        accent.copy(alpha = 0.05f),
-                                    ),
-                                ),
-                            )
-                            .border(1.dp, accent.copy(alpha = 0.35f), CircleShape),
+                            .background(AppleColors.AccentSoft),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.FileUpload,
                             contentDescription = null,
                             tint = accent,
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(26.dp),
                         )
                     }
 
@@ -242,17 +235,19 @@ fun DesktopDropOverlay(
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = AppleColors.LabelPrimary,
+                        textAlign = TextAlign.Center,
                     )
                     Text(
                         text = subtitle,
                         fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
                         color = AppleColors.LabelSecondary,
                         textAlign = TextAlign.Center,
                     )
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         hints.forEach { hint ->
                             DropHintPill(hint)
@@ -268,13 +263,12 @@ fun DesktopDropOverlay(
 private fun DropHintPill(label: String) {
     Text(
         text = label,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
-        color = AppleColors.Accent,
+        color = AppleColors.LabelSecondary,
         modifier = Modifier
             .clip(CircleShape)
-            .background(AppleColors.AccentSoft)
-            .border(0.6.dp, AppleColors.Accent.copy(alpha = 0.28f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .background(AppleColors.SurfaceElevated)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
     )
 }

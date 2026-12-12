@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -75,6 +76,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.MonitorStrings
+import com.liverec.desktop.ui.i18n.monitorStringsFor
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -95,7 +100,13 @@ enum class DurationUnit(
 ) {
     SECONDS("秒", "秒", defaultStep = 5, largeStep = 30),
     MINUTES("分", "分钟", defaultStep = 5, largeStep = 30),
-    DAYS("天", "天", defaultStep = 1, largeStep = 7),
+    DAYS("天", "天", defaultStep = 1, largeStep = 7);
+
+    fun localizedShortLabel(ms: MonitorStrings): String = when (this) {
+        SECONDS -> ms.pickerUnitSecShort
+        MINUTES -> ms.pickerUnitMinShort
+        DAYS -> ms.pickerUnitDayShort
+    }
 }
 
 private val COLON_DURATION_REGEX = Regex("""^(\d+)\s*:\s*(\d+)$""")
@@ -216,23 +227,32 @@ fun resolveCustomDuration(
 /**
  * 格式化边界值或预览值，便于底部范围提示阅读（如 `5 秒`、`20 分钟`、`1 分 30 秒`、`3650 天`）。
  */
-fun formatDurationBound(value: Int, unit: DurationUnit): String = when (unit) {
+fun formatDurationBound(
+    value: Int,
+    unit: DurationUnit,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): String = when (unit) {
     DurationUnit.SECONDS -> when {
-        value < 60 -> "$value 秒"
-        value % 60 == 0 -> "${value / 60} 分钟"
-        else -> "${value / 60} 分 ${value % 60} 秒"
+        value < 60 -> ms.unitSeconds(value)
+        value % 60 == 0 -> ms.unitMinutes(value / 60)
+        else -> ms.unitMinSec(value / 60, value % 60)
     }
-    DurationUnit.MINUTES -> "$value 分钟"
-    DurationUnit.DAYS -> "$value 天"
+    DurationUnit.MINUTES -> ms.unitMinutes(value)
+    DurationUnit.DAYS -> ms.pickerUnitDays(value)
 }
 
 /**
  * 格式化底部合法范围提示，如 `范围：5 秒 ~ 20 分钟`。
  */
-fun formatDurationRangeHint(minValue: Int, maxValue: Int, unit: DurationUnit): String {
+fun formatDurationRangeHint(
+    minValue: Int,
+    maxValue: Int,
+    unit: DurationUnit,
+    ms: MonitorStrings = monitorStringsFor(AppLanguage.ZH_CN),
+): String {
     val safeMin = minOf(minValue, maxValue)
     val safeMax = maxOf(minValue, maxValue)
-    return "范围：${formatDurationBound(safeMin, unit)} ~ ${formatDurationBound(safeMax, unit)}"
+    return ms.pickerRangeHint(formatDurationBound(safeMin, unit, ms), formatDurationBound(safeMax, unit, ms))
 }
 
 /**
@@ -295,6 +315,7 @@ fun DesktopDurationPicker(
     hintFor: ((Int) -> String?)? = null,
     tagPrefix: String = "duration-picker",
 ) {
+    val ms = LocalAppStrings.current.monitor
     val safeMin = minOf(minValue, maxValue)
     val safeMax = maxOf(minValue, maxValue)
     val effectiveStep = (step ?: when (unit) {
@@ -471,7 +492,7 @@ fun DesktopDurationPicker(
                             modifier = Modifier.weight(1f).padding(end = 6.dp),
                         ) {
                             Text(
-                                text = "输入时长",
+                                text = ms.pickerInputTitle,
                                 fontFamily = DesktopFontFamily,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -480,7 +501,7 @@ fun DesktopDurationPicker(
                             )
                             if (clampedValue != null && unit == DurationUnit.SECONDS && clampedValue >= 60) {
                                 Text(
-                                    text = "= ${formatDurationBound(clampedValue, unit)}",
+                                    text = "= ${formatDurationBound(clampedValue, unit, ms)}",
                                     style = TabularNumberStyle,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
@@ -493,6 +514,8 @@ fun DesktopDurationPicker(
                         if (supportsMinuteToggle) {
                             DurationUnitToggle(
                                 inputInMinutes = inputInMinutes,
+                                secLabel = ms.pickerUnitSecShort,
+                                minLabel = ms.pickerUnitMinShort,
                                 onToggle = ::switchInputMode,
                                 tagPrefix = tagPrefix,
                             )
@@ -511,7 +534,7 @@ fun DesktopDurationPicker(
                     ) {
                         DurationStepperIconButton(
                             icon = Icons.Default.Remove,
-                            contentDescription = "减少",
+                            contentDescription = ms.pickerDecreaseDesc,
                             enabled = canDecrement,
                             onClick = { nudgeBy(-activeStep) },
                             modifier = Modifier.testTag("$tagPrefix-minus"),
@@ -524,7 +547,7 @@ fun DesktopDurationPicker(
                                     draftField = next
                                 }
                             },
-                            unitSuffix = if (unit == DurationUnit.SECONDS && inputInMinutes) "分" else unit.shortLabel,
+                            unitSuffix = if (unit == DurationUnit.SECONDS && inputInMinutes) ms.pickerUnitMinShort else unit.localizedShortLabel(ms),
                             onCommit = ::commitCustom,
                             onCancel = { expanded = false },
                             onStepUp = { shift -> nudgeBy(if (shift) activeLargeStep else activeStep) },
@@ -535,13 +558,14 @@ fun DesktopDurationPicker(
 
                         DurationStepperIconButton(
                             icon = Icons.Default.Add,
-                            contentDescription = "增加",
+                            contentDescription = ms.pickerIncreaseDesc,
                             enabled = canIncrement,
                             onClick = { nudgeBy(activeStep) },
                             modifier = Modifier.testTag("$tagPrefix-plus"),
                         )
 
                         DurationApplyButton(
+                            label = ms.pickerApplyLabel,
                             enabled = canApply,
                             onClick = ::commitCustom,
                             modifier = Modifier.testTag("$tagPrefix-apply"),
@@ -551,9 +575,9 @@ fun DesktopDurationPicker(
                     // 2. 范围与温和动态提示
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val rangeText = buildString {
-                            append(formatDurationRangeHint(safeMin, safeMax, unit))
+                            append(formatDurationRangeHint(safeMin, safeMax, unit, ms))
                             if (wasClamped && clampedValue != null) {
-                                append("（将自动调整为 ${formatDurationBound(clampedValue, unit)}）")
+                                append(ms.pickerAutoAdjustedHint(formatDurationBound(clampedValue, unit, ms)))
                             }
                         }
                         Text(
@@ -700,6 +724,8 @@ private fun DurationPresetChip(
 @Composable
 private fun DurationUnitToggle(
     inputInMinutes: Boolean,
+    secLabel: String,
+    minLabel: String,
     onToggle: (Boolean) -> Unit,
     tagPrefix: String,
 ) {
@@ -715,7 +741,7 @@ private fun DurationUnitToggle(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        listOf(false to "秒", true to "分").forEach { (isMinutes, label) ->
+        listOf(false to secLabel, true to minLabel).forEach { (isMinutes, label) ->
             val active = inputInMinutes == isMinutes
             val tag = if (isMinutes) "$tagPrefix-unit-minutes" else "$tagPrefix-unit-seconds"
             Box(
@@ -899,6 +925,7 @@ private fun DurationCustomInputBox(
 
 @Composable
 private fun DurationApplyButton(
+    label: String,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -919,7 +946,8 @@ private fun DurationApplyButton(
 
     Box(
         modifier = modifier
-            .width(48.dp)
+            .width(IntrinsicSize.Max)
+            .widthIn(min = 48.dp)
             .height(28.dp)
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
             .clip(shape)
@@ -933,11 +961,11 @@ private fun DurationApplyButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "应用",
+            text = label,
             fontFamily = DesktopFontFamily,
             fontSize = 12.sp,
             lineHeight = 16.sp,

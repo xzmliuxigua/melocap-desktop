@@ -27,9 +27,9 @@ import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
-import com.liverec.desktop.ui.theme.StatusColors
 
 /**
  * 首次启动向导。
@@ -72,6 +72,7 @@ internal fun shouldShowOnboarding(seenAtMillis: Long): Boolean = seenAtMillis <=
 @Composable
 internal fun OnboardingScreen(onDone: () -> Unit) {
     val chromeActions = LocalWindowChromeActions.current
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -79,12 +80,13 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
             .desktopCanvasAtmosphere(),
     ) {
         if (chromeActions != null) {
+            val endPadding = if (chromeActions.isMaximized) 6.dp else 14.dp
             WindowDragHandleArea(
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
                 onDoubleClick = chromeActions.onToggleMaximize,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp),
+                    modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = endPadding),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -95,18 +97,18 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(32.dp),
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
                 Column(
                     modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("欢迎使用西瓜录制", style = MaterialTheme.typography.headlineSmall)
+                    Text(strings.onboardingTitle, style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "开始之前有三件事要说清楚，大概花一分钟。",
+                        text = strings.onboardingSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppleColors.LabelSecondary,
                     )
@@ -114,10 +116,10 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
             }
 
             item {
-                OnboardingCard("一、免责声明", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
-                    Text(DISCLAIMER_TEXT, style = MaterialTheme.typography.bodyMedium)
+                OnboardingCard(strings.onboardingCard1Title, notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                    Text(strings.onboardingCard1Body, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "它不会绕过任何登录校验，也不会解密受保护的流。能录到的，都是任何人打开网页都能看到的。",
+                        text = strings.onboardingCard1Note,
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.LabelSecondary,
                     )
@@ -125,31 +127,27 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
             }
 
             item {
-                OnboardingCard("二、关闭窗口 ≠ 退出程序", notice = true, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                OnboardingCard(strings.onboardingCard2Title, notice = true, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     Text(
-                        text = "点窗口右上角的 × 只是最小化到 Windows 系统托盘，监控仍在后台跑。" +
-                            "要重新打开，双击托盘图标即可。",
+                        text = strings.onboardingCard2Body,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        text = "但在托盘图标上右键选「退出程序」就是真的退出了 —— 正在录的那一场当场就断。" +
-                            "这个区别不会有任何确认框提醒你，所以单独说一遍。",
+                        text = strings.onboardingCard2Warn,
                         style = MaterialTheme.typography.bodySmall,
-                        color = StatusColors.Recording,
+                        color = AppleColors.DangerText,
                     )
                 }
             }
 
             item {
-                OnboardingCard("三、别让电脑睡着", notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                OnboardingCard(strings.onboardingCard3Title, notice = false, modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
                     Text(
-                        text = "电脑进入睡眠会切断网络，录制随之中断。醒来后它不会自动补录，" +
-                            "你只会在事后发现某一场的文件少了半段。",
+                        text = strings.onboardingCard3Body,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        text = "「设置 → 录制期间阻止系统睡眠」默认是开的，录制时不会睡。" +
-                            "但手动合盖 / 开始菜单里点睡眠仍然会睡 —— 那个开关拦不住。长时间挂机建议插着电。",
+                        text = strings.onboardingCard3Note,
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.LabelSecondary,
                     )
@@ -158,27 +156,30 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
 
             item {
                 Text(
-                    text = "其余细节（文件在哪、FLV 为什么点开是黑的、开播了没录上先查什么）都在「设置 → 使用方法」里。",
+                    text = strings.onboardingFooterHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelTertiary,
                     modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
                 )
             }
+        }
 
-            item {
-                HorizontalDivider(
-                    color = AppleColors.HairlineBorder,
-                    thickness = 0.8.dp,
-                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-                )
-            }
-
-            item {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(
+                color = AppleColors.HairlineBorder.copy(alpha = 0.8f),
+                thickness = 0.7.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 DesktopPrimaryButton(
                     onClick = onDone,
                     modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth().height(42.dp),
                 ) {
-                    Text("我知道了，开始使用", fontWeight = FontWeight.Bold)
+                    Text(strings.onboardingCta, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -196,7 +197,7 @@ private fun OnboardingCard(
         modifier = modifier
             .appleCardSurface(AppDimens.RadiusCard)
             .let { mod ->
-                if (notice) mod.border(0.9.dp, StatusColors.Recording.copy(alpha = 0.35f), AppDimens.RadiusCard) else mod
+                if (notice) mod.border(0.9.dp, AppleColors.SystemRed.copy(alpha = 0.35f), AppDimens.RadiusCard) else mod
             }
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -205,7 +206,7 @@ private fun OnboardingCard(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = if (notice) StatusColors.Recording else AppleColors.LabelPrimary,
+            color = if (notice) AppleColors.DangerText else AppleColors.LabelPrimary,
         )
         content()
     }

@@ -576,8 +576,18 @@ fun main(args: Array<String>) {
             //
             // 只设一次，不放在组合体里：这个赋值会触发 AWT 重新校验布局，
             // 每次重组都跑一遍就是拉伸时的闪烁来源。
-            LaunchedEffect(Unit) {
+            LaunchedEffect(window) {
                 window.minimumSize = java.awt.Dimension(980, 640)
+                // 关闭 Compose 内置的未合批 8dp 边缘缩放器，统一由单帧合并的 WindowEdgeResizeHandles 接管，避免每次原始鼠标移动触发双份 D3D SwapChain 重建
+                (window as? androidx.compose.ui.awt.ComposeWindow)?.undecoratedResizerThickness = androidx.compose.ui.unit.Dp(0f)
+                // 首帧落地后立即把初始 Aligned(Center) 固化为绝对坐标，避免拉伸右/下边时被系统重新居中拽回
+                androidx.compose.runtime.withFrameNanos { }
+                if (windowState.position is WindowPosition.Aligned && window.isShowing) {
+                    windowState.position = WindowPosition(
+                        x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
+                        y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
+                    )
+                }
             }
             val isDarkTheme = themeMode != "light"
             var appliedWindowThemeOnce by remember { mutableStateOf(false) }

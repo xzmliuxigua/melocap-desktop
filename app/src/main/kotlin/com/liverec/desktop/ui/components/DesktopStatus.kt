@@ -22,7 +22,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -167,7 +167,7 @@ fun DesktopStatePanel(
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
-                        text = "正在加载",
+                        text = LocalAppStrings.current.stateLoading,
                         color = AppleColors.LabelSecondary,
                         fontSize = 13.sp,
                     )
@@ -211,7 +211,7 @@ fun DesktopStatePanel(
                         textAlign = TextAlign.Center,
                     )
                     if (onRetry != null) {
-                        TextButton(onClick = onRetry) {
+                        DesktopTonalButton(onClick = onRetry) {
                             Text(state.retryLabel, color = AppleColors.Accent, fontSize = 12.sp)
                         }
                     }

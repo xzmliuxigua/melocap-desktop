@@ -2,6 +2,7 @@ package com.liverec.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.font.FontWeight
@@ -73,11 +76,13 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.ModalBlurTracker
 import com.liverec.desktop.ui.components.SubtitleSettingsContent
 import com.liverec.desktop.ui.components.SubtitleSettingsRoute
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowChromeActions
+import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.player.PlayerClock
 import com.liverec.desktop.ui.player.PlayerIconButton
@@ -91,6 +96,8 @@ import com.liverec.desktop.ui.screens.SettingsTab
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -222,11 +229,18 @@ class Batch6UiRedesignTest {
                     assertTrue(allTexts.contains("猫耳FM"))
                     assertTrue(allTexts.contains("FM声优电台 · 云栖"))
                     if (dims.first >= 1160) {
-                        assertTrue("1160x720 must dock right inspector", scene.hasTag("monitor-context"))
+                        assertFalse("Default workbench hides idle overview panel to keep cards wide", scene.hasTag("monitor-context"))
+                        scene.capture(fileName)
+                        val toggle = scene.semanticsNodes().single {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("切换检视栏")
+                        }
+                        assertTrue(toggle.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action?.invoke() == true)
+                        scene.render()
+                        assertTrue("1160x720 must dock right inspector when toggled", scene.hasTag("monitor-context"))
                     } else {
                         assertTrue("980x640 must collapse right inspector", !scene.hasTag("monitor-context"))
+                        scene.capture(fileName)
                     }
-                    scene.capture(fileName)
                 }
             }
         }
@@ -725,5 +739,92 @@ class Batch6UiRedesignTest {
         }
         assertTrue("弹窗打开期间点击最小化按钮应触发主窗口最小化", minimized)
         assertTrue("弹窗打开期间点击最大化按钮应触发主窗口最大化切换", toggledMax)
+    }
+
+    @Test
+    fun `WindowDragHandleArea coalesces pointer drags into window location while preserving child clicks and double clicks`() {
+        var childClicks = 0
+        var doubleClicks = 0
+        val mockCursor = java.awt.Point(240, 150)
+        val awtWindow = java.awt.Window(null).apply { setBounds(100, 120, 980, 640) }
+        val dragScope = object : androidx.compose.ui.window.WindowScope {
+            override val window: java.awt.Window = awtWindow
+        }
+        try {
+            javax.swing.SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(400, 80), 1f) {
+                    LiveRecDesktopTheme(true) {
+                        CompositionLocalProvider(LocalWindowDragScope provides dragScope) {
+                            WindowDragHandleArea(
+                                onDoubleClick = { doubleClicks++ },
+                                pointerScreenProvider = { java.awt.Point(mockCursor) },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("drag-child-btn")
+                                            .size(80.dp, 36.dp)
+                                            .clickable { childClicks++ },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+
+                    // 1) 拖拽标题栏空白区应精确驱动 AWT 窗口坐标且不误触子按钮
+                    scene.pointerDown(Offset(200f, 30f))
+                    mockCursor.setLocation(265, 195)
+                    scene.pointerMove(Offset(265f, 75f), primaryPressed = true)
+                    mockCursor.setLocation(310, 225)
+                    scene.pointerMove(Offset(310f, 105f), primaryPressed = true)
+                    scene.pointerUp(Offset(310f, 105f))
+                    scene.render()
+
+                    assertEquals("空白区拖拽不应误触子按钮", 0, childClicks)
+                    assertEquals("拖拽结束不应误触发双击最大化", 0, doubleClicks)
+                    assertEquals("窗口 X 坐标应精确跟随屏幕指针位移", 170, awtWindow.x)
+                    assertEquals("窗口 Y 坐标应精确跟随屏幕指针位移", 195, awtWindow.y)
+
+                    // 2) 点击拖拽条内子按钮伴随 5dp 手抖时仍应正常触发 onClick 且窗口不动
+                    mockCursor.setLocation(200, 140)
+                    scene.pointerDown(Offset(40f, 26f))
+                    mockCursor.setLocation(204, 143)
+                    scene.pointerMove(Offset(44f, 29f), primaryPressed = true)
+                    scene.pointerUp(Offset(44f, 29f))
+                    scene.render()
+
+                    assertEquals("点击拖拽条内子按钮轻滑不应被拖拽抢占", 1, childClicks)
+                    assertEquals("子按钮轻滑点击不应改变窗口位置 X", 170, awtWindow.x)
+                    assertEquals("子按钮轻滑点击不应改变窗口位置 Y", 195, awtWindow.y)
+
+                    // 3) 快速双击子按钮仅触发两次按钮点击，绝不应触发窗口双击最大化
+                    Thread.sleep(60)
+                    scene.pointerDown(Offset(40f, 26f))
+                    scene.pointerUp(Offset(40f, 26f))
+                    scene.render()
+
+                    assertEquals("快速双击子按钮第2下仍应命中按钮点击", 2, childClicks)
+                    assertEquals("双击子按钮绝不应触发窗口最大化/还原", 0, doubleClicks)
+
+                    // 4) 快速双击空白区应正常触发窗口双击最大化/还原
+                    mockCursor.setLocation(300, 140)
+                    scene.pointerDown(Offset(240f, 30f))
+                    scene.pointerUp(Offset(240f, 30f))
+                    scene.render()
+                    Thread.sleep(60)
+                    scene.pointerDown(Offset(240f, 30f))
+                    scene.pointerUp(Offset(240f, 30f))
+                    scene.render()
+
+                    assertEquals("空白区双击不应误触子按钮", 2, childClicks)
+                    assertEquals("空白区双击应准确触发最大化切换", 1, doubleClicks)
+                }
+            }
+        } finally {
+            awtWindow.dispose()
+        }
     }
 }

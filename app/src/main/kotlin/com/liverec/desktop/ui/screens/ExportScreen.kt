@@ -72,6 +72,7 @@ import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopEmptyState
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
@@ -284,6 +285,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                     onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
             } else {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val isWindowResizing = LocalIsWindowResizing.current
                     LazyVerticalGrid(
                         state = gridState,
                         modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
@@ -324,9 +326,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 }
                                 Box(
                                     modifier = Modifier.animateItem(
-                                        fadeInSpec = tween(AppMotion.PageEnterMs),
-                                        placementSpec = AppMotion.PlacementSpring,
-                                        fadeOutSpec = tween(AppMotion.QuickDurationMs),
+                                        fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                                        placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
+                                        fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
                                     ),
                                 ) {
                                     ExportGridCard(
