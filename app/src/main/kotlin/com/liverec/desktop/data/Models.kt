@@ -294,6 +294,22 @@ data class SubtitleStyleConfig(
 }
 
 /**
+ * 弹幕呈现形式：
+ * - SCROLLING：传统顶部横向滚动弹幕（ASS 字幕与播放器传统模式默认）。
+ * - CHAT_STREAM：画面右侧透明悬浮聊天流（彩色昵称 + 粗体描边正文自底向上滚动、顶部渐隐）。
+ */
+enum class DanmakuDisplayMode(val id: String) {
+    SCROLLING("scrolling"),
+    CHAT_STREAM("chat_stream"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DanmakuDisplayMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: SCROLLING
+    }
+}
+
+/**
  * 弹幕统一视觉样式配置（预览、ASS 导出与 Skia 硬压制共用同一套比例公式与渲染参数）。
  */
 data class DanmakuStyleConfig(
@@ -305,6 +321,13 @@ data class DanmakuStyleConfig(
     val showSuperChat: Boolean = true,
     /** 弹幕时间偏移补偿（毫秒）：负数表示弹幕提前，正数表示弹幕延后。 */
     val offsetMillis: Long = DEFAULT_OFFSET_MILLIS,
+    val displayMode: DanmakuDisplayMode = DanmakuDisplayMode.SCROLLING,
+    /** 右侧聊天流占视频内容宽度的比例。 */
+    val chatWidthRatio: Float = DEFAULT_CHAT_WIDTH_RATIO,
+    /** 右侧聊天流是否展示发送者彩色昵称（匿名/折叠条自动隐藏）。 */
+    val chatShowUser: Boolean = true,
+    /** 右侧聊天流顶部边缘是否平滑渐隐消失。 */
+    val chatFadeTop: Boolean = true,
 ) {
     fun sanitized(): DanmakuStyleConfig = copy(
         fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
@@ -312,6 +335,9 @@ data class DanmakuStyleConfig(
         areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
         speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
         offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
+        chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
+            ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
+            ?: DEFAULT_CHAT_WIDTH_RATIO,
     )
 
     companion object {
@@ -334,6 +360,10 @@ data class DanmakuStyleConfig(
         const val MIN_OFFSET_MILLIS = -60_000L
         const val MAX_OFFSET_MILLIS = 60_000L
         const val DEFAULT_OFFSET_MILLIS = 0L
+
+        const val MIN_CHAT_WIDTH_RATIO = 0.16f
+        const val MAX_CHAT_WIDTH_RATIO = 0.38f
+        const val DEFAULT_CHAT_WIDTH_RATIO = 0.24f
     }
 }
 
@@ -576,6 +606,95 @@ data class ReplayCleanupPolicy(
     }
 }
 
+/**
+ * 剪辑工作台桌面本机布局记忆（不随跨端配置导入导出同步）：
+ * - leftCollapsed / inspectorCollapsed：左右边栏（素材/剪口播、属性检视）是否折叠。
+ * - stageFraction：上下工作台高度占比。
+ * - materialWeight / previewWeight / inspectorWeight：三栏宽度比例基准。
+ */
+data class ClipEditorLayoutPrefs(
+    val leftCollapsed: Boolean = false,
+    val inspectorCollapsed: Boolean = false,
+    val stageFraction: Float = DEFAULT_STAGE_FRACTION,
+    val materialWeight: Float = DEFAULT_MATERIAL_WEIGHT,
+    val previewWeight: Float = DEFAULT_PREVIEW_WEIGHT,
+    val inspectorWeight: Float = DEFAULT_INSPECTOR_WEIGHT,
+) {
+    fun sanitized(): ClipEditorLayoutPrefs {
+        val safeFraction = if (stageFraction.isFinite()) {
+            stageFraction.coerceIn(MIN_STAGE_FRACTION, MAX_STAGE_FRACTION)
+        } else {
+            DEFAULT_STAGE_FRACTION
+        }
+        val mins = doubleArrayOf(MIN_MATERIAL_WEIGHT.toDouble(), MIN_PREVIEW_WEIGHT.toDouble(), MIN_INSPECTOR_WEIGHT.toDouble())
+        val maxs = doubleArrayOf(MAX_MATERIAL_WEIGHT.toDouble(), MAX_PREVIEW_WEIGHT.toDouble(), MAX_INSPECTOR_WEIGHT.toDouble())
+        val vals = doubleArrayOf(
+            if (materialWeight.isFinite()) materialWeight.toDouble().coerceIn(mins[0], maxs[0]) else DEFAULT_MATERIAL_WEIGHT.toDouble(),
+            if (previewWeight.isFinite()) previewWeight.toDouble().coerceIn(mins[1], maxs[1]) else DEFAULT_PREVIEW_WEIGHT.toDouble(),
+            if (inspectorWeight.isFinite()) inspectorWeight.toDouble().coerceIn(mins[2], maxs[2]) else DEFAULT_INSPECTOR_WEIGHT.toDouble(),
+        )
+        val initialSum = vals[0] + vals[1] + vals[2]
+        if (initialSum <= 0.001) {
+            vals[0] = DEFAULT_MATERIAL_WEIGHT.toDouble()
+            vals[1] = DEFAULT_PREVIEW_WEIGHT.toDouble()
+            vals[2] = DEFAULT_INSPECTOR_WEIGHT.toDouble()
+        } else if (kotlin.math.abs(initialSum - 1.0) > 1e-4) {
+            val pinned = BooleanArray(3)
+            repeat(3) {
+                var fixedSum = 0.0
+                var freeSum = 0.0
+                for (idx in 0..2) {
+                    if (pinned[idx]) fixedSum += vals[idx] else freeSum += vals[idx]
+                }
+                val targetFree = (1.0 - fixedSum).coerceAtLeast(0.0)
+                if (freeSum <= 1e-6) {
+                    val freeCount = pinned.count { !it }.coerceAtLeast(1)
+                    for (idx in 0..2) if (!pinned[idx]) vals[idx] = targetFree / freeCount
+                } else {
+                    val scale = targetFree / freeSum
+                    for (idx in 0..2) if (!pinned[idx]) vals[idx] *= scale
+                }
+                var clampedAny = false
+                for (idx in 0..2) {
+                    if (!pinned[idx]) {
+                        if (vals[idx] <= mins[idx]) {
+                            vals[idx] = mins[idx]
+                            pinned[idx] = true
+                            clampedAny = true
+                        } else if (vals[idx] >= maxs[idx]) {
+                            vals[idx] = maxs[idx]
+                            pinned[idx] = true
+                            clampedAny = true
+                        }
+                    }
+                }
+                if (!clampedAny) return@repeat
+            }
+        }
+        return copy(
+            stageFraction = safeFraction,
+            materialWeight = vals[0].toFloat(),
+            previewWeight = vals[1].toFloat(),
+            inspectorWeight = vals[2].toFloat(),
+        )
+    }
+
+    companion object {
+        const val MIN_STAGE_FRACTION = 0.28f
+        const val MAX_STAGE_FRACTION = 0.78f
+        const val DEFAULT_STAGE_FRACTION = 0.60f
+        const val MIN_MATERIAL_WEIGHT = 0.14f
+        const val MAX_MATERIAL_WEIGHT = 0.58f
+        const val DEFAULT_MATERIAL_WEIGHT = 0.22f
+        const val MIN_PREVIEW_WEIGHT = 0.24f
+        const val MAX_PREVIEW_WEIGHT = 0.76f
+        const val DEFAULT_PREVIEW_WEIGHT = 0.54f
+        const val MIN_INSPECTOR_WEIGHT = 0.16f
+        const val MAX_INSPECTOR_WEIGHT = 0.52f
+        const val DEFAULT_INSPECTOR_WEIGHT = 0.24f
+    }
+}
+
 data class MonitorConfig(
     val monitoringEnabled: Boolean = true,
     val pollIntervalSeconds: Int = DEFAULT_POLL_SECONDS,
@@ -673,6 +792,8 @@ data class MonitorConfig(
     val replayCleanup: ReplayCleanupPolicy = ReplayCleanupPolicy(),
     // 媒体库一级页面房间卡片自定义排序（本机界面偏好，不随跨端配置导入导出同步）
     val libraryRoomOrder: List<String> = emptyList(),
+    // 剪辑工作台左右边栏折叠状态与面板分割比例（本机界面偏好，不随跨端配置导入导出同步）
+    val clipEditorLayout: ClipEditorLayoutPrefs = ClipEditorLayoutPrefs(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
         ReplaySurgeParams(
@@ -727,6 +848,7 @@ data class MonitorConfig(
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .toList(),
+            clipEditorLayout = clipEditorLayout.sanitized(),
         )
     }
 

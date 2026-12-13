@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
@@ -90,11 +91,14 @@ import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.SuperChatMetrics
+import com.liverec.desktop.danmaku.isGiftBannerEvent
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.translate.SubtitleTrack
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DanmakuChatOverlay
 import com.liverec.desktop.ui.player.WebSuperChatStack
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -384,12 +388,13 @@ private fun PreviewVideoViewport(
     }
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
-    val currentCanTogglePlay by rememberUpdatedState(hasContent && !subtitleAdjusting && onTogglePlay != null)
+    val currentCanTogglePlay by rememberUpdatedState(hasContent && onTogglePlay != null)
     val currentOnTogglePlay by rememberUpdatedState(onTogglePlay)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(if (currentCanTogglePlay) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -515,7 +520,11 @@ private fun PreviewDanmakuOverlay(
     modifier: Modifier = Modifier,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
-    if (!safeStyle.showNormal && !safeStyle.showSuperChat) return
+    val isChatStream = safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+    val hasChatGifts = remember(items, isChatStream) {
+        isChatStream && items.any { DanmakuChatLayout.isGiftOrMemberEvent(it) }
+    }
+    if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts) return
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val density = LocalDensity.current
@@ -539,7 +548,16 @@ private fun PreviewDanmakuOverlay(
             else ({ playheadMsProvider() - safeStyle.offsetMillis })
         }
 
-        if (safeStyle.showNormal) {
+        if (isChatStream) {
+            DanmakuChatOverlay(
+                items = items,
+                playheadMsProvider = shiftedPlayheadProvider,
+                viewportRect = androidx.compose.ui.geometry.Rect(rect.left, rect.top, rect.right, rect.bottom),
+                style = safeStyle,
+                emoteBitmaps = emoteBitmaps,
+                includeGifts = true,
+            )
+        } else if (safeStyle.showNormal) {
             PreviewScrollingDanmakuLayer(
                 items = items,
                 playheadMsProvider = shiftedPlayheadProvider,
@@ -609,7 +627,9 @@ private fun PreviewScrollingDanmakuLayer(
     metrics: PreviewDanmakuMetrics,
     emoteBitmaps: Map<String, ImageBitmap>,
 ) {
-    val scrolling = remember(items) { items.filter { it.kind != DanmakuKind.SUPER_CHAT && it.text.isNotEmpty() } }
+    val scrolling = remember(items) {
+        items.filter { it.kind != DanmakuKind.SUPER_CHAT && it.text.isNotEmpty() && !it.isGiftBannerEvent() }
+    }
     if (scrolling.isEmpty()) return
 
     val density = LocalDensity.current
@@ -882,7 +902,6 @@ private fun PreviewPanelShell(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val compact = maxHeight < 270.dp
-            val wide = maxWidth >= 420.dp
             val outerPad = if (compact) 8.dp else 12.dp
             val itemGap = if (compact) 4.dp else 8.dp
             val playBtnSize = if (compact) 28.dp else 34.dp
@@ -923,8 +942,10 @@ private fun PreviewPanelShell(
                         Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                     },
                 ) {
-                    if (showDanmakuSettings && wide) {
-                        Spacer(modifier = Modifier.weight(1f))
+                    if (showDanmakuSettings) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            Spacer(modifier = Modifier.size(width = if (compact) 26.dp else 28.dp, height = 1.dp))
+                        }
                     }
 
                     Row(
@@ -979,22 +1000,26 @@ private fun PreviewPanelShell(
                     }
 
                     if (showDanmakuSettings) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        Box {
-                            PreviewDanmakuSettingsButton(
-                                active = popoverOpen,
-                                compact = compact,
-                                onClick = { setPopoverOpen(!popoverOpen) },
-                            )
-                            DanmakuControlPopover(
-                                expanded = popoverOpen,
-                                onDismissRequest = { setPopoverOpen(false) },
-                                style = danmakuStyle,
-                                filter = danmakuFilter,
-                                onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
-                                onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
-                                onTextEditingChange = onDanmakuTextEditingChange,
-                            )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            Box {
+                                PreviewDanmakuSettingsButton(
+                                    active = popoverOpen,
+                                    compact = compact,
+                                    onClick = { setPopoverOpen(!popoverOpen) },
+                                )
+                                DanmakuControlPopover(
+                                    expanded = popoverOpen,
+                                    onDismissRequest = { setPopoverOpen(false) },
+                                    style = danmakuStyle,
+                                    filter = danmakuFilter,
+                                    onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
+                                    onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
+                                    onTextEditingChange = onDanmakuTextEditingChange,
+                                )
+                            }
                         }
                     }
                 }

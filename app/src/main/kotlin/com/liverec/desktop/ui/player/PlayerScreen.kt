@@ -98,6 +98,7 @@ import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.SuperChatLogic
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.PlaybackHistoryStore
@@ -905,6 +906,7 @@ fun PlayerScreen(
                 sessionPlatform = sessionPlatform,
                 danmakuEnabled = liveDanmakuEnabled,
                 superChatEnabled = liveSuperChatEnabled && hasSuperChat,
+                giftBannersEnabled = liveGiftBannersEnabled,
                 danmakuStyle = danmakuStyle,
                 mirror = mirror,
                 rotation = rotation,
@@ -930,7 +932,8 @@ fun PlayerScreen(
                     )
                 }
             }
-            if (liveGiftBannersEnabled && hasGiftBanners) {
+            val chatStreamActive = liveDanmakuEnabled && danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+            if (liveGiftBannersEnabled && hasGiftBanners && !chatStreamActive) {
                 PlayerGiftBannerLayer(
                     items = danmaku,
                     precomputedBanners = giftBanners,
@@ -1840,6 +1843,7 @@ private fun PlayerVideoLayer(
     sessionPlatform: PlatformId?,
     danmakuEnabled: Boolean,
     superChatEnabled: Boolean,
+    giftBannersEnabled: Boolean = true,
     danmakuStyle: DanmakuStyleConfig,
     mirror: PlaybackMirrorMode,
     rotation: PlaybackRotation,
@@ -1873,6 +1877,7 @@ private fun PlayerVideoLayer(
         resizeMode = resizeMode,
         frameProvider = frameProvider,
         positionMillisProvider = positionProvider,
+        giftBannersEnabled = giftBannersEnabled,
         modifier = modifier,
     )
     if (danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {

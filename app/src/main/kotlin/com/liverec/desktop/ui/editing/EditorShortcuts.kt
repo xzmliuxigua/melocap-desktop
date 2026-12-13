@@ -112,6 +112,9 @@ enum class EditorShortcut {
 
     /** 切换时间线磁吸开关（N） */
     TOGGLE_MAGNET,
+
+    /** 显示快捷键速查浮层（?） */
+    SHOW_HELP,
     ;
 
     companion object {
@@ -174,6 +177,9 @@ enum class EditorShortcut {
             val isDown = normalized == "DirectionDown" || normalized == "Down" || normalized == "向下箭头"
             val isHome = normalized == "MoveHome" || normalized == "Home"
             val isEnd = normalized == "MoveEnd" || normalized == "End"
+            val isHelp = normalized == "?" ||
+                normalized == "Question" ||
+                (shift && (normalized == "Slash" || normalized == "/"))
             val isLeftBracket = normalized == "LeftBracket" || normalized == "[" || normalized == "Open Bracket"
             val isRightBracket = normalized == "RightBracket" || normalized == "]" || normalized == "Close Bracket"
             val isZoomIn = normalized == "Plus" ||
@@ -226,6 +232,7 @@ enum class EditorShortcut {
                 !ctrl && !shift && isI -> MARK_IN
                 !ctrl && !shift && isO -> MARK_OUT
                 !ctrl && !shift && isN -> TOGGLE_MAGNET
+                !ctrl && isHelp -> SHOW_HELP
                 !ctrl && isDelete -> DELETE
                 !ctrl && isLeft -> NUDGE_LEFT
                 !ctrl && isRight -> NUDGE_RIGHT
@@ -278,6 +285,7 @@ enum class EditorShortcut {
                 !ctrl && !shift && key == Key.I -> MARK_IN
                 !ctrl && !shift && key == Key.O -> MARK_OUT
                 !ctrl && !shift && key == Key.N -> TOGGLE_MAGNET
+                !ctrl && shift && key == Key.Slash -> SHOW_HELP
                 !ctrl && (key == Key.Delete || key == Key.Backspace) -> DELETE
                 !ctrl && key == Key.DirectionLeft -> NUDGE_LEFT
                 !ctrl && key == Key.DirectionRight -> NUDGE_RIGHT

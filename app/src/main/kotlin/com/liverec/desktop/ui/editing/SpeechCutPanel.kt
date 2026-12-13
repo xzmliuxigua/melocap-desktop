@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -294,12 +295,23 @@ fun SpeechCutPanel(
     initialSelectedEntryIds: Set<String> = emptySet(),
     initialSearchQuery: String = "",
     subtitlesStale: Boolean = false,
+    sessionState: SpeechCutSessionState = remember(
+        initialShowDeleted,
+        initialSelectedEntryIds,
+        initialSearchQuery,
+    ) {
+        SpeechCutSessionState(
+            initialShowDeleted = initialShowDeleted,
+            initialSelectedEntryIds = initialSelectedEntryIds,
+            initialSearchQuery = initialSearchQuery,
+        )
+    },
 ) {
-    var searchQuery by remember { mutableStateOf(initialSearchQuery) }
-    var activeMatchIndex by remember { mutableIntStateOf(0) }
-    var showDeleted by remember { mutableStateOf(initialShowDeleted) }
-    var selectedEntryIds by remember { mutableStateOf(initialSelectedEntryIds) }
-    var selectionAnchorId by remember { mutableStateOf(initialSelectedEntryIds.firstOrNull()) }
+    val searchQuery = sessionState.searchQuery
+    val activeMatchIndex = sessionState.activeMatchIndex
+    val showDeleted = sessionState.showDeleted
+    val selectedEntryIds = sessionState.selectedEntryIds
+    val selectionAnchorId = sessionState.selectionAnchorId
     var recognizeMenuExpanded by remember { mutableStateOf(false) }
     var silenceSettingsExpanded by remember { mutableStateOf(false) }
     var ctrlPressed by remember { mutableStateOf(false) }
@@ -329,14 +341,14 @@ fun SpeechCutPanel(
         }
     }
     val coroutineScope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = sessionState.listState
 
     // 清理已不存在的选中 ID（例如切换项目或撤销后）
     LaunchedEffect(entryById) {
         val valid = selectedEntryIds.filterTo(LinkedHashSet()) { it in entryById }
         if (valid.size != selectedEntryIds.size) {
-            selectedEntryIds = valid
-            if (selectionAnchorId !in entryById) selectionAnchorId = valid.firstOrNull()
+            sessionState.selectedEntryIds = valid
+            if (selectionAnchorId !in entryById) sessionState.selectionAnchorId = valid.firstOrNull()
         }
     }
 
@@ -344,7 +356,7 @@ fun SpeechCutPanel(
         searchSpeechCut(document, searchQuery, includeDeleted = showDeleted)
     }
     LaunchedEffect(searchMatches) {
-        activeMatchIndex = if (searchMatches.isEmpty()) 0 else activeMatchIndex.coerceIn(0, searchMatches.lastIndex)
+        sessionState.activeMatchIndex = if (searchMatches.isEmpty()) 0 else activeMatchIndex.coerceIn(0, searchMatches.lastIndex)
     }
     val focusedMatchId = searchMatches.getOrNull(activeMatchIndex)
 
@@ -368,10 +380,10 @@ fun SpeechCutPanel(
 
     fun jumpToMatch(index: Int) {
         val id = searchMatches.getOrNull(index) ?: return
-        activeMatchIndex = index
+        sessionState.activeMatchIndex = index
         val target = entryById[id] ?: return
-        selectedEntryIds = setOf(id)
-        selectionAnchorId = id
+        sessionState.selectedEntryIds = setOf(id)
+        sessionState.selectionAnchorId = id
         paragraphIndexByEntryId[id]?.let { pIdx ->
             coroutineScope.launch { listState.animateScrollToItem(pIdx) }
         }
@@ -398,16 +410,20 @@ fun SpeechCutPanel(
                         }
                     }
                 }
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            // ── 1. 顶栏：标题 + 统计 + 识别字幕下拉入口 ──
+            // ── 1. 紧凑顶栏：单行标题与统计 + 识别字幕下拉入口 ──
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     Text(
                         text = "智能剪口播",
                         color = EditorColors.TextPrimary,
@@ -415,19 +431,17 @@ fun SpeechCutPanel(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(
-                        text = if (activeUtteranceCount > 0) {
-                            "$activeUtteranceCount 句 · ${timecode(document.totalDurationMillis)}"
-                        } else {
-                            "文字流同步删减"
-                        },
-                        color = EditorColors.TextSecondary,
-                        fontSize = 10.sp,
-                        style = TabularNumberStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (activeUtteranceCount > 0) {
+                        Text(
+                            text = "· $activeUtteranceCount 句",
+                            color = EditorColors.TextSecondary,
+                            fontSize = 10.sp,
+                            style = TabularNumberStyle,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 // 「识别字幕」下拉菜单触发按钮
@@ -757,8 +771,8 @@ fun SpeechCutPanel(
             SpeechCutSearchBar(
                 value = searchQuery,
                 onValueChange = {
-                    searchQuery = it
-                    activeMatchIndex = 0
+                    sessionState.searchQuery = it
+                    sessionState.activeMatchIndex = 0
                 },
                 matchIndex = if (searchMatches.isEmpty()) 0 else activeMatchIndex + 1,
                 matchTotal = searchMatches.size,
@@ -799,7 +813,7 @@ fun SpeechCutPanel(
                     enabled = hasUtterances && !subtitlesStale && silenceCount > 0 && !isRecognizing,
                     highlighted = silenceCount > 0,
                     onClick = {
-                        selectedEntryIds = emptySet()
+                        sessionState.selectedEntryIds = emptySet()
                         onCutSilences()
                     },
                 )
@@ -846,7 +860,7 @@ fun SpeechCutPanel(
                     highlighted = fillerCount > 0,
                     warningAccent = fillerCount > 0,
                     onClick = {
-                        selectedEntryIds = emptySet()
+                        sessionState.selectedEntryIds = emptySet()
                         onCutFillers()
                     },
                 )
@@ -884,7 +898,7 @@ fun SpeechCutPanel(
                                 interactionSource = eyeInteraction,
                                 indication = null,
                                 role = Role.Switch,
-                                onClick = { showDeleted = !showDeleted },
+                                onClick = { sessionState.showDeleted = !showDeleted },
                             )
                             .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -918,7 +932,7 @@ fun SpeechCutPanel(
                         hasDeletedOnly = document.entries.isNotEmpty() && !showDeleted,
                         selectedSegment = selectedSegment,
                         isRecognizing = isRecognizing,
-                        onShowDeleted = { showDeleted = true },
+                        onShowDeleted = { sessionState.showDeleted = true },
                         onRecognizeAll = { onRecognize(EditorSubtitleScope.All, false) },
                         onRecognizeSelected = { segId ->
                             onRecognize(EditorSubtitleScope.Segment(segId), false)
@@ -942,8 +956,8 @@ fun SpeechCutPanel(
                                 ctrlPressed = ctrlPressed,
                                 shiftPressed = shiftPressed,
                             )
-                            selectedEntryIds = nextSel
-                            selectionAnchorId = nextAnchor
+                            sessionState.selectedEntryIds = nextSel
+                            sessionState.selectionAnchorId = nextAnchor
                             onSeek(entry.startMillis)
                         },
                     )
@@ -979,8 +993,8 @@ fun SpeechCutPanel(
                     onDelete = {
                         if (activeSelectedIds.isNotEmpty()) {
                             onDeleteEntries(activeSelectedIds)
-                            selectedEntryIds = emptySet()
-                            selectionAnchorId = null
+                            sessionState.selectedEntryIds = emptySet()
+                            sessionState.selectionAnchorId = null
                         }
                     },
                     onSplit = {
@@ -997,8 +1011,8 @@ fun SpeechCutPanel(
                     },
                     onUndo = onUndo,
                     onClearSelection = {
-                        selectedEntryIds = emptySet()
-                        selectionAnchorId = null
+                        sessionState.selectedEntryIds = emptySet()
+                        sessionState.selectionAnchorId = null
                     },
                 )
             }
@@ -1020,6 +1034,21 @@ fun SpeechCutPanel(
             contentBlock()
         }
     }
+}
+
+/** 剪口播面板跨模式/跨折叠保留视图状态：检索词、显示已删开关、选中句子与滚动位置。 */
+@Stable
+class SpeechCutSessionState(
+    initialShowDeleted: Boolean = false,
+    initialSelectedEntryIds: Set<String> = emptySet(),
+    initialSearchQuery: String = "",
+    val listState: LazyListState = LazyListState(),
+) {
+    var searchQuery by mutableStateOf(initialSearchQuery)
+    var activeMatchIndex by mutableIntStateOf(0)
+    var showDeleted by mutableStateOf(initialShowDeleted)
+    var selectedEntryIds by mutableStateOf(initialSelectedEntryIds)
+    var selectionAnchorId by mutableStateOf(initialSelectedEntryIds.firstOrNull())
 }
 
 private data class SpeechCutParagraph(
@@ -1482,8 +1511,8 @@ private fun SpeechCutSelectionBar(
             )
             SelectionActionButton(
                 icon = Icons.AutoMirrored.Filled.Undo,
-                label = "恢复",
-                tooltip = if (canUndo) "撤销上一步剪口播操作 (Ctrl+Z)" else "没有可恢复的历史步骤",
+                label = "撤销",
+                tooltip = if (canUndo) "撤销上一步操作 (Ctrl+Z)" else "没有可撤销的历史步骤",
                 enabled = canUndo,
                 onClick = onUndo,
                 modifier = Modifier.weight(1f),

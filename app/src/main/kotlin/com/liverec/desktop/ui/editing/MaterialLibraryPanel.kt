@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -50,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,6 +98,17 @@ import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+
+/** 左栏素材库跨模式/跨折叠保留视图状态：滚动位置、检索词与当前高亮卡片。 */
+@Stable
+class MaterialLibrarySessionState(
+    initialSearchQuery: String = "",
+    initialHighlightedId: String? = null,
+    val gridState: LazyGridState = LazyGridState(),
+) {
+    var searchQuery by mutableStateOf(initialSearchQuery)
+    var highlightedId by mutableStateOf(initialHighlightedId)
+}
 
 /** 剪辑工作台左栏模式：素材库 | 智能剪口播（共享完整左栏高度）。 */
 enum class EditorLeftPanelMode(val label: String) {
@@ -196,6 +210,7 @@ fun MaterialLibraryPanel(
     coverCache: CoverFrameCache,
     onAdd: (MaterialItem) -> Unit,
     onImport: (MaterialTab) -> Unit,
+    onRefresh: (() -> Unit)? = null,
     onDrag: (MaterialItem, Offset) -> Unit,
     onDragEnd: (MaterialItem, Offset) -> Unit,
     onDragCancel: () -> Unit = {},
@@ -212,6 +227,7 @@ fun MaterialLibraryPanel(
     embedded: Boolean = false,
     onCardHighlight: (() -> Unit)? = null,
     dragCancelToken: Int = 0,
+    sessionState: MaterialLibrarySessionState = remember { MaterialLibrarySessionState() },
 ) {
     var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
     val tab = selectedTab ?: internalTab
@@ -219,10 +235,10 @@ fun MaterialLibraryPanel(
         internalTab = next
         onTabChange?.invoke(next)
     }
-    var searchQuery by remember { mutableStateOf("") }
-    var highlightedId by remember { mutableStateOf<String?>(null) }
+    val searchQuery = sessionState.searchQuery
+    val highlightedId = sessionState.highlightedId
     val visible = remember(items, tab, searchQuery) { filterMaterials(items, tab, searchQuery) }
-    val gridState = rememberLazyGridState()
+    val gridState = sessionState.gridState
 
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
     DisposableEffect(Unit) {
@@ -259,7 +275,7 @@ fun MaterialLibraryPanel(
             // 紧凑素材检索框（聚焦时自动暂停工作台单键快捷键）
             MaterialSearchField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
+                onValueChange = { sessionState.searchQuery = it },
                 placeholder = "搜索${tab.label}…",
                 onFocusChanged = { currentOnTextEditingChange(it) },
             )
@@ -275,7 +291,43 @@ fun MaterialLibraryPanel(
                     style = TabularNumberStyle,
                 )
                 Spacer(modifier = Modifier.weight(1f))
-                if (tab != MaterialTab.RECORDING) {
+                if (tab == MaterialTab.RECORDING && onRefresh != null) {
+                    val refreshInteraction = remember { MutableInteractionSource() }
+                    val refreshHovered by refreshInteraction.collectIsHoveredAsState()
+                    AppTooltip("刷新录播场次列表（正在或刚结束的直播场次将立即显现）") {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (refreshHovered) EditorColors.Hover else EditorColors.Raised)
+                                .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
+                                .hoverable(refreshInteraction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = refreshInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onRefresh,
+                                )
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "刷新录播场次",
+                                tint = EditorColors.TextSecondary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "刷新",
+                                color = EditorColors.TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else if (tab != MaterialTab.RECORDING) {
                     val importInteraction = remember { MutableInteractionSource() }
                     val importHovered by importInteraction.collectIsHoveredAsState()
                     val importEnabled = importProgress == null
@@ -421,12 +473,12 @@ fun MaterialLibraryPanel(
                                 busy = isBusy,
                                 coverCache = coverCache,
                                 onHighlight = {
-                                    highlightedId = item.id
+                                    sessionState.highlightedId = item.id
                                     onCardHighlight?.invoke()
                                 },
                                 onAdd = {
                                     if (!isBusy) {
-                                        highlightedId = item.id
+                                        sessionState.highlightedId = item.id
                                         onAdd(item)
                                     }
                                 },
@@ -680,7 +732,12 @@ private fun MaterialCard(
             }
         },
     ) {
-        AppTooltip(text = "${item.title} · ${item.subtitle}\n双击或点「+」添加到时间线，拖拽可插入指定位置") {
+        AppTooltip(
+            text = buildString {
+                if (added) append("已在轨道（可再次添加）· ")
+                append("${item.title} · ${item.subtitle}\n双击或点「+」添加到时间线，拖拽可插入指定位置")
+            },
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -762,16 +819,17 @@ private fun MaterialCard(
                     }
                     if (added) {
                         Text(
-                            text = "已添加",
-                            color = EditorColors.OnAccent,
-                            fontSize = 9.5.sp,
+                            text = "已在轨",
+                            color = EditorColors.Accent,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .padding(5.dp)
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(EditorColors.Accent)
-                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                .background(EditorColors.OverlaySurface.copy(alpha = 0.90f))
+                                .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
                     if ((hovered || highlighted) && !busy) {

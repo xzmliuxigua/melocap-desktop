@@ -2,12 +2,13 @@ package com.liverec.desktop.ui.editing
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -21,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +51,8 @@ fun VerticalSplitter(
     var isHovered by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
+    val currentOnDelta by rememberUpdatedState(onDelta)
+    val active = isHovered || isDragging || isFocused
 
     Box(
         modifier = modifier
@@ -73,7 +78,7 @@ fun VerticalSplitter(
                     onDragCancel = { isDragging = false },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        onDelta(dragAmount)
+                        currentOnDelta(dragAmount)
                     },
                 )
             },
@@ -81,9 +86,18 @@ fun VerticalSplitter(
     ) {
         Box(
             modifier = Modifier
-                .width(if (isHovered || isDragging || isFocused) 2.dp else 1.dp)
+                .width(if (active) 2.dp else 1.dp)
                 .fillMaxHeight()
-                .background(if (isHovered || isDragging || isFocused) EditorColors.Accent else EditorColors.Divider),
+                .background(if (active) EditorColors.Accent else EditorColors.Divider),
+        )
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    if (active) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.42f),
+                ),
         )
     }
 }
@@ -100,6 +114,8 @@ fun HorizontalSplitter(
     var isHovered by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
+    val currentOnDelta by rememberUpdatedState(onDelta)
+    val active = isHovered || isDragging || isFocused
 
     Box(
         modifier = modifier
@@ -125,7 +141,7 @@ fun HorizontalSplitter(
                     onDragCancel = { isDragging = false },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
-                        onDelta(dragAmount)
+                        currentOnDelta(dragAmount)
                     },
                 )
             },
@@ -134,30 +150,40 @@ fun HorizontalSplitter(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isHovered || isDragging || isFocused) 2.dp else 1.dp)
-                .background(if (isHovered || isDragging || isFocused) EditorColors.Accent else EditorColors.Divider),
+                .height(if (active) 2.dp else 1.dp)
+                .background(if (active) EditorColors.Accent else EditorColors.Divider),
+        )
+        Box(
+            modifier = Modifier
+                .width(22.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    if (active) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.42f),
+                ),
         )
     }
 }
 
-/** Page keys deliberately avoid the editor's existing arrow-key frame nudge shortcuts. */
+/** Page keys deliberately avoid the editor's existing arrow-key frame nudge shortcuts and Space playback. */
 @Composable
 private fun Modifier.keyboardResize(label: String, onDelta: (Float) -> Unit, onFocus: (Boolean) -> Unit): Modifier {
     val step = with(LocalDensity.current) { 16.dp.toPx() }
+    val currentOnDelta by rememberUpdatedState(onDelta)
     return this
         .semantics {
             contentDescription = label
             stateDescription = "Page Up 向左或向上移动，Page Down 向右或向下移动，每次 16 dp"
             customActions = listOf(
-                CustomAccessibilityAction("向左或向上移动分隔条") { onDelta(-step); true },
-                CustomAccessibilityAction("向右或向下移动分隔条") { onDelta(step); true },
+                CustomAccessibilityAction("向左或向上移动分隔条") { currentOnDelta(-step); true },
+                CustomAccessibilityAction("向右或向下移动分隔条") { currentOnDelta(step); true },
             )
         }
         .onFocusChanged { onFocus(it.isFocused) }
         .onKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) false else when (event.key) {
-                Key.PageUp -> { onDelta(-step); true }
-                Key.PageDown -> { onDelta(step); true }
+                Key.PageUp -> { currentOnDelta(-step); true }
+                Key.PageDown -> { currentOnDelta(step); true }
                 else -> false
             }
         }

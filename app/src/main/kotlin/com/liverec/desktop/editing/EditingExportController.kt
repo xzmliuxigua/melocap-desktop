@@ -2,6 +2,7 @@ package com.liverec.desktop.editing
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
@@ -13,6 +14,7 @@ import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.collapseDuplicateDanmaku
 import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
@@ -325,6 +327,26 @@ object EditingExportController {
                 } else {
                     null
                 }
+            }
+        }
+    }
+
+    internal fun sliceChatStreamGiftsForQuickClip(
+        items: List<DanmakuItem>,
+        startMs: Long,
+        endMs: Long,
+        windowMillis: Long,
+        offsetMillis: Long = 0L,
+    ): List<DanmakuItem> {
+        val effectiveStart = startMs - offsetMillis
+        val effectiveEnd = endMs - offsetMillis
+        if (effectiveEnd <= effectiveStart) return emptyList()
+        val leadWindowStart = effectiveStart - windowMillis.coerceAtLeast(1_000L)
+        return items.mapNotNull { item ->
+            if (item.atMillis > leadWindowStart && item.atMillis < effectiveEnd) {
+                item.copy(atMillis = item.atMillis - effectiveStart)
+            } else {
+                null
             }
         }
     }
@@ -823,24 +845,41 @@ object EditingExportController {
                                 message = "${prefix}准备弹幕/SC/礼物烧录轨…",
                             )
                         }
+                        val isChatStream = resolvedDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+                        val leadWindowMs = if (isChatStream) {
+                            DanmakuChatLayout.windowMillisFor(resolvedDanmakuStyle.speedFactor)
+                        } else {
+                            DanmakuLayout.travelMillisFor(resolvedDanmakuStyle.speedFactor)
+                        }
                         val sliced = sliceDanmakuForQuickClip(
                             danmaku = filteredScrollingAndSuperChats,
                             startMs = range.startMillis,
                             endMs = range.endMillis,
                             includeNormal = effectiveBurnNormal,
                             includeSuperChat = effectiveBurnSc,
-                            travelMillis = DanmakuLayout.travelMillisFor(resolvedDanmakuStyle.speedFactor),
+                            travelMillis = leadWindowMs,
                             sessionPlatform = effectivePlatform,
                             offsetMillis = danmakuOffsetMs,
                         )
-                        // sliceBannersForClip 已按有效偏移窗切片并将时间归零，下游不再二次平移。
-                        val slicedGifts = GiftBannerLogic.sliceBannersForClip(
-                            items = giftBanners,
-                            clipStartMs = range.startMillis,
-                            clipEndMs = range.endMillis,
-                            sessionPlatform = effectivePlatform,
-                            offsetMillis = danmakuOffsetMs,
-                        )
+                        // 传统滚动用横幅连击持留切片；聊天流模式下与正文统一按 chatWindow 保留入点前仍在流内的礼物/上舰。
+                        val slicedGifts = if (isChatStream) {
+                            if (!request.burnGiftBanners) emptyList()
+                            else sliceChatStreamGiftsForQuickClip(
+                                items = giftBanners,
+                                startMs = range.startMillis,
+                                endMs = range.endMillis,
+                                windowMillis = leadWindowMs,
+                                offsetMillis = danmakuOffsetMs,
+                            )
+                        } else {
+                            GiftBannerLogic.sliceBannersForClip(
+                                items = giftBanners,
+                                clipStartMs = range.startMillis,
+                                clipEndMs = range.endMillis,
+                                sessionPlatform = effectivePlatform,
+                                offsetMillis = danmakuOffsetMs,
+                            )
+                        }
                         DanmakuOverlaySpec(
                             items = (sliced + slicedGifts).sortedBy { it.atMillis },
                             includeNormal = effectiveBurnNormal,

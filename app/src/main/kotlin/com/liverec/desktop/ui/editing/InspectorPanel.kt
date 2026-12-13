@@ -45,8 +45,6 @@ import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.FirstPage
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
@@ -385,6 +383,7 @@ fun InspectorPanel(
     onBatchDuplicate: (() -> Unit)? = null,
     onBatchDelete: (() -> Unit)? = null,
     onClearMultiSelect: (() -> Unit)? = null,
+    onCollapse: (() -> Unit)? = null,
 ) {
     val segment = segments.getOrNull(selectedIndex)
     var currentTab by remember { mutableStateOf(activeTab) }
@@ -404,11 +403,11 @@ fun InspectorPanel(
             .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 固定顶栏：滚动时不遮挡标题
+            // 固定顶栏：滚动时不遮挡标题，并支持一键折叠属性检视栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -418,16 +417,34 @@ fun InspectorPanel(
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                val scrollHint = if (currentTab == InspectorTab.CLIP && segment != null && scrollState.maxValue > 0) {
-                    if (scrollState.value < scrollState.maxValue - 8) "下滑调区间/音量" else "可上滑回看详情"
-                } else null
-                if (scrollHint != null) {
-                    Text(
-                        text = scrollHint,
-                        color = EditorColors.Accent.copy(alpha = 0.85f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                if (onCollapse != null) {
+                    val collapseInteraction = remember { MutableInteractionSource() }
+                    val collapseHovered by collapseInteraction.collectIsHoveredAsState()
+                    AppTooltip("折叠属性检视栏（扩大预览与时间线空间）") {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (collapseHovered) EditorColors.Hover else EditorColors.Raised)
+                                .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(6.dp))
+                                .hoverable(collapseInteraction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = collapseInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onCollapse,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.LastPage,
+                                contentDescription = "折叠属性检视栏",
+                                tint = if (collapseHovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = EditorColors.Divider, thickness = 0.7.dp)
@@ -504,13 +521,8 @@ fun InspectorPanel(
                                     onSplit = onSplit,
                                     onMoveLeft = onMoveLeft,
                                     onMoveRight = onMoveRight,
-                                    onTrimLeftToPlayhead = onTrimLeftToPlayhead,
-                                    onTrimRightToPlayhead = onTrimRightToPlayhead,
-                                    onFreezeFrame = onFreezeFrame,
                                     onToggleReverseById = onToggleReverseById,
                                     onToggleDisabledById = onToggleDisabledById,
-                                    canTrimLeft = canTrimLeft,
-                                    canTrimRight = canTrimRight,
                                     onTextEditingChange = onTextEditingChange,
                                     subtitleRecognizing = subtitleRecognizing,
                                     selectedSegmentHasSubtitles = selectedSegmentHasSubtitles,
@@ -936,7 +948,8 @@ private fun ExportInspectorTab(
         hasSelectedDanmakuType -> selectedDanmakuTypes.joinToString(" + ")
         else -> "未选类型"
     }
-    val exportEnabled = canExport && (!exportOptions.burnDanmaku || hasSelectedDanmakuType)
+    val exportBlockingReason = clipExportBlockingReason(exportOptions)
+    val exportEnabled = canExport && exportBlockingReason == null
     val hwSummary = when (currentHw) {
         "none" -> "CPU (x264)"
         null -> if (normalizedGlobalHw != null) "跟随全局 ($globalHwLabel)" else "跟随全局"
@@ -1167,19 +1180,34 @@ private fun SegmentDetails(
     onSplit: (() -> Unit)?,
     onMoveLeft: (() -> Unit)?,
     onMoveRight: (() -> Unit)?,
-    onTrimLeftToPlayhead: (() -> Unit)?,
-    onTrimRightToPlayhead: (() -> Unit)?,
-    onFreezeFrame: (() -> Unit)?,
     onToggleReverseById: ((segmentId: String) -> Unit)?,
     onToggleDisabledById: ((segmentId: String) -> Unit)?,
-    canTrimLeft: Boolean,
-    canTrimRight: Boolean,
     onTextEditingChange: (Boolean) -> Unit,
     subtitleRecognizing: Boolean = false,
     selectedSegmentHasSubtitles: Boolean = false,
     onRecognizeSegmentSubtitles: ((segmentId: String, forceReRecognize: Boolean) -> Unit)? = null,
 ) {
-    // 快捷片段编排（分割 / 前移 / 后移）
+    // 1. 片段核心摘要置顶：无需滑到底部即可核对段位、时长与素材区间
+    InspectorCardGroup {
+        InfoRow("片段 · 类型", "第 ${index + 1}/$totalCount 段 · ${if (segment is ClipSegment.Still) "图片" else "视频"}")
+        InspectorHairline()
+        InfoRow("成片时长", String.format(Locale.ROOT, "%.2f 秒", segment.durationMillis / 1000.0))
+        InspectorHairline()
+        InfoRow("时间线起点", timecode(offsetMs))
+        if (segment is ClipSegment.Video) {
+            InspectorHairline()
+            InfoBlockRow(
+                label = "素材区间",
+                value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
+            )
+        }
+        if (!materialLabel.isNullOrBlank()) {
+            InspectorHairline()
+            InfoRow("素材", materialLabel)
+        }
+    }
+
+    // 2. 片段排序与分割快捷操作（裁左/裁右/定格统一保留在下方时间线工具条，避免上下重复堆叠）
     if (onSplit != null || onMoveLeft != null || onMoveRight != null) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1212,44 +1240,6 @@ private fun SegmentDetails(
                     tooltip = "将当前片段向后移动一位",
                     enabled = index < totalCount - 1,
                     onClick = onMoveRight,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-
-    if (onTrimLeftToPlayhead != null || onTrimRightToPlayhead != null || onFreezeFrame != null) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (onTrimLeftToPlayhead != null) {
-                InspectorMiniAction(
-                    icon = Icons.Default.FirstPage,
-                    label = "裁左",
-                    tooltip = "裁剪至播放头左侧并波纹前移 (Q)",
-                    enabled = canTrimLeft,
-                    onClick = onTrimLeftToPlayhead,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (onTrimRightToPlayhead != null) {
-                InspectorMiniAction(
-                    icon = Icons.AutoMirrored.Filled.LastPage,
-                    label = "裁右",
-                    tooltip = "裁剪至播放头右侧 (W)",
-                    enabled = canTrimRight,
-                    onClick = onTrimRightToPlayhead,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (onFreezeFrame != null) {
-                InspectorMiniAction(
-                    icon = Icons.Default.PhotoCamera,
-                    label = "定格",
-                    tooltip = "抽取播放头画面插入 3 秒定格",
-                    enabled = true,
-                    onClick = onFreezeFrame,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -1543,26 +1533,12 @@ private fun SegmentDetails(
             }
         }
     }
+}
 
-    // 元信息卡置于底部：高频编排、音量、倍速与入出点优先触达，元信息保底查验
-    InspectorCardGroup {
-        InfoRow("片段 · 类型", "第 ${index + 1}/$totalCount 段 · ${if (segment is ClipSegment.Still) "图片" else "视频"}")
-        InspectorHairline()
-        InfoRow("成片时长", String.format(Locale.ROOT, "%.2f 秒", segment.durationMillis / 1000.0))
-        InspectorHairline()
-        InfoRow("时间线起点", timecode(offsetMs))
-        if (segment is ClipSegment.Video) {
-            InspectorHairline()
-            InfoBlockRow(
-                label = "素材区间",
-                value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
-            )
-        }
-        if (!materialLabel.isNullOrBlank()) {
-            InspectorHairline()
-            InfoRow("素材", materialLabel)
-        }
-    }
+internal fun clipExportBlockingReason(options: ClipExportOptions): String? {
+    if (!options.burnDanmaku) return null
+    val hasType = options.includeNormalDanmaku || options.includeSuperChat || options.burnGiftBanners
+    return if (hasType) null else "已开启弹幕压制，请先在导出页勾选普通弹幕、SC 或礼物横幅中的至少一项"
 }
 
 @Composable

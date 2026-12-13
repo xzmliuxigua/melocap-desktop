@@ -2,7 +2,10 @@ package com.liverec.desktop.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -136,6 +139,12 @@ fun SubtitleOverlay(
                         Modifier
                             .border(1.2.dp, EditorColors.Accent.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    waitForUpOrCancellation()?.consume()
+                                }
+                            }
                             .pointerInput(frameW, frameH) {
                                 var pointerStart = Offset.Zero
                                 var centerStart = Offset.Zero

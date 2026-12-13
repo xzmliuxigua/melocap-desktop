@@ -2,6 +2,7 @@ package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
@@ -10,6 +11,7 @@ import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.LoadedSkiaEmotes
 import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
@@ -42,6 +44,13 @@ internal enum class DanmakuBurnStrategy { SKIP, SKIA, ASS }
 internal fun DanmakuOverlaySpec.hasSelectedDanmaku(): Boolean = resolvedItems().any { item ->
     when {
         item.kind == DanmakuKind.SUPER_CHAT -> effectiveIncludeSuperChat
+        effectiveStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM ->
+            DanmakuChatLayout.isChatStreamItem(
+                item = item,
+                includeNormal = effectiveIncludeNormal,
+                includeGifts = effectiveIncludeGiftBanners,
+                sessionPlatform = sessionPlatform,
+            )
         item.isGiftBannerEvent(sessionPlatform) -> effectiveIncludeGiftBanners
         item.isScrollingDanmaku(sessionPlatform) -> effectiveIncludeNormal
         else -> false

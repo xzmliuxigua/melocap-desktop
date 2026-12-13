@@ -1,5 +1,6 @@
 package com.liverec.desktop.player
 
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MarkerSource
@@ -305,6 +306,10 @@ fun formatDanmakuStyleBrief(style: DanmakuStyleConfig): String {
     val clean = style.sanitized()
     val fontPct = (clean.fontScale * 100f).roundToInt()
     val opacityPct = (clean.opacity * 100f).roundToInt()
+    if (clean.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+        val widthPct = (clean.chatWidthRatio * 100f).roundToInt()
+        return "右侧聊天流 · 宽度 $widthPct% · 字号 $fontPct% · 透明度 $opacityPct%"
+    }
     val areaLabel = formatDanmakuAreaLabel(clean.areaRatio)
     val speedLabel = formatDanmakuScaleFactor(clean.speedFactor)
     return "字号 $fontPct% · 透明度 $opacityPct% · 区域 $areaLabel · 速度 $speedLabel"

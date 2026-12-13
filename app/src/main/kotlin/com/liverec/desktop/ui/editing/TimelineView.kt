@@ -12,11 +12,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -771,7 +773,14 @@ fun TimelineView(
             Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 val showGiftStrip = activeGiftMarkers.isNotEmpty() && totalMs > 0L
                 val showDensityStrip = showDanmaku && (danmakuTimestamps.isNotEmpty() || activeGiftMarkers.isNotEmpty())
-                TrackHead(segmentCount = segments.size, showGiftMarkerTrack = showGiftStrip)
+                val showDensityRow = showDensityStrip && totalMs > 0L && mediaWidthPx > 0f
+                val trackScrollVert = rememberScrollState()
+                TrackHead(
+                    segmentCount = segments.size,
+                    showDensityRow = showDensityRow,
+                    showGiftMarkerTrack = showGiftStrip,
+                    verticalScrollState = trackScrollVert,
+                )
 
                 Box(
                     modifier = Modifier
@@ -785,7 +794,6 @@ fun TimelineView(
                         }
                         .onGloballyPositioned { viewportLeftInRoot = it.boundsInRoot().left },
                 ) {
-                    val trackScrollVert = rememberScrollState()
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                             Box(
@@ -1058,120 +1066,148 @@ private fun TimelineToolbar(
     onFit: () -> Unit,
     onZoomChange: (Float) -> Unit,
 ) {
+    val toolbarScroll = rememberScrollState()
+    val hasDisableHandler = onToggleDisableSelected != null || onToggleDisable != null
+    val neededToolbarDp = 295f +
+        (if (onTrimLeftToPlayhead != null) 34f else 0f) +
+        (if (onTrimRightToPlayhead != null) 34f else 0f) +
+        (if (onFreezeFrame != null) 34f else 0f) +
+        (if (onToggleReverse != null) 34f else 0f) +
+        (if (hasDisableHandler) 34f else 0f) +
+        (if (onMarkIn != null) 62f else 0f) +
+        (if (onMarkOut != null) 62f else 0f) +
+        (if (markInMs != null && markOutMs != null && markOutMs > markInMs && onExtractRange != null) 68f else 0f) +
+        (if ((markInMs != null || markOutMs != null) && onClearMarks != null) 62f else 0f)
     Row(
         modifier = Modifier.fillMaxWidth().height(32.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销 (Ctrl+Z)", canUndo, onUndo)
-        ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做 (Ctrl+Y)", canRedo, onRedo)
-        ToolIcon(Icons.Default.Save, "保存草稿 (Ctrl+S)", true, onQuickSave)
-        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-        ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
-        ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
-        if (onTrimLeftToPlayhead != null) {
-            ToolIcon(Icons.Default.FirstPage, "裁剪至播放头左侧 (Q)", canTrimLeft, onTrimLeftToPlayhead)
-        }
-        if (onTrimRightToPlayhead != null) {
-            ToolIcon(Icons.AutoMirrored.Filled.LastPage, "裁剪至播放头右侧 (W)", canTrimRight, onTrimRightToPlayhead)
-        }
-        if (onFreezeFrame != null) {
-            ToolIcon(Icons.Default.PhotoCamera, "在播放头定格 (3s)", hasSelection, onFreezeFrame)
-        }
-        if (onToggleReverse != null) {
-            ToolIcon(
-                icon = Icons.Default.Replay,
-                description = if (selectedReversed) "关闭视频倒放" else "开启视频倒放",
-                enabled = selectedIsVideo,
-                onClick = { onToggleReverse(selectedIndex) },
-                active = selectedIsVideo && selectedReversed,
-            )
-        }
-        val toggleDisableHandler = onToggleDisableSelected ?: onToggleDisable?.let { cb -> { cb(selectedIndex) } }
-        if (toggleDisableHandler != null) {
-            ToolIcon(
-                icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                description = if (selectedDisabled) "启用选中片段 (V)" else "隐藏选中片段 (V)",
-                enabled = hasSelection,
-                onClick = toggleDisableHandler,
-                active = hasSelection && selectedDisabled,
-            )
-        }
-        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            val needsScroll = maxWidth < neededToolbarDp.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (needsScroll) Modifier.horizontalScroll(toolbarScroll) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+            ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销 (Ctrl+Z)", canUndo, onUndo)
+            ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做 (Ctrl+Y)", canRedo, onRedo)
+            ToolIcon(Icons.Default.Save, "保存草稿 (Ctrl+S)", true, onQuickSave)
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+            ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
+            ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
+            if (onTrimLeftToPlayhead != null) {
+                ToolIcon(Icons.Default.FirstPage, "裁剪至播放头左侧 (Q)", canTrimLeft, onTrimLeftToPlayhead)
+            }
+            if (onTrimRightToPlayhead != null) {
+                ToolIcon(Icons.AutoMirrored.Filled.LastPage, "裁剪至播放头右侧 (W)", canTrimRight, onTrimRightToPlayhead)
+            }
+            if (onFreezeFrame != null) {
+                ToolIcon(Icons.Default.PhotoCamera, "在播放头定格 (3s)", hasSelection, onFreezeFrame)
+            }
+            if (onToggleReverse != null) {
+                ToolIcon(
+                    icon = Icons.Default.Replay,
+                    description = if (selectedReversed) "关闭视频倒放" else "开启视频倒放",
+                    enabled = selectedIsVideo,
+                    onClick = { onToggleReverse(selectedIndex) },
+                    active = selectedIsVideo && selectedReversed,
+                )
+            }
+            val toggleDisableHandler = onToggleDisableSelected ?: onToggleDisable?.let { cb -> { cb(selectedIndex) } }
+            if (toggleDisableHandler != null) {
+                ToolIcon(
+                    icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                    description = if (selectedDisabled) "启用选中片段 (V)" else "隐藏选中片段 (V)",
+                    enabled = hasSelection,
+                    onClick = toggleDisableHandler,
+                    active = hasSelection && selectedDisabled,
+                )
+            }
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
-        if (onMarkIn != null) {
+            if (onMarkIn != null) {
+                TimelineToolChip(
+                    label = "设入点",
+                    checked = markInMs != null,
+                    onClick = onMarkIn,
+                    action = true,
+                    tooltip = markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)} (I)" } ?: "将播放头设为导出区间入点 (I)",
+                )
+            }
+            if (onMarkOut != null) {
+                TimelineToolChip(
+                    label = "设出点",
+                    checked = markOutMs != null,
+                    onClick = onMarkOut,
+                    action = true,
+                    tooltip = markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)} (O)" } ?: "将播放头设为导出区间出点 (O)",
+                )
+            }
+            val hasValidMarkedRange = markInMs != null && markOutMs != null && markOutMs > markInMs
+            if (hasValidMarkedRange && onExtractRange != null) {
+                TimelineToolChip(
+                    label = "提取区间",
+                    checked = false,
+                    onClick = onExtractRange,
+                    action = true,
+                    tooltip = "将标记区间提取成新的草稿时间线",
+                )
+            }
+            if ((markInMs != null || markOutMs != null) && onClearMarks != null) {
+                TimelineToolChip(
+                    label = "清区间",
+                    checked = false,
+                    onClick = onClearMarks,
+                    action = true,
+                    tooltip = "清除入点与出点标记 (Alt+X)",
+                )
+            }
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+
             TimelineToolChip(
-                label = "设入点",
-                checked = markInMs != null,
-                onClick = onMarkIn,
-                action = true,
-                tooltip = markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)} (I)" } ?: "将播放头设为导出区间入点 (I)",
+                label = "磁吸",
+                checked = magnetEnabled,
+                onClick = onToggleMagnet,
+                tooltip = "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭，N 键切换）",
             )
-        }
-        if (onMarkOut != null) {
             TimelineToolChip(
-                label = "设出点",
-                checked = markOutMs != null,
-                onClick = onMarkOut,
-                action = true,
-                tooltip = markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)} (O)" } ?: "将播放头设为导出区间出点 (O)",
-            )
-        }
-        val hasValidMarkedRange = markInMs != null && markOutMs != null && markOutMs > markInMs
-        if (hasValidMarkedRange && onExtractRange != null) {
-            TimelineToolChip(
-                label = "提取区间",
+                label = "适配",
                 checked = false,
-                onClick = onExtractRange,
+                onClick = onFit,
                 action = true,
-                tooltip = "将标记区间提取成新的草稿时间线",
+                tooltip = "适配：在视口中显示完整剪辑时间线 (Ctrl+0)",
+            )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(modifier = Modifier.width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+            Text(
+                text = TimelineMetrics.formatZoomScale(pxPerSecond),
+                color = EditorColors.TextSecondary,
+                fontSize = 11.sp,
+                style = TabularNumberStyle,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Slider(
+                value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
+                onValueChange = onZoomChange,
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = EditorColors.Accent,
+                    activeTrackColor = EditorColors.Accent,
+                    inactiveTrackColor = EditorColors.Raised,
+                ),
+                modifier = Modifier.width(116.dp),
             )
         }
-        if ((markInMs != null || markOutMs != null) && onClearMarks != null) {
-            TimelineToolChip(
-                label = "清区间",
-                checked = false,
-                onClick = onClearMarks,
-                action = true,
-                tooltip = "清除入点与出点标记 (Alt+X)",
-            )
-        }
-        Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-
-        TimelineToolChip(
-            label = "磁吸",
-            checked = magnetEnabled,
-            onClick = onToggleMagnet,
-            tooltip = "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭，N 键切换）",
-        )
-        TimelineToolChip(
-            label = "适配",
-            checked = false,
-            onClick = onFit,
-            action = true,
-            tooltip = "适配：在视口中显示完整剪辑时间线 (Ctrl+0)",
-        )
-
-        Spacer(modifier = Modifier.weight(1f))
-
-        Text(
-            text = TimelineMetrics.formatZoomScale(pxPerSecond),
-            color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
-            style = TabularNumberStyle,
-            maxLines = 1,
-        )
-        Slider(
-            value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
-            onValueChange = onZoomChange,
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors(
-                thumbColor = EditorColors.Accent,
-                activeTrackColor = EditorColors.Accent,
-                inactiveTrackColor = EditorColors.Raised,
-            ),
-            modifier = Modifier.width(128.dp).padding(start = 6.dp),
-        )
     }
 }
 
@@ -1217,13 +1253,12 @@ internal fun TimelineToolChip(
     tooltip: String? = null,
 ) {
     val background = when {
-        action -> EditorColors.Raised
         checked -> EditorColors.Accent
         else -> EditorColors.Raised
     }
     val textColor = when {
-        action -> EditorColors.Accent
         checked -> EditorColors.OnAccent
+        action -> EditorColors.Accent
         else -> EditorColors.TextSecondary
     }
     var focused by remember { mutableStateOf(false) }
@@ -1236,8 +1271,8 @@ internal fun TimelineToolChip(
                 .clip(RoundedCornerShape(12.dp))
                 .background(background)
                 .border(
-                    width = if (focused) 1.5.dp else if (action) 1.dp else 0.dp,
-                    color = if (focused) EditorColors.TextPrimary else if (action) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
+                    width = if (focused) 1.5.dp else if (action && !checked) 1.dp else 0.dp,
+                    color = if (focused) EditorColors.TextPrimary else if (action && !checked) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
                     shape = RoundedCornerShape(12.dp),
                 )
                 .onFocusChanged { focused = it.isFocused }
@@ -1390,31 +1425,106 @@ private fun GiftMarkerStrip(
 }
 
 @Composable
-private fun TrackHead(segmentCount: Int, showGiftMarkerTrack: Boolean = false) {
+private fun TrackHead(
+    segmentCount: Int,
+    showDensityRow: Boolean,
+    showGiftMarkerTrack: Boolean,
+    verticalScrollState: androidx.compose.foundation.ScrollState,
+) {
+    val giftColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
     Column(
         modifier = Modifier
             .width(80.dp)
             .fillMaxHeight()
-            .padding(top = 2.dp, end = 6.dp)
-            .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-            .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(end = 6.dp),
     ) {
-        Text(
-            text = if (showGiftMarkerTrack) "主轨 · 高能" else "主轨",
-            color = if (showGiftMarkerTrack) GiftBannerLogic.tierColorsFor(50.0, 0).accentBg else EditorColors.TextPrimary,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = "$segmentCount 段",
-            color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
-            style = TabularNumberStyle,
-        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(verticalScrollState),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(24.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "时间刻度",
+                    color = EditorColors.TextSecondary.copy(alpha = 0.72f),
+                    fontSize = 9.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+            if (showDensityRow) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(EditorColors.Raised.copy(alpha = 0.45f))
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = "弹幕高能",
+                        color = EditorColors.Accent.copy(alpha = 0.90f),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            if (showGiftMarkerTrack) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(EditorColors.Raised.copy(alpha = 0.45f))
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = "礼物打点",
+                        color = giftColor,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+                    .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (showGiftMarkerTrack) "主轨 · 高能" else "主轨",
+                    color = if (showGiftMarkerTrack) giftColor else EditorColors.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$segmentCount 段",
+                    color = EditorColors.TextSecondary,
+                    fontSize = 11.sp,
+                    style = TabularNumberStyle,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }
 

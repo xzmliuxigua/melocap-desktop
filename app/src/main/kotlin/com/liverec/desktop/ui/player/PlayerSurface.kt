@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuLayout
@@ -42,6 +43,7 @@ import com.liverec.desktop.danmaku.DanmakuTrack
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.Segment
 import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.DanmakuArea
@@ -53,6 +55,7 @@ import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackWarmFilter
 import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.ui.components.DanmakuChatOverlay
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -107,6 +110,8 @@ fun PlayerSurface(
     frameProvider: (() -> ImageBitmap?)? = null,
     /** 可选高频播放进度提供器：提供时仅弹幕 Canvas 在绘制期读取，避免逐帧重组。 */
     positionMillisProvider: (() -> Long)? = null,
+    /** 聊天流模式下是否将礼物/大航海直接内联显示（避免与独立右下横幅重影）。 */
+    giftBannersEnabled: Boolean = true,
 ) {
     val latestFrame by rememberUpdatedState(frame)
     val latestPositionMillis by rememberUpdatedState(positionMillis)
@@ -160,19 +165,33 @@ fun PlayerSurface(
         )
 
         // ---- 弹幕层（严格裁切并锚定至实际视频内容矩形 (dx, dy, dw, dh)，与烧录 1:1 等比一致）----
-        if (danmakuEnabled && effectiveStyle.showNormal && danmaku.isNotEmpty() &&
-            viewportRect.width > 0f && viewportRect.height > 0f
-        ) {
-            DanmakuLayer(
-                danmaku = danmaku,
-                positionMillisProvider = effectivePositionProvider,
-                viewportRect = viewportRect,
-                style = effectiveStyle,
-                textMeasurer = textMeasurer,
-                topInsetPx = danmakuTopInset,
-                emoteBitmaps = emoteBitmaps,
-                sessionPlatform = sessionPlatform,
-            )
+        if (danmakuEnabled && danmaku.isNotEmpty() && viewportRect.width > 0f && viewportRect.height > 0f) {
+            if (effectiveStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+                val shiftedPositionProvider = remember(effectivePositionProvider, effectiveStyle.offsetMillis) {
+                    if (effectiveStyle.offsetMillis == 0L) effectivePositionProvider
+                    else ({ effectivePositionProvider() - effectiveStyle.offsetMillis })
+                }
+                DanmakuChatOverlay(
+                    items = danmaku,
+                    playheadMsProvider = shiftedPositionProvider,
+                    viewportRect = viewportRect,
+                    style = effectiveStyle,
+                    emoteBitmaps = emoteBitmaps,
+                    sessionPlatform = sessionPlatform,
+                    includeGifts = giftBannersEnabled,
+                )
+            } else if (effectiveStyle.showNormal) {
+                DanmakuLayer(
+                    danmaku = danmaku,
+                    positionMillisProvider = effectivePositionProvider,
+                    viewportRect = viewportRect,
+                    style = effectiveStyle,
+                    textMeasurer = textMeasurer,
+                    topInsetPx = danmakuTopInset,
+                    emoteBitmaps = emoteBitmaps,
+                    sessionPlatform = sessionPlatform,
+                )
+            }
         }
 
         // ---- 滤镜层 ----

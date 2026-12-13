@@ -3,6 +3,10 @@ package com.liverec.desktop.postprocess
 import androidx.compose.ui.graphics.toArgb
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.ActiveGiftBanner
+import com.liverec.desktop.danmaku.ChatBodyLine
+import com.liverec.desktop.danmaku.ChatBodyRun
+import com.liverec.desktop.danmaku.DanmakuChatLayout
+import com.liverec.desktop.danmaku.DanmakuChatMetrics
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
@@ -18,10 +22,12 @@ import com.liverec.desktop.danmaku.SuperChatLogic
 import com.liverec.desktop.danmaku.giftBannerHeading
 import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.isScrollingDanmaku
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.BlendMode
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -41,6 +47,7 @@ import org.jetbrains.skia.PaintStrokeJoin
 import org.jetbrains.skia.RRect
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Shader
 import org.jetbrains.skia.Surface
 import org.jetbrains.skia.paragraph.FontCollection
 import org.jetbrains.skia.paragraph.Paragraph
@@ -91,8 +98,17 @@ data class DanmakuOverlaySpec(
     fun hasAnySuperChats(): Boolean =
         effectiveIncludeSuperChat && resolvedItems().any { it.kind == DanmakuKind.SUPER_CHAT }
 
+    fun isChatStreamMode(): Boolean =
+        effectiveStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+            DanmakuChatLayout.prepareChatStreamItems(
+                items = resolvedItems(),
+                includeNormal = effectiveIncludeNormal,
+                includeGifts = effectiveIncludeGiftBanners,
+                sessionPlatform = sessionPlatform,
+            ).isNotEmpty()
+
     fun shouldUseSkiaOverlay(): Boolean =
-        hasAnyEmotes() || hasAnyGiftBanners() || hasAnySuperChats()
+        isChatStreamMode() || hasAnyEmotes() || hasAnyGiftBanners() || hasAnySuperChats()
 }
 
 /**
@@ -126,12 +142,20 @@ internal class DanmakuOverlayRenderer(
     val appliedStyle: DanmakuStyleConfig = style.sanitized()
     val effectiveIncludeNormal: Boolean = includeNormal && appliedStyle.showNormal
     val effectiveIncludeSuperChat: Boolean = includeSuperChat && appliedStyle.showSuperChat
+    private val isChatStreamMode: Boolean = appliedStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
 
     private val preparedItems: List<DanmakuItem> =
         if (filter != null) DanmakuFilter.apply(items, filter) else items
 
     private val safeVideoWidth = videoWidth.coerceAtLeast(2)
     private val safeVideoHeight = videoHeight.coerceAtLeast(2)
+    private val chatMetrics: DanmakuChatMetrics = DanmakuChatLayout.metricsFor(
+        videoLeft = 0f,
+        videoTop = 0f,
+        videoWidth = safeVideoWidth.toFloat(),
+        videoHeight = safeVideoHeight.toFloat(),
+        style = appliedStyle,
+    )
     internal val fontSize = DanmakuLayout.fontSizeFor(safeVideoHeight.toFloat(), appliedStyle.fontScale)
     internal val laneHeight = fontSize * DanmakuLayout.LANE_SPACING
     internal val topMargin = DanmakuLayout.topMarginFor(fontSize)
@@ -159,6 +183,7 @@ internal class DanmakuOverlayRenderer(
         "SansSerif",
     )
     private val mediumFontStyle = FontStyle(FontWeight.MEDIUM, FontWidth.NORMAL, FontSlant.UPRIGHT)
+    private val chatUserFontStyle = FontStyle(FontWeight.SEMI_BOLD, FontWidth.NORMAL, FontSlant.UPRIGHT)
     private val boldFontStyle = FontStyle.BOLD
     private val normalFontStyle = FontStyle.NORMAL
 
@@ -169,7 +194,25 @@ internal class DanmakuOverlayRenderer(
         strokeJoin = PaintStrokeJoin.ROUND
         color = BASE_OUTLINE_ARGB
     }
+    private val chatUserStrokePaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = (chatMetrics.outlineWidthPx * 1.55f).coerceAtLeast(1.6f)
+        strokeJoin = PaintStrokeJoin.ROUND
+        color = CHAT_OUTLINE_ARGB
+    }
+    private val chatBodyStrokePaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.STROKE
+        strokeWidth = (chatMetrics.outlineWidthPx * 2.0f).coerceAtLeast(2.0f)
+        strokeJoin = PaintStrokeJoin.ROUND
+        color = CHAT_OUTLINE_ARGB
+    }
     private val fillPaint = Paint().apply {
+        isAntiAlias = true
+        mode = PaintMode.FILL
+    }
+    private val chatGiftBgPaint = Paint().apply {
         isAntiAlias = true
         mode = PaintMode.FILL
     }
@@ -187,11 +230,34 @@ internal class DanmakuOverlayRenderer(
         mode = PaintMode.FILL
     }
     private val giftImagePaint = Paint().apply { isAntiAlias = true }
+    private val chatFadeShader: Shader? = if (isChatStreamMode && chatMetrics.fadeHeightPx > 1f) {
+        Shader.makeLinearGradient(
+            0f,
+            chatMetrics.panelTop,
+            0f,
+            chatMetrics.panelTop + chatMetrics.fadeHeightPx,
+            intArrayOf(0x00000000, 0xFF000000.toInt()),
+            floatArrayOf(0f, 1f),
+        )
+    } else {
+        null
+    }
+    private val chatFadePaint: Paint? = chatFadeShader?.let { shader ->
+        Paint().apply {
+            isAntiAlias = true
+            blendMode = BlendMode.DST_IN
+            this.shader = shader
+        }
+    }
 
     private val textWidthCache = HashMap<String, Float>()
+    private val chatTextWidthCache = HashMap<String, Float>()
     private val sampleLineHeight: Float = measureParagraph("汉", fontSize, mediumFontStyle).second.coerceAtLeast(fontSize)
+    private val chatBodyLineHeight: Float =
+        measureParagraph("汉", chatMetrics.messageFontSizePx, boldFontStyle).second
+            .coerceAtLeast(chatMetrics.messageFontSizePx)
 
-    internal val track: DanmakuTrack? = if (effectiveIncludeNormal) {
+    internal val track: DanmakuTrack? = if (!isChatStreamMode && effectiveIncludeNormal) {
         val scrolling = preparedItems.filter { it.isScrollingDanmaku(sessionPlatform) }
         DanmakuTrack.build(
             source = scrolling,
@@ -207,13 +273,28 @@ internal class DanmakuOverlayRenderer(
         null
     }
 
+    private val chatItems: List<DanmakuItem> = if (isChatStreamMode) {
+        DanmakuChatLayout.prepareChatStreamItems(
+            items = preparedItems,
+            includeNormal = effectiveIncludeNormal,
+            includeGifts = includeGiftBanners,
+            sessionPlatform = sessionPlatform,
+        )
+    } else {
+        emptyList()
+    }
+
     private val scItems: List<DanmakuItem> = if (effectiveIncludeSuperChat) {
         preparedItems.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }.sortedBy { it.atMillis }
     } else {
         emptyList()
     }
 
-    private val giftBanners = if (includeGiftBanners) GiftBannerLogic.buildBanners(preparedItems, sessionPlatform) else emptyList()
+    private val giftBanners = if (!isChatStreamMode && includeGiftBanners) {
+        GiftBannerLogic.buildBanners(preparedItems, sessionPlatform)
+    } else {
+        emptyList()
+    }
     private val hasSuperChats = scItems.isNotEmpty()
     private val hasGiftBanners = giftBanners.isNotEmpty()
     private val ownedScAvatars: LoadedSkiaEmotes? = if (preloadMissingScAvatars && hasSuperChats) {
@@ -229,8 +310,8 @@ internal class DanmakuOverlayRenderer(
 
     val overlayWidth: Int = evenCeil(safeVideoWidth, safeVideoWidth)
 
-    /** 底部有卡片时覆盖全画幅（奇数高向上补一行）；否则仅传输顶部滚动弹幕条带。 */
-    val overlayHeight: Int = if (hasSuperChats || hasGiftBanners) {
+    /** 底部有卡片或聊天流时覆盖全画幅（奇数高向上补一行）；否则仅传输顶部滚动弹幕条带。 */
+    val overlayHeight: Int = if (hasSuperChats || hasGiftBanners || isChatStreamMode) {
         safeVideoHeight + safeVideoHeight % 2
     } else {
         val band = ceil(topMargin + laneCount * laneHeight + sampleLineHeight + spritePad * 2f).toInt()
@@ -261,18 +342,29 @@ internal class DanmakuOverlayRenderer(
         val padPx: Float,
     )
 
+    private data class CachedChatEntry(
+        val image: SkiaImage,
+        val bleedX: Float,
+        val bleedY: Float,
+        val logicalHeight: Float,
+    )
+
     private val activeSprites = LinkedHashMap<Int, CachedSprite>()
+    private val activeChatEntries = LinkedHashMap<DanmakuItem, CachedChatEntry>()
     // 只缓存当前可见横幅。入/退场逐帧移动整张卡片，不重复排版文字或解码图标。
     private val activeGiftCards = HashMap<GiftBannerEntry, SkiaImage>()
     private val zeroChunk = ByteArray(STREAM_CHUNK_BYTES)
     private var closed = false
 
-    fun emoteStatsReport(aspectCount: Int): String =
-        track?.emoteStats?.report(aspectCount) ?: "未启用滚动弹幕"
+    fun emoteStatsReport(aspectCount: Int): String = when {
+        isChatStreamMode -> "右侧聊天流（${chatItems.size} 条）"
+        else -> track?.emoteStats?.report(aspectCount) ?: "未启用滚动弹幕"
+    }
 
     /** 重置滑动窗口缓存（用于编码器降级重试从首帧重播）。 */
     fun resetForReplay() {
         clearSprites()
+        clearChatEntries()
         evictInactiveGiftCards(emptyList())
     }
 
@@ -289,6 +381,26 @@ internal class DanmakuOverlayRenderer(
         } else {
             emptyList()
         }
+
+        if (isChatStreamMode) {
+            val visibleChat = if (chatItems.isNotEmpty()) {
+                DanmakuChatLayout.visibleChatWindow(
+                    sortedItems = chatItems,
+                    nowMillis = effectiveNow,
+                    windowMillis = chatMetrics.windowMillis,
+                )
+            } else {
+                emptyList()
+            }
+            evictInactiveChatEntries(visibleChat)
+            if (visibleChat.isEmpty() && activeSc.isEmpty()) return false
+
+            frameCanvas.clear(0)
+            if (visibleChat.isNotEmpty()) drawChatStream(frameCanvas, effectiveNow, visibleChat)
+            if (activeSc.isNotEmpty()) drawSuperChatCards(frameCanvas, activeSc)
+            return true
+        }
+
         val activeGifts = if (hasGiftBanners) GiftBannerLogic.activeBanners(giftBanners, effectiveNow) else emptyList()
         evictInactiveGiftCards(activeGifts)
 
@@ -712,6 +824,252 @@ internal class DanmakuOverlayRenderer(
         buildParagraph(quantity, size, boldFontStyle, fillPaint, quantityWidth).use { it.paint(canvas, quantityX, y) }
     }
 
+    private fun drawChatStream(canvas: Canvas, nowMillis: Long, visible: List<DanmakuItem>) {
+        if (visible.isEmpty()) return
+        val entries = visible.map { item -> activeChatEntries.getOrPut(item) { renderChatEntry(item) } }
+        val newest = visible.last()
+        val newestEntry = entries.last()
+        val pushDownPx = DanmakuChatLayout.computeEnterPushPx(
+            newestItemAtMillis = newest.atMillis,
+            nowMillis = nowMillis,
+            enterAnimMillis = chatMetrics.enterAnimMillis,
+            newestSlotHeightPx = newestEntry.logicalHeight + chatMetrics.itemGapPx,
+        )
+        val bleed = (chatMetrics.outlineWidthPx * 1.5f).coerceAtLeast(4f)
+        val layerRect = Rect.makeXYWH(
+            chatMetrics.panelLeft - bleed,
+            chatMetrics.panelTop,
+            chatMetrics.columnWidth + bleed * 2f,
+            chatMetrics.panelHeight + bleed,
+        )
+        canvas.saveLayer(layerRect, imagePaint)
+        try {
+            canvas.clipRect(layerRect, true)
+            var cursorBottom = chatMetrics.panelBottom + pushDownPx
+            for (i in visible.indices.reversed()) {
+                val entry = entries[i]
+                val itemTop = cursorBottom - entry.logicalHeight
+                cursorBottom = itemTop - chatMetrics.itemGapPx
+                if (itemTop + entry.logicalHeight <= chatMetrics.panelTop) break
+                canvas.drawImage(
+                    entry.image,
+                    chatMetrics.panelLeft - entry.bleedX,
+                    itemTop - entry.bleedY,
+                    giftImagePaint,
+                )
+            }
+            val fadePaint = chatFadePaint
+            if (fadePaint != null && chatMetrics.fadeHeightPx > 1f) {
+                canvas.drawRect(
+                    Rect.makeXYWH(layerRect.left, chatMetrics.panelTop, layerRect.width, chatMetrics.fadeHeightPx),
+                    fadePaint,
+                )
+            }
+        } finally {
+            canvas.restore()
+        }
+    }
+
+    private fun renderChatEntry(item: DanmakuItem): CachedChatEntry {
+        val isGift = DanmakuChatLayout.isGiftOrMemberEvent(item, sessionPlatform)
+        val giftDisplay = if (isGift) DanmakuChatLayout.resolveGiftDisplay(item) else null
+        val padX = if (isGift) (chatMetrics.messageFontSizePx * 0.42f).coerceAtLeast(4f) else 0f
+        val padY = if (isGift) (chatMetrics.messageFontSizePx * 0.24f).coerceAtLeast(2.5f) else 0f
+        val availWidth = (chatMetrics.columnWidth - padX * 2f).coerceAtLeast(chatMetrics.messageFontSizePx)
+
+        val userText = when {
+            giftDisplay != null -> giftDisplay.userLine
+            chatMetrics.showUser -> DanmakuChatLayout.resolveChatUserDisplay(item)
+            else -> null
+        }
+        val userColor = when {
+            giftDisplay != null -> giftDisplay.accentArgb or OPAQUE
+            else -> DanmakuChatLayout.userColorArgbFor(item)
+        }
+        val bodyText = giftDisplay?.bodyLine ?: item.text.trim()
+        val hasResolvedEmotes = giftDisplay == null &&
+            item.emotes.isNotEmpty() &&
+            item.emotes.values.any { spec ->
+                val img = emoteImages[spec.url]
+                img != null && !img.isClosed && img.width > 0 && img.height > 0
+            }
+
+        var userStrokePara: Paragraph? = null
+        var userFillPara: Paragraph? = null
+        var pureBodyStrokePara: Paragraph? = null
+        var pureBodyFillPara: Paragraph? = null
+        var richLines: List<ChatBodyLine> = emptyList()
+
+        try {
+            if (userText != null) {
+                userStrokePara = buildParagraph(
+                    text = userText,
+                    sizePx = chatMetrics.userFontSizePx,
+                    fontStyle = chatUserFontStyle,
+                    foreground = chatUserStrokePaint,
+                    layoutWidth = availWidth,
+                    maxLines = 1,
+                )
+                fillPaint.color = userColor
+                userFillPara = buildParagraph(
+                    text = userText,
+                    sizePx = chatMetrics.userFontSizePx,
+                    fontStyle = chatUserFontStyle,
+                    foreground = fillPaint,
+                    layoutWidth = availWidth,
+                    maxLines = 1,
+                )
+            }
+
+            val bodyHeight: Float
+            if (!hasResolvedEmotes) {
+                pureBodyStrokePara = buildParagraph(
+                    text = bodyText,
+                    sizePx = chatMetrics.messageFontSizePx,
+                    fontStyle = boldFontStyle,
+                    foreground = chatBodyStrokePaint,
+                    layoutWidth = availWidth,
+                    maxLines = DanmakuChatLayout.MAX_BODY_LINES,
+                )
+                fillPaint.color = 0xFFFFFFFF.toInt()
+                pureBodyFillPara = buildParagraph(
+                    text = bodyText,
+                    sizePx = chatMetrics.messageFontSizePx,
+                    fontStyle = boldFontStyle,
+                    foreground = fillPaint,
+                    layoutWidth = availWidth,
+                    maxLines = DanmakuChatLayout.MAX_BODY_LINES,
+                )
+                bodyHeight = pureBodyFillPara.height.coerceAtLeast(chatBodyLineHeight)
+            } else {
+                richLines = DanmakuChatLayout.layoutChatBodyRuns(
+                    text = bodyText,
+                    emotes = item.emotes,
+                    maxWidthPx = availWidth,
+                    fontSizePx = chatMetrics.messageFontSizePx,
+                    lineHeightPx = chatBodyLineHeight,
+                    emoteImagesAvailable = { url ->
+                        emoteImages[url]
+                            ?.takeIf { !it.isClosed && it.width > 0 && it.height > 0 }
+                            ?.let { it.width.toFloat() to it.height.toFloat() }
+                    },
+                    measureTextWidth = ::measureChatTextWidth,
+                )
+                bodyHeight = richLines.sumOf { it.height.toDouble() }.toFloat().coerceAtLeast(chatBodyLineHeight)
+            }
+
+            val userHeight = userFillPara?.height ?: 0f
+            val gapBetween = if (userFillPara != null) chatMetrics.lineGapPx else 0f
+            val totalHeight = (padY * 2f + userHeight + gapBetween + bodyHeight).coerceAtLeast(1f)
+            val bleed = (chatMetrics.outlineWidthPx * 1.5f).coerceAtLeast(4f)
+            val surfW = ceil(chatMetrics.columnWidth + bleed * 2f).toInt().coerceAtLeast(1)
+            val surfH = ceil(totalHeight + bleed * 2f).toInt().coerceAtLeast(1)
+
+            val image = Surface.makeRaster(
+                ImageInfo(surfW, surfH, ColorType.BGRA_8888, ColorAlphaType.PREMUL),
+            ).use { surface ->
+                val canvas = surface.canvas
+                canvas.clear(0)
+                if (giftDisplay != null) {
+                    val shape = RRect.makeXYWH(bleed, bleed, chatMetrics.columnWidth, totalHeight, 6f)
+                    chatGiftBgPaint.color = (giftDisplay.bgArgb and 0x00FFFFFF) or (0x8F shl 24)
+                    canvas.drawRRect(shape, chatGiftBgPaint)
+                    canvas.save()
+                    try {
+                        canvas.clipRRect(shape, true)
+                        chatGiftBgPaint.color = (giftDisplay.accentArgb and 0x00FFFFFF) or (0xC7 shl 24)
+                        canvas.drawRRect(RRect.makeXYWH(bleed, bleed, 3.5f, totalHeight, 2f), chatGiftBgPaint)
+                    } finally {
+                        canvas.restore()
+                    }
+                }
+
+                val contentX = bleed + padX
+                var contentY = bleed + padY
+                if (userStrokePara != null && userFillPara != null) {
+                    userStrokePara.paint(canvas, contentX, contentY)
+                    userFillPara.paint(canvas, contentX, contentY)
+                    contentY += userHeight + gapBetween
+                }
+
+                if (pureBodyStrokePara != null && pureBodyFillPara != null) {
+                    pureBodyStrokePara.paint(canvas, contentX, contentY)
+                    pureBodyFillPara.paint(canvas, contentX, contentY)
+                } else {
+                    var lineY = contentY
+                    for (line in richLines) {
+                        var cursorX = contentX
+                        for (run in line.runs) {
+                            when (run) {
+                                is ChatBodyRun.Text -> {
+                                    drawChatRichTextRun(canvas, run.text, cursorX, lineY, line.height)
+                                    cursorX += run.width
+                                }
+                                is ChatBodyRun.Emote -> {
+                                    val emote = emoteImages[run.url]?.takeIf { !it.isClosed && it.width > 0 && it.height > 0 }
+                                    if (emote != null) {
+                                        val eTop = lineY + (line.height - run.height) * 0.5f
+                                        val src = Rect.makeWH(emote.width.toFloat(), emote.height.toFloat())
+                                        val dst = Rect.makeXYWH(cursorX, eTop, run.width, run.height)
+                                        val sampling = if (emote.width > run.width * 2f || emote.height > run.height * 2f) {
+                                            DOWNSCALE_SAMPLING
+                                        } else {
+                                            SamplingMode.MITCHELL
+                                        }
+                                        canvas.drawImageRect(emote, src, dst, sampling, spriteEmotePaint, true)
+                                        cursorX += run.width
+                                    } else if (run.fallbackText.isNotEmpty()) {
+                                        val drawnW = drawChatRichTextRun(canvas, run.fallbackText, cursorX, lineY, line.height)
+                                        cursorX += drawnW
+                                    }
+                                }
+                            }
+                        }
+                        lineY += line.height
+                    }
+                }
+                surface.makeImageSnapshot()
+            }
+            return CachedChatEntry(
+                image = image,
+                bleedX = bleed,
+                bleedY = bleed,
+                logicalHeight = totalHeight,
+            )
+        } finally {
+            runCatching { userStrokePara?.close() }
+            runCatching { userFillPara?.close() }
+            runCatching { pureBodyStrokePara?.close() }
+            runCatching { pureBodyFillPara?.close() }
+        }
+    }
+
+    private fun drawChatRichTextRun(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        lineTopY: Float,
+        lineHeight: Float,
+    ): Float {
+        if (text.isEmpty()) return 0f
+        fillPaint.color = 0xFFFFFFFF.toInt()
+        buildParagraph(text, chatMetrics.messageFontSizePx, boldFontStyle, fillPaint).use { fillPara ->
+            val textTop = lineTopY + (lineHeight - fillPara.height) * 0.5f
+            buildParagraph(text, chatMetrics.messageFontSizePx, boldFontStyle, chatBodyStrokePaint).use { strokePara ->
+                strokePara.paint(canvas, x, textTop)
+            }
+            fillPara.paint(canvas, x, textTop)
+            return fillPara.maxIntrinsicWidth
+        }
+    }
+
+    private fun measureChatTextWidth(text: String): Float {
+        if (text.isEmpty()) return 0f
+        return chatTextWidthCache.getOrPut(text) {
+            measureParagraph(text, chatMetrics.messageFontSizePx, boldFontStyle).first
+        }
+    }
+
     private fun measureDanmakuTextWidth(text: String): Float {
         if (text.isEmpty()) return 0f
         return textWidthCache.getOrPut(text) {
@@ -733,9 +1091,10 @@ internal class DanmakuOverlayRenderer(
         fontStyle: FontStyle,
         foreground: Paint,
         layoutWidth: Float = Float.POSITIVE_INFINITY,
+        maxLines: Int = 1,
     ): Paragraph = ParagraphStyle().use { paraStyle ->
         if (layoutWidth.isFinite()) {
-            paraStyle.maxLinesCount = 1
+            paraStyle.maxLinesCount = maxLines.coerceAtLeast(1)
             paraStyle.ellipsis = "…"
         }
         TextStyle().use { textStyle ->
@@ -787,19 +1146,43 @@ internal class DanmakuOverlayRenderer(
         activeSprites.clear()
     }
 
+    private fun evictInactiveChatEntries(visible: List<DanmakuItem>) {
+        if (activeChatEntries.isEmpty()) return
+        val activeSet = if (visible.isEmpty()) emptySet() else visible.toHashSet()
+        val iter = activeChatEntries.entries.iterator()
+        while (iter.hasNext()) {
+            val (item, cached) = iter.next()
+            if (item !in activeSet) {
+                iter.remove()
+                runCatching { cached.image.close() }
+            }
+        }
+    }
+
+    private fun clearChatEntries() {
+        activeChatEntries.values.forEach { runCatching { it.image.close() } }
+        activeChatEntries.clear()
+    }
+
     override fun close() {
         if (closed) return
         closed = true
         clearSprites()
+        clearChatEntries()
         evictInactiveGiftCards(emptyList())
         runCatching { frameCanvas.close() }
         runCatching { frameBitmap.close() }
         runCatching { strokePaint.close() }
+        runCatching { chatUserStrokePaint.close() }
+        runCatching { chatBodyStrokePaint.close() }
         runCatching { fillPaint.close() }
+        runCatching { chatGiftBgPaint.close() }
         runCatching { spriteEmotePaint.close() }
         runCatching { imagePaint.close() }
         runCatching { scBgPaint.close() }
         runCatching { giftImagePaint.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放礼物绘制画笔失败", it) }
+        runCatching { chatFadePaint?.close() }
+        runCatching { chatFadeShader?.close() }
         runCatching { fontCollection.close() }
         runCatching { ownedScAvatars?.close() }.onFailure { AppLog.w("DanmakuOverlayRenderer", "释放 SC 头像缓存失败", it) }
         // emoteImages、giftIconImages 与 scAvatars 由调用方管理，本渲染器只关闭自己创建的位图。
@@ -807,6 +1190,7 @@ internal class DanmakuOverlayRenderer(
 
     companion object {
         private const val OPAQUE = 0xFF shl 24
+        private const val CHAT_OUTLINE_ARGB = 0xE0000000.toInt()
         private val BASE_OUTLINE_ARGB =
             ((DanmakuLayout.OUTLINE_ALPHA_FACTOR * 255f).roundToInt().coerceIn(0, 255)) shl 24
         private const val STREAM_CHUNK_BYTES = 256 * 1024

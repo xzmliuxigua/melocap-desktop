@@ -67,8 +67,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.formatDanmakuOffsetLabel
@@ -311,8 +313,12 @@ fun PlayerSettingsSheet(
                         )
                         SectionHeaderWithAction(title = "事件叠层", actionLabel = null, onAction = {})
                         PlayerOverlayToggleRow(
-                            title = "礼物/上舰横幅",
-                            description = if (hasGiftBanners) "右下角显示礼物与大航海事件" else "这一场没有可显示的礼物或大航海事件",
+                            title = if (safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) "礼物/上舰内联展示" else "礼物/上舰横幅",
+                            description = when {
+                                !hasGiftBanners -> "这一场没有可显示的礼物或大航海事件"
+                                safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM -> "在右侧聊天流中内联显示礼物与大航海事件"
+                                else -> "右下角显示礼物与大航海事件"
+                            },
                             checked = giftBannersOn,
                             enabled = hasGiftBanners,
                             onCheckedChange = onGiftBannersOn,
@@ -544,11 +550,90 @@ private fun PlayerDanmakuSettingsBody(
     }
 
     // ==================== 弹幕样式 ====================
+    val cleanStyle = style.sanitized()
+    val isChatMode = cleanStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
     SectionHeaderWithAction(
         title = "弹幕样式",
         actionLabel = if (style != DanmakuStyleConfig()) "恢复默认" else null,
         onAction = { onStyleChange(DanmakuStyleConfig()) },
     )
+
+    // 弹幕形式（传统滚动 / 右侧聊天流）
+    SheetSliderHeader(
+        title = "弹幕形式",
+        readout = if (isChatMode) "右侧聊天流" else "传统滚动",
+    )
+    Spacer(Modifier.height(5.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SheetChip(
+            label = "传统滚动",
+            selected = !isChatMode,
+            onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.SCROLLING)) },
+            modifier = Modifier.weight(1f).testTag("player-danmaku-mode-scrolling"),
+        )
+        SheetChip(
+            label = "右侧聊天流",
+            selected = isChatMode,
+            onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)) },
+            modifier = Modifier.weight(1f).testTag("player-danmaku-mode-chat_stream"),
+        )
+    }
+    if (isChatMode) {
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = "礼物/上舰融入右侧聊天流，SC 保留左下角；外部 .ass 字幕仍为传统滚动",
+            fontFamily = DesktopFontFamily,
+            color = EditorColors.TextSecondary,
+            fontSize = 10.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        SheetSliderHeader(
+            title = "列宽占比",
+            readout = "${(cleanStyle.chatWidthRatio * 100f).roundToInt()}%",
+        )
+        SheetSlider(
+            value = cleanStyle.chatWidthRatio,
+            valueRange = DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO..DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
+            onValueChange = { raw ->
+                val snapped = ((raw * 50f).roundToInt() / 50f)
+                    .coerceIn(DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO, DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO)
+                onStyleChange(cleanStyle.copy(chatWidthRatio = snapped))
+            },
+            modifier = Modifier.testTag("player-danmaku-chat-width-slider"),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(0.18f to "18%", 0.24f to "24%", 0.30f to "30%", 0.36f to "36%").forEach { (ratio, label) ->
+                SheetChip(
+                    label = label,
+                    selected = abs(cleanStyle.chatWidthRatio - ratio) < 0.015f,
+                    onClick = { onStyleChange(cleanStyle.copy(chatWidthRatio = ratio)) },
+                    modifier = Modifier.testTag("player-danmaku-chat-width-$label"),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        SheetToggleRow(
+            title = "显示彩色昵称",
+            subtitle = "发送者颜色固定；匿名、* 与 (xN) 自动隐藏",
+            checked = cleanStyle.chatShowUser,
+            onCheckedChange = { onStyleChange(cleanStyle.copy(chatShowUser = it)) },
+            switchTag = "player-danmaku-chat-show-user",
+        )
+        SheetToggleRow(
+            title = "顶部渐隐",
+            subtitle = "最上方消息随高度平滑淡出",
+            checked = cleanStyle.chatFadeTop,
+            onCheckedChange = { onStyleChange(cleanStyle.copy(chatFadeTop = it)) },
+            switchTag = "player-danmaku-chat-fade-top",
+        )
+    }
+    Spacer(Modifier.height(10.dp))
 
     // 字号大小 slider + presets
     val fontPct = (style.fontScale * 100f).roundToInt()
@@ -614,9 +699,9 @@ private fun PlayerDanmakuSettingsBody(
 
     Spacer(Modifier.height(10.dp))
 
-    // 显示区域 presets
+    // 显示区域 / 聊天流高度 presets
     SheetSliderHeader(
-        title = "显示区域",
+        title = if (isChatMode) "聊天流高度" else "显示区域",
         readout = formatDanmakuAreaReadout(style.areaRatio),
     )
     Spacer(Modifier.height(5.dp))
@@ -636,11 +721,20 @@ private fun PlayerDanmakuSettingsBody(
 
     Spacer(Modifier.height(10.dp))
 
-    // 滚动速度 slider + presets
+    // 滚动速度 / 上推节奏 slider + presets
     val travelSec = String.format(Locale.ROOT, "%.1fs", DanmakuLayout.travelMillisFor(style.speedFactor) / 1000.0)
+    val staySec = String.format(
+        Locale.ROOT,
+        "%.0fs",
+        (DanmakuChatLayout.BASE_WINDOW_MILLIS / cleanStyle.speedFactor.toDouble()).coerceIn(8_000.0, 45_000.0) / 1000.0,
+    )
     SheetSliderHeader(
-        title = "滚动速度",
-        readout = "${formatDanmakuScaleFactor(style.speedFactor)} · 滚屏 $travelSec",
+        title = if (isChatMode) "上推节奏" else "滚动速度",
+        readout = if (isChatMode) {
+            "${formatDanmakuScaleFactor(cleanStyle.speedFactor)} · 停留 $staySec"
+        } else {
+            "${formatDanmakuScaleFactor(style.speedFactor)} · 滚屏 $travelSec"
+        },
     )
     SheetSlider(
         value = style.speedFactor,
@@ -735,8 +829,8 @@ private fun PlayerDanmakuSettingsBody(
     Spacer(Modifier.height(8.dp))
 
     SheetToggleRow(
-        title = "显示常规滚动弹幕",
-        subtitle = "控制画面上方的横向滚动弹幕",
+        title = if (isChatMode) "显示常规聊天与礼物弹幕" else "显示常规滚动弹幕",
+        subtitle = if (isChatMode) "控制画面右侧聊天流中的聊天、礼物与上舰消息" else "控制画面上方的横向滚动弹幕",
         checked = style.showNormal,
         onCheckedChange = { onStyleChange(style.copy(showNormal = it)) },
         switchTag = "player-danmaku-show-normal",

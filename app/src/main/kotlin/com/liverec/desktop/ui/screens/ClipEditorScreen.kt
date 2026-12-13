@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
@@ -32,9 +34,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Tune
@@ -122,6 +127,7 @@ import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.shiftTimestampsForDensity
+import com.liverec.desktop.data.ClipEditorLayoutPrefs
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
@@ -234,6 +240,7 @@ import com.liverec.desktop.ui.editing.MagnetTarget
 import com.liverec.desktop.ui.editing.MaterialImportProgress
 import com.liverec.desktop.ui.editing.MaterialItem
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
+import com.liverec.desktop.ui.editing.MaterialLibrarySessionState
 import com.liverec.desktop.ui.editing.MaterialTab
 import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
@@ -242,6 +249,7 @@ import com.liverec.desktop.ui.editing.computeScrubLocalMillis
 import com.liverec.desktop.ui.editing.SUPPORTED_IMAGE_EXTENSIONS
 import com.liverec.desktop.ui.editing.SUPPORTED_VIDEO_EXTENSIONS
 import com.liverec.desktop.ui.editing.SpeechCutPanel
+import com.liverec.desktop.ui.editing.SpeechCutSessionState
 import com.liverec.desktop.ui.editing.SpeechCutSelectedSegmentInfo
 import com.liverec.desktop.ui.editing.TimelineMetrics
 import com.liverec.desktop.ui.editing.TimelineView
@@ -250,12 +258,15 @@ import com.liverec.desktop.ui.editing.addedMaterialIds
 import com.liverec.desktop.ui.editing.catalogTabOf
 import com.liverec.desktop.ui.editing.clampStageFraction
 import com.liverec.desktop.ui.editing.clampThreeColumnWeights
+import com.liverec.desktop.ui.editing.clipExportBlockingReason
 import com.liverec.desktop.ui.editing.deleteUnusedProjectMedia
+import com.liverec.desktop.ui.editing.dragLeftPanelSplitter
+import com.liverec.desktop.ui.editing.dragRightPanelSplitter
 import com.liverec.desktop.ui.editing.loadProjectMedia
 import com.liverec.desktop.ui.editing.loadRecordingMaterials
 import com.liverec.desktop.ui.editing.minTimelineHeightDp
 import com.liverec.desktop.ui.editing.rememberCoverFrameCache
-import com.liverec.desktop.ui.editing.shiftWeights
+import com.liverec.desktop.ui.editing.resolveVisibleThreeColumnWeights
 import com.liverec.desktop.ui.editing.timecode
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -756,10 +767,13 @@ internal fun ClipEditorSplitLayout(
     hasDanmaku: Boolean,
     modifier: Modifier = Modifier,
     hasGiftMarkers: Boolean = false,
+    preferredFraction: Float = ClipEditorLayoutPrefs.DEFAULT_STAGE_FRACTION,
+    onPreferredFractionChange: ((Float) -> Unit)? = null,
     stage: @Composable (Modifier) -> Unit,
     timeline: @Composable (Modifier) -> Unit,
 ) {
-    var preferredFraction by remember { mutableFloatStateOf(0.60f) }
+    var internalFraction by remember { mutableFloatStateOf(preferredFraction) }
+    val activePreferredFraction = if (onPreferredFractionChange != null) preferredFraction else internalFraction
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val dividerHeight = 8.dp
@@ -772,14 +786,18 @@ internal fun ClipEditorSplitLayout(
         val compact = netHeightPx < minStagePx + minTimelinePx
         fun stageWeight(requested: Float) =
             clampStageFraction(requested, netHeightPx, minTimelinePx).coerceAtLeast(minStagePx / netHeightPx)
-        val fraction = if (compact) null else stageWeight(preferredFraction)
+        val fraction = if (compact) null else stageWeight(activePreferredFraction)
         Column(Modifier.fillMaxSize().then(if (compact) Modifier.verticalScroll(scroll) else Modifier)) {
             stage(if (fraction == null) Modifier.height(minStageHeight) else Modifier.weight(fraction))
             if (fraction == null) {
                 Spacer(Modifier.height(dividerHeight))
             } else {
                 HorizontalSplitter(
-                    onDelta = { dy -> preferredFraction = stageWeight(stageWeight(preferredFraction) + dy / netHeightPx) },
+                    onDelta = { dy ->
+                        val nextFraction = stageWeight(stageWeight(activePreferredFraction) + dy / netHeightPx)
+                        internalFraction = nextFraction
+                        onPreferredFractionChange?.invoke(nextFraction)
+                    },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
             }
@@ -858,10 +876,13 @@ fun ClipEditorScreen(
     var showDanmaku by remember(projectId) { mutableStateOf(true) }
     var showSubtitles by remember(projectId) { mutableStateOf(true) }
     var danmakuPopoverOpen by remember(projectId) { mutableStateOf(false) }
+    var shortcutHelpOpen by remember(projectId) { mutableStateOf(false) }
     var highlightSource by remember(projectId) { mutableStateOf<ClipSegment.Video?>(null) }
     var highlightFiles by remember(projectId) { mutableStateOf<List<File>>(emptyList()) }
     var highlightDir by remember(projectId) { mutableStateOf<File?>(null) }
     var leftPanelMode by remember(projectId) { mutableStateOf(EditorLeftPanelMode.MATERIALS) }
+    val materialSessionState = remember(projectId) { MaterialLibrarySessionState() }
+    val speechCutSessionState = remember(projectId) { SpeechCutSessionState() }
     var speechCutOptions by remember(projectId) { mutableStateOf(SpeechCutOptions()) }
     var projectSubtitles by remember(projectId) { mutableStateOf<List<SubtitleCue>?>(null) }
     val projectSubtitlesStale by remember(projectId) {
@@ -931,18 +952,64 @@ fun ClipEditorScreen(
     val splitterThicknessPx = with(density) { 8.dp.toPx() }
     val fitRightMarginPx = with(density) { TimelineMetrics.FIT_RIGHT_MARGIN_DP.dp.toPx() }
 
-    // 上半工作台三栏权重
-    var materialWeight by remember { mutableFloatStateOf(0.22f) }
-    var previewWeight by remember { mutableFloatStateOf(0.54f) }
-    var inspectorWeight by remember { mutableFloatStateOf(0.24f) }
+    // 上半工作台折叠状态与本机持久化布局权重
+    val initialLayout = remember { config.clipEditorLayout.sanitized() }
+    var leftCollapsed by remember { mutableStateOf(initialLayout.leftCollapsed) }
+    var inspectorCollapsed by remember { mutableStateOf(initialLayout.inspectorCollapsed) }
+    var preferredStageFraction by remember { mutableFloatStateOf(initialLayout.stageFraction) }
+    var materialWeight by remember { mutableFloatStateOf(initialLayout.materialWeight) }
+    var previewWeight by remember { mutableFloatStateOf(initialLayout.previewWeight) }
+    var inspectorWeight by remember { mutableFloatStateOf(initialLayout.inspectorWeight) }
+
+    val currentLayoutSnapshot by rememberUpdatedState(
+        ClipEditorLayoutPrefs(
+            leftCollapsed = leftCollapsed,
+            inspectorCollapsed = inspectorCollapsed,
+            stageFraction = preferredStageFraction,
+            materialWeight = materialWeight,
+            previewWeight = previewWeight,
+            inspectorWeight = inspectorWeight,
+        ).sanitized(),
+    )
+    val storedLayoutSnapshot by rememberUpdatedState(config.clipEditorLayout.sanitized())
+    fun flushLayoutPrefs() {
+        val next = currentLayoutSnapshot
+        if (next != storedLayoutSnapshot) {
+            MonitorHost.store.updateConfig { latest ->
+                if (latest.clipEditorLayout.sanitized() == next) latest
+                else latest.copy(clipEditorLayout = next)
+            }
+        }
+    }
+
+    LaunchedEffect(
+        leftCollapsed,
+        inspectorCollapsed,
+        preferredStageFraction,
+        materialWeight,
+        previewWeight,
+        inspectorWeight,
+    ) {
+        val nextLayout = currentLayoutSnapshot
+        if (nextLayout != config.clipEditorLayout.sanitized()) {
+            delay(350)
+            MonitorHost.store.updateConfig { latest ->
+                if (latest.clipEditorLayout.sanitized() == nextLayout) latest
+                else latest.copy(clipEditorLayout = nextLayout)
+            }
+        }
+    }
 
     var upperRowWidthPx by remember { mutableFloatStateOf(1160f) }
     var timelineViewportPx by remember { mutableFloatStateOf(0f) }
 
-    val safeUpperWidthPx = (upperRowWidthPx - splitterThicknessPx * 2f).coerceAtLeast(1f)
-    val minMaterialWeight = (with(density) { 200.dp.toPx() } / safeUpperWidthPx).coerceIn(0.18f, 0.30f)
-    val minPreviewWeight = (with(density) { 300.dp.toPx() } / safeUpperWidthPx).coerceIn(0.28f, 0.56f)
-    val minInspectorWeight = (with(density) { 200.dp.toPx() } / safeUpperWidthPx).coerceIn(0.18f, 0.30f)
+    val fullThreeColumnWidthPx = (upperRowWidthPx - splitterThicknessPx * 2f).coerceAtLeast(1f)
+    val activeSplitterWidthPx = splitterThicknessPx * ((if (!leftCollapsed) 1f else 0f) + (if (!inspectorCollapsed) 1f else 0f))
+    val collapsedRailPx = with(density) { 36.dp.toPx() } * ((if (leftCollapsed) 1f else 0f) + (if (inspectorCollapsed) 1f else 0f))
+    val safeUpperWidthPx = (upperRowWidthPx - activeSplitterWidthPx - collapsedRailPx).coerceAtLeast(1f)
+    val minMaterialWeight = (with(density) { 200.dp.toPx() } / fullThreeColumnWidthPx).coerceIn(0.18f, 0.30f)
+    val minPreviewWeight = (with(density) { 300.dp.toPx() } / fullThreeColumnWidthPx).coerceIn(0.28f, 0.56f)
+    val minInspectorWeight = (with(density) { 200.dp.toPx() } / fullThreeColumnWidthPx).coerceIn(0.18f, 0.30f)
     LaunchedEffect(minMaterialWeight, minPreviewWeight, minInspectorWeight) {
         val (m, p, i) = clampThreeColumnWeights(
             material = materialWeight,
@@ -1088,12 +1155,12 @@ fun ClipEditorScreen(
     LaunchedEffect(danmakuPopoverOpen) {
         if (!danmakuPopoverOpen) setTextEditing("danmaku-filter", false)
     }
-    LaunchedEffect(leftPanelMode) {
-        if (leftPanelMode != EditorLeftPanelMode.MATERIALS) setTextEditing("search", false)
-        if (leftPanelMode != EditorLeftPanelMode.SPEECH_CUT) setTextEditing("speech-search", false)
+    LaunchedEffect(leftPanelMode, leftCollapsed) {
+        if (leftCollapsed || leftPanelMode != EditorLeftPanelMode.MATERIALS) setTextEditing("search", false)
+        if (leftCollapsed || leftPanelMode != EditorLeftPanelMode.SPEECH_CUT) setTextEditing("speech-search", false)
     }
-    LaunchedEffect(selectedIndex, activeInspectorTab) {
-        if (activeInspectorTab != InspectorTab.CLIP) setTextEditing("still", false)
+    LaunchedEffect(selectedIndex, activeInspectorTab, inspectorCollapsed) {
+        if (inspectorCollapsed || activeInspectorTab != InspectorTab.CLIP) setTextEditing("still", false)
     }
 
     val exportRunning by remember(projectId) {
@@ -1263,7 +1330,8 @@ fun ClipEditorScreen(
             activeImportJob?.cancel()
             activeSubtitleJob?.cancel()
             speechCutRebuildJob?.cancel()
-            // 先注册待落盘快照，再移除编辑器本身的草稿保护。
+            // 先立即冲刷本机布局与待落盘快照，再移除编辑器本身的草稿保护。
+            flushLayoutPrefs()
             flushIfDirty()
             RecordingCleaner.unregisterEditingDraftPathsProvider(token)
         }
@@ -1441,6 +1509,11 @@ fun ClipEditorScreen(
         val activeResolver = resolver ?: return
         val latestJobRunning = latestExportJobFor(EditingExportController.jobs.value, projectId)?.phase == ExportPhase.RUNNING
         if (planningExport || exportRunning || latestJobRunning) return
+        clipExportBlockingReason(exportOptions)?.let { reason ->
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, reason)
+            activeInspectorTab = InspectorTab.EXPORT
+            return
+        }
 
         val inMs = markInMs
         val outMs = markOutMs
@@ -2019,6 +2092,7 @@ fun ClipEditorScreen(
                     includeSuperChat = true,
                     style = null,
                     filter = null,
+                    includeGiftBanners = true,
                 )
             }
             val totalDurationForGifts = snapshotSegments.sumOf { segment ->
@@ -2151,8 +2225,16 @@ fun ClipEditorScreen(
         }
     }
 
-    LaunchedEffect(projectId, loading, textEditing, danmakuPopoverOpen, highlightSource, windowFocused) {
-        if (!loading && project != null && windowFocused && !textEditing && !danmakuPopoverOpen && highlightSource == null) {
+    LaunchedEffect(
+        projectId,
+        loading,
+        textEditing,
+        danmakuPopoverOpen,
+        highlightSource,
+        shortcutHelpOpen,
+        windowFocused,
+    ) {
+        if (!loading && project != null && windowFocused && !textEditing && !danmakuPopoverOpen && highlightSource == null && !shortcutHelpOpen) {
             runCatching { editorFocus.requestFocus() }
         }
     }
@@ -2705,6 +2787,13 @@ fun ClipEditorScreen(
     }
 
     fun handleShortcut(shortcut: EditorShortcut) {
+        if (shortcutHelpOpen) {
+            if (shortcut == EditorShortcut.SHOW_HELP || shortcut == EditorShortcut.BACK) {
+                shortcutHelpOpen = false
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已关闭快捷键速查")
+            }
+            return
+        }
         when (shortcut) {
             EditorShortcut.TOGGLE_PLAY -> previewPlayer?.togglePlay()
             EditorShortcut.SPLIT -> splitAtPlayhead()
@@ -2748,6 +2837,7 @@ fun ClipEditorScreen(
                     if (magnetEnabled) "已开启时间线磁吸" else "已关闭时间线磁吸",
                 )
             }
+            EditorShortcut.SHOW_HELP -> shortcutHelpOpen = !shortcutHelpOpen
             EditorShortcut.EXIT_TEXT_EDIT -> {
                 renamingTitle = false
                 focusManager.clearFocus()
@@ -2756,15 +2846,26 @@ fun ClipEditorScreen(
             }
             EditorShortcut.BACK -> {
                 when {
+                    shortcutHelpOpen -> {
+                        shortcutHelpOpen = false
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已关闭快捷键速查")
+                    }
                     danmakuPopoverOpen -> danmakuPopoverOpen = false
                     highlightSource != null -> highlightSource = null
                     dragGhost != null -> {
                         dragGhost = null
                         dragCancelSeq++
                     }
-                    resolveBatchIds(project?.segments.orEmpty()).size > 1 -> clearMultiSelect()
-                    markInMs != null || markOutMs != null -> clearMarks()
+                    resolveBatchIds(project?.segments.orEmpty()).size > 1 -> {
+                        clearMultiSelect()
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消多选，再按 Esc 可返回剪辑列表")
+                    }
+                    markInMs != null || markOutMs != null -> {
+                        clearMarks()
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已清除入出点标记，再按 Esc 可返回剪辑列表")
+                    }
                     else -> {
+                        flushLayoutPrefs()
                         flushIfDirty()
                         onBack()
                     }
@@ -2793,6 +2894,8 @@ fun ClipEditorScreen(
         val localMs = (targetMs - part.startMillis).coerceIn(0L, (part.endMillis - part.startMillis - 1L).coerceAtLeast(0L))
         previewPlayer?.previewSourceFrame(part.file, localMs)
     }
+
+    val exportBlockingReason = clipExportBlockingReason(exportOptions)
 
     EditorTheme {
         Box(
@@ -2877,7 +2980,7 @@ fun ClipEditorScreen(
                     },
                     canRename = current != null,
                     renamingTitle = renamingTitle && current != null,
-                    onBack = { flushIfDirty(); onBack() },
+                    onBack = { flushLayoutPrefs(); flushIfDirty(); onBack() },
                     onStartRename = { renamingTitle = true },
                     onCommitRename = { updated ->
                         renameProjectInline(updated)
@@ -2947,10 +3050,16 @@ fun ClipEditorScreen(
                     showSubtitles = showSubtitles,
                     subtitleCount = activeSubtitles.size,
                     onToggleSubtitles = { showSubtitles = !showSubtitles },
-                    canExport = current != null && segments.isNotEmpty() && !planningExport && !exportRunning,
+                    canExport = current != null && segments.isNotEmpty() && !planningExport && !exportRunning && exportBlockingReason == null,
                     exportRunning = exportRunning,
                     planningExport = planningExport,
                     onExportClick = { exportNow() },
+                    dirty = dirty,
+                    saveFailed = saveFailed,
+                    onSaveStatusClick = { saveNow(showToast = true) },
+                    shortcutHelpOpen = shortcutHelpOpen,
+                    onToggleShortcutHelp = { shortcutHelpOpen = !shortcutHelpOpen },
+                    exportBlockedReason = exportBlockingReason,
                 )
                 HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
 
@@ -3064,8 +3173,17 @@ fun ClipEditorScreen(
                                     hasDanmaku = showDensityStripInTimeline,
                                     modifier = Modifier.weight(1f),
                                     hasGiftMarkers = showGiftStripInTimeline,
+                                    preferredFraction = preferredStageFraction,
+                                    onPreferredFractionChange = { preferredStageFraction = it },
                                     stage = { stageSize ->
-                                    // ── 工作区：素材 / 预览 / 属性（按安全 dp 下限水平拉伸） ──
+                                    // ── 工作区：左栏（可折叠）/ 预览 / 右栏（可折叠） ──
+                                    val (visibleMaterialW, visiblePreviewW, visibleInspectorW) = resolveVisibleThreeColumnWeights(
+                                        material = materialWeight,
+                                        preview = previewWeight,
+                                        inspector = inspectorWeight,
+                                        leftCollapsed = leftCollapsed,
+                                        inspectorCollapsed = inspectorCollapsed,
+                                    )
                                     Row(
                                         modifier = stageSize
                                             .fillMaxWidth()
@@ -3075,140 +3193,174 @@ fun ClipEditorScreen(
                                             },
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Surface(
-                                            color = EditorColors.Panel,
-                                            shape = AppDimens.RadiusCard,
-                                            modifier = Modifier
-                                                .weight(materialWeight)
-                                                .fillMaxSize()
-                                                .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
-                                        ) {
-                                            Column(modifier = Modifier.fillMaxSize()) {
-                                                EditorLeftPanelModeSwitch(
-                                                    mode = leftPanelMode,
-                                                    onModeChange = { leftPanelMode = it },
-                                                    subtitleCount = activeSubtitles.size,
-                                                    recognizing = subtitleProgress != null,
-                                                    modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp),
-                                                )
-                                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                                    when (leftPanelMode) {
-                                                        EditorLeftPanelMode.MATERIALS -> MaterialLibraryPanel(
-                                                            items = materials,
-                                                            loading = materialsLoading,
-                                                            addedIds = addedIds,
-                                                            coverCache = coverCache,
-                                                            onAdd = { addToEnd(it) },
-                                                            onImport = { importFile(it) },
-                                                            onDrag = { item, position -> dragGhost = item to position },
-                                                            onDragEnd = { item, position ->
-                                                                dragGhost = null
-                                                                dropAt(item, position)
-                                                            },
-                                                            onDragCancel = { dragGhost = null },
-                                                            busyItemIds = busyMaterialIds,
-                                                            importProgress = importProgress,
-                                                            onCancelImport = { activeImportJob?.cancel() },
-                                                            onInsertAtPlayhead = { insertAt(it, playheadMsState.longValue) },
-                                                            onOpenFolder = { item ->
-                                                                val targetDir = item.file.parentFile ?: projectDir
-                                                                scope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(targetDir) }
-                                                            },
-                                                            onDeleteExternal = { item ->
-                                                                scope.launch {
-                                                                    val usedIds = addedMaterialIds(project?.segments.orEmpty())
-                                                                    val ok = withContext(Dispatchers.IO) {
-                                                                        deleteUnusedProjectMedia(projectDir, item, usedIds)
-                                                                    }
-                                                                    if (ok) {
-                                                                        mediaVersion++
-                                                                        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已删除素材副本「${item.title}」")
-                                                                    } else {
-                                                                        feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "无法删除：素材正在轨道中使用或被占用")
-                                                                    }
-                                                                }
-                                                            },
-                                                            onTextEditingChange = { setTextEditing("search", it) },
-                                                            selectedTab = materialTab,
-                                                            onTabChange = { materialTab = it },
-                                                            embedded = true,
-                                                            onCardHighlight = { clearTextFocusIfEditing() },
-                                                            dragCancelToken = dragCancelSeq,
+                                        if (leftCollapsed) {
+                                            CollapsedPanelRail(
+                                                label = if (leftPanelMode == EditorLeftPanelMode.SPEECH_CUT) "口播" else "素材",
+                                                expandIcon = Icons.AutoMirrored.Filled.LastPage,
+                                                tooltip = "展开左侧素材与剪口播面板",
+                                                onExpand = { leftCollapsed = false },
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        } else {
+                                            Surface(
+                                                color = EditorColors.Panel,
+                                                shape = AppDimens.RadiusCard,
+                                                modifier = Modifier
+                                                    .weight(visibleMaterialW)
+                                                    .fillMaxSize()
+                                                    .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+                                            ) {
+                                                Column(modifier = Modifier.fillMaxSize()) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        EditorLeftPanelModeSwitch(
+                                                            mode = leftPanelMode,
+                                                            onModeChange = { leftPanelMode = it },
+                                                            subtitleCount = activeSubtitles.size,
+                                                            recognizing = subtitleProgress != null,
+                                                            modifier = Modifier.weight(1f),
                                                         )
-                                                        EditorLeftPanelMode.SPEECH_CUT -> SpeechCutPanel(
-                                                            document = effectiveSpeechCutDoc,
-                                                            options = speechCutOptions,
-                                                            onOptionsChange = { nextOpts ->
-                                                                val sanitized = nextOpts.sanitized()
-                                                                speechCutOptions = sanitized
-                                                                val baseDeleted = effectiveSpeechCutDoc.deletedEntries
-                                                                val cuesSnapshot = activeSubtitles
-                                                                val durationSnapshot = totalTrackDurationMs
-                                                                val capturedRevision = timelineRevision
-                                                                speechCutRebuildJob?.cancel()
-                                                                speechCutRebuildJob = scope.launch {
-                                                                    val rebuilt = withContext(Dispatchers.Default) {
-                                                                        preserveDeletedSpeechCutEntries(
-                                                                            rebuilt = buildSpeechCutDocument(
-                                                                                cues = cuesSnapshot,
-                                                                                totalDurationMillis = durationSnapshot,
-                                                                                options = sanitized,
-                                                                            ),
-                                                                            deletedEntries = baseDeleted,
-                                                                        )
-                                                                    }
-                                                                    if (timelineRevision == capturedRevision && speechCutOptions == sanitized) {
-                                                                        speechCutDoc = rebuilt
-                                                                    }
-                                                                }
+                                                        PanelCollapseIconButton(
+                                                            icon = Icons.Default.FirstPage,
+                                                            tooltip = "折叠左侧素材/口播栏（扩大预览与时间线空间）",
+                                                            contentDescription = "折叠左侧栏",
+                                                            onClick = {
+                                                                clearTextFocusIfEditing()
+                                                                leftCollapsed = true
                                                             },
-                                                            playheadMsProvider = readPlayheadMs,
-                                                            hasSegments = segments.isNotEmpty(),
-                                                            hasSubtitles = activeSubtitles.isNotEmpty(),
-                                                            subtitlesStale = projectSubtitlesStale,
-                                                            selectedSegment = selectedSegmentInfo,
-                                                            recognitionProgress = subtitleProgress,
-                                                            recognitionError = subtitleRecognitionError,
-                                                            onDismissRecognitionError = { subtitleRecognitionError = null },
-                                                            onRecognize = { scopeKind, force -> recognizeSubtitles(scopeKind, force) },
-                                                            onCancelRecognition = { activeSubtitleJob?.cancel() },
-                                                            onSeek = { targetMs -> seekTo(targetMs) },
-                                                            onCutSilences = {
-                                                                val ranges = collectSilenceCutRanges(effectiveSpeechCutDoc, speechCutOptions)
-                                                                applySpeechCutMutation(ranges, "一键去气口")
-                                                            },
-                                                            onCutFillers = {
-                                                                val ranges = collectFillerCutRanges(effectiveSpeechCutDoc)
-                                                                applySpeechCutMutation(ranges, "一键去水词")
-                                                            },
-                                                            onDeleteEntries = { ids ->
-                                                                val ranges = collectEntryCutRanges(effectiveSpeechCutDoc, ids, speechCutOptions)
-                                                                applySpeechCutMutation(ranges, "删减口播片段")
-                                                            },
-                                                            onSplitAtMillis = { boundaryMs -> splitAtSpeechBoundary(boundaryMs) },
-                                                            canUndo = undo.canUndo,
-                                                            onUndo = { undoOnce() },
-                                                            onTextEditingChange = { setTextEditing("speech-search", it) },
-                                                            embedded = true,
                                                         )
+                                                    }
+                                                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                        when (leftPanelMode) {
+                                                            EditorLeftPanelMode.MATERIALS -> MaterialLibraryPanel(
+                                                                items = materials,
+                                                                loading = materialsLoading,
+                                                                addedIds = addedIds,
+                                                                coverCache = coverCache,
+                                                                onAdd = { addToEnd(it) },
+                                                                onImport = { importFile(it) },
+                                                                onRefresh = { mediaVersion++ },
+                                                                onDrag = { item, position -> dragGhost = item to position },
+                                                                onDragEnd = { item, position ->
+                                                                    dragGhost = null
+                                                                    dropAt(item, position)
+                                                                },
+                                                                onDragCancel = { dragGhost = null },
+                                                                busyItemIds = busyMaterialIds,
+                                                                importProgress = importProgress,
+                                                                onCancelImport = { activeImportJob?.cancel() },
+                                                                onInsertAtPlayhead = { insertAt(it, playheadMsState.longValue) },
+                                                                onOpenFolder = { item ->
+                                                                    val targetDir = item.file.parentFile ?: projectDir
+                                                                    scope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(targetDir) }
+                                                                },
+                                                                onDeleteExternal = { item ->
+                                                                    scope.launch {
+                                                                        val usedIds = addedMaterialIds(project?.segments.orEmpty())
+                                                                        val ok = withContext(Dispatchers.IO) {
+                                                                            deleteUnusedProjectMedia(projectDir, item, usedIds)
+                                                                        }
+                                                                        if (ok) {
+                                                                            mediaVersion++
+                                                                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已删除素材副本「${item.title}」")
+                                                                        } else {
+                                                                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "无法删除：素材正在轨道中使用或被占用")
+                                                                        }
+                                                                    }
+                                                                },
+                                                                onTextEditingChange = { setTextEditing("search", it) },
+                                                                selectedTab = materialTab,
+                                                                onTabChange = { materialTab = it },
+                                                                embedded = true,
+                                                                onCardHighlight = { clearTextFocusIfEditing() },
+                                                                dragCancelToken = dragCancelSeq,
+                                                                sessionState = materialSessionState,
+                                                            )
+                                                            EditorLeftPanelMode.SPEECH_CUT -> SpeechCutPanel(
+                                                                document = effectiveSpeechCutDoc,
+                                                                options = speechCutOptions,
+                                                                onOptionsChange = { nextOpts ->
+                                                                    val sanitized = nextOpts.sanitized()
+                                                                    speechCutOptions = sanitized
+                                                                    val baseDeleted = effectiveSpeechCutDoc.deletedEntries
+                                                                    val cuesSnapshot = activeSubtitles
+                                                                    val durationSnapshot = totalTrackDurationMs
+                                                                    val capturedRevision = timelineRevision
+                                                                    speechCutRebuildJob?.cancel()
+                                                                    speechCutRebuildJob = scope.launch {
+                                                                        val rebuilt = withContext(Dispatchers.Default) {
+                                                                            preserveDeletedSpeechCutEntries(
+                                                                                rebuilt = buildSpeechCutDocument(
+                                                                                    cues = cuesSnapshot,
+                                                                                    totalDurationMillis = durationSnapshot,
+                                                                                    options = sanitized,
+                                                                                ),
+                                                                                deletedEntries = baseDeleted,
+                                                                            )
+                                                                        }
+                                                                        if (timelineRevision == capturedRevision && speechCutOptions == sanitized) {
+                                                                            speechCutDoc = rebuilt
+                                                                        }
+                                                                    }
+                                                                },
+                                                                playheadMsProvider = readPlayheadMs,
+                                                                hasSegments = segments.isNotEmpty(),
+                                                                hasSubtitles = activeSubtitles.isNotEmpty(),
+                                                                subtitlesStale = projectSubtitlesStale,
+                                                                selectedSegment = selectedSegmentInfo,
+                                                                recognitionProgress = subtitleProgress,
+                                                                recognitionError = subtitleRecognitionError,
+                                                                onDismissRecognitionError = { subtitleRecognitionError = null },
+                                                                onRecognize = { scopeKind, force -> recognizeSubtitles(scopeKind, force) },
+                                                                onCancelRecognition = { activeSubtitleJob?.cancel() },
+                                                                onSeek = { targetMs -> seekTo(targetMs) },
+                                                                onCutSilences = {
+                                                                    val ranges = collectSilenceCutRanges(effectiveSpeechCutDoc, speechCutOptions)
+                                                                    applySpeechCutMutation(ranges, "一键去气口")
+                                                                },
+                                                                onCutFillers = {
+                                                                    val ranges = collectFillerCutRanges(effectiveSpeechCutDoc)
+                                                                    applySpeechCutMutation(ranges, "一键去水词")
+                                                                },
+                                                                onDeleteEntries = { ids ->
+                                                                    val ranges = collectEntryCutRanges(effectiveSpeechCutDoc, ids, speechCutOptions)
+                                                                    applySpeechCutMutation(ranges, "删减口播片段")
+                                                                },
+                                                                onSplitAtMillis = { boundaryMs -> splitAtSpeechBoundary(boundaryMs) },
+                                                                canUndo = undo.canUndo,
+                                                                onUndo = { undoOnce() },
+                                                                onTextEditingChange = { setTextEditing("speech-search", it) },
+                                                                embedded = true,
+                                                                sessionState = speechCutSessionState,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
 
-                                        VerticalSplitter(
-                                            onDelta = { dx ->
-                                                val (m, p) = shiftWeights(
-                                                    left = materialWeight,
-                                                    right = previewWeight,
-                                                    delta = dx / safeUpperWidthPx,
-                                                    leftRange = minMaterialWeight..0.55f,
-                                                    rightRange = minPreviewWeight..0.68f,
-                                                )
-                                                materialWeight = m
-                                                previewWeight = p
-                                            },
-                                        )
+                                            VerticalSplitter(
+                                                onDelta = { dx ->
+                                                    val (m, p, i) = dragLeftPanelSplitter(
+                                                        material = materialWeight,
+                                                        preview = previewWeight,
+                                                        inspector = inspectorWeight,
+                                                        delta = dx / safeUpperWidthPx,
+                                                        minMaterial = minMaterialWeight,
+                                                        minPreview = minPreviewWeight,
+                                                        minInspector = minInspectorWeight,
+                                                        inspectorCollapsed = inspectorCollapsed,
+                                                    )
+                                                    materialWeight = m
+                                                    previewWeight = p
+                                                    inspectorWeight = i
+                                                },
+                                            )
+                                        }
 
                                         PreviewPanel(
                                             frameFlow = previewPlayer.frame,
@@ -3241,24 +3393,37 @@ fun ClipEditorScreen(
                                             danmakuEmoteBitmaps = previewDanmakuEmotes,
                                             shuttleSpeed = shuttleSpeed,
                                             currentSliceDisabled = currentSliceDisabled,
-                                            modifier = Modifier.weight(previewWeight).fillMaxSize(),
+                                            modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
                                         )
 
-                                        VerticalSplitter(
-                                            onDelta = { dx ->
-                                                val (p, i) = shiftWeights(
-                                                    left = previewWeight,
-                                                    right = inspectorWeight,
-                                                    delta = dx / safeUpperWidthPx,
-                                                    leftRange = minPreviewWeight..0.68f,
-                                                    rightRange = minInspectorWeight..0.48f,
-                                                )
-                                                previewWeight = p
-                                                inspectorWeight = i
-                                            },
-                                        )
+                                        if (inspectorCollapsed) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            CollapsedPanelRail(
+                                                label = "属性",
+                                                expandIcon = Icons.Default.FirstPage,
+                                                tooltip = "展开右侧属性检视栏",
+                                                onExpand = { inspectorCollapsed = false },
+                                            )
+                                        } else {
+                                            VerticalSplitter(
+                                                onDelta = { dx ->
+                                                    val (m, p, i) = dragRightPanelSplitter(
+                                                        material = materialWeight,
+                                                        preview = previewWeight,
+                                                        inspector = inspectorWeight,
+                                                        delta = dx / safeUpperWidthPx,
+                                                        minMaterial = minMaterialWeight,
+                                                        minPreview = minPreviewWeight,
+                                                        minInspector = minInspectorWeight,
+                                                        leftCollapsed = leftCollapsed,
+                                                    )
+                                                    materialWeight = m
+                                                    previewWeight = p
+                                                    inspectorWeight = i
+                                                },
+                                            )
 
-                                        InspectorPanel(
+                                            InspectorPanel(
                                             segments = segments,
                                             selectedIndex = selectedIndex,
                                             materialLabel = selectedMaterialLabel,
@@ -3431,8 +3596,13 @@ fun ClipEditorScreen(
                                             onBatchDuplicate = { duplicateSelected() },
                                             onBatchDelete = { deleteSelected() },
                                             onClearMultiSelect = { clearMultiSelect() },
-                                            modifier = Modifier.weight(inspectorWeight).fillMaxSize(),
+                                            onCollapse = {
+                                                clearTextFocusIfEditing()
+                                                inspectorCollapsed = true
+                                            },
+                                            modifier = Modifier.weight(visibleInspectorW).fillMaxSize(),
                                         )
+                                        }
                                     }
                                 }) { timelineSize ->
                                     // ── 通栏虚拟化时间线 ──
@@ -3577,6 +3747,12 @@ fun ClipEditorScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (shortcutHelpOpen) {
+                        EditorShortcutHelpOverlay(
+                            onDismiss = { shortcutHelpOpen = false },
+                        )
                     }
 
                     // 分语义自动淡出 Toast，不永久抢占工作台垂直高度
@@ -3803,6 +3979,12 @@ internal fun ClipEditorTopBar(
     exportRunning: Boolean,
     planningExport: Boolean,
     onExportClick: () -> Unit,
+    dirty: Boolean = false,
+    saveFailed: Boolean = false,
+    onSaveStatusClick: (() -> Unit)? = null,
+    shortcutHelpOpen: Boolean = false,
+    onToggleShortcutHelp: (() -> Unit)? = null,
+    exportBlockedReason: String? = null,
 ) {
     val editorChromeActions = LocalWindowChromeActions.current
     WindowDragHandleArea(
@@ -3897,18 +4079,33 @@ internal fun ClipEditorTopBar(
                         }
                     }
                 }
-                Text(
-                    text = subtitle,
-                    fontSize = 11.sp,
-                    color = EditorColors.TextSecondary,
-                    style = TabularNumberStyle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.sp,
+                        color = EditorColors.TextSecondary,
+                        style = TabularNumberStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (canRename) {
+                        SaveStatusBadge(
+                            dirty = dirty,
+                            saveFailed = saveFailed,
+                            onSaveClick = onSaveStatusClick,
+                        )
+                    }
+                }
             }
 
-            ClipAiHighlightsAction(hasVideoSegment, onAiHighlightsClick)
+            if (com.liverec.desktop.analysis.AiHighlightsAvailability.enabled) {
+                ClipAiHighlightsAction(hasVideoSegment, onAiHighlightsClick)
+            }
 
             EditorViewToggleGroup(
                 showGiftHighlights = showGiftHighlights,
@@ -3925,23 +4122,67 @@ internal fun ClipEditorTopBar(
                 onToggleSubtitles = onToggleSubtitles,
             )
 
-            DesktopPrimaryButton(
-                onClick = onExportClick,
-                enabled = canExport,
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                modifier = Modifier.height(32.dp),
-            ) {
-                Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = when {
-                        exportRunning -> "导出中…"
-                        planningExport -> "准备中…"
-                        else -> "导出成片"
-                    },
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
+            if (onToggleShortcutHelp != null) {
+                val helpInteraction = remember { MutableInteractionSource() }
+                val helpHovered by helpInteraction.collectIsHoveredAsState()
+                val helpBg = when {
+                    shortcutHelpOpen -> EditorColors.AccentSoft
+                    helpHovered -> EditorColors.Hover
+                    else -> EditorColors.Panel
+                }
+                val helpBorder = if (shortcutHelpOpen) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider
+                AppTooltip("快捷键速查表 (?)") {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(helpBg)
+                            .border(0.8.dp, helpBorder, RoundedCornerShape(9.dp))
+                            .hoverable(helpInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = helpInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onToggleShortcutHelp,
+                            )
+                            .testTag("btn_shortcut_help"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "?",
+                            color = if (shortcutHelpOpen) EditorColors.Accent else EditorColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            val exportButton: @Composable () -> Unit = {
+                DesktopPrimaryButton(
+                    onClick = onExportClick,
+                    enabled = canExport,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier.height(32.dp),
+                ) {
+                    Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = when {
+                            exportRunning -> "导出中…"
+                            planningExport -> "准备中…"
+                            else -> "导出成片"
+                        },
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            if (!exportBlockedReason.isNullOrBlank()) {
+                AppTooltip(exportBlockedReason) { exportButton() }
+            } else {
+                exportButton()
             }
 
             if (editorChromeActions != null) {
@@ -4444,5 +4685,333 @@ internal fun ClipAiHighlightsAction(hasVideo: Boolean, onClick: () -> Unit) {
         modifier = Modifier.height(30.dp),
     ) {
         Text(availability.actionLabel, fontSize = 11.5.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SaveStatusBadge(
+    dirty: Boolean,
+    saveFailed: Boolean,
+    onSaveClick: (() -> Unit)?,
+) {
+    val label = when {
+        saveFailed -> "保存失败 · 重试"
+        dirty -> "待保存"
+        else -> "已自动保存"
+    }
+    val tint = when {
+        saveFailed -> EditorColors.Danger
+        dirty -> EditorColors.Warning
+        else -> EditorColors.TextSecondary.copy(alpha = 0.85f)
+    }
+    val bg = when {
+        saveFailed -> EditorColors.Danger.copy(alpha = 0.14f)
+        dirty -> EditorColors.Warning.copy(alpha = 0.14f)
+        else -> EditorColors.Raised.copy(alpha = 0.65f)
+    }
+    val clickableSave = (saveFailed || dirty) && onSaveClick != null
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(0.6.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+            .then(
+                if (clickableSave) {
+                    Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button) {
+                        onSaveClick?.invoke()
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(tint),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PanelCollapseIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tooltip: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    AppTooltip(tooltip) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (hovered) EditorColors.Hover else EditorColors.Track)
+                .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (hovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollapsedPanelRail(
+    label: String,
+    expandIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    tooltip: String,
+    onExpand: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    AppTooltip(tooltip) {
+        Column(
+            modifier = Modifier
+                .width(28.dp)
+                .fillMaxHeight()
+                .clip(AppDimens.RadiusCard)
+                .background(if (hovered) EditorColors.Hover else EditorColors.Panel)
+                .border(
+                    width = 0.8.dp,
+                    color = if (hovered) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider,
+                    shape = AppDimens.RadiusCard,
+                )
+                .hoverable(interaction)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onExpand,
+                )
+                .padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = expandIcon,
+                contentDescription = tooltip,
+                tint = if (hovered) EditorColors.Accent else EditorColors.TextSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                label.forEach { ch ->
+                    Text(
+                        text = ch.toString(),
+                        color = if (hovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
+    val overlayFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { overlayFocus.requestFocus() }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .focusRequester(overlayFocus)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .testTag("editor_shortcut_help_overlay"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 380.dp, max = 580.dp)
+                .fillMaxWidth(0.84f)
+                .heightIn(max = 580.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(EditorColors.OverlaySurface)
+                .border(0.9.dp, EditorColors.Divider, RoundedCornerShape(14.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "工作台快捷键速查",
+                        color = EditorColors.TextPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "光标位于搜索框或数字输入框时，单键自动让行文字输入",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                DesktopGhostButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.height(28.dp),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("关闭 (Esc)", fontSize = 11.sp)
+                }
+            }
+
+            HorizontalDivider(color = EditorColors.Divider, thickness = 0.7.dp)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ShortcutHelpGroup(
+                        title = "播放与导航",
+                        entries = listOf(
+                            "Space" to "播放 / 暂停预览",
+                            "J / K / L" to "倒放减速 / 暂停 / 倍速",
+                            "← / →" to "逐帧微调（±33ms）",
+                            "Shift + ← / →" to "大步快退 / 快进（±1s）",
+                            "[ / ] / ↑ / ↓" to "跳到上一 / 下一接缝",
+                            "Home / End" to "跳到开头 / 末尾",
+                        ),
+                    )
+                    ShortcutHelpGroup(
+                        title = "标记与视图",
+                        entries = listOf(
+                            "I / O" to "设导出入点 / 出点",
+                            "Alt + X" to "清除入出点标记",
+                            "N" to "切换时间线磁吸",
+                            "Ctrl + = / - / 0" to "放大 / 缩小 / 全片适配",
+                        ),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ShortcutHelpGroup(
+                        title = "剪辑与片段",
+                        entries = listOf(
+                            "S / Ctrl + B" to "在播放头处分割",
+                            "Q / W" to "裁剪至播放头左 / 右侧",
+                            "V / M" to "隐藏/启用 · 静音/恢复",
+                            "Ctrl + D" to "复制选中片段",
+                            "Ctrl + A" to "全选时间线片段",
+                            "Delete / Backspace" to "删除选中片段",
+                        ),
+                    )
+                    ShortcutHelpGroup(
+                        title = "草稿与帮助",
+                        entries = listOf(
+                            "Ctrl + Z / Ctrl + Y" to "撤销 / 重做（含字幕/口播）",
+                            "Ctrl + S" to "立即保存草稿",
+                            "?" to "打开或关闭快捷键速查",
+                            "Esc" to "逐级退阶浮层/多选/标记或返回",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutHelpGroup(
+    title: String,
+    entries: List<Pair<String, String>>,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = title,
+            color = EditorColors.Accent,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        entries.forEach { (keys, desc) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = desc,
+                    color = EditorColors.TextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Text(
+                    text = keys,
+                    color = EditorColors.TextPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TabularNumberStyle,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(EditorColors.Raised)
+                        .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
     }
 }

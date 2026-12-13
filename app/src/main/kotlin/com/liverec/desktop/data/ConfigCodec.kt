@@ -139,6 +139,7 @@ internal object ConfigCodec {
         if (config.libraryRoomOrder.isNotEmpty()) {
             put("libraryRoomOrder", JSONArray(config.libraryRoomOrder))
         }
+        encodeClipEditorLayout(this, config.clipEditorLayout)
     }
 
     fun decodeConfig(json: JSONObject): MonitorConfig {
@@ -357,6 +358,7 @@ internal object ConfigCodec {
             legacyCollapseDuplicates = decodedFilterDuplicate,
         ),
         libraryRoomOrder = decodeStringList(json.optJSONArray("libraryRoomOrder")),
+        clipEditorLayout = decodeClipEditorLayout(json.optJSONObject("clipEditorLayout")),
     ).sanitized()
     }
 
@@ -526,6 +528,10 @@ internal object ConfigCodec {
                 put("showNormal", clean.showNormal)
                 put("showSuperChat", clean.showSuperChat)
                 put("offsetMillis", clean.offsetMillis)
+                put("displayMode", clean.displayMode.id)
+                put("chatWidthRatio", kotlin.math.round(clean.chatWidthRatio * 1000.0) / 1000.0)
+                put("chatShowUser", clean.chatShowUser)
+                put("chatFadeTop", clean.chatFadeTop)
             },
         )
     }
@@ -540,6 +546,10 @@ internal object ConfigCodec {
             showNormal = json.optBoolean("showNormal", true),
             showSuperChat = json.optBoolean("showSuperChat", true),
             offsetMillis = json.optLong("offsetMillis", DanmakuStyleConfig.DEFAULT_OFFSET_MILLIS),
+            displayMode = DanmakuDisplayMode.fromId(json.optString("displayMode", "")),
+            chatWidthRatio = json.optDouble("chatWidthRatio", DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO.toDouble()).toFloat(),
+            chatShowUser = json.optBoolean("chatShowUser", true),
+            chatFadeTop = json.optBoolean("chatFadeTop", true),
         ).sanitized()
     }
 
@@ -593,6 +603,46 @@ internal object ConfigCodec {
             minTextLength = json.optInt("minTextLength", 0),
             maxTextLength = json.optInt("maxTextLength", 0),
             maxPerSecond = json.optInt("maxPerSecond", 0),
+        ).sanitized()
+    }
+
+    private fun encodeClipEditorLayout(root: JSONObject, layout: ClipEditorLayoutPrefs) {
+        val clean = layout.sanitized()
+        if (clean == ClipEditorLayoutPrefs()) return
+        root.put(
+            "clipEditorLayout",
+            JSONObject().apply {
+                put("leftCollapsed", clean.leftCollapsed)
+                put("inspectorCollapsed", clean.inspectorCollapsed)
+                put("stageFraction", clean.stageFraction.toDouble())
+                put("materialWeight", clean.materialWeight.toDouble())
+                put("previewWeight", clean.previewWeight.toDouble())
+                put("inspectorWeight", clean.inspectorWeight.toDouble())
+            },
+        )
+    }
+
+    private fun decodeClipEditorLayout(json: JSONObject?): ClipEditorLayoutPrefs {
+        if (json == null) return ClipEditorLayoutPrefs()
+        return ClipEditorLayoutPrefs(
+            leftCollapsed = json.optBoolean("leftCollapsed", false),
+            inspectorCollapsed = json.optBoolean("inspectorCollapsed", false),
+            stageFraction = json.optDouble(
+                "stageFraction",
+                ClipEditorLayoutPrefs.DEFAULT_STAGE_FRACTION.toDouble(),
+            ).toFloat(),
+            materialWeight = json.optDouble(
+                "materialWeight",
+                ClipEditorLayoutPrefs.DEFAULT_MATERIAL_WEIGHT.toDouble(),
+            ).toFloat(),
+            previewWeight = json.optDouble(
+                "previewWeight",
+                ClipEditorLayoutPrefs.DEFAULT_PREVIEW_WEIGHT.toDouble(),
+            ).toFloat(),
+            inspectorWeight = json.optDouble(
+                "inspectorWeight",
+                ClipEditorLayoutPrefs.DEFAULT_INSPECTOR_WEIGHT.toDouble(),
+            ).toFloat(),
         ).sanitized()
     }
 

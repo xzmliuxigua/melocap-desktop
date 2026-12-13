@@ -63,6 +63,7 @@ import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
@@ -2177,6 +2178,134 @@ internal fun DanmakuSettingsTab(
 
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
+        // 弹幕显示形式（传统滚动 / 右侧聊天流）
+        val isChatMode = safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("弹幕显示形式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = if (isChatMode) {
+                        "右侧悬浮聊天流（礼物/上舰融入右侧，SC 保留左下角；外部 .ass 字幕仍保持传统滚动）"
+                    } else {
+                        "传统横向滚动弹幕（画幅上方轨道）"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DesktopFilterPill(
+                    selected = !isChatMode,
+                    onClick = { updateStyle(safeStyle.copy(displayMode = DanmakuDisplayMode.SCROLLING)) },
+                    label = "传统滚动",
+                    modifier = Modifier.testTag("settings-danmaku-mode-scrolling"),
+                )
+                DesktopFilterPill(
+                    selected = isChatMode,
+                    onClick = { updateStyle(safeStyle.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)) },
+                    label = "右侧聊天流",
+                    modifier = Modifier.testTag("settings-danmaku-mode-chat_stream"),
+                )
+            }
+        }
+
+        if (isChatMode) {
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            val widthPct = (safeStyle.chatWidthRatio * 100f).roundToInt()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("聊天流列宽占比", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = "$widthPct%",
+                        style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleColors.Accent,
+                    )
+                }
+                SettingsDanmakuSlider(
+                    value = safeStyle.chatWidthRatio,
+                    valueRange = DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO..DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
+                    onValueChange = { raw ->
+                        val stepped = ((raw * 50f).roundToInt() / 50f)
+                            .coerceIn(DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO, DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO)
+                        updateStyle(safeStyle.copy(chatWidthRatio = stepped))
+                    },
+                    modifier = Modifier.testTag("settings-danmaku-chat-width-slider"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0.18f to "18%", 0.24f to "24%", 0.30f to "30%", 0.36f to "36%").forEach { (ratio, label) ->
+                        DesktopFilterPill(
+                            selected = abs(safeStyle.chatWidthRatio - ratio) < 0.015f,
+                            onClick = { updateStyle(safeStyle.copy(chatWidthRatio = ratio)) },
+                            label = label,
+                            modifier = Modifier.testTag("settings-danmaku-chat-width-$label"),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("显示发送者彩色昵称", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "固定生成高对比彩色昵称；匿名、* 与 (xN) 折叠消息自动隐藏昵称",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                DesktopSwitch(
+                    checked = safeStyle.chatShowUser,
+                    onCheckedChange = { updateStyle(safeStyle.copy(chatShowUser = it)) },
+                    modifier = Modifier.testTag("settings-danmaku-chat-show-user"),
+                )
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("顶部边缘平滑渐隐", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "聊天流最上方消息随高度渐隐消失，不生硬截断",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                DesktopSwitch(
+                    checked = safeStyle.chatFadeTop,
+                    onCheckedChange = { updateStyle(safeStyle.copy(chatFadeTop = it)) },
+                    modifier = Modifier.testTag("settings-danmaku-chat-fade-top"),
+                )
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
         // 字号大小
         val fontPct = (safeStyle.fontScale * 100f).roundToInt()
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2263,16 +2392,24 @@ internal fun DanmakuSettingsTab(
 
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-        // 显示区域
+        // 显示区域 / 聊天流高度
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("弹幕显示区域", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    text = "当前占用画面上方 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}",
+                    text = if (isChatMode) "聊天流垂直高度" else "弹幕显示区域",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = if (isChatMode) {
+                        "当前占右侧画面高度 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}"
+                    } else {
+                        "当前占用画面上方 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}"
+                    },
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                     color = AppleColors.LabelSecondary,
                 )
@@ -2294,17 +2431,30 @@ internal fun DanmakuSettingsTab(
 
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-        // 滚动速度
+        // 滚动速度 / 上推节奏
         val travelSec = String.format(Locale.ROOT, "%.1f 秒", DanmakuLayout.travelMillisFor(safeStyle.speedFactor) / 1000.0)
+        val chatStaySec = String.format(
+            Locale.ROOT,
+            "%.0f 秒",
+            (DanmakuChatLayout.BASE_WINDOW_MILLIS / safeStyle.speedFactor.toDouble()).coerceIn(8_000.0, 45_000.0) / 1000.0,
+        )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("弹幕滚动速度", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    text = "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 滚屏 $travelSec",
+                    text = if (isChatMode) "聊天流上推节奏" else "弹幕滚动速度",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = if (isChatMode) {
+                        "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 停留 $chatStaySec"
+                    } else {
+                        "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 滚屏 $travelSec"
+                    },
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.Accent,
@@ -2344,9 +2494,17 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("显示常规滚动弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "同步控制播放器预览与弹幕硬压制中的普通滚动弹幕轨",
+                    text = if (isChatMode) "显示常规聊天与礼物弹幕" else "显示常规滚动弹幕",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = if (isChatMode) {
+                        "同步控制播放器预览与硬压制中的右侧聊天与礼物消息"
+                    } else {
+                        "同步控制播放器预览与弹幕硬压制中的普通滚动弹幕轨"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )

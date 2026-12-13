@@ -96,3 +96,112 @@ fun clampThreeColumnWeights(
     val sum = (m + p + i).coerceAtLeast(0.001f)
     return Triple(m / sum, p / sum, i / sum)
 }
+
+/**
+ * 折叠/展开左右边栏后计算当前安全渲染权重；存储权重保持三栏总和 = 1f 以便展开恢复原宽。
+ */
+fun resolveVisibleThreeColumnWeights(
+    material: Float,
+    preview: Float,
+    inspector: Float,
+    leftCollapsed: Boolean,
+    inspectorCollapsed: Boolean,
+): Triple<Float, Float, Float> {
+    val safeM = material.takeIf { it.isFinite() } ?: 0.22f
+    val safeP = preview.takeIf { it.isFinite() } ?: 0.54f
+    val safeI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val activeM = if (leftCollapsed) 0f else safeM.coerceAtLeast(0.08f)
+    val activeI = if (inspectorCollapsed) 0f else safeI.coerceAtLeast(0.08f)
+    val baseP = (safeP + (if (leftCollapsed) safeM.coerceAtLeast(0f) else 0f) + (if (inspectorCollapsed) safeI.coerceAtLeast(0f) else 0f))
+        .coerceAtLeast(0.20f)
+    val sum = (activeM + baseP + activeI).coerceAtLeast(0.001f)
+    return Triple(activeM / sum, baseP / sum, activeI / sum)
+}
+
+/** 拖动左侧分隔条（仅在左栏展开时可用）：右栏收起时只调左栏并保底中间预览，且严格守恒 `m + p + i == 1f`。 */
+fun dragLeftPanelSplitter(
+    material: Float,
+    preview: Float,
+    inspector: Float,
+    delta: Float,
+    minMaterial: Float,
+    minPreview: Float,
+    minInspector: Float,
+    inspectorCollapsed: Boolean,
+): Triple<Float, Float, Float> {
+    val safeDelta = delta.takeIf { it.isFinite() } ?: 0f
+    val rawM = material.takeIf { it.isFinite() } ?: 0.22f
+    val rawP = preview.takeIf { it.isFinite() } ?: 0.54f
+    val rawI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val needsNormalize = !material.isFinite() || !preview.isFinite() || !inspector.isFinite() ||
+        kotlin.math.abs((rawM + rawP + rawI) - 1f) > 1e-3f
+    val (safeM, safeP, safeI) = if (needsNormalize) {
+        clampThreeColumnWeights(rawM, rawP, rawI, minMaterial, minPreview, minInspector)
+    } else {
+        Triple(rawM, rawP, rawI)
+    }
+    return if (!inspectorCollapsed) {
+        val (m, p) = shiftWeights(
+            left = safeM,
+            right = safeP,
+            delta = safeDelta,
+            leftRange = minMaterial..0.55f,
+            rightRange = minPreview..0.82f,
+        )
+        Triple(m, p, safeI)
+    } else {
+        val fixedI = safeI.coerceIn(minInspector, 0.52f)
+        val maxMaterial = (1f - fixedI - minPreview).coerceAtLeast(minMaterial).coerceAtMost(0.55f)
+        val nextM = (safeM + safeDelta).coerceIn(minMaterial, maxMaterial)
+        val nextP = 1f - fixedI - nextM
+        if (nextP < minPreview - 1e-4f || kotlin.math.abs(nextM + nextP + fixedI - 1f) > 1e-3f) {
+            clampThreeColumnWeights(nextM, nextP.coerceAtLeast(minPreview), fixedI, minMaterial, minPreview, minInspector)
+        } else {
+            Triple(nextM, nextP.coerceAtLeast(0.01f), fixedI)
+        }
+    }
+}
+
+/** 拖动右侧分隔条（仅在右栏展开时可用）：左栏收起时只调右栏并保底中间预览，且严格守恒 `m + p + i == 1f`。 */
+fun dragRightPanelSplitter(
+    material: Float,
+    preview: Float,
+    inspector: Float,
+    delta: Float,
+    minMaterial: Float,
+    minPreview: Float,
+    minInspector: Float,
+    leftCollapsed: Boolean,
+): Triple<Float, Float, Float> {
+    val safeDelta = delta.takeIf { it.isFinite() } ?: 0f
+    val rawM = material.takeIf { it.isFinite() } ?: 0.22f
+    val rawP = preview.takeIf { it.isFinite() } ?: 0.54f
+    val rawI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val needsNormalize = !material.isFinite() || !preview.isFinite() || !inspector.isFinite() ||
+        kotlin.math.abs((rawM + rawP + rawI) - 1f) > 1e-3f
+    val (safeM, safeP, safeI) = if (needsNormalize) {
+        clampThreeColumnWeights(rawM, rawP, rawI, minMaterial, minPreview, minInspector)
+    } else {
+        Triple(rawM, rawP, rawI)
+    }
+    return if (!leftCollapsed) {
+        val (p, i) = shiftWeights(
+            left = safeP,
+            right = safeI,
+            delta = safeDelta,
+            leftRange = minPreview..0.82f,
+            rightRange = minInspector..0.48f,
+        )
+        Triple(safeM, p, i)
+    } else {
+        val fixedM = safeM.coerceIn(minMaterial, 0.58f)
+        val maxInspector = (1f - fixedM - minPreview).coerceAtLeast(minInspector).coerceAtMost(0.48f)
+        val nextI = (safeI - safeDelta).coerceIn(minInspector, maxInspector)
+        val nextP = 1f - fixedM - nextI
+        if (nextP < minPreview - 1e-4f || kotlin.math.abs(fixedM + nextP + nextI - 1f) > 1e-3f) {
+            clampThreeColumnWeights(fixedM, nextP.coerceAtLeast(minPreview), nextI, minMaterial, minPreview, minInspector)
+        } else {
+            Triple(fixedM, nextP.coerceAtLeast(0.01f), nextI)
+        }
+    }
+}

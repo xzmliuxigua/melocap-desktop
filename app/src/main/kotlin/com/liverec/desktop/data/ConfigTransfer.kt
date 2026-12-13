@@ -36,11 +36,12 @@ internal object ConfigTransfer {
                 remove("recordingRootPath")
                 remove("ffmpegPath")
                 remove("customPlayerPath")
-                // 全局热键、纯内存缓冲策略与媒体库卡片自定义顺序仅保存在本机，不随跨端配置传播。
+                // 全局热键、纯内存缓冲策略、媒体库排序与剪辑工作台布局仅保存在本机，不随跨端配置传播。
                 remove("replayHotkeyEnabled")
                 remove("replayHotkey")
                 remove("replayBufferStorageMode")
                 remove("libraryRoomOrder")
+                remove("clipEditorLayout")
                 remove("subtitleAsrApiKey")
                 remove("subtitleTranslateApiKey")
                 optJSONArray("aiProfiles")?.let { arr ->
@@ -91,6 +92,7 @@ internal object ConfigTransfer {
         val decoded = imported.config ?: return local
         val cRaw = raw.optJSONObject("cleanup")
         val rcRaw = raw.optJSONObject("replayCleanup")
+        val dsRaw = raw.optJSONObject("danmakuStyle")
         val hasSuperChatKey = raw.has("recordDanmakuSuperChat") || raw.has("recordSuperChat") || raw.has("recordSc")
         val importedFilter = raw.optJSONObject("danmakuFilter")
         val resolvedCollapseDuplicates = when {
@@ -170,7 +172,23 @@ internal object ConfigTransfer {
             subtitleRecognizeOnly = if (raw.has("subtitleRecognizeOnly")) decoded.subtitleRecognizeOnly else local.subtitleRecognizeOnly,
             subtitleModel = if (raw.has("subtitleModel")) decoded.subtitleModel else local.subtitleModel,
             subtitleStyle = if (raw.has("subtitleStyle")) decoded.subtitleStyle else local.subtitleStyle,
-            danmakuStyle = if (raw.has("danmakuStyle")) decoded.danmakuStyle else local.danmakuStyle,
+            danmakuStyle = if (dsRaw != null) {
+                local.danmakuStyle.copy(
+                    fontScale = if (dsRaw.has("fontScale")) decoded.danmakuStyle.fontScale else local.danmakuStyle.fontScale,
+                    opacity = if (dsRaw.has("opacity")) decoded.danmakuStyle.opacity else local.danmakuStyle.opacity,
+                    areaRatio = if (dsRaw.has("areaRatio")) decoded.danmakuStyle.areaRatio else local.danmakuStyle.areaRatio,
+                    speedFactor = if (dsRaw.has("speedFactor")) decoded.danmakuStyle.speedFactor else local.danmakuStyle.speedFactor,
+                    showNormal = if (dsRaw.has("showNormal")) decoded.danmakuStyle.showNormal else local.danmakuStyle.showNormal,
+                    showSuperChat = if (dsRaw.has("showSuperChat")) decoded.danmakuStyle.showSuperChat else local.danmakuStyle.showSuperChat,
+                    offsetMillis = if (dsRaw.has("offsetMillis")) decoded.danmakuStyle.offsetMillis else local.danmakuStyle.offsetMillis,
+                    displayMode = if (dsRaw.has("displayMode")) decoded.danmakuStyle.displayMode else local.danmakuStyle.displayMode,
+                    chatWidthRatio = if (dsRaw.has("chatWidthRatio")) decoded.danmakuStyle.chatWidthRatio else local.danmakuStyle.chatWidthRatio,
+                    chatShowUser = if (dsRaw.has("chatShowUser")) decoded.danmakuStyle.chatShowUser else local.danmakuStyle.chatShowUser,
+                    chatFadeTop = if (dsRaw.has("chatFadeTop")) decoded.danmakuStyle.chatFadeTop else local.danmakuStyle.chatFadeTop,
+                ).sanitized()
+            } else {
+                local.danmakuStyle
+            },
             danmakuFilter = if (raw.has("danmakuFilter")) {
                 decoded.danmakuFilter.copy(collapseDuplicates = resolvedCollapseDuplicates)
             } else {
@@ -192,8 +210,9 @@ internal object ConfigTransfer {
                     preferKeepHighValue = if (rcRaw.has("preferKeepHighValue")) decoded.replayCleanup.preferKeepHighValue else local.replayCleanup.preferKeepHighValue,
                 )
             } else local.replayCleanup,
-            // 媒体库首页卡片排序属于本机视图习惯，导入配置时保留本地顺序。
+            // 媒体库卡片排序与剪辑工作台布局属于本机视图习惯，导入配置时保留本地设置。
             libraryRoomOrder = local.libraryRoomOrder,
+            clipEditorLayout = local.clipEditorLayout,
         ).sanitized()
     }
 
