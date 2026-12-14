@@ -120,7 +120,7 @@ private val AREA_RATIO_OPTIONS = listOf(
 private val FONT_SCALE_PRESETS = listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%")
 private val OPACITY_PRESETS = listOf(0.40f to "40%", 0.65f to "65%", 0.85f to "85%", 1.0f to "100%")
 private val SPEED_PRESETS = listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.25f to "1.25x", 1.5f to "1.5x")
-private val CHAT_WIDTH_PRESETS = listOf(0.18f to "18%", 0.24f to "24%", 0.30f to "30%", 0.36f to "36%")
+private val CHAT_WIDTH_PRESETS = listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%")
 private val DUPLICATE_WINDOW_PRESETS = DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.map { it to "${it / 1000L}s" }
 private val DENSITY_LIMIT_PRESETS = listOf(0 to "不限", 5 to "5/s", 10 to "10/s", 20 to "20/s", 30 to "30/s")
 
@@ -212,6 +212,7 @@ fun DanmakuControlPopover(
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onFilterChange: (DanmakuFilterConfig) -> Unit,
     onTextEditingChange: (Boolean) -> Unit = {},
+    onStartChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
 ) {
     if (!expanded) return
@@ -255,6 +256,12 @@ fun DanmakuControlPopover(
             onFilterChange = onFilterChange,
             onClose = onDismissRequest,
             onTextEditingChange = onTextEditingChange,
+            onStartChatAdjust = onStartChatAdjust?.let { start ->
+                {
+                    onDismissRequest()
+                    start()
+                }
+            },
             initialTab = initialTab,
             maxHeight = 528.dp,
         )
@@ -276,6 +283,7 @@ fun DanmakuControlPanel(
     onFilterChange: (DanmakuFilterConfig) -> Unit,
     onClose: (() -> Unit)? = null,
     onTextEditingChange: (Boolean) -> Unit = {},
+    onStartChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
     maxHeight: androidx.compose.ui.unit.Dp = 560.dp,
     modifier: Modifier = Modifier,
@@ -405,6 +413,7 @@ fun DanmakuControlPanel(
                         DanmakuControlTab.STYLE -> DanmakuStyleSection(
                             style = cleanStyle,
                             onStyleChange = { onStyleChange(it.sanitized()) },
+                            onStartChatAdjust = onStartChatAdjust,
                         )
                         DanmakuControlTab.FILTER -> DanmakuFilterSection(
                             filter = cleanFilter,
@@ -429,6 +438,7 @@ fun DanmakuControlPanel(
 private fun DanmakuStyleSection(
     style: DanmakuStyleConfig,
     onStyleChange: (DanmakuStyleConfig) -> Unit,
+    onStartChatAdjust: (() -> Unit)? = null,
 ) {
     val sliderColors = SliderDefaults.colors(
         thumbColor = EditorColors.Accent,
@@ -509,6 +519,30 @@ private fun DanmakuStyleSection(
                             label = label,
                             selected = abs(clean.chatWidthRatio - preset) < 0.015f,
                             onClick = { onStyleChange(clean.copy(chatWidthRatio = preset)) },
+                        )
+                    }
+                }
+            }
+            if (onStartChatAdjust != null || clean.hasCustomChatPosition) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onStartChatAdjust != null) {
+                        PopoverOptionChip(
+                            label = "画面内拖拽调位置与大小",
+                            selected = true,
+                            onClick = onStartChatAdjust,
+                            modifier = Modifier.weight(1f).testTag("editor-danmaku-chat-adjust-btn"),
+                        )
+                    }
+                    if (clean.hasCustomChatPosition) {
+                        PopoverOptionChip(
+                            label = "恢复默认位置",
+                            selected = false,
+                            onClick = { onStyleChange(clean.resetChatLayout()) },
+                            modifier = Modifier.testTag("editor-danmaku-chat-reset-pos"),
                         )
                     }
                 }

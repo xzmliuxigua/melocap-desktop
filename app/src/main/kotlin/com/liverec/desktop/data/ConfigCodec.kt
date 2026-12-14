@@ -532,12 +532,24 @@ internal object ConfigCodec {
                 put("chatWidthRatio", kotlin.math.round(clean.chatWidthRatio * 1000.0) / 1000.0)
                 put("chatShowUser", clean.chatShowUser)
                 put("chatFadeTop", clean.chatFadeTop)
+                put("chatPosX", clean.chatPosX?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
+                put("chatPosY", clean.chatPosY?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
             },
         )
     }
 
     internal fun decodeDanmakuStyle(json: JSONObject?): DanmakuStyleConfig {
         if (json == null) return DanmakuStyleConfig()
+        val posX = if (json.has("chatPosX") && !json.isNull("chatPosX")) {
+            json.optDouble("chatPosX", Double.NaN).toFloat().takeIf { it.isFinite() }
+        } else {
+            null
+        }
+        val posY = if (json.has("chatPosY") && !json.isNull("chatPosY")) {
+            json.optDouble("chatPosY", Double.NaN).toFloat().takeIf { it.isFinite() }
+        } else {
+            null
+        }
         return DanmakuStyleConfig(
             fontScale = json.optDouble("fontScale", DanmakuStyleConfig.DEFAULT_FONT_SCALE.toDouble()).toFloat(),
             opacity = json.optDouble("opacity", DanmakuStyleConfig.DEFAULT_OPACITY.toDouble()).toFloat(),
@@ -550,6 +562,8 @@ internal object ConfigCodec {
             chatWidthRatio = json.optDouble("chatWidthRatio", DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO.toDouble()).toFloat(),
             chatShowUser = json.optBoolean("chatShowUser", true),
             chatFadeTop = json.optBoolean("chatFadeTop", true),
+            chatPosX = posX,
+            chatPosY = posY,
         ).sanitized()
     }
 

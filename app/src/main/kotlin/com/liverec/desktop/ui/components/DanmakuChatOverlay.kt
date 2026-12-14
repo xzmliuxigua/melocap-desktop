@@ -37,12 +37,35 @@ import com.liverec.desktop.danmaku.ChatBodyLine
 import com.liverec.desktop.danmaku.ChatBodyRun
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.GiftMeta
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import kotlin.math.roundToInt
 
 private const val CHAT_CACHE_CAPACITY = 256
+
+private val SAMPLE_CHAT_PREVIEW_ITEMS: List<DanmakuItem> = listOf(
+    DanmakuItem(atMillis = 1_000L, text = "这波操作太秀了哈哈哈哈", user = "草莓汽水", uid = 1001L),
+    DanmakuItem(
+        atMillis = 1_600L,
+        text = "小花花×3",
+        user = "海风舰长",
+        uid = 2002L,
+        kind = DanmakuKind.GIFT,
+        gift = GiftMeta(
+            sourcePlatform = PlatformId.BILIBILI.key,
+            giftName = "小花花",
+            count = 3,
+            coinType = "gold",
+            totalCoin = 3_000,
+        ),
+        price = 3,
+    ),
+    DanmakuItem(atMillis = 2_200L, text = "拖框挪位置、拽边角调大小，预览和成片 1:1 一致", user = "夜宵选手", uid = 3003L),
+    DanmakuItem(atMillis = 2_800L, text = "666666 前排围观！", user = "午后红茶", uid = 4004L),
+)
 
 private data class MeasuredChatEntry(
     val userLayout: TextLayoutResult?,
@@ -75,6 +98,7 @@ fun DanmakuChatOverlay(
     emoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
     sessionPlatform: PlatformId? = null,
     includeGifts: Boolean = true,
+    showSampleWhenEmpty: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (viewportRect.width <= 1f || viewportRect.height <= 1f) return
@@ -87,7 +111,7 @@ fun DanmakuChatOverlay(
             sessionPlatform = sessionPlatform,
         )
     }
-    if (sortedItems.isEmpty()) return
+    if (sortedItems.isEmpty() && !showSampleWhenEmpty) return
 
     val metrics = remember(viewportRect, cleanStyle) {
         DanmakuChatLayout.metricsFor(
@@ -264,11 +288,18 @@ fun DanmakuChatOverlay(
                 },
         ) {
             val nowMs = playheadMsProvider()
-            val visible = DanmakuChatLayout.visibleChatWindow(
-                sortedItems = sortedItems,
-                nowMillis = nowMs,
-                windowMillis = metrics.windowMillis,
-            )
+            val realVisible = if (sortedItems.isNotEmpty()) {
+                DanmakuChatLayout.visibleChatWindow(
+                    sortedItems = sortedItems,
+                    nowMillis = nowMs,
+                    windowMillis = metrics.windowMillis,
+                )
+            } else {
+                emptyList()
+            }
+            val usingSample = realVisible.isEmpty() && showSampleWhenEmpty
+            val visible = if (usingSample) SAMPLE_CHAT_PREVIEW_ITEMS else realVisible
+            val effectiveNowMs = if (usingSample) 3_600L else nowMs
             if (visible.isEmpty()) return@Canvas
 
             val measured = visible.map(::measureChatEntry)
@@ -276,7 +307,7 @@ fun DanmakuChatOverlay(
             val newestMeasured = measured.lastOrNull()
             val pushDownPx = DanmakuChatLayout.computeEnterPushPx(
                 newestItemAtMillis = newest?.atMillis,
-                nowMillis = nowMs,
+                nowMillis = effectiveNowMs,
                 enterAnimMillis = metrics.enterAnimMillis,
                 newestSlotHeightPx = (newestMeasured?.totalHeightPx ?: 0f) + metrics.itemGapPx,
             )

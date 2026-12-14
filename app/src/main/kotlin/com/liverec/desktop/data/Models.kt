@@ -328,7 +328,21 @@ data class DanmakuStyleConfig(
     val chatShowUser: Boolean = true,
     /** 右侧聊天流顶部边缘是否平滑渐隐消失。 */
     val chatFadeTop: Boolean = true,
+    /** 聊天流左边缘相对视频内容宽度的归一化比例（`0f..1f`，`null` 表示默认贴右下角）。 */
+    val chatPosX: Float? = null,
+    /** 聊天流顶边缘相对视频内容高度的归一化比例（`0f..1f`，`null` 表示默认贴右下角）。 */
+    val chatPosY: Float? = null,
 ) {
+    val hasCustomChatPosition: Boolean
+        get() = chatPosX != null || chatPosY != null
+
+    fun resetChatLayout(): DanmakuStyleConfig = copy(
+        chatPosX = null,
+        chatPosY = null,
+        chatWidthRatio = DEFAULT_CHAT_WIDTH_RATIO,
+        areaRatio = DEFAULT_AREA_RATIO,
+    )
+
     fun sanitized(): DanmakuStyleConfig = copy(
         fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
         opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
@@ -338,6 +352,8 @@ data class DanmakuStyleConfig(
         chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
             ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
             ?: DEFAULT_CHAT_WIDTH_RATIO,
+        chatPosX = chatPosX?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+        chatPosY = chatPosY?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
     )
 
     companion object {
@@ -362,7 +378,7 @@ data class DanmakuStyleConfig(
         const val DEFAULT_OFFSET_MILLIS = 0L
 
         const val MIN_CHAT_WIDTH_RATIO = 0.16f
-        const val MAX_CHAT_WIDTH_RATIO = 0.38f
+        const val MAX_CHAT_WIDTH_RATIO = 0.55f
         const val DEFAULT_CHAT_WIDTH_RATIO = 0.24f
     }
 }

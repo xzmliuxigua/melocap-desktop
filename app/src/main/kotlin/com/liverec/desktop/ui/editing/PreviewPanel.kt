@@ -98,6 +98,7 @@ import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.translate.SubtitleTrack
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay
 import com.liverec.desktop.ui.components.DanmakuChatOverlay
 import com.liverec.desktop.ui.player.WebSuperChatStack
 import com.liverec.desktop.ui.theme.AppDimens
@@ -236,6 +237,11 @@ fun PreviewPanel(
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)? = null,
     shuttleSpeed: Float = 0f,
     currentSliceDisabled: Boolean = false,
+    chatAdjusting: Boolean = false,
+    onChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatAdjustReset: (() -> Unit)? = null,
+    onChatAdjustDone: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -274,6 +280,11 @@ fun PreviewPanel(
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
             currentSliceDisabled = currentSliceDisabled,
+            chatAdjusting = chatAdjusting,
+            onChatStylePreview = onChatStylePreview,
+            onChatStyleCommit = onChatStyleCommit,
+            onChatAdjustReset = onChatAdjustReset,
+            onChatAdjustDone = onChatAdjustDone,
             onTogglePlay = onTogglePlay,
         )
     }
@@ -311,6 +322,11 @@ fun PreviewPanel(
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)? = null,
     shuttleSpeed: Float = 0f,
     currentSliceDisabled: Boolean = false,
+    chatAdjusting: Boolean = false,
+    onChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatAdjustReset: (() -> Unit)? = null,
+    onChatAdjustDone: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     val frameState = rememberUpdatedState(frame)
@@ -349,6 +365,11 @@ fun PreviewPanel(
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
             currentSliceDisabled = currentSliceDisabled,
+            chatAdjusting = chatAdjusting,
+            onChatStylePreview = onChatStylePreview,
+            onChatStyleCommit = onChatStyleCommit,
+            onChatAdjustReset = onChatAdjustReset,
+            onChatAdjustDone = onChatAdjustDone,
             onTogglePlay = onTogglePlay,
         )
     }
@@ -372,6 +393,11 @@ private fun PreviewVideoViewport(
     canvasHeight: Int,
     shuttleSpeed: Float = 0f,
     currentSliceDisabled: Boolean = false,
+    chatAdjusting: Boolean = false,
+    onChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onChatAdjustReset: (() -> Unit)? = null,
+    onChatAdjustDone: (() -> Unit)? = null,
     onTogglePlay: (() -> Unit)? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
@@ -434,7 +460,8 @@ private fun PreviewVideoViewport(
             )
         }
 
-        if (showDanmaku && danmakuItems.isNotEmpty()) {
+        val activeChatAdjusting = showDanmaku && chatAdjusting && danmakuStyle.sanitized().displayMode == DanmakuDisplayMode.CHAT_STREAM
+        if (showDanmaku && (danmakuItems.isNotEmpty() || activeChatAdjusting)) {
             PreviewDanmakuOverlay(
                 items = danmakuItems,
                 playheadMsProvider = playheadMsProvider,
@@ -442,6 +469,7 @@ private fun PreviewVideoViewport(
                 contentWidth = contentSize.width,
                 contentHeight = contentSize.height,
                 emoteBitmaps = danmakuEmoteBitmaps,
+                showSampleWhenEmpty = activeChatAdjusting,
                 modifier = Modifier.testTag("preview_danmaku_overlay"),
             )
         }
@@ -453,10 +481,38 @@ private fun PreviewVideoViewport(
                 subtitleStyle = subtitleStyle,
                 frameWidth = contentSize.width,
                 frameHeight = contentSize.height,
-                subtitleAdjusting = subtitleAdjusting,
+                subtitleAdjusting = subtitleAdjusting && !activeChatAdjusting,
                 onSubtitlePositionChange = onSubtitlePositionChange,
                 modifier = Modifier.testTag("preview_subtitle_overlay"),
             )
+        }
+
+        if (activeChatAdjusting) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                val containerW = constraints.maxWidth.toFloat()
+                val containerH = constraints.maxHeight.toFloat()
+                if (containerW > 1f && containerH > 1f) {
+                    val contentRect = computePreviewVideoContentRect(
+                        containerWidth = containerW,
+                        containerHeight = containerH,
+                        contentWidth = contentSize.width,
+                        contentHeight = contentSize.height,
+                    )
+                    DanmakuChatAdjustOverlay(
+                        viewportRect = androidx.compose.ui.geometry.Rect(
+                            contentRect.left,
+                            contentRect.top,
+                            contentRect.right,
+                            contentRect.bottom,
+                        ),
+                        style = danmakuStyle,
+                        onStylePreview = { onChatStylePreview?.invoke(it) },
+                        onStyleCommit = { onChatStyleCommit?.invoke(it) },
+                        onReset = { onChatAdjustReset?.invoke() },
+                        onDone = onChatAdjustDone,
+                    )
+                }
+            }
         }
 
         if (currentSliceDisabled) {
@@ -517,6 +573,7 @@ private fun PreviewDanmakuOverlay(
     contentWidth: Int,
     contentHeight: Int,
     emoteBitmaps: Map<String, ImageBitmap>,
+    showSampleWhenEmpty: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
@@ -524,7 +581,7 @@ private fun PreviewDanmakuOverlay(
     val hasChatGifts = remember(items, isChatStream) {
         isChatStream && items.any { DanmakuChatLayout.isGiftOrMemberEvent(it) }
     }
-    if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts) return
+    if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts && !showSampleWhenEmpty) return
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val density = LocalDensity.current
@@ -556,6 +613,7 @@ private fun PreviewDanmakuOverlay(
                 style = safeStyle,
                 emoteBitmaps = emoteBitmaps,
                 includeGifts = true,
+                showSampleWhenEmpty = showSampleWhenEmpty,
             )
         } else if (safeStyle.showNormal) {
             PreviewScrollingDanmakuLayer(

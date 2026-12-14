@@ -1376,9 +1376,12 @@ fun PlayerDanmakuQuickControls(
     onToggleEnabled: () -> Unit,
     onOpenDanmakuSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    chatAdjusting: Boolean = false,
+    onAdjustChatLayout: (() -> Unit)? = null,
 ) {
     val activeFilterCount = remember(filter) { countActiveDanmakuFilters(filter) }
-    val styleBrief = remember(style) { formatDanmakuStyleBrief(style) }
+    val cleanStyle = remember(style) { style.sanitized() }
+    val styleBrief = remember(cleanStyle) { formatDanmakuStyleBrief(cleanStyle) }
     val toggleTooltip = buildString {
         append(if (enabled) "关闭弹幕" else "开启弹幕")
         append(" · ")
@@ -1423,6 +1426,15 @@ fun PlayerDanmakuQuickControls(
                         .background(EditorColors.Accent),
                 )
             }
+        }
+        if (cleanStyle.displayMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM && onAdjustChatLayout != null) {
+            PlayerPillButton(
+                text = if (chatAdjusting) "完成调位" else "调位置",
+                onClick = onAdjustChatLayout,
+                active = chatAdjusting,
+                tooltip = "直接在画面中拖拽调整聊天流位置与大小",
+                modifier = Modifier.testTag("player-danmaku-chat-adjust-quick"),
+            )
         }
     }
 }

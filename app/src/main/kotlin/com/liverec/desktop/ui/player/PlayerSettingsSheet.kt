@@ -155,6 +155,7 @@ fun PlayerSettingsSheet(
     boostSpeed: PlaybackBoostSpeed = PlaybackBoostSpeed.BOOST_2X,
     onBoostSpeed: (PlaybackBoostSpeed) -> Unit = {},
     onOpenSubtitleStyle: (() -> Unit)? = null,
+    onStartChatAdjust: (() -> Unit)? = null,
     onOpenMediaInfo: (() -> Unit)? = null,
     initialTab: PlayerSettingsTab = PlayerSettingsTab.DANMAKU,
     filteredDanmakuCount: Int = 0,
@@ -309,6 +310,12 @@ fun PlayerSettingsSheet(
                             onDanmakuOn = onDanmakuOn,
                             onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
                             onFilterChange = { onDanmakuFilterChange(it.sanitized()) },
+                            onStartChatAdjust = onStartChatAdjust?.let { start ->
+                                {
+                                    onDismiss()
+                                    start()
+                                }
+                            },
                             onFieldFocusChange = ::setFieldFocused,
                         )
                         SectionHeaderWithAction(title = "事件叠层", actionLabel = null, onAction = {})
@@ -514,6 +521,7 @@ private fun PlayerDanmakuSettingsBody(
     onDanmakuOn: (Boolean) -> Unit,
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onFilterChange: (DanmakuFilterConfig) -> Unit,
+    onStartChatAdjust: (() -> Unit)? = null,
     onFieldFocusChange: (fieldKey: String, focused: Boolean) -> Unit,
 ) {
     // 顶部状态概览条：实时显示过滤命中数与 1:1 同步说明
@@ -608,12 +616,35 @@ private fun PlayerDanmakuSettingsBody(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            listOf(0.18f to "18%", 0.24f to "24%", 0.30f to "30%", 0.36f to "36%").forEach { (ratio, label) ->
+            listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%").forEach { (ratio, label) ->
                 SheetChip(
                     label = label,
                     selected = abs(cleanStyle.chatWidthRatio - ratio) < 0.015f,
                     onClick = { onStyleChange(cleanStyle.copy(chatWidthRatio = ratio)) },
                     modifier = Modifier.testTag("player-danmaku-chat-width-$label"),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onStartChatAdjust != null) {
+                SheetChip(
+                    label = "画面内拖拽调位置与大小",
+                    selected = true,
+                    onClick = onStartChatAdjust,
+                    modifier = Modifier.weight(1f).testTag("player-danmaku-chat-adjust-btn"),
+                )
+            }
+            if (cleanStyle.hasCustomChatPosition) {
+                SheetChip(
+                    label = "恢复默认位置",
+                    selected = false,
+                    onClick = { onStyleChange(cleanStyle.resetChatLayout()) },
+                    modifier = Modifier.testTag("player-danmaku-chat-reset-pos"),
                 )
             }
         }

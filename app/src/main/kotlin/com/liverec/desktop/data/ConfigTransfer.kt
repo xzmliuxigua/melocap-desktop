@@ -185,6 +185,8 @@ internal object ConfigTransfer {
                     chatWidthRatio = if (dsRaw.has("chatWidthRatio")) decoded.danmakuStyle.chatWidthRatio else local.danmakuStyle.chatWidthRatio,
                     chatShowUser = if (dsRaw.has("chatShowUser")) decoded.danmakuStyle.chatShowUser else local.danmakuStyle.chatShowUser,
                     chatFadeTop = if (dsRaw.has("chatFadeTop")) decoded.danmakuStyle.chatFadeTop else local.danmakuStyle.chatFadeTop,
+                    chatPosX = if (dsRaw.has("chatPosX")) decoded.danmakuStyle.chatPosX else local.danmakuStyle.chatPosX,
+                    chatPosY = if (dsRaw.has("chatPosY")) decoded.danmakuStyle.chatPosY else local.danmakuStyle.chatPosY,
                 ).sanitized()
             } else {
                 local.danmakuStyle

@@ -112,6 +112,8 @@ fun PlayerSurface(
     positionMillisProvider: (() -> Long)? = null,
     /** 聊天流模式下是否将礼物/大航海直接内联显示（避免与独立右下横幅重影）。 */
     giftBannersEnabled: Boolean = true,
+    /** 聊天流可视化调整态下，无可见弹幕时展示示例消息方便对齐。 */
+    chatShowSampleWhenEmpty: Boolean = false,
 ) {
     val latestFrame by rememberUpdatedState(frame)
     val latestPositionMillis by rememberUpdatedState(positionMillis)
@@ -165,7 +167,9 @@ fun PlayerSurface(
         )
 
         // ---- 弹幕层（严格裁切并锚定至实际视频内容矩形 (dx, dy, dw, dh)，与烧录 1:1 等比一致）----
-        if (danmakuEnabled && danmaku.isNotEmpty() && viewportRect.width > 0f && viewportRect.height > 0f) {
+        val renderChatStream = effectiveStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+            (danmaku.isNotEmpty() || chatShowSampleWhenEmpty)
+        if (danmakuEnabled && viewportRect.width > 0f && viewportRect.height > 0f && (danmaku.isNotEmpty() || renderChatStream)) {
             if (effectiveStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
                 val shiftedPositionProvider = remember(effectivePositionProvider, effectiveStyle.offsetMillis) {
                     if (effectiveStyle.offsetMillis == 0L) effectivePositionProvider
@@ -179,6 +183,7 @@ fun PlayerSurface(
                     emoteBitmaps = emoteBitmaps,
                     sessionPlatform = sessionPlatform,
                     includeGifts = giftBannersEnabled,
+                    showSampleWhenEmpty = chatShowSampleWhenEmpty,
                 )
             } else if (effectiveStyle.showNormal) {
                 DanmakuLayer(

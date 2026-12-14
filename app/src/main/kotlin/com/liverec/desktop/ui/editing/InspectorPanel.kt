@@ -377,6 +377,8 @@ fun InspectorPanel(
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     onOpenDanmakuSettings: (() -> Unit)? = null,
+    chatAdjusting: Boolean = false,
+    onStartChatAdjust: (() -> Unit)? = null,
     selectedCount: Int = if (selectedIndex in segments.indices) 1 else 0,
     onBatchMute: (() -> Unit)? = null,
     onBatchDisable: (() -> Unit)? = null,
@@ -543,6 +545,8 @@ fun InspectorPanel(
                             onSaveSubtitleStyle = onSaveSubtitleStyle,
                             onResetSubtitleStyle = onResetSubtitleStyle,
                             onOpenDanmakuSettings = onOpenDanmakuSettings,
+                            chatAdjusting = chatAdjusting,
+                            onStartChatAdjust = onStartChatAdjust,
                             onGoToExportTab = {
                                 currentTab = InspectorTab.EXPORT
                                 onSelectTab(InspectorTab.EXPORT)
@@ -650,6 +654,8 @@ private fun OverlayInspectorTab(
     onSaveSubtitleStyle: () -> Unit,
     onResetSubtitleStyle: () -> Unit,
     onOpenDanmakuSettings: (() -> Unit)?,
+    chatAdjusting: Boolean = false,
+    onStartChatAdjust: (() -> Unit)? = null,
     onGoToExportTab: () -> Unit,
 ) {
     InspectorCardGroup {
@@ -725,7 +731,16 @@ private fun OverlayInspectorTab(
                         style = TabularNumberStyle,
                     )
                 }
-                InspectorChip(label = "调整", selected = false, onClick = onOpenDanmakuSettings)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (cleanDanmakuStyle.displayMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM && onStartChatAdjust != null) {
+                        InspectorChip(
+                            label = if (chatAdjusting) "完成调位" else "调位置",
+                            selected = chatAdjusting,
+                            onClick = onStartChatAdjust,
+                        )
+                    }
+                    InspectorChip(label = "调整", selected = false, onClick = onOpenDanmakuSettings)
+                }
             }
             InspectorHairline()
         }

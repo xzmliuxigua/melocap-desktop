@@ -3,7 +3,21 @@ package com.liverec.desktop.danmaku
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
+import kotlin.math.abs
+import kotlin.math.round
 import kotlin.math.roundToLong
+
+/** 聊天流可视化缩放的 8 个拖拽手柄方位。 */
+enum class ChatResizeHandle(val id: String) {
+    TOP_LEFT("top_left"),
+    TOP("top"),
+    TOP_RIGHT("top_right"),
+    RIGHT("right"),
+    BOTTOM_RIGHT("bottom_right"),
+    BOTTOM("bottom"),
+    BOTTOM_LEFT("bottom_left"),
+    LEFT("left"),
+}
 
 /**
  * 右侧透明悬浮聊天流相对视频画幅的统一几何与节奏参数（播放器、剪辑预览与 Skia 硬压制共用）。
@@ -92,22 +106,43 @@ object DanmakuChatLayout {
         val safeW = videoWidth.coerceAtLeast(1f)
         val safeH = videoHeight.coerceAtLeast(1f)
 
-        val maxColW = (safeW * 0.45f).coerceAtLeast(1f)
-        val minColW = minOf(110f, maxColW)
+        val maxColW = (safeW * 0.60f).coerceAtLeast(1f)
+        val minColW = minOf(110f, safeW * DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO).coerceAtMost(maxColW)
         val columnWidth = (safeW * clean.chatWidthRatio).coerceIn(minColW, maxColW)
         val rightMargin = (safeW * 0.022f).coerceIn(minOf(6f, safeW * 0.08f), minOf(36f, safeW * 0.12f))
         val topMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(36f, safeH * 0.15f))
         val bottomMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(44f, safeH * 0.15f))
 
         val availH = (safeH - topMargin - bottomMargin).coerceAtLeast(safeH * 0.30f)
-        val minPanelH = minOf(availH, safeH * 0.25f)
+        val minPanelH = (availH * DanmakuStyleConfig.MIN_AREA_RATIO).coerceAtMost(availH)
         val panelHeight = (availH * clean.areaRatio).coerceIn(minPanelH, availH)
 
-        val panelRight = videoLeft + safeW - rightMargin
-        val panelLeft = (panelRight - columnWidth).coerceAtLeast(videoLeft + 4f)
+        val panelLeft: Float
+        val panelRight: Float
+        val panelTop: Float
+        val panelBottom: Float
+        val safePadX = minOf(4f, safeW * 0.01f)
+        val safePadY = minOf(4f, safeH * 0.01f)
+        if (clean.chatPosX == null && clean.chatPosY == null) {
+            panelRight = videoLeft + safeW - rightMargin
+            panelLeft = (panelRight - columnWidth).coerceAtLeast(videoLeft + safePadX).coerceAtMost(panelRight)
+            panelBottom = videoTop + safeH - bottomMargin
+            panelTop = (panelBottom - panelHeight).coerceAtLeast(videoTop + topMargin).coerceAtMost(panelBottom)
+        } else {
+            val minLeft = videoLeft + safePadX
+            val maxLeft = (videoLeft + safeW - safePadX - columnWidth).coerceAtLeast(minLeft)
+            val minTop = videoTop + safePadY
+            val maxTop = (videoTop + safeH - safePadY - panelHeight).coerceAtLeast(minTop)
+            val rawLeft = clean.chatPosX?.let { videoLeft + it * safeW }
+                ?: (videoLeft + safeW - rightMargin - columnWidth)
+            val rawTop = clean.chatPosY?.let { videoTop + it * safeH }
+                ?: (videoTop + safeH - bottomMargin - panelHeight)
+            panelLeft = rawLeft.coerceIn(minLeft, maxLeft)
+            panelRight = (panelLeft + columnWidth).coerceAtMost(videoLeft + safeW - safePadX)
+            panelTop = rawTop.coerceIn(minTop, maxTop)
+            panelBottom = (panelTop + panelHeight).coerceAtMost(videoTop + safeH - safePadY)
+        }
         val actualWidth = (panelRight - panelLeft).coerceAtLeast(1f)
-        val panelBottom = videoTop + safeH - bottomMargin
-        val panelTop = (panelBottom - panelHeight).coerceAtLeast(videoTop + topMargin)
         val actualHeight = (panelBottom - panelTop).coerceAtLeast(1f)
 
         val messageFontSizePx = (DanmakuLayout.fontSizeFor(safeH, clean.fontScale) * 0.78f).coerceIn(10f, 52f)
@@ -414,6 +449,162 @@ object DanmakuChatLayout {
         }
         flushLine()
         return lines
+    }
+
+    /**
+     * 基于拖动起点的聊天流几何计算平移后的配置，带画幅内安全钳位与边缘/居中轻磁吸。
+     */
+    fun applyDragMove(
+        startMetrics: DanmakuChatMetrics,
+        totalDxPx: Float,
+        totalDyPx: Float,
+        videoLeft: Float,
+        videoTop: Float,
+        videoWidth: Float,
+        videoHeight: Float,
+        style: DanmakuStyleConfig,
+        snapPx: Float = 8f,
+    ): DanmakuStyleConfig {
+        val clean = style.sanitized()
+        val safeW = videoWidth.coerceAtLeast(1f)
+        val safeH = videoHeight.coerceAtLeast(1f)
+        val rightMargin = (safeW * 0.022f).coerceIn(minOf(6f, safeW * 0.08f), minOf(36f, safeW * 0.12f))
+        val topMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(36f, safeH * 0.15f))
+        val bottomMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(44f, safeH * 0.15f))
+        val safePadX = minOf(4f, safeW * 0.01f)
+        val safePadY = minOf(4f, safeH * 0.01f)
+
+        val colW = startMetrics.columnWidth.coerceIn(1f, safeW)
+        val panelH = startMetrics.panelHeight.coerceIn(1f, safeH)
+        val minLeft = videoLeft + safePadX
+        val maxLeft = (videoLeft + safeW - safePadX - colW).coerceAtLeast(minLeft)
+        val minTop = videoTop + safePadY
+        val maxTop = (videoTop + safeH - safePadY - panelH).coerceAtLeast(minTop)
+
+        val dx = totalDxPx.takeIf { it.isFinite() } ?: 0f
+        val dy = totalDyPx.takeIf { it.isFinite() } ?: 0f
+        var nextLeft = (startMetrics.panelLeft + dx).coerceIn(minLeft, maxLeft)
+        var nextTop = (startMetrics.panelTop + dy).coerceIn(minTop, maxTop)
+
+        if (snapPx > 0f) {
+            val snapTargetsX = floatArrayOf(
+                (videoLeft + safeW - rightMargin - colW).coerceIn(minLeft, maxLeft),
+                (videoLeft + rightMargin).coerceIn(minLeft, maxLeft),
+                (videoLeft + (safeW - colW) * 0.5f).coerceIn(minLeft, maxLeft),
+            )
+            snapTargetsX.minByOrNull { abs(it - nextLeft) }?.let { nearest ->
+                if (abs(nearest - nextLeft) <= snapPx) nextLeft = nearest
+            }
+            val snapTargetsY = floatArrayOf(
+                (videoTop + safeH - bottomMargin - panelH).coerceIn(minTop, maxTop),
+                (videoTop + topMargin).coerceIn(minTop, maxTop),
+                (videoTop + (safeH - panelH) * 0.5f).coerceIn(minTop, maxTop),
+            )
+            snapTargetsY.minByOrNull { abs(it - nextTop) }?.let { nearest ->
+                if (abs(nearest - nextTop) <= snapPx) nextTop = nearest
+            }
+        }
+
+        val normX = round(((nextLeft - videoLeft) / safeW).coerceIn(0f, 1f) * 10_000f) / 10_000f
+        val normY = round(((nextTop - videoTop) / safeH).coerceIn(0f, 1f) * 10_000f) / 10_000f
+        return clean.copy(chatPosX = normX, chatPosY = normY).sanitized()
+    }
+
+    /**
+     * 基于拖动起点与拖拽手柄方向计算缩放后的宽高占比与左上坐标，严格锚定对侧边缘不漂移。
+     */
+    fun applyResizeHandle(
+        handle: ChatResizeHandle,
+        startMetrics: DanmakuChatMetrics,
+        totalDxPx: Float,
+        totalDyPx: Float,
+        videoLeft: Float,
+        videoTop: Float,
+        videoWidth: Float,
+        videoHeight: Float,
+        style: DanmakuStyleConfig,
+    ): DanmakuStyleConfig {
+        val clean = style.sanitized()
+        val safeW = videoWidth.coerceAtLeast(1f)
+        val safeH = videoHeight.coerceAtLeast(1f)
+        val topMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(36f, safeH * 0.15f))
+        val bottomMargin = (safeH * 0.04f).coerceIn(minOf(8f, safeH * 0.10f), minOf(44f, safeH * 0.15f))
+        val availH = (safeH - topMargin - bottomMargin).coerceAtLeast(safeH * 0.30f)
+
+        val safePadX = minOf(4f, safeW * 0.01f)
+        val safePadY = minOf(4f, safeH * 0.01f)
+        val minLeft = videoLeft + safePadX
+        val maxRight = videoLeft + safeW - safePadX
+        val minTop = videoTop + safePadY
+        val maxBottom = videoTop + safeH - safePadY
+
+        val minW = (safeW * DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO).coerceAtLeast(1f)
+        val maxW = (safeW * DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO).coerceAtLeast(minW).coerceAtMost(maxRight - minLeft)
+        val minH = (availH * DanmakuStyleConfig.MIN_AREA_RATIO).coerceAtLeast(1f)
+        val maxH = availH.coerceAtLeast(minH).coerceAtMost(maxBottom - minTop)
+
+        val dx = totalDxPx.takeIf { it.isFinite() } ?: 0f
+        val dy = totalDyPx.takeIf { it.isFinite() } ?: 0f
+
+        var left = startMetrics.panelLeft.coerceIn(minLeft, maxRight)
+        var right = startMetrics.panelRight.coerceIn(left, maxRight)
+        var top = startMetrics.panelTop.coerceIn(minTop, maxBottom)
+        var bottom = startMetrics.panelBottom.coerceIn(top, maxBottom)
+
+        val movesLeft = handle == ChatResizeHandle.TOP_LEFT || handle == ChatResizeHandle.LEFT || handle == ChatResizeHandle.BOTTOM_LEFT
+        val movesRight = handle == ChatResizeHandle.TOP_RIGHT || handle == ChatResizeHandle.RIGHT || handle == ChatResizeHandle.BOTTOM_RIGHT
+        val movesTop = handle == ChatResizeHandle.TOP_LEFT || handle == ChatResizeHandle.TOP || handle == ChatResizeHandle.TOP_RIGHT
+        val movesBottom = handle == ChatResizeHandle.BOTTOM_LEFT || handle == ChatResizeHandle.BOTTOM || handle == ChatResizeHandle.BOTTOM_RIGHT
+
+        if (movesLeft) {
+            val lo = maxOf(minLeft, right - maxW)
+            val hi = maxOf(lo, right - minW)
+            left = (startMetrics.panelLeft + dx).coerceIn(lo, hi)
+        }
+        if (movesRight) {
+            val lo = minOf(maxRight, left + minW)
+            val hi = maxOf(lo, minOf(maxRight, left + maxW))
+            right = (startMetrics.panelRight + dx).coerceIn(lo, hi)
+        }
+        if (movesTop) {
+            val lo = maxOf(minTop, bottom - maxH)
+            val hi = maxOf(lo, bottom - minH)
+            top = (startMetrics.panelTop + dy).coerceIn(lo, hi)
+        }
+        if (movesBottom) {
+            val lo = minOf(maxBottom, top + minH)
+            val hi = maxOf(lo, minOf(maxBottom, top + maxH))
+            bottom = (startMetrics.panelBottom + dy).coerceIn(lo, hi)
+        }
+
+        val newWidthRatio = round(((right - left) / safeW).coerceIn(
+            DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO,
+            DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
+        ) * 1000f) / 1000f
+        val newAreaRatio = round(((bottom - top) / availH).coerceIn(
+            DanmakuStyleConfig.MIN_AREA_RATIO,
+            DanmakuStyleConfig.MAX_AREA_RATIO,
+        ) * 1000f) / 1000f
+        // 按取整后的宽高反推被拖动侧坐标，确保对侧锚边在像素级零抖动。
+        val snappedLeft = if (movesLeft && !movesRight) {
+            (right - newWidthRatio * safeW).coerceIn(minLeft, maxRight)
+        } else {
+            left
+        }
+        val snappedTop = if (movesTop && !movesBottom) {
+            (bottom - newAreaRatio * availH).coerceIn(minTop, maxBottom)
+        } else {
+            top
+        }
+        val newPosX = round(((snappedLeft - videoLeft) / safeW).coerceIn(0f, 1f) * 10_000f) / 10_000f
+        val newPosY = round(((snappedTop - videoTop) / safeH).coerceIn(0f, 1f) * 10_000f) / 10_000f
+
+        return clean.copy(
+            chatWidthRatio = newWidthRatio,
+            areaRatio = newAreaRatio,
+            chatPosX = newPosX,
+            chatPosY = newPosY,
+        ).sanitized()
     }
 
     /** 根据速率系数计算聊天流停留时间窗（毫秒，与 [metricsFor] 对齐）。 */

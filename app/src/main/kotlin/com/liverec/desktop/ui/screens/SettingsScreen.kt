@@ -2219,6 +2219,102 @@ internal fun DanmakuSettingsTab(
         if (isChatMode) {
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
+            var previewDraftStyle by remember(safeStyle) { mutableStateOf(safeStyle) }
+            val draftWidthPct = (previewDraftStyle.chatWidthRatio * 100f).roundToInt()
+            val draftHeightPct = (previewDraftStyle.areaRatio * 100f).roundToInt()
+            val posSummary = if (previewDraftStyle.hasCustomChatPosition) {
+                val previewMetrics = DanmakuChatLayout.metricsFor(0f, 0f, 1600f, 900f, previewDraftStyle)
+                val xPct = ((previewMetrics.panelLeft / 1600f) * 100f).roundToInt().coerceIn(0, 100)
+                val yPct = ((previewMetrics.panelTop / 900f) * 100f).roundToInt().coerceIn(0, 100)
+                "自定义 X $xPct% · Y $yPct%"
+            } else {
+                "默认右下"
+            }
+            val canResetChatLayout = previewDraftStyle.hasCustomChatPosition ||
+                abs(previewDraftStyle.chatWidthRatio - DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO) > 0.005f ||
+                abs(previewDraftStyle.areaRatio - DanmakuStyleConfig.DEFAULT_AREA_RATIO) > 0.005f
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text("位置与大小可视化预览", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "直接拖框挪位置、拽四边四角调大小（宽 $draftWidthPct% · 高 $draftHeightPct% · $posSummary）",
+                            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                    DesktopSecondaryButton(
+                        onClick = {
+                            val reset = previewDraftStyle.resetChatLayout()
+                            previewDraftStyle = reset
+                            updateStyle(reset)
+                        },
+                        enabled = canResetChatLayout,
+                        modifier = Modifier.testTag("settings-danmaku-chat-reset-layout"),
+                    ) {
+                        Text("恢复默认位置")
+                    }
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 520.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF141820))
+                        .border(1.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
+                        .drawBehind {
+                            val gridColor = Color.White.copy(alpha = 0.06f)
+                            drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokeWidth = 1f)
+                            drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokeWidth = 1f)
+                            drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokeWidth = 1f)
+                            drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokeWidth = 1f)
+                        }
+                        .testTag("settings-danmaku-chat-preview-stage"),
+                ) {
+                    val wPx = constraints.maxWidth.toFloat()
+                    val hPx = constraints.maxHeight.toFloat()
+                    if (wPx > 1f && hPx > 1f) {
+                        val stageRect = androidx.compose.ui.geometry.Rect(0f, 0f, wPx, hPx)
+                        com.liverec.desktop.ui.components.DanmakuChatOverlay(
+                            items = emptyList(),
+                            playheadMsProvider = { 3_600L },
+                            viewportRect = stageRect,
+                            style = previewDraftStyle,
+                            showSampleWhenEmpty = true,
+                        )
+                        com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay(
+                            viewportRect = stageRect,
+                            style = previewDraftStyle,
+                            onStylePreview = { previewDraftStyle = it.sanitized() },
+                            onStyleCommit = { next ->
+                                val clean = next.sanitized()
+                                previewDraftStyle = clean
+                                updateStyle(clean)
+                            },
+                            onReset = {
+                                val reset = previewDraftStyle.resetChatLayout()
+                                previewDraftStyle = reset
+                                updateStyle(reset)
+                            },
+                            showToolbar = false,
+                            compact = true,
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
             val widthPct = (safeStyle.chatWidthRatio * 100f).roundToInt()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -2248,7 +2344,7 @@ internal fun DanmakuSettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf(0.18f to "18%", 0.24f to "24%", 0.30f to "30%", 0.36f to "36%").forEach { (ratio, label) ->
+                    listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%").forEach { (ratio, label) ->
                         DesktopFilterPill(
                             selected = abs(safeStyle.chatWidthRatio - ratio) < 0.015f,
                             onClick = { updateStyle(safeStyle.copy(chatWidthRatio = ratio)) },

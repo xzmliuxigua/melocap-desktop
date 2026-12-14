@@ -128,6 +128,7 @@ import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.data.ClipEditorLayoutPrefs
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
@@ -915,6 +916,36 @@ fun ClipEditorScreen(
     }
     val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != config.subtitleStyle.sanitized()
     val subtitleAdjusting = activeInspectorTab == InspectorTab.OVERLAY
+    var chatAdjusting by remember(projectId) { mutableStateOf(false) }
+    var draftDanmakuStyle by remember(projectId) { mutableStateOf<DanmakuStyleConfig?>(null) }
+    val latestChatAdjusting by rememberUpdatedState(chatAdjusting)
+    val latestDraftDanmakuStyle by rememberUpdatedState(draftDanmakuStyle)
+    val activeDanmakuStyle = remember(chatAdjusting, draftDanmakuStyle, config.danmakuStyle) {
+        (if (chatAdjusting) (draftDanmakuStyle ?: config.danmakuStyle) else config.danmakuStyle).sanitized()
+    }
+    fun flushChatAdjustDraft() {
+        if (!latestChatAdjusting) return
+        val pending = latestDraftDanmakuStyle ?: return
+        MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+    }
+    fun finishChatAdjust(commit: Boolean = true) {
+        if (!chatAdjusting) return
+        val pending = draftDanmakuStyle
+        chatAdjusting = false
+        draftDanmakuStyle = null
+        if (commit && pending != null) {
+            MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+        }
+    }
+    fun startChatAdjust() {
+        danmakuPopoverOpen = false
+        showDanmaku = true
+        val initial = config.danmakuStyle.sanitized().let {
+            if (it.displayMode == DanmakuDisplayMode.CHAT_STREAM) it else it.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)
+        }
+        draftDanmakuStyle = initial
+        chatAdjusting = true
+    }
     val focusManager = LocalFocusManager.current
     val parentWindow = LocalWindowDragScope.current?.window
 
@@ -1330,7 +1361,8 @@ fun ClipEditorScreen(
             activeImportJob?.cancel()
             activeSubtitleJob?.cancel()
             speechCutRebuildJob?.cancel()
-            // 先立即冲刷本机布局与待落盘快照，再移除编辑器本身的草稿保护。
+            // 先立即冲刷本机布局、聊天流草稿与待落盘快照，再移除编辑器本身的草稿保护。
+            flushChatAdjustDraft()
             flushLayoutPrefs()
             flushIfDirty()
             RecordingCleaner.unregisterEditingDraftPathsProvider(token)
@@ -2850,6 +2882,10 @@ fun ClipEditorScreen(
                         shortcutHelpOpen = false
                         feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已关闭快捷键速查")
                     }
+                    chatAdjusting -> {
+                        finishChatAdjust(commit = true)
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已保存聊天流位置与大小")
+                    }
                     danmakuPopoverOpen -> danmakuPopoverOpen = false
                     highlightSource != null -> highlightSource = null
                     dragGhost != null -> {
@@ -2980,7 +3016,7 @@ fun ClipEditorScreen(
                     },
                     canRename = current != null,
                     renamingTitle = renamingTitle && current != null,
-                    onBack = { flushLayoutPrefs(); flushIfDirty(); onBack() },
+                    onBack = { finishChatAdjust(commit = true); flushLayoutPrefs(); flushIfDirty(); onBack() },
                     onStartRename = { renamingTitle = true },
                     onCommitRename = { updated ->
                         renameProjectInline(updated)
@@ -3019,17 +3055,27 @@ fun ClipEditorScreen(
                     showDanmaku = showDanmaku,
                     danmakuCount = previewDanmakuItems.size,
                     danmakuPopoverOpen = danmakuPopoverOpen,
-                    onToggleDanmaku = { showDanmaku = !showDanmaku },
+                    onToggleDanmaku = {
+                        val nextShow = !showDanmaku
+                        if (!nextShow) finishChatAdjust(commit = true)
+                        showDanmaku = nextShow
+                    },
                     onToggleDanmakuPopover = { danmakuPopoverOpen = !danmakuPopoverOpen },
                     danmakuPopover = {
                         EditorDanmakuPopover(
                             expanded = danmakuPopoverOpen,
                             onDismissRequest = { danmakuPopoverOpen = false },
-                            style = config.danmakuStyle,
+                            style = activeDanmakuStyle,
                             filter = config.danmakuFilter,
                             burnDanmaku = exportOptions.burnDanmaku,
                             onStyleChange = { nextStyle ->
-                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = nextStyle.sanitized()) }
+                                val clean = nextStyle.sanitized()
+                                if (chatAdjusting && clean.displayMode != DanmakuDisplayMode.CHAT_STREAM) {
+                                    finishChatAdjust(commit = false)
+                                } else if (chatAdjusting) {
+                                    draftDanmakuStyle = clean
+                                }
+                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
                             },
                             onFilterChange = { nextFilter ->
                                 val clean = nextFilter.sanitized()
@@ -3041,6 +3087,7 @@ fun ClipEditorScreen(
                                 }
                             },
                             onTextEditingChange = { setTextEditing("danmaku-filter", it) },
+                            onStartChatAdjust = { startChatAdjust() },
                             onGoToExportSettings = {
                                 danmakuPopoverOpen = false
                                 activeInspectorTab = InspectorTab.EXPORT
@@ -3388,11 +3435,27 @@ fun ClipEditorScreen(
                                             showDanmaku = showDanmaku,
                                             showSubtitles = showSubtitles,
                                             danmakuItems = previewDanmakuItems,
-                                            danmakuStyle = config.danmakuStyle,
+                                            danmakuStyle = activeDanmakuStyle,
                                             danmakuFilter = config.danmakuFilter,
                                             danmakuEmoteBitmaps = previewDanmakuEmotes,
                                             shuttleSpeed = shuttleSpeed,
                                             currentSliceDisabled = currentSliceDisabled,
+                                            chatAdjusting = chatAdjusting,
+                                            onChatStylePreview = { draftDanmakuStyle = it.sanitized() },
+                                            onChatStyleCommit = { next ->
+                                                val clean = next.sanitized()
+                                                draftDanmakuStyle = clean
+                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+                                            },
+                                            onChatAdjustReset = {
+                                                val reset = activeDanmakuStyle.resetChatLayout()
+                                                draftDanmakuStyle = reset
+                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = reset) }
+                                            },
+                                            onChatAdjustDone = {
+                                                finishChatAdjust(commit = true)
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "聊天流位置与大小已保存")
+                                            },
                                             modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
                                         )
 
@@ -3583,9 +3646,13 @@ fun ClipEditorScreen(
                                             onClearExportRange = { clearExportMarkedRange() },
                                             showSubtitlesPreview = showSubtitles,
                                             subtitlesStale = projectSubtitlesStale,
-                                            danmakuStyle = config.danmakuStyle,
+                                            danmakuStyle = activeDanmakuStyle,
                                             danmakuFilter = config.danmakuFilter,
                                             onOpenDanmakuSettings = { danmakuPopoverOpen = true },
+                                            chatAdjusting = chatAdjusting,
+                                            onStartChatAdjust = {
+                                                if (chatAdjusting) finishChatAdjust(commit = true) else startChatAdjust()
+                                            },
                                             selectedCount = effectiveSelectedIds.size,
                                             onBatchMute = { toggleMuteSelected() }.takeIf {
                                                 segments.any { seg ->
@@ -4390,6 +4457,7 @@ private fun EditorDanmakuPopover(
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onFilterChange: (DanmakuFilterConfig) -> Unit,
     onTextEditingChange: (Boolean) -> Unit,
+    onStartChatAdjust: (() -> Unit)? = null,
     onGoToExportSettings: () -> Unit,
 ) {
     if (!expanded) return
@@ -4436,6 +4504,7 @@ private fun EditorDanmakuPopover(
                 onFilterChange = onFilterChange,
                 onClose = onDismissRequest,
                 onTextEditingChange = onTextEditingChange,
+                onStartChatAdjust = onStartChatAdjust,
                 maxHeight = 460.dp,
             )
             val footerShape = RoundedCornerShape(10.dp)
