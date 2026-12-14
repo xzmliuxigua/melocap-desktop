@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +47,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Path
+
+internal fun monitoringDemand(
+    config: StateFlow<MonitorConfig>,
+    streamers: StateFlow<List<Streamer>>,
+    startupPaused: StateFlow<Boolean>,
+): Flow<Boolean> = combine(
+    config.map { it.monitoringEnabled }.distinctUntilChanged(),
+    streamers.map { list -> list.any { it.enabled } }.distinctUntilChanged(),
+    startupPaused,
+) { enabled, hasRooms, paused -> enabled && hasRooms && !paused }.distinctUntilChanged()
 
 /**
  * 桌面端监控宿主：把 [MonitorEngine] 的调度和 [RecordingController] 接在一起，
@@ -109,6 +120,7 @@ object MonitorHost {
 
     private val _wanted = MutableStateFlow(false)
     val wanted: StateFlow<Boolean> = _wanted.asStateFlow()
+    private val startupPaused = MutableStateFlow(false)
 
     private val shutdownRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private var replayStartupCleanupJob: Job? = null
@@ -138,10 +150,11 @@ object MonitorHost {
     /** 上一帧开播提醒的记账，见 [liveAlerts]。只活在内存里。 */
     private var liveAlertState = LiveAlerts.NONE
 
-    fun init() {
+    fun init(startPaused: Boolean = false) {
         if (_store != null) return
         val storeInstance = synchronized(initLock) {
             if (_store != null) return
+            startupPaused.value = startPaused
             MonitorStore().also { _store = it }
         }
         val activeRecordingPaths = RecordingController::activeSessionPaths
@@ -312,12 +325,7 @@ object MonitorHost {
         shutdownRequested.set(false)
         wantedCollectorJob?.cancel()
         wantedCollectorJob = scope.launch {
-            combine(
-                storeInstance.config.map { it.monitoringEnabled }.distinctUntilChanged(),
-                storeInstance.streamers.map { list -> list.any { it.enabled } }.distinctUntilChanged(),
-            ) { monitoringEnabled, hasEnabled ->
-                monitoringEnabled && hasEnabled
-            }.distinctUntilChanged().collect { isWanted ->
+            monitoringDemand(storeInstance.config, storeInstance.streamers, startupPaused).collect { isWanted ->
                 _wanted.value = isWanted
                 if (shutdownRequested.get()) return@collect
                 if (isWanted && !_running.value) {
@@ -393,6 +401,7 @@ object MonitorHost {
     fun start() {
         shutdownRequested.set(false)
         store.updateConfig { it.copy(monitoringEnabled = true) }
+        startupPaused.value = false
         startInternal()
     }
 

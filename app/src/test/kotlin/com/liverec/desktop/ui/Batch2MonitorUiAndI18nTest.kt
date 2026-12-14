@@ -2,7 +2,11 @@ package com.liverec.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -29,11 +33,14 @@ import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.components.AddStreamerDialog
+import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.ManualRecordDialog
+import com.liverec.desktop.ui.components.WindowChromeActions
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.MonitorStrings
 import com.liverec.desktop.ui.i18n.monitorStringsFor
 import com.liverec.desktop.ui.screens.MonitorUiStatus
+import com.liverec.desktop.ui.screens.MonitorRoomAction
 import com.liverec.desktop.ui.screens.MonitorWorkbench
 import com.liverec.desktop.ui.screens.StreamerBadge
 import com.liverec.desktop.ui.screens.compactDisplayBadgesOf
@@ -334,6 +341,65 @@ class Batch2MonitorUiAndI18nTest {
             assertTrue(customBadges.contains(ms.badgeKeepForever))
             assertTrue(customBadges.contains(ms.badgeSegMinutes(30)))
             assertTrue(customBadges.contains(ms.badgeDanmakuOff))
+        }
+    }
+
+    @Test
+    fun `compact monitor keeps row actions independent and the inspector does not hide filters`() {
+        val (streamers, statuses, sessions) = sampleFixture()
+        val actions = mutableListOf<Pair<String, MonitorRoomAction>>()
+        val marks = mutableListOf<String>()
+        val strings = monitorStringsFor(AppLanguage.ZH_CN)
+        forEachTypographyAppearance(1030, 680, { dark ->
+            LiveRecDesktopTheme(dark) {
+                CompositionLocalProvider(LocalWindowChromeActions provides WindowChromeActions(false, {}, {}, {})) {
+                    Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                        MacSidebar(
+                            selected = NavItem.MONITOR, onSelect = {}, liveBadge = 2, recordingBadge = 1,
+                            convertingBadge = 1, isMonitoring = true, totalKbps = 6800,
+                            diskFreeBytes = 420_000_000_000L, diskTotalBytes = 1_000_000_000_000L,
+                            diskRootPath = "E:/Recordings", isLowDisk = false, isDark = dark,
+                            modifier = Modifier.width(196.dp).fillMaxHeight(),
+                        )
+                        Box(Modifier.weight(1f)) {
+                            MonitorWorkbench(
+                                streamers, statuses, sessions.first, emptyMap(), MonitorConfig(),
+                                isMonitoring = true, allowRecordingPulse = false, onAdd = {}, onBatchCheck = {},
+                                onManualRecord = {}, onSniffer = {}, onToggleScheduling = {}, onOpenSettings = {},
+                                onRoomAction = { room, action -> actions += room.id to action },
+                                onAddMarker = { marks += it.key }, wideThreshold = 820.dp, replaySessions = sessions.second,
+                            )
+                        }
+                    }
+                }
+            }
+        }) { scene, dark, scale ->
+            fun tap(tag: String) = scene.pointerTap(checkNotNull(scene.findByTag(tag)) { tag }.boundsInRoot.center)
+            actions.clear()
+            marks.clear()
+            tap("view-mode:List")
+            assertEquals(true, scene.findByTag("view-mode:List")!!.config[SemanticsProperties.Selected])
+            val bounds = streamers.map { scene.findByTag("monitor-row:${it.id}")!!.boundsInRoot }
+            assertTrue(bounds.zipWithNext().all { (first, second) -> first.bottom < second.top })
+            assertTrue(bounds.last().bottom <= 680 * scale)
+            scene.capture(typographyCaptureName("monitor-list", dark, scale))
+            tap("monitor-mark:s1")
+            scene.pointerTap(scene.findText(strings.replaySaveLabel)!!.boundsInRoot.center)
+            scene.pointerTap(scene.findText(strings.actionCardRetryCheck)!!.boundsInRoot.center)
+            assertEquals(listOf(streamers.first().sessionKey), marks)
+            assertEquals(listOf("s2" to MonitorRoomAction.SaveReplay, "s4" to MonitorRoomAction.Check), actions)
+            assertNull(scene.findByTag("monitor-detail"))
+            tap("monitor-details:s3")
+            val inspector = scene.findByTag("monitor-detail")!!.boundsInRoot
+            listOf("monitor-kpi-recording", "monitor-kpi-replay", "monitor-attention", "view-mode:Grid").forEach { tag ->
+                val button = scene.findByTag(tag)!!
+                assertTrue(tag, button.boundsInRoot.width >= button.size.width - 1f && button.boundsInRoot.right < inspector.left)
+            }
+            scene.capture(typographyCaptureName("monitor-list-inspector", dark, scale))
+            tap("monitor-kpi-recording")
+            tap("view-mode:Grid")
+            assertNotNull(scene.findByTag("monitor-row:s1"))
+            assertNull(scene.findByTag("monitor-row:s2"))
         }
     }
 

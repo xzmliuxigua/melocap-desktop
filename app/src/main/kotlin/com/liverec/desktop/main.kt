@@ -26,6 +26,7 @@ import com.liverec.desktop.ui.AwtTray
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.MainWindow
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.ShowcaseWorkspace
 import com.liverec.desktop.ui.TrayMenuEntry
 import com.liverec.desktop.ui.alert.LiveAlertPopupManager
 import com.liverec.desktop.ui.components.UpdateDialog
@@ -47,6 +48,9 @@ import javax.swing.SwingUtilities
 
 private const val TAG = "Main"
 private const val IPC_PORT = 29876
+private const val SHOWCASE_IPC_PORT = 29877
+
+private fun ipcPort(): Int = if (ShowcaseWorkspace.enabled) SHOWCASE_IPC_PORT else IPC_PORT
 
 private data class TrayReplaySummary(
     val targets: List<Pair<String, String>>,
@@ -190,6 +194,12 @@ internal fun playbackRequestForTarget(target: File, subtitle: String): PlaybackR
 }
 
 fun main(args: Array<String>) {
+    val compareUi = "--compare-ui" in args && !ShowcaseWorkspace.enabled
+    val windowTitle = when {
+        compareUi -> "西瓜录制 MeloCap · 新版对比"
+        ShowcaseWorkspace.enabled -> "MeloCap · UI 体验预览"
+        else -> "西瓜录制 - MeloCap"
+    }
     // Compose Desktop 默认走 Skia 的软件光栅化，1280×720 一帧要 40ms 以上，
     // 30fps 根本喂不动（实测每帧超时 12ms，累积下来一分钟落后三秒）。
     // 视频回放必须用 GPU 光栅化，DIRECT3D 在 Windows 上是 Skiko 的首选后端。
@@ -215,7 +225,9 @@ fun main(args: Array<String>) {
     }
 
     // 若上次在开启视频号监听期间异常崩溃，启动阶段立刻恢复 Windows 系统代理
-    com.liverec.desktop.sniffer.ChannelsSnifferService.recoverProxyOnStartup()
+    if (!ShowcaseWorkspace.enabled) {
+        com.liverec.desktop.sniffer.ChannelsSnifferService.recoverProxyOnStartup()
+    }
 
     // 命令行直接播放入口：--play <文件或会话目录>
     val startupPlayback = buildPlaybackRequest(args)
@@ -225,7 +237,19 @@ fun main(args: Array<String>) {
     Credentials.init()
     com.liverec.desktop.translate.SubtitleKeys.init()
     com.liverec.desktop.translate.SubtitleGlossary.init()
-    MonitorHost.init()
+    MonitorHost.init(startPaused = compareUi || ShowcaseWorkspace.enabled)
+    if (compareUi) AppLog.i(TAG, "新版对比使用本机配置，本次启动暂停自动监控")
+    if (ShowcaseWorkspace.prepareIfEnabled()) {
+        MonitorHost.store.updateConfig {
+            it.copy(
+                monitoringEnabled = false,
+                minimizeToTrayOnClose = false,
+                preventSleepWhileRecording = false,
+                autoStartOnBoot = false,
+                replayHotkeyEnabled = false,
+            )
+        }
+    }
     com.liverec.desktop.translate.SubtitleKeys.migrateFromLegacyConfig(MonitorHost.config.value)
     com.liverec.desktop.translate.SubtitleGlossary.migrateLegacyPromptIfEmpty(MonitorHost.config.value.subtitleModel.glossaryPrompt)
 
@@ -315,7 +339,11 @@ fun main(args: Array<String>) {
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
         val awtTray = remember {
-            AwtTray(AwtTray.watermelonMultiResolutionIcon(), "西瓜录制 MeloCap", onActivate = activateMainWindow)
+            AwtTray(
+                AwtTray.watermelonMultiResolutionIcon(),
+                windowTitle,
+                onActivate = activateMainWindow,
+            )
         }
         val latestRequestExit by rememberUpdatedState<() -> Unit>({
             if (!isExiting) {
@@ -339,6 +367,7 @@ fun main(args: Array<String>) {
         // 启动静默检查更新。延迟 5 秒：启动那一瞬间正在建窗口、恢复录制段、
         // 拉监控循环，抢在这时发网络请求只会让启动更慢。失败静默忽略（断网不该弹框）。
         LaunchedEffect(Unit) {
+            if (compareUi || ShowcaseWorkspace.enabled) return@LaunchedEffect
             kotlinx.coroutines.delay(5_000)
             val result = runCatching {
                 com.liverec.desktop.core.UpdateChecker()
@@ -558,7 +587,7 @@ fun main(args: Array<String>) {
             onCloseRequest = closeWindowAction,
             state = windowState,
             undecorated = true,
-            title = "西瓜录制 - MeloCap",
+            title = windowTitle,
             icon = appIconPainter,
         ) {
             DisposableEffect(window) {
@@ -613,6 +642,7 @@ fun main(args: Array<String>) {
             }
             MainWindow(
                 windowState = windowState,
+                onExitComparison = if (compareUi) requestExit else null,
                 initialPlayback = startupPlayback,
                 windowScope = this,
                 onCloseWindow = closeWindowAction,
@@ -645,7 +675,7 @@ internal fun StartupUpdateDialog(updateInfo: RemoteUpdateInfo?, themeMode: Strin
 private fun startIpcServer() {
     Thread({
         try {
-            val server = java.net.ServerSocket(IPC_PORT, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            val server = java.net.ServerSocket(ipcPort(), 1, java.net.InetAddress.getByName("127.0.0.1"))
             ipcServerSocket = server
             while (!server.isClosed) {
                 try {
@@ -722,7 +752,7 @@ private fun startIpcServer() {
  */
 private fun sendWakeSignal(): Boolean {
     return try {
-        java.net.Socket("127.0.0.1", IPC_PORT).use { s ->
+        java.net.Socket("127.0.0.1", ipcPort()).use { s ->
             s.soTimeout = 2000
             s.getOutputStream().write("WAKE\n".toByteArray())
             s.getOutputStream().flush()
@@ -762,10 +792,10 @@ private fun acquireSingleInstanceLock(): Boolean {
             }
             false
         }
-    } catch (_: Exception) {
+    } catch (failure: Exception) {
         runCatching { raf?.close() }
-        // 如果文件锁系统受限，放行作为独立实例启动
-        true
+        AppLog.e(TAG, "无法取得单实例锁，已停止启动以保护现有配置", failure)
+        false
     }
 }
 

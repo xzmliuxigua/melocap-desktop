@@ -236,7 +236,7 @@ fun DesktopStatePanel(
 private fun StateIcon(icon: ImageVector, tint: androidx.compose.ui.graphics.Color) {
     Box(
         modifier = Modifier
-            .size(64.dp)
+            .size(52.dp)
             .clip(CircleShape)
             .background(tint.copy(alpha = 0.06f))
             .border(0.8.dp, tint.copy(alpha = 0.14f), CircleShape),
@@ -244,13 +244,13 @@ private fun StateIcon(icon: ImageVector, tint: androidx.compose.ui.graphics.Colo
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .background(tint.copy(alpha = 0.14f))
                 .border(0.7.dp, tint.copy(alpha = 0.24f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }

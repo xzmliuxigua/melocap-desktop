@@ -144,7 +144,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val PassCardShape = RoundedCornerShape(18.dp)
+private val PassCardShape = RoundedCornerShape(AppDimens.RoomCardRadius)
 internal val PassCardHeight = 174.dp
 private val PassCardHoverSpring = spring<Float>(dampingRatio = 0.85f, stiffness = 280f)
 
@@ -180,6 +180,37 @@ internal fun pastelLightCardTint(raw: Color, accent: Color): Color {
     } else {
         hueReady
     }
+}
+
+internal fun roomCardBackdrop(
+    size: Size,
+    avatarWidth: Float,
+    avatarColor: Color,
+    platformAccent: Color,
+    endColor: Color,
+    dark: Boolean,
+    selected: Boolean = false,
+): List<Brush> {
+    val tone = if (dark) avatarColor else pastelLightCardTint(avatarColor, endColor)
+    val boost = if (selected) 0.02f else 0f
+    val bridge = lerp(tone, endColor, 0.46f)
+    return listOf(
+        Brush.linearGradient(
+            0f to tone.copy(alpha = 0.12f + boost),
+            0.36f to tone.copy(alpha = 0.08f + boost),
+            0.58f to bridge.copy(alpha = 0.055f + boost),
+            0.8f to endColor.copy(alpha = 0.045f + boost),
+            1f to platformAccent.copy(alpha = 0.055f + boost),
+            end = Offset(size.width, size.height * 0.34f),
+        ),
+        Brush.radialGradient(
+            0f to tone.copy(alpha = 0.065f),
+            0.54f to bridge.copy(alpha = 0.032f),
+            1f to Color.Transparent,
+            center = Offset(avatarWidth * 0.92f, size.height * 0.5f),
+            radius = (size.width * 0.46f).coerceAtLeast(1f),
+        ),
+    )
 }
 
 private fun computePassCardSplitPx(
@@ -233,6 +264,7 @@ internal fun PlatformPassCard(
     isDragOverlay: Boolean = false,
     suppressHover: Boolean = false,
     showDragHint: Boolean = false,
+    compact: Boolean = false,
     markOverlay: (@Composable () -> Unit)? = null,
 ) {
     val ms = LocalAppStrings.current.monitor
@@ -249,6 +281,21 @@ internal fun PlatformPassCard(
     val forwardCaptureReplay = onForwardCaptureReplay ?: { onAction(MonitorRoomAction.ForwardCaptureReplay) }
     val startReplay = onStartReplay ?: { onAction(MonitorRoomAction.StartReplay) }
     val stopReplay = onStopReplay ?: { onAction(MonitorRoomAction.StopReplay) }
+    val (actionLabel, primaryAction) = when {
+        row.activeRecording -> ms.actionCardStopRecord to MonitorRoomAction.Stop
+        row.uiStatus == MonitorUiStatus.ReplayBuffering -> ms.actionCardStopReplay to MonitorRoomAction.StopReplay
+        row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> ms.actionCardRetryCheck to MonitorRoomAction.Check
+        row.uiStatus == MonitorUiStatus.WatchOnly -> ms.actionCardStartRecord to MonitorRoomAction.Start
+        else -> ms.actionCardCheckNow to MonitorRoomAction.Check
+    }
+    val invokePrimary = { if (primaryAction == MonitorRoomAction.StopReplay) stopReplay() else onAction(primaryAction) }
+    val isDangerAction = primaryAction == MonitorRoomAction.Stop
+    val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
+        row.roomStatus.lastError.isNullOrBlank() && !row.roomStatus.rateLimited
+    val diagnosis = listOfNotNull(
+        telemetry.connectionMessage,
+        status.detail?.takeUnless { it == status.label || hideWatchOnlyNote },
+    ).joinToString(" · ").replace('\n', '·')
 
     val trigger = remember(streamer.id) { FocusRequester() }
     LaunchedEffect(restoreFocus) {
@@ -288,7 +335,35 @@ internal fun PlatformPassCard(
     val hairlineBorder = AppleColors.HairlineBorder
 
     Box(modifier = modifier) {
-        val cardContent: @Composable () -> Unit = {
+        val cardContent: @Composable () -> Unit = card@{
+            if (compact) {
+                MonitorListRow(
+                    row = row, label = label, avatar = avatarVisual, status = status,
+                    telemetry = telemetry, diagnosis = diagnosis, title = entry?.title,
+                    selected = selected, trigger = trigger, onDetails = onDetails,
+                    isDragOverlay = isDragOverlay, suppressHover = suppressHover,
+                    replaySession = replaySession,
+                    badge = {
+                        when {
+                            replaySession != null -> ReplayPassStatus(replaySession, replayHotkey, allowMotion, !isDragOverlay)
+                            isRecording -> StatusBadgePill(
+                                text = status.label, color = StatusColors.Recording, isPulsing = allowMotion,
+                                modifier = if (isDragOverlay) Modifier else Modifier.testTag("monitor-pulse:${streamer.id}"),
+                            )
+                            else -> DesktopStatusBadge(status.copy(detail = null))
+                        }
+                    },
+                    actions = {
+                        if (replaySession != null) {
+                            ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay, platformAccent)
+                        } else {
+                            markOverlay?.invoke()
+                            MonitorButton(actionLabel, invokePrimary, danger = isDangerAction, tonal = true)
+                        }
+                    },
+                )
+                return@card
+            }
             val cardModifier = Modifier
                 .fillMaxWidth()
                 .height(PassCardHeight)
@@ -344,9 +419,9 @@ internal fun PlatformPassCard(
                 .graphicsLayer {
                     val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
                     if (g > 0.002f) {
-                        rotationX = -hoverState.normY() * 2.8f * g
-                        rotationY = hoverState.normX() * 3.2f * g
-                        translationY = -g * 2.5.dp.toPx()
+                        rotationX = -hoverState.normY() * 0.6f * g
+                        rotationY = hoverState.normX() * 0.8f * g
+                        translationY = -g * 1.dp.toPx()
                         cameraDistance = 14f * density
                     }
                 }
@@ -407,52 +482,13 @@ internal fun PlatformPassCard(
                                 Spacer(
                                     modifier = Modifier.drawWithCache {
                                         val endColor = platformSecondary ?: platformAccent
-                                        val lightAvatarTint = pastelLightCardTint(avatarColor, endColor)
                                         val (avatarWidthPxInt, _) = computePassCardSplitPx(size.width.roundToInt(), this, isDark)
-                                        val staticBrushes = if (isDark) {
-                                            val selBoost = if (selected) 0.05f else 0f
-                                            listOf(
-                                                Brush.linearGradient(
-                                                    0.00f to avatarColor.copy(alpha = 0.30f + selBoost),
-                                                    0.36f to avatarColor.copy(alpha = 0.26f + selBoost * 0.8f),
-                                                    0.56f to lerp(avatarColor, endColor, 0.45f).copy(alpha = 0.20f + selBoost * 0.5f),
-                                                    0.78f to endColor.copy(alpha = 0.18f + selBoost * 0.6f),
-                                                    1.00f to platformAccent.copy(alpha = 0.22f + selBoost),
-                                                    start = Offset(0f, 0f),
-                                                    end = Offset(size.width, size.height * 0.32f),
-                                                ),
-                                                Brush.radialGradient(
-                                                    0.00f to avatarColor.copy(alpha = 0.18f),
-                                                    0.52f to lerp(avatarColor, endColor, 0.50f).copy(alpha = 0.08f),
-                                                    1.00f to Color.Transparent,
-                                                    center = Offset(avatarWidthPxInt * 0.92f, size.height * 0.50f),
-                                                    radius = (size.width * 0.46f).coerceAtLeast(1f),
-                                                ),
-                                            )
-                                        } else {
-                                            val selBoost = if (selected) 0.05f else 0f
-                                            listOf(
-                                                Brush.linearGradient(
-                                                    0.00f to lightAvatarTint.copy(alpha = 0.24f + selBoost),
-                                                    0.36f to lightAvatarTint.copy(alpha = 0.19f + selBoost * 0.8f),
-                                                    0.58f to lerp(lightAvatarTint, endColor, 0.46f).copy(alpha = 0.145f + selBoost * 0.6f),
-                                                    0.80f to endColor.copy(alpha = 0.135f + selBoost * 0.6f),
-                                                    1.00f to platformAccent.copy(alpha = 0.175f + selBoost),
-                                                    start = Offset(0f, 0f),
-                                                    end = Offset(size.width, size.height * 0.34f),
-                                                ),
-                                                Brush.radialGradient(
-                                                    0.00f to lightAvatarTint.copy(alpha = 0.135f),
-                                                    0.55f to lerp(lightAvatarTint, endColor, 0.50f).copy(alpha = 0.055f),
-                                                    1.00f to Color.Transparent,
-                                                    center = Offset(avatarWidthPxInt * 0.92f, size.height * 0.50f),
-                                                    radius = (size.width * 0.48f).coerceAtLeast(1f),
-                                                ),
-                                            )
-                                        }
+                                        val staticBrushes = roomCardBackdrop(
+                                            size, avatarWidthPxInt.toFloat(), avatarColor, platformAccent, endColor, isDark, selected,
+                                        )
                                         val hoverRadius = (if (isDark) 240.dp else 225.dp).toPx()
-                                        val hoverTint = if (isDark) endColor else lerp(lightAvatarTint, endColor, 0.50f)
-                                        val hoverPeakAlpha = if (isDark) 0.22f else 0.13f
+                                        val hoverTint = if (isDark) endColor else lerp(avatarColor, endColor, 0.50f)
+                                        val hoverPeakAlpha = if (isDark) 0.12f else 0.08f
                                         onDrawBehind {
                                             for (brush in staticBrushes) {
                                                 drawRect(brush = brush)
@@ -493,7 +529,7 @@ internal fun PlatformPassCard(
                                 // 1C + 1D + 1E. 光标聚光扫光 + 平台品牌水印 + 顶部高光与追光流光边框
                                 Box(
                                     modifier = Modifier.drawWithCache {
-                                        val cornerPx = 18.dp.toPx()
+                                        val cornerPx = AppDimens.RoomCardRadius.toPx()
                                         val outerBorderPx = if (isDark) {
                                             if (selected || row.activeRecording) 1.1.dp else 0.8.dp
                                         } else {
@@ -611,14 +647,14 @@ internal fun PlatformPassCard(
                                             platformSecondary?.let { lerp(it, Color(0xFF007878), 0.35f) }
                                         }
                                         val wordColor = if (isDark) {
-                                            platformAccent.copy(alpha = 0.17f)
+                                            platformAccent.copy(alpha = 0.11f)
                                         } else {
                                             val baseWord = if (streamer.platform == PlatformId.DOUYIN) {
                                                 lerp(Color(0xFF181C29), platformAccent, 0.32f)
                                             } else {
                                                 lerp(platformAccent, lightBadgeInk, 0.32f)
                                             }
-                                            baseWord.copy(alpha = 0.16f)
+                                            baseWord.copy(alpha = 0.105f)
                                         }
                                         Row(
                                             modifier = Modifier
@@ -639,12 +675,12 @@ internal fun PlatformPassCard(
                                                 platform = streamer.platform,
                                                 color = motifPrimary,
                                                 secondaryColor = motifSecondary,
-                                                size = 26.dp,
-                                                alpha = 0.22f,
+                                                size = 21.dp,
+                                                alpha = 0.16f,
                                             )
                                             Text(
                                                 text = platformWord,
-                                                fontSize = 22.sp,
+                                                fontSize = 18.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                                                 fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
@@ -688,7 +724,7 @@ internal fun PlatformPassCard(
                                     text = streamer.roomId,
                                     style = TabularNumberStyle,
                                     fontSize = 11.sp,
-                                    color = if (isDark) AppleColors.LabelTertiary else Color(0xFF454B5C),
+                                    color = AppleColors.LabelSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -732,8 +768,8 @@ internal fun PlatformPassCard(
                                         Text(
                                             text = title,
                                             color = if (isDark) AppleColors.LabelSecondary else Color(0xFF474D5D),
-                                            fontSize = 11.sp,
-                                            lineHeight = 15.sp,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.fillMaxWidth(),
@@ -784,13 +820,6 @@ internal fun PlatformPassCard(
                                             }
                                         }
 
-                                        val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
-                                            row.roomStatus.lastError.isNullOrBlank() &&
-                                            !row.roomStatus.rateLimited
-                                        val diagnosis = listOfNotNull(
-                                            telemetry.connectionMessage,
-                                            status.detail?.takeUnless { it == status.label || hideWatchOnlyNote },
-                                        ).joinToString(" · ").replace('\n', '·')
                                         if (diagnosis.isNotEmpty()) {
                                             Text(
                                                 text = diagnosis,
@@ -811,14 +840,6 @@ internal fun PlatformPassCard(
                             if (replaySession != null) {
                                 ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay, platformAccent)
                             } else {
-                                val (actionLabel, action) = when {
-                                    row.activeRecording -> ms.actionCardStopRecord to MonitorRoomAction.Stop
-                                    row.uiStatus == MonitorUiStatus.ReplayBuffering -> ms.actionCardStopReplay to MonitorRoomAction.StopReplay
-                                    row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> ms.actionCardRetryCheck to MonitorRoomAction.Check
-                                    row.uiStatus == MonitorUiStatus.WatchOnly -> ms.actionCardStartRecord to MonitorRoomAction.Start
-                                    else -> ms.actionCardCheckNow to MonitorRoomAction.Check
-                                }
-                                val isDangerAction = action == MonitorRoomAction.Stop
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -833,7 +854,7 @@ internal fun PlatformPassCard(
                                         )
                                         MonitorButton(
                                             label = actionLabel,
-                                            onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
+                                            onClick = invokePrimary,
                                             danger = isDangerAction,
                                             tonal = true,
                                         )
@@ -847,7 +868,7 @@ internal fun PlatformPassCard(
                                         )
                                         LightPassCardButton(
                                             label = actionLabel,
-                                            onClick = { if (action == MonitorRoomAction.StopReplay) stopReplay() else onAction(action) },
+                                            onClick = invokePrimary,
                                             accentTint = platformAccent,
                                             danger = isDangerAction,
                                             tonal = true,
@@ -1597,6 +1618,28 @@ private fun PassAvatarBleedCore(
 ) {
     val bmp = visual.bitmap
     val baseColor = visual.dominantColor
+    if (bmp == null && splitMode) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+            Layout(content = {
+                Box(
+                    Modifier.fillMaxSize().clip(CircleShape).background(baseColor.copy(alpha = 0.11f)).padding(6.dp)
+                        .clip(CircleShape).background(baseColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(visual.glyph, fontSize = 23.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }) { children, constraints ->
+                val slot = (focalWidthPxProvider?.invoke()?.roundToInt() ?: focalWidth?.roundToPx() ?: constraints.maxWidth)
+                    .coerceIn(0, constraints.maxWidth)
+                val diameter = minOf(80.dp.roundToPx(), (slot * 0.78f).roundToInt(), constraints.maxHeight)
+                val avatar = children.single().measure(Constraints.fixed(diameter, diameter))
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    avatar.placeRelative((slot - diameter) / 2, (constraints.maxHeight - diameter) / 2)
+                }
+            }
+        }
+        return
+    }
     val blendAccent = platformAccent ?: baseColor
     val cardBg = AppleColors.CardBackground
     val windowBg = AppleColors.WindowBackground

@@ -3,7 +3,6 @@ package com.liverec.desktop.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -51,7 +52,7 @@ fun DesktopTopBar(
         chromeActions.isMaximized -> 6.dp
         else -> 14.dp
     }
-    Column(modifier = modifier.fillMaxWidth().background(Color.Transparent)) {
+    Column(modifier = modifier.fillMaxWidth().background(AppleColors.CardBackground)) {
         WindowDragHandleArea(
             modifier = Modifier.fillMaxWidth().height(56.dp),
             onDoubleClick = chromeActions?.onToggleMaximize,
@@ -84,7 +85,9 @@ fun DesktopTopBar(
                         }
                         Text(
                             text = title,
-                            fontSize = 16.sp,
+                            modifier = Modifier.semantics { heading() },
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
                             fontWeight = FontWeight.Bold,
                             color = AppleColors.LabelPrimary,
                             maxLines = 1,
@@ -107,7 +110,7 @@ fun DesktopTopBar(
                                 text = subtitle!!,
                                 fontSize = 12.sp,
                                 style = TabularNumberStyle,
-                                color = AppleColors.LabelSecondary.copy(alpha = 0.85f),
+                                color = AppleColors.LabelSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -143,7 +146,7 @@ fun DesktopTopBar(
                 val titlePlaceable = measurables[0].measure(Constraints(minWidth = 0, maxWidth = leftMaxW, minHeight = 0, maxHeight = barH))
 
                 val showSubtitleNow = hasSubtitle && innerW + padTotal >= minWidthForSubtitle &&
-                    (leftMaxW - titlePlaceable.width - gapPx) > 24.dp.roundToPx()
+                    (leftMaxW - titlePlaceable.width - gapPx) >= 60.dp.roundToPx()
                 val subPlaceable = if (showSubtitleNow) {
                     val subMaxW = (leftMaxW - titlePlaceable.width - gapPx).coerceAtLeast(0)
                     measurables[1].measure(Constraints(minWidth = 0, maxWidth = subMaxW, minHeight = 0, maxHeight = barH))

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +15,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -29,9 +32,11 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -49,6 +54,53 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DarkAppColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+
+@Composable
+internal fun CompactViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) -> Unit) {
+    val labels = LocalAppStrings.current.library
+    Row(
+        modifier = Modifier
+            .clip(AppDimens.RadiusControl)
+            .background(AppleColors.SurfaceElevated)
+            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+            .padding(3.dp),
+    ) {
+        MediaViewMode.entries.forEach { option ->
+            val active = mode == option
+            val interaction = remember { MutableInteractionSource() }
+            val hovered by interaction.collectIsHoveredAsState()
+            val focused by interaction.collectIsFocusedAsState()
+            val grid = option == MediaViewMode.Grid
+            val label = if (grid) labels.viewGrid else labels.viewList
+            val shape = RoundedCornerShape(6.dp)
+            AppTooltip(label) {
+                Box(
+                    modifier = Modifier
+                        .size(33.dp, 28.dp)
+                        .testTag("view-mode:${option.name}")
+                        .clip(shape)
+                        .background(when {
+                            active -> AppleColors.CardBackground
+                            hovered -> AppleColors.SurfaceHover
+                            else -> Color.Transparent
+                        })
+                        .keyboardFocusRing(focused, shape)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .semantics { selected = active }
+                        .clickable(interaction, indication = null, role = Role.Tab) { onChange(option) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                        contentDescription = label,
+                        tint = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun MediaViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) -> Unit) {
@@ -72,13 +124,14 @@ internal fun MediaViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) ->
             textMeasurer.measure(AnnotatedString(gridLabel), style = style).size.width,
             textMeasurer.measure(AnnotatedString(listLabel), style = style).size.width,
         )
-        with(density) { maxTextPx.toDp() } + 24.dp
+        with(density) { maxTextPx.toDp() } + 34.dp
     }
     DesktopSegmentedControl(
         options = MediaViewMode.entries,
         selected = mode,
         labelFor = { if (it == MediaViewMode.Grid) gridLabel else listLabel },
         onSelect = onChange,
+        iconFor = { if (it == MediaViewMode.Grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList },
         slotWidth = maxOf(minSlotWidth, measuredSlotWidth),
     )
 }

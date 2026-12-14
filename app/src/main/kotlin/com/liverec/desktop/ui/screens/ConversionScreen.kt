@@ -2,7 +2,7 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,8 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -27,19 +25,73 @@ import com.liverec.desktop.editing.ExportJob
 import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.postprocess.ConvertPhase
+import com.liverec.desktop.postprocess.ConvertMode
 import com.liverec.desktop.postprocess.ConvertTask
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.ShowcaseWorkspace
 import com.liverec.desktop.ui.components.*
+import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 @Composable
-fun ConversionScreen() {
-    val tasks by ConversionController.tasks.collectAsState()
+fun ConversionScreen(showcasePreview: Boolean = false) {
+    val controllerTasks by ConversionController.tasks.collectAsState()
+    var previewTasks by remember(showcasePreview) {
+        mutableStateOf(
+            if (showcasePreview) {
+                val now = System.currentTimeMillis()
+                val sessionDir = ShowcaseWorkspace.portraitSession()
+                listOf(
+                    ConvertTask(
+                        id = "showcase-running",
+                        sessionDir = sessionDir,
+                        mode = ConvertMode.TRANSMUX,
+                        label = "晚安星野 · 午后高能对局",
+                        phase = ConvertPhase.RUNNING,
+                        progress = 0.62f,
+                        message = "正在封装第 2 / 3 个片段 · 预计剩余 00:18",
+                        startedAtMillis = now - 42_000L,
+                    ),
+                    ConvertTask(
+                        id = "showcase-queued",
+                        sessionDir = ShowcaseWorkspace.landscapeSession(),
+                        mode = ConvertMode.MKV_SUBTITLE,
+                        label = "晚安星野 · 山海之间",
+                        phase = ConvertPhase.QUEUED,
+                        message = "等待并发空位",
+                        startedAtMillis = now - 12_000L,
+                    ),
+                    ConvertTask(
+                        id = "showcase-failed",
+                        sessionDir = sessionDir,
+                        mode = ConvertMode.BURN_DANMAKU,
+                        label = "林间小鹿鹿 · 深夜电台",
+                        phase = ConvertPhase.FAILED,
+                        message = "示例状态：GPU 编码器繁忙，可切换软件编码重试",
+                        startedAtMillis = now - 5_400_000L,
+                    ),
+                    ConvertTask(
+                        id = "showcase-completed",
+                        sessionDir = ShowcaseWorkspace.landscapeSession(),
+                        mode = ConvertMode.TRANSMUX,
+                        label = "晚安星野 · 周末旅行手记",
+                        phase = ConvertPhase.COMPLETED,
+                        progress = 1f,
+                        message = "示例任务已完成",
+                        startedAtMillis = now - 86_000L,
+                        outputFile = ShowcaseWorkspace.completedConvertOutput(),
+                    ),
+                )
+            } else emptyList(),
+        )
+    }
+    val tasks = if (showcasePreview) previewTasks else controllerTasks
     val exportJobs by EditingExportController.jobs.collectAsState()
     val subtitleJobs by SubtitleService.jobs.collectAsState()
     val config by MonitorHost.config.collectAsState()
@@ -48,17 +100,39 @@ fun ConversionScreen() {
         maxConcurrent = config.maxConcurrentConversions,
         onConcurrencyChange = { n -> MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) } },
         onCancelAll = {
-            ConversionController.cancelAll()
-            exportJobs.filter { it.phase == ExportPhase.RUNNING }.forEach { EditingExportController.cancel(it.id) }
-            subtitleJobs.filterValues { it.busy }.keys.forEach { SubtitleService.cancelKey(it) }
+            if (showcasePreview) {
+                previewTasks = previewTasks.map { task ->
+                    if (task.phase == ConvertPhase.RUNNING || task.phase == ConvertPhase.QUEUED) task.copy(phase = ConvertPhase.CANCELLED, message = "已在预览中取消") else task
+                }
+            } else {
+                ConversionController.cancelAll()
+                exportJobs.filter { it.phase == ExportPhase.RUNNING }.forEach { EditingExportController.cancel(it.id) }
+                subtitleJobs.filterValues { it.busy }.keys.forEach { SubtitleService.cancelKey(it) }
+            }
         },
         onClearHistory = {
-            ConversionController.clearFinished()
-            exportJobs.filter { it.phase != ExportPhase.RUNNING }.forEach { EditingExportController.dismiss(it.id) }
+            if (showcasePreview) {
+                previewTasks = previewTasks.filterNot { it.phase in setOf(ConvertPhase.COMPLETED, ConvertPhase.FAILED, ConvertPhase.CANCELLED) }
+            } else {
+                ConversionController.clearFinished()
+                exportJobs.filter { it.phase != ExportPhase.RUNNING }.forEach { EditingExportController.dismiss(it.id) }
+            }
         },
-        onRemove = ConversionController::remove,
-        onCancel = ConversionController::cancel,
-        onRetry = { task -> ConversionController.retry(task.id) },
+        onRemove = { id ->
+            if (showcasePreview) previewTasks = previewTasks.filterNot { it.id == id } else ConversionController.remove(id)
+        },
+        onCancel = { id ->
+            if (showcasePreview) {
+                previewTasks = previewTasks.map { task -> if (task.id == id) task.copy(phase = ConvertPhase.CANCELLED, message = "已在预览中取消") else task }
+            } else ConversionController.cancel(id)
+        },
+        onRetry = { task ->
+            if (showcasePreview) {
+                previewTasks = previewTasks.map { item ->
+                    if (item.id == task.id) item.copy(phase = ConvertPhase.RUNNING, progress = 0.08f, message = "预览重试中 · 不会启动实际转码") else item
+                }
+            } else ConversionController.retry(task.id)
+        },
         onOpenFolder = { task -> DesktopUtils.openDirectory(task.sessionDir) },
         onPlayOutput = { task ->
             task.outputFile?.let { out ->
@@ -89,7 +163,17 @@ fun ConversionScreen() {
     )
 }
 
-/** Presentation only: callbacks retain controller task IDs, room overrides and media ownership. */
+private enum class QueueSection(val title: String) {
+    ACTIVE("进行中"), FAILED("需要处理"), HISTORY("历史记录"),
+}
+
+private val ConversionUiState.section: QueueSection
+    get() = when (this) {
+        ConversionUiState.Running, ConversionUiState.Queued -> QueueSection.ACTIVE
+        ConversionUiState.Failed -> QueueSection.FAILED
+        else -> QueueSection.HISTORY
+    }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConversionWorkbench(
@@ -118,7 +202,8 @@ internal fun ConversionWorkbench(
     val hasExtras = extraItems.isNotEmpty()
     var filter by remember { mutableStateOf<ConversionUiState?>(null) }
     var kindFilter by remember { mutableStateOf<UnifiedTaskKind?>(null) }
-    val visible = if (kindFilter == null || kindFilter == UnifiedTaskKind.CONVERT) {
+    var confirmingCancel by remember { mutableStateOf(false) }
+    val visible = if (!hasExtras || kindFilter == null || kindFilter == UnifiedTaskKind.CONVERT) {
         tasks.filter { filter == null || conversionUiState(it) == filter }
     } else emptyList()
     val visibleExtras = extraItems.filter { item ->
@@ -126,6 +211,24 @@ internal fun ConversionWorkbench(
     }
     val hasClearableExtras = exportJobs.any { it.phase != ExportPhase.RUNNING }
     val listState = rememberLazyListState()
+    val conversionsBySection = visible.groupBy { conversionUiState(it).section }
+    val extrasBySection = visibleExtras.groupBy { it.state.section }
+    LaunchedEffect(hasExtras) { if (!hasExtras) kindFilter = null }
+    LaunchedEffect(filter, kindFilter) { listState.scrollToItem(0) }
+    LaunchedEffect(unifiedSummary.active) { if (unifiedSummary.active == 0) confirmingCancel = false }
+    if (confirmingCancel) {
+        DesktopConfirmDialog(
+            title = "取消全部 ${unifiedSummary.active} 项后台任务？",
+            message = "将停止正在处理和排队的任务，包括当前筛选未显示的任务。\n" +
+                "转码 ${unifiedSummary.convertActive} 项，剪辑导出 ${unifiedSummary.exportActive} 项，语音字幕 ${unifiedSummary.subtitleActive} 项。",
+            confirmText = "确认全部取消",
+            dismissText = "继续处理",
+            danger = true,
+            confirmEnabled = unifiedSummary.active > 0,
+            onDismissRequest = { confirmingCancel = false },
+            onConfirm = { confirmingCancel = false; onCancelAll() },
+        )
+    }
     Column(modifier.fillMaxSize()) {
         DesktopTopBar(
             title = "转码队列",
@@ -136,22 +239,20 @@ internal fun ConversionWorkbench(
             },
             actions = {
                 if (unifiedSummary.active > 0) {
-                    DesktopGhostButton(onClick = onCancelAll, danger = true) { Text("全部取消", fontSize = 12.sp, lineHeight = 18.sp) }
+                    DesktopGhostButton(onClick = { confirmingCancel = true }, danger = true, hoverWash = true) {
+                        Text("全部取消")
+                    }
                 }
                 if (canClearConversionHistory(tasks) || hasClearableExtras) {
-                    DesktopGhostButton(onClick = onClearHistory) { Text("清空已结束", fontSize = 12.sp, lineHeight = 18.sp) }
+                    AppTooltip("清空所有已结束的转码和导出记录，包括筛选外的记录。保留文件和字幕记录。") {
+                        DesktopGhostButton(onClick = onClearHistory, hoverWash = true) { Text("清空已结束") }
+                    }
                 }
             },
         )
         Column(
             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .appleCardSurface(AppDimens.RadiusCard)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -171,10 +272,10 @@ internal fun ConversionWorkbench(
                     options = listOf(null) + ConversionUiState.entries.filter { it != ConversionUiState.Empty },
                     selected = filter,
                     labelFor = { state -> state?.let { conversionStatusModel(it).label } ?: "全部状态" },
-                    onSelect = { filter = it }, modifier = Modifier.width(145.dp),
+                    onSelect = { filter = it }, modifier = Modifier.width(126.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("同时转换", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                    Text("转码并发", fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     DesktopDropdown(
                         options = (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + 0,
                         selected = maxConcurrent,
@@ -183,18 +284,19 @@ internal fun ConversionWorkbench(
                     )
                 }
             }
-        }
         if (visible.isEmpty() && visibleExtras.isEmpty()) {
             DesktopStatePanel(
                 DesktopContentState.Empty(Icons.Default.Autorenew,
                     if (tasks.isEmpty() && extraItems.isEmpty()) "当前没有后台任务" else "没有符合条件的任务",
                     if (tasks.isEmpty() && extraItems.isEmpty()) {
-                        "打开一场录播的详情选择 MP4/MKV/弹幕压制，或在剪辑专区导出、触发语音字幕识别。"
+                        "在录播详情里转封装或生成字幕，或从剪辑专区导出作品。"
                     } else {
                         "清除筛选条件以查看其它任务；已有任务不会被删除。"
                     }),
                 modifier = Modifier.weight(1f).fillMaxWidth().appleCardSurface(AppDimens.RadiusCard),
-                action = if (tasks.isEmpty() && extraItems.isEmpty()) null else ({
+                action = if (tasks.isEmpty() && extraItems.isEmpty()) ({
+                    DesktopSecondaryButton(onClick = { onNavRequested?.invoke(NavItem.LIBRARY) }) { Text("打开录播媒体库") }
+                }) else ({
                     DesktopSecondaryButton(onClick = { filter = null; kindFilter = null }) { Text("清除筛选") }
                 }),
             )
@@ -208,26 +310,38 @@ internal fun ConversionWorkbench(
                         .padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(visibleExtras, key = { "${it.kind.name}:${it.id}" }) { item ->
-                        UnifiedExtraTaskCard(
-                            item = item,
-                            onCancel = {
-                                when (item.kind) {
-                                    UnifiedTaskKind.EXPORT -> onCancelExport(item.id)
-                                    UnifiedTaskKind.SUBTITLE -> onCancelSubtitle(item.id)
-                                    UnifiedTaskKind.CONVERT -> Unit
-                                }
-                            },
-                            onDismiss = {
-                                if (item.kind == UnifiedTaskKind.EXPORT) onDismissExport(item.id)
-                            },
-                            onOpenFolder = { item.folder?.let(onOpenPath) },
-                            onPlayOutput = { item.outputFile?.let(onPlayFile) },
-                        )
-                    }
-                    items(visible, key = { it.id }) { task ->
-                        ConversionTaskCard(task, { onCancel(task.id) }, { onRemove(task.id) },
-                            { onRetry(task) }, { onOpenFolder(task) }, { onPlayOutput(task) })
+                    for (section in QueueSection.entries) {
+                        val conversions = conversionsBySection[section].orEmpty()
+                        val extras = extrasBySection[section].orEmpty()
+                        val count = conversions.size + extras.size
+                        if (count == 0) continue
+                        item(key = "section:${section.name}") {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(section.title, style = MaterialTheme.typography.titleMedium,
+                                    color = if (section == QueueSection.FAILED) AppleColors.DangerText else AppleColors.LabelPrimary)
+                                Text(count.toString(), style = TabularNumberStyle, fontSize = 13.sp, color = AppleColors.LabelSecondary)
+                                HorizontalDivider(Modifier.weight(1f), color = AppleColors.HairlineBorder)
+                            }
+                        }
+                        items(conversions, key = { "convert:${it.id}" }) { task ->
+                            ConversionTaskCard(task, { onCancel(task.id) }, { onRemove(task.id) },
+                                { onRetry(task) }, { onOpenFolder(task) }, { onPlayOutput(task) })
+                        }
+                        items(extras, key = { "${it.kind.name}:${it.id}" }) { item ->
+                            UnifiedExtraTaskCard(
+                                item = item,
+                                onCancel = {
+                                    when (item.kind) {
+                                        UnifiedTaskKind.EXPORT -> onCancelExport(item.id)
+                                        UnifiedTaskKind.SUBTITLE -> onCancelSubtitle(item.id)
+                                        UnifiedTaskKind.CONVERT -> Unit
+                                    }
+                                },
+                                onDismiss = { if (item.kind == UnifiedTaskKind.EXPORT) onDismissExport(item.id) },
+                                onOpenFolder = { item.folder?.let(onOpenPath) },
+                                onPlayOutput = { item.outputFile?.let(onPlayFile) },
+                            )
+                        }
                     }
                 }
                 AppVerticalScrollbar(listState = listState, modifier = Modifier.align(Alignment.CenterEnd))
@@ -237,7 +351,36 @@ internal fun ConversionWorkbench(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TaskProgress(progress: Float, message: String) {
+    val fraction = progress.coerceIn(0f, 1f)
+    val animated = animateFloatAsState(fraction, animationSpec = AppMotion.ProgressSpring, label = "task_progress")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AppTooltip(message, modifier = Modifier.weight(1f)) {
+            Text(message, style = TabularNumberStyle, fontSize = 12.sp, color = AppleColors.LabelSecondary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text("${(fraction * 100).toInt()}%", style = TabularNumberStyle, fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold, color = AppleColors.Accent)
+    }
+    LinearProgressIndicator(
+        progress = { animated.value.coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(5.dp).clip(AppDimens.RadiusCircle),
+        color = AppleColors.Accent,
+        trackColor = AppleColors.SurfaceElevated,
+    )
+}
+
+@Composable
+private fun TaskDetail(text: String, failed: Boolean) {
+    if (text.isBlank()) return
+    SelectionContainer {
+        Text(text, style = TabularNumberStyle, fontSize = 12.sp, lineHeight = 18.sp,
+            color = if (failed) AppleColors.DangerText else AppleColors.LabelSecondary,
+            maxLines = if (failed) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 private fun UnifiedExtraTaskCard(
     item: UnifiedTaskItem,
@@ -261,10 +404,11 @@ private fun UnifiedExtraTaskCard(
                 )
                 Text(
                     item.title,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.LabelPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 DesktopStatusBadge(conversionStatusModel(item.state))
@@ -280,49 +424,16 @@ private fun UnifiedExtraTaskCard(
                     DesktopGhostButton(onClick = onDismiss) { Text("移除记录", fontSize = 11.5.sp) }
                 }
             }
-            if (item.state == ConversionUiState.Running || item.state == ConversionUiState.Queued) {
-                val animated by animateFloatAsState(item.progress, animationSpec = AppMotion.ProgressSpring, label = "unified_progress")
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        listOfNotNull(
-                            item.message?.takeIf { it.isNotBlank() } ?: "处理中…",
-                            item.subtitle.takeIf { it.isNotBlank() },
-                        ).joinToString(" · "),
-                        fontSize = 11.5.sp,
-                        color = AppleColors.LabelSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${(item.progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
-                }
-                val luminousBrush = Brush.horizontalGradient(listOf(AppleColors.Accent, Color(0xFF34D399)))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(AppDimens.RadiusCircle)
-                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.9f)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(animated)
-                            .fillMaxHeight()
-                            .clip(AppDimens.RadiusCircle)
-                            .background(luminousBrush),
-                    )
-                }
+            val detail = listOfNotNull(item.message?.takeIf { it.isNotBlank() }, item.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
+            if (item.state == ConversionUiState.Running) {
+                TaskProgress(item.progress, detail)
             } else {
-                val detail = listOfNotNull(item.subtitle.takeIf { it.isNotBlank() }, item.message?.takeIf { it.isNotBlank() }).joinToString(" · ")
-                if (detail.isNotBlank()) {
-                    Text(detail, fontSize = 11.5.sp, color = AppleColors.LabelSecondary, maxLines = 2)
-                }
+                TaskDetail(detail, item.state == ConversionUiState.Failed)
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConversionTaskCard(
     task: ConvertTask,
@@ -348,10 +459,11 @@ private fun ConversionTaskCard(
                 )
                 Text(
                     task.label,
-                    fontSize = 13.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.LabelPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 DesktopStatusBadge(conversionStatusModel(state))
@@ -371,39 +483,9 @@ private fun ConversionTaskCard(
                 }
             }
             if (state == ConversionUiState.Running) {
-                val progress = task.progress.coerceIn(0f, 1f)
-                val animated by animateFloatAsState(progress, animationSpec = AppMotion.ProgressSpring, label = "convert_progress")
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        listOfNotNull(
-                            task.message ?: "正在处理…",
-                            burnOptionsSummary(task),
-                            Format.formatTimestamp(task.startedAtMillis),
-                        ).joinToString(" · "),
-                        style = TabularNumberStyle,
-                        fontSize = 11.5.sp,
-                        color = AppleColors.LabelSecondary,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${(progress * 100).toInt()}%", style = TabularNumberStyle, fontSize = 11.5.sp, color = AppleColors.LabelPrimary)
-                }
-                val luminousBrush = Brush.horizontalGradient(listOf(AppleColors.Accent, Color(0xFF34D399)))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(AppDimens.RadiusCircle)
-                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.9f)),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(animated)
-                            .fillMaxHeight()
-                            .clip(AppDimens.RadiusCircle)
-                            .background(luminousBrush),
-                    )
-                }
+                TaskProgress(task.progress, listOfNotNull(
+                    task.message ?: "正在处理…", burnOptionsSummary(task), Format.formatTimestamp(task.startedAtMillis),
+                ).joinToString(" · "))
             } else {
                 val detailText = when {
                     state == ConversionUiState.Completed && task.outputFile != null ->
@@ -416,13 +498,7 @@ private fun ConversionTaskCard(
                         "所属目录：${task.sessionDir.absolutePath} · ${Format.formatTimestamp(task.startedAtMillis)}"
                 }
                 val burnSummary = burnOptionsSummary(task)
-                Text(
-                    listOfNotNull(detailText, burnSummary).joinToString(" · "),
-                    style = TabularNumberStyle,
-                    fontSize = 11.5.sp,
-                    color = if (state == ConversionUiState.Failed) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
-                    maxLines = 2,
-                )
+                TaskDetail(listOfNotNull(detailText, burnSummary).joinToString(" · "), state == ConversionUiState.Failed)
             }
         }
     }
