@@ -150,7 +150,7 @@ fun DesktopModalDialog(
     val isDark = AppleColors.isDark
     val chromeActions = LocalWindowChromeActions.current
     val dragScope = LocalWindowDragScope.current
-    val modalShape = RoundedCornerShape(20.dp)
+    val modalShape = RoundedCornerShape(AppDimens.ModalRadius)
     val frostedBg = AppleColors.PopoverSurface
     val rimTop = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.95f)
     val rimBottom = if (isDark) Color.White.copy(alpha = 0.05f) else AppleColors.HairlineBorderLight
@@ -229,7 +229,7 @@ fun DesktopModalDialog(
                     .background(frostedBg)
                     .drawWithContent {
                         drawContent()
-                        val cornerPx = 20.dp.toPx()
+                        val cornerPx = AppDimens.ModalRadius.toPx()
                         drawRoundRect(
                             brush = Brush.verticalGradient(colors = listOf(rimTop, rimBottom)),
                             cornerRadius = CornerRadius(cornerPx, cornerPx),

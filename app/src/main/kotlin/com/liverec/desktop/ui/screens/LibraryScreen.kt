@@ -150,7 +150,7 @@ import com.liverec.desktop.ui.components.applyVisibleSubsetOrder
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.isDrillForwardTransition
-import com.liverec.desktop.ui.components.pastelLightCardTint
+import com.liverec.desktop.ui.components.roomCardBackdrop
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.rememberStreamerAvatarVisual
 import com.liverec.desktop.ui.i18n.LibraryStrings
@@ -956,7 +956,7 @@ internal fun LibraryWorkbench(
                         ) { group ->
                             if (group == null) {
                                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                    val columns = if (maxWidth >= 560.dp) 2 else 1
+                                    val columns = if (maxWidth < 560.dp) 1 else maxOf(2, (maxWidth / 410.dp).toInt())
                                     val isDark = AppleColors.isDark
                                     val fallbackBorderAccent = AppleColors.Accent
                                     DraggableCardGrid(
@@ -964,6 +964,7 @@ internal fun LibraryWorkbench(
                                         key = { it.key },
                                         columns = columns,
                                         gridState = roomGridState,
+                                        cardCornerRadius = AppDimens.RoomCardRadius,
                                         contentType = { "room_group_card" },
                                         dragEnabled = groups.size > 1,
                                         itemBorderColor = { g ->
@@ -1435,7 +1436,7 @@ private fun mapInspectorSourceTimeToMedia(
 }
 
 internal val LibraryRoomCardHeight = 148.dp
-private val LibraryRoomCardShape = RoundedCornerShape(18.dp)
+private val LibraryRoomCardShape = RoundedCornerShape(AppDimens.RoomCardRadius)
 
 /**
  * 第一级的主播融合通票双列卡（保留高定融合视觉与水印品牌层，强化窄窗自适应与浅色对比度）。
@@ -1617,34 +1618,17 @@ internal fun RoomGroupRow(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawWithCache {
-                            val lightBase = if (isDark) avatarColor else pastelLightCardTint(avatarColor, endColor)
-                            val baseLinear = Brush.linearGradient(
-                                0.00f to lightBase.copy(alpha = if (isDark) 0.30f else 0.23f),
-                                0.36f to lightBase.copy(alpha = if (isDark) 0.26f else 0.19f),
-                                0.58f to lerp(lightBase, endColor, 0.46f).copy(alpha = if (isDark) 0.20f else 0.145f),
-                                0.80f to endColor.copy(alpha = if (isDark) 0.18f else 0.135f),
-                                1.00f to platformAccent.copy(alpha = if (isDark) 0.22f else 0.17f),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height * 0.34f),
-                            )
-                            val bridgeRadial = Brush.radialGradient(
-                                0.00f to lightBase.copy(alpha = if (isDark) 0.18f else 0.135f),
-                                0.54f to lerp(lightBase, endColor, 0.50f).copy(alpha = if (isDark) 0.08f else 0.055f),
-                                1.00f to Color.Transparent,
-                                center = Offset(avatarWidth.toPx() * 0.92f, size.height * 0.50f),
-                                radius = (size.width * 0.46f).coerceAtLeast(1f),
-                            )
+                            val backdrop = roomCardBackdrop(size, avatarWidth.toPx(), avatarColor, platformAccent, endColor, isDark)
                             val spotRadius = 230.dp.toPx()
                             onDrawBehind {
-                                drawRect(brush = baseLinear)
-                                drawRect(brush = bridgeRadial)
+                                for (brush in backdrop) drawRect(brush = brush)
                                 val hover = hoverAlphaState.value
                                 if (hover > 0.01f) {
                                     val cursor = pointerPosState.value
                                     drawRect(
                                         brush = Brush.radialGradient(
                                             colors = listOf(
-                                                endColor.copy(alpha = (if (isDark) 0.20f else 0.14f) * hover),
+                                                endColor.copy(alpha = (if (isDark) 0.12f else 0.08f) * hover),
                                                 Color.Transparent,
                                             ),
                                             center = cursor,
@@ -1684,17 +1668,17 @@ internal fun RoomGroupRow(
                             platform = platformOrNull,
                             color = platformAccent,
                             secondaryColor = platformSecondary,
-                            size = 26.dp,
-                            alpha = if (isDark) 0.20f else 0.13f,
+                            size = 21.dp,
+                            alpha = if (isDark) 0.14f else 0.11f,
                         )
                     }
                     Text(
                         text = platformWord,
-                        fontSize = 22.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         fontFamily = if (platformOrNull == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                         fontStyle = if (platformOrNull == PlatformId.HUYA || platformOrNull == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                        color = platformAccent.copy(alpha = if (isDark) 0.16f else 0.10f),
+                        color = platformAccent.copy(alpha = 0.09f),
                         maxLines = 1,
                     )
                 }
@@ -1703,7 +1687,7 @@ internal fun RoomGroupRow(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawWithCache {
-                            val cornerPx = 18.dp.toPx()
+                            val cornerPx = AppDimens.RoomCardRadius.toPx()
                             val outerBorderPx = (if (isDark) {
                                 if (isLive) 1.0.dp else 0.8.dp
                             } else {
@@ -2026,7 +2010,7 @@ private fun RoomSessionsGrid(
     BoxWithConstraints(modifier = modifier) {
         val columns = when {
             viewMode == MediaViewMode.List -> GridCells.Fixed(1)
-            maxWidth >= 900.dp -> GridCells.Fixed(3)
+            maxWidth >= 900.dp -> GridCells.Fixed((maxWidth / 300.dp).toInt())
             maxWidth >= 560.dp -> GridCells.Fixed(2)
             else -> GridCells.Fixed(1)
         }

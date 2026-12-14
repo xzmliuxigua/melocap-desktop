@@ -51,50 +51,50 @@ class AppColors(
 // 西瓜清润浅色主题 (Light Mode — 清透冷雾画布衬托浮雕白卡质感)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFEDF1F7),   // 清润冷雾灰白画布（与纯白浮卡拉开层次，仍高于侧栏明度）
+    windowBackground = Color(0xFFF4F6F9),
     sidebarBackground = Color(0xFFEAEEF4),  // 侧边栏柔和薄荷雾灰
     cardBackground = Color(0xFFFFFFFF),     // 纯净白浮层卡片
     subPanelBackground = Color(0xFFF3F6FB), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
-    surfaceElevated = Color(0xFFE0E6F0),    // 控件/分段槽底色
-    surfaceHover = Color(0xFFD3DBE8),       // 悬浮反馈态
-    hairlineBorder = Color(0xFFCDD6E3),     // 清晰卡片柔边
+    surfaceElevated = Color(0xFFE3E8EF),
+    surfaceHover = Color(0xFFD6DEE8),
+    hairlineBorder = Color(0xFFD3DAE3),
     hairlineBorderLight = Color(0xFFB8C3D6),
-    hairlineActive = Color(0x59156E25),
-    labelPrimary = Color(0xFF0D0D12),       // 一级墨黑文本
-    labelSecondary = Color(0xFF525665),     // 二级清晰描述
-    labelTertiary = Color(0xFF727788),      // 三级次要说明
+    hairlineActive = Color(0x70086B44),
+    labelPrimary = Color(0xFF171F2A),
+    labelSecondary = Color(0xFF475365),
+    labelTertiary = Color(0xFF606B79),
     labelQuaternary = Color(0xFFA0A5B3),    // 四级占位弱文本
     cardHover = Color(0xFFF6F9FD),
     popoverSurface = Color(0xFCFFFFFF),
     inputWell = Color(0xFFF1F4F9),
     inputWellHover = Color(0xFFF8FAFE),
     inputWellFocused = Color(0xFFFFFFFF),
-    accentHover = Color(0xFF0E5A1C),
+    accentHover = Color(0xFF055735),
     infoText = Color(0xFF0B63CE),
 )
 
 // 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑并强化层级边界与可读对比)
 val DarkAppColors = AppColors(
     isDark = true,
-    windowBackground = Color(0xFF0C0D12),   // 深邃夜色画布
+    windowBackground = Color(0xFF0F1116),
     sidebarBackground = Color(0xFF13141B),  // 侧边栏深炭蓝灰
-    cardBackground = Color(0xFF191B23),     // 卡片抬升层（与画布边界更明显）
+    cardBackground = Color(0xFF1A1E26),
     subPanelBackground = Color(0xFF13151C), // 子设置内嵌深槽（与父卡片形成明确视觉分区）
-    surfaceElevated = Color(0xFF242734),    // 控件/分段槽底色
-    surfaceHover = Color(0xFF2E3242),       // 悬浮反馈态
-    hairlineBorder = Color(0xFF2C3040),     // 清晰的发丝细边框
-    hairlineBorderLight = Color(0xFF3E4358),
-    hairlineActive = Color(0x8834C759),
+    surfaceElevated = Color(0xFF252B35),
+    surfaceHover = Color(0xFF303844),
+    hairlineBorder = Color(0xFF303742),
+    hairlineBorderLight = Color(0xFF46515F),
+    hairlineActive = Color(0x8851D590),
     labelPrimary = Color(0xFFF4F5F7),       // 高纯度主文字
-    labelSecondary = Color(0xFFA8AAB8),     // 更清晰易读的次级描述灰
-    labelTertiary = Color(0xFF818496),      // 弱化标注
+    labelSecondary = Color(0xFFB8C1CF),
+    labelTertiary = Color(0xFF939FB0),
     labelQuaternary = Color(0xFF5D6072),    // 占位弱文本
-    cardHover = Color(0xFF222531),
+    cardHover = Color(0xFF222833),
     popoverSurface = Color(0xF51D202B),
     inputWell = Color(0xFF13151D),
     inputWellHover = Color(0xFF181B25),
     inputWellFocused = Color(0xFF1E212E),
-    accentHover = Color(0xFF4AD96E),
+    accentHover = Color(0xFF71E3A7),
     infoText = Color(0xFF60A5FA),
 )
 
@@ -132,13 +132,13 @@ object AppleColors {
     val InfoText: Color @Composable get() = LocalAppColors.current.infoText
 
     // 西瓜皮绿主点缀色 + 在线/录制语义色
-    val AccentLight = Color(0xFF156E25)
-    val AccentDark = Color(0xFF34C759)
+    val AccentLight = Color(0xFF086B44)
+    val AccentDark = Color(0xFF51D590)
     val SystemGreen = Color(0xFF20B438)
     val Accent: Color @Composable get() = if (isDark) AccentDark else AccentLight
-    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF122B1A) else Color(0xFFE3F4E7)
+    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF16372B) else Color(0xFFDDF2E7)
     val WarningText: Color @Composable get() = if (isDark) Color(0xFFFFB340) else Color(0xFFA25A00)
-    val SuccessText: Color @Composable get() = if (isDark) Color(0xFF4ADE80) else Color(0xFF156E25)
+    val SuccessText: Color @Composable get() = Accent
     val DangerText: Color @Composable get() = if (isDark) Color(0xFFFF6961) else Color(0xFFCB3026)
     val SystemRed = Color(0xFFFF453A)
     val SystemBlue = Color(0xFF0A84FF)
@@ -185,9 +185,11 @@ object StatusColors {
  * Apple macOS 连续圆角与尺寸规格
  */
 object AppDimens {
-    val RadiusCard = RoundedCornerShape(16.dp)
-    val RadiusControl = RoundedCornerShape(10.dp)
-    val RadiusPill = RoundedCornerShape(10.dp)
+    val RoomCardRadius = 14.dp
+    val ModalRadius = 16.dp
+    val RadiusCard = RoundedCornerShape(12.dp)
+    val RadiusControl = RoundedCornerShape(8.dp)
+    val RadiusPill = RoundedCornerShape(8.dp)
     val RadiusCircle = CircleShape
 
     val HeightControlLarge = 40.dp

@@ -1,11 +1,17 @@
 package com.liverec.desktop.ui.theme
 
 import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties.Focused
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import com.liverec.desktop.ui.TypographyScene
+import com.liverec.desktop.ui.components.DesktopFilterPill
+import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -159,6 +165,36 @@ class ThemeColorsTest {
             }
         }
         assertEquals(listOf(true, false), selectedStates)
+    }
+
+    @Test
+    fun `filter pills and segmented controls expose their selected choices`() {
+        var selectedStates = emptyList<Boolean?>()
+        var keyboardMovesFocus = false
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(360, 180), 1f) {
+                LiveRecDesktopTheme(true) {
+                    Column {
+                        DesktopFilterPill(selected = true, onClick = {}, label = "全部")
+                        DesktopFilterPill(selected = false, onClick = {}, label = "录制中")
+                        DesktopSegmentedControl(
+                            options = listOf("网格", "列表"),
+                            selected = "网格",
+                            labelFor = { it },
+                            onSelect = {},
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                selectedStates = scene.semanticsNodes()
+                    .mapNotNull { it.config.getOrNull(SemanticsProperties.Selected) }
+                scene.press(Key.Tab)
+                keyboardMovesFocus = scene.semanticsNodes().any { it.config.getOrNull(Focused) == true }
+            }
+        }
+        assertEquals(listOf(true, false, true, false), selectedStates)
+        assertTrue("Keyboard users must be able to focus toolbar choices", keyboardMovesFocus)
     }
 
     @Test

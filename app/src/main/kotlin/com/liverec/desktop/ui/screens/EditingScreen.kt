@@ -13,7 +13,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -86,7 +85,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -926,16 +924,8 @@ private fun ProjectCardCover(
                 }
             }
         } else {
-            val glowTint = AppleColors.Accent.copy(alpha = if (isDark) 0.16f else 0.10f)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(glowTint, Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.46f),
-                        radius = size.width * 0.55f,
-                    ),
-                )
-            }
+            val emptyCoverWash = if (isDark) Color.White.copy(alpha = 0.025f) else AppleColors.SidebarBackground.copy(alpha = 0.45f)
+            Box(modifier = Modifier.fillMaxSize().background(emptyCoverWash))
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,

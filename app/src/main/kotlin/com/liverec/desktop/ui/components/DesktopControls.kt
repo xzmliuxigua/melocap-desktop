@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,17 +77,20 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,6 +108,7 @@ import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
+import com.liverec.desktop.ui.theme.TabularNumberStyle
 import org.jetbrains.skia.FilterBlurMode
 import org.jetbrains.skia.MaskFilter
 import org.jetbrains.skia.Paint as SkiaPaint
@@ -125,6 +130,7 @@ fun DesktopFilterPill(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
 
     val bg by animateColorAsState(
         targetValue = when {
@@ -157,12 +163,14 @@ fun DesktopFilterPill(
 
     Row(
         modifier = modifier
-            .height(30.dp)
+            .height(32.dp)
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
-            .clip(CircleShape)
+            .clip(AppDimens.RadiusControl)
             .background(bg)
-            .border(0.6.dp, border, CircleShape)
+            .border(0.8.dp, border, AppDimens.RadiusControl)
+            .keyboardFocusRing(focused, AppDimens.RadiusControl)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .semantics { this.selected = selected }
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -170,7 +178,7 @@ fun DesktopFilterPill(
                 role = Role.Tab,
                 onClick = onClick,
             )
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -185,6 +193,7 @@ fun DesktopFilterPill(
         Text(
             text = label,
             fontSize = 12.sp,
+            style = TabularNumberStyle,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = textColor,
             maxLines = 1,
@@ -253,9 +262,10 @@ fun <T> DesktopSegmentedControl(
                     val isSelected = idx == selectedIndex
                     val interaction = remember(item) { MutableInteractionSource() }
                     val hovered by interaction.collectIsHoveredAsState()
+                    val focused by interaction.collectIsFocusedAsState()
                     val textColor by animateColorAsState(
                         targetValue = when {
-                            isSelected -> AppleColors.LabelPrimary
+                            isSelected -> AppleColors.Accent
                             hovered -> AppleColors.LabelPrimary.copy(alpha = 0.85f)
                             else -> AppleColors.LabelSecondary
                         },
@@ -269,7 +279,9 @@ fun <T> DesktopSegmentedControl(
                             .fillMaxHeight()
                             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.98f)
                             .clip(innerShape)
+                            .keyboardFocusRing(focused, innerShape)
                             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+                            .semantics { this.selected = isSelected }
                             .clickable(
                                 interactionSource = interaction,
                                 indication = null,
@@ -324,6 +336,7 @@ fun <T> DesktopDropdown(
     }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
 
     val borderColor by animateColorAsState(
         targetValue = when {
@@ -366,12 +379,14 @@ fun <T> DesktopDropdown(
                 .desktopPressScale(interaction, enabled = dropdownEnabled, targetScale = 0.985f)
                 .clip(AppDimens.RadiusControl)
                 .background(bgColor)
+                .keyboardFocusRing(focused, AppDimens.RadiusControl)
                 .border(0.9.dp, borderColor, AppDimens.RadiusControl)
                 .pointerHoverIcon(if (dropdownEnabled) PointerIcon.Hand else PointerIcon.Default)
                 .clickable(
                     interactionSource = interaction,
                     indication = null,
                     enabled = dropdownEnabled,
+                    role = Role.Button,
                     onClick = {
                         expanded = !expanded
                     },
@@ -482,6 +497,7 @@ fun DesktopSwitch(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
 
     val accent = AppleColors.Accent
     val trackColor by animateColorAsState(
@@ -507,6 +523,7 @@ fun DesktopSwitch(
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.94f)
             .clip(CircleShape)
             .background(trackColor)
+            .keyboardFocusRing(focused, CircleShape)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .toggleable(
                 value = checked,
@@ -543,6 +560,7 @@ fun DesktopPrimaryButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val dark = AppleColors.isDark
     val restingBg = AppleColors.Accent
     val hoveredBg = AppleColors.AccentHover
@@ -564,6 +582,7 @@ fun DesktopPrimaryButton(
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
             .clip(AppDimens.RadiusControl)
             .background(bg)
+            .keyboardFocusRing(focused, AppDimens.RadiusControl, onAccent = true)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .clickable(
                 interactionSource = interaction,
@@ -580,7 +599,7 @@ fun DesktopPrimaryButton(
             ProvideTextStyle(
                 value = TextStyle(
                     fontFamily = com.liverec.desktop.ui.theme.DesktopFontFamily,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = fg,
@@ -737,80 +756,29 @@ internal fun Modifier.softCardShadow(
     }
 }
 
-/**
- * 顶光微立体桌面卡片材质：
- * - 浅色模式：Skia 双层柔光漫反射投影（环境大影 + 贴边接触影）+ 陶瓷微光泽底面 + 顶部微高光内沿
- * - 深色模式：精确色阶卡片底色 + 顶部微高光金属内边，告别扁平线框感
- */
 fun Modifier.appleCardSurface(
     shape: Shape = AppDimens.RadiusCard,
     elevated: Boolean = false,
 ): Modifier = composed {
     val dark = AppleColors.isDark
     val shadowTone = Color(0xFF0F172A)
-    val base = if (!dark) {
+    val base = if (!dark && elevated) {
         this.softCardShadow(
             shape = shape,
-            ambientColor = shadowTone.copy(alpha = if (elevated) 0.068f else 0.048f),
-            ambientBlur = if (elevated) 6.5.dp else 4.8.dp,
-            ambientOffsetY = if (elevated) 3.8.dp else 2.6.dp,
-            contactColor = shadowTone.copy(alpha = if (elevated) 0.065f else 0.052f),
-            contactBlur = if (elevated) 1.6.dp else 1.2.dp,
-            contactOffsetY = if (elevated) 1.2.dp else 0.9.dp,
+            ambientColor = shadowTone.copy(alpha = 0.045f),
+            ambientBlur = 5.dp,
+            ambientOffsetY = 2.dp,
+            contactColor = shadowTone.copy(alpha = 0.04f),
+            contactBlur = 1.dp,
+            contactOffsetY = 1.dp,
         )
     } else {
         this
     }
-    val topSpecAlpha = if (elevated) 0.14f else 0.085f
-    val borderColor = if (dark) AppleColors.HairlineBorder else Color(0xFFC5CFDD)
     base
         .clip(shape)
         .background(AppleColors.CardBackground)
-        .drawWithCache {
-            val outline = shape.createOutline(size, layoutDirection, this)
-            val strokeWidth = 1.dp.toPx()
-            val darkRimBrush = if (dark) {
-                Brush.verticalGradient(
-                    0.0f to Color.White.copy(alpha = topSpecAlpha),
-                    0.45f to Color.White.copy(alpha = 0.01f),
-                    1.0f to Color.Transparent,
-                )
-            } else null
-            val lightGlazeBrush = if (!dark) {
-                Brush.verticalGradient(
-                    0.0f to Color.White,
-                    0.62f to Color.White,
-                    1.0f to Color(0xFFF7F9FC),
-                )
-            } else null
-            val lightInnerBevel = if (!dark) {
-                Brush.verticalGradient(
-                    0.0f to Color.White.copy(alpha = 0.92f),
-                    0.28f to Color.White.copy(alpha = 0.15f),
-                    0.50f to Color.Transparent,
-                )
-            } else null
-            onDrawWithContent {
-                if (lightGlazeBrush != null) {
-                    drawRect(brush = lightGlazeBrush)
-                }
-                drawContent()
-                if (darkRimBrush != null) {
-                    drawOutline(outline = outline, brush = darkRimBrush, style = Stroke(width = strokeWidth))
-                } else if (lightInnerBevel != null) {
-                    val insetPx = 0.9.dp.toPx() + strokeWidth * 0.5f
-                    val insetSize = Size(
-                        (size.width - insetPx * 2f).coerceAtLeast(1f),
-                        (size.height - insetPx * 2f).coerceAtLeast(1f),
-                    )
-                    val insetOutline = shape.createOutline(insetSize, layoutDirection, this)
-                    translate(insetPx, insetPx) {
-                        drawOutline(outline = insetOutline, brush = lightInnerBevel, style = Stroke(width = strokeWidth))
-                    }
-                }
-            }
-        }
-        .border(if (dark) 0.8.dp else 0.9.dp, borderColor, shape)
+        .border(0.8.dp, AppleColors.HairlineBorder, shape)
 }
 
 /**
@@ -1111,6 +1079,7 @@ private fun DesktopActionButtonFrame(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val isDark = AppleColors.isDark
 
     val bg: Color
@@ -1203,6 +1172,7 @@ private fun DesktopActionButtonFrame(
             .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
             .clip(shape)
             .background(bg)
+            .keyboardFocusRing(focused, shape)
             .then(if (borderColor != null) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .clickable(
@@ -1230,6 +1200,12 @@ private fun DesktopActionButtonFrame(
             }
         }
     }
+}
+
+@Composable
+internal fun Modifier.keyboardFocusRing(focused: Boolean, shape: Shape, onAccent: Boolean = false): Modifier {
+    if (!focused || LocalInputModeManager.current.inputMode != InputMode.Keyboard) return this
+    return border(1.3.dp, if (onAccent) AppleColors.LabelPrimary else AppleColors.Accent, shape)
 }
 
 /**

@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -96,6 +98,8 @@ import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DesktopConfirmDialog
+import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopDropOverlay
 import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
@@ -181,8 +185,13 @@ fun MainWindow(
     windowScope: WindowScope? = null,
     onCloseWindow: (() -> Unit)? = null,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
+    onExitComparison: (() -> Unit)? = null,
 ) {
+    val showcasePreview = ShowcaseWorkspace.enabled
+    var confirmExitComparison by remember { mutableStateOf(false) }
     var selectedNav by remember { mutableStateOf(NavItem.MONITOR) }
+    val monitorView = remember { mutableStateOf(MediaViewMode.Grid) }
+    var sidebarExpanded by remember { mutableStateOf(true) }
     var usageOpen by remember { mutableStateOf(false) }
     var navChangedByKeyboard by remember { mutableStateOf(false) }
     var libraryTargetRoomKey by remember { mutableStateOf<String?>(null) }
@@ -456,11 +465,50 @@ fun MainWindow(
                             usageOpen = false
                         }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(AppleColors.WindowBackground),
-                    ) {
+                    Column(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                    if (showcasePreview || onExitComparison != null) {
+                        WindowDragHandleArea(modifier = Modifier.fillMaxWidth(), onDoubleClick = chromeActions?.onToggleMaximize) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .background(AppleColors.AccentSoft)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(AppleColors.Accent))
+                            Text(
+                                text = if (showcasePreview) "示例预览" else "新版对比",
+                                color = AppleColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                            )
+                            Text(
+                                text = if (showcasePreview) "示例内容保存在独立目录，主播与录制操作不会连接平台。" else "与原版共用设置和录像，修改会同步生效。",
+                                modifier = Modifier.weight(1f),
+                                color = AppleColors.LabelSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            if (onExitComparison != null) {
+                                DesktopGhostButton(onClick = { confirmExitComparison = true }, hoverWash = true) {
+                                    Text("退出对比", color = AppleColors.LabelPrimary, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        }
+                    }
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        val sidebarWidth by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = if (sidebarExpanded) 196.dp else 70.dp,
+                            animationSpec = androidx.compose.animation.core.tween(
+                                durationMillis = 240,
+                                easing = AppMotion.EaseDrawer,
+                            ),
+                            label = "sidebar_width",
+                        )
                         LiveMacSidebar(
                             selected = if (usageOpen) null else selectedNav,
                             onSelect = onSelectNav,
@@ -477,9 +525,9 @@ fun MainWindow(
                                 MonitorHost.store.updateConfig { it.copy(appLanguage = lang.code) }
                             },
                             isDark = isDark,
-                            modifier = Modifier
-                                .width(196.dp)
-                                .fillMaxHeight(),
+                            expanded = sidebarExpanded,
+                            onToggleExpanded = { sidebarExpanded = !sidebarExpanded },
+                            modifier = Modifier.width(sidebarWidth).fillMaxHeight(),
                         )
 
                         Box(
@@ -520,8 +568,10 @@ fun MainWindow(
                                 } else {
                                     when (nav) {
                                         NavItem.MONITOR -> MonitorScreen(
+                                            viewState = monitorView,
                                             onRequestPlay = { playback = it },
                                             hotkeyStatusFlow = hotkeyStatusFlow,
+                                            showcasePreview = showcasePreview,
                                         )
                                         NavItem.LIBRARY -> LibraryScreen(
                                             onRequestPlay = { playback = it },
@@ -543,7 +593,7 @@ fun MainWindow(
                                             )
                                         }
                                         NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                                        NavItem.CONVERSION -> ConversionScreen()
+                                        NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
                                         NavItem.SETTINGS -> SettingsScreen(
                                             onOpenUsage = {
                                                 navChangedByKeyboard = false
@@ -560,6 +610,7 @@ fun MainWindow(
                                 }
                             }
                         }
+                    }
                     }
 
                     }
@@ -606,6 +657,17 @@ fun MainWindow(
                             }
                         }
                     }
+                }
+
+                if (confirmExitComparison && onExitComparison != null) {
+                    DesktopConfirmDialog(
+                        onDismissRequest = { confirmExitComparison = false },
+                        title = "退出新版对比？",
+                        message = "退出会停止正在进行的录制和转码。已保存的设置会保留，退出后就可以打开原版。",
+                        confirmText = "退出对比",
+                        dismissText = "继续查看",
+                        onConfirm = onExitComparison,
+                    )
                 }
 
                 droppedRoomPrefill?.let { prefill ->
@@ -751,6 +813,8 @@ private fun LiveMacSidebar(
     onOpenAbout: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     isDark: Boolean,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     MacSidebarShell(
@@ -760,6 +824,8 @@ private fun LiveMacSidebar(
         onOpenUsage = onOpenUsage,
         onOpenAbout = onOpenAbout,
         onSelectLanguage = onSelectLanguage,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
         modifier = modifier,
         navItemBadge = { item ->
             when (item) {
@@ -891,6 +957,8 @@ internal fun MacSidebar(
     onOpenUsage: () -> Unit = {},
     onOpenAbout: () -> Unit = { onSelect(NavItem.ABOUT) },
     onSelectLanguage: ((AppLanguage) -> Unit)? = null,
+    expanded: Boolean = true,
+    onToggleExpanded: () -> Unit = {},
 ) {
     MacSidebarShell(
         selected = selected,
@@ -899,6 +967,8 @@ internal fun MacSidebar(
         onOpenUsage = onOpenUsage,
         onOpenAbout = onOpenAbout,
         onSelectLanguage = onSelectLanguage,
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
         modifier = modifier,
         navItemBadge = { item ->
             when (item) {
@@ -935,6 +1005,8 @@ private fun MacSidebarShell(
     onOpenUsage: () -> Unit = {},
     onOpenAbout: () -> Unit = { onSelect(NavItem.ABOUT) },
     onSelectLanguage: ((AppLanguage) -> Unit)? = null,
+    expanded: Boolean = true,
+    onToggleExpanded: () -> Unit = {},
     modifier: Modifier = Modifier,
     navItemBadge: @Composable (NavItem) -> String?,
     telemetryCard: @Composable () -> Unit,
@@ -963,22 +1035,43 @@ private fun MacSidebarShell(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (expanded) 8.dp else 0.dp),
+                        modifier = Modifier.fillMaxSize().padding(horizontal = if (expanded) 15.dp else 7.dp),
                     ) {
                         com.liverec.desktop.ui.components.WatermelonLogo(
                             size = 28.dp,
                             drawBackground = true,
                         )
-                        Text(
-                            text = strings.appName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AppleColors.LabelPrimary,
-                            letterSpacing = (-0.15).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        AnimatedVisibility(
+                            visible = expanded,
+                            enter = fadeIn(tween(120)),
+                            exit = fadeOut(tween(80)),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = strings.appName,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppleColors.LabelPrimary,
+                                letterSpacing = (-0.15).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (!expanded) Spacer(Modifier.weight(1f))
+                        AppTooltip(text = if (expanded) strings.collapseNavigation else strings.expandNavigation) {
+                            IconButton(
+                                onClick = onToggleExpanded,
+                                modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                            ) {
+                                Icon(
+                                    imageVector = if (expanded) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = if (expanded) strings.collapseNavigation else strings.expandNavigation,
+                                    tint = AppleColors.LabelSecondary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                     }
                 }
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
@@ -1079,6 +1172,7 @@ private fun MacSidebarShell(
                                     badge = navItemBadge(item),
                                     badgeColor = badgeColor,
                                     onClick = onItemClick,
+                                    expanded = expanded,
                                     useSharedIndicator = true,
                                     modifier = Modifier.onPlaced { coords ->
                                         val bounds = coords.positionInParent().y to coords.size.height.toFloat()
@@ -1100,7 +1194,11 @@ private fun MacSidebarShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    .padding(
+                        start = if (expanded) 12.dp else 7.dp,
+                        end = if (expanded) 12.dp else 7.dp,
+                        bottom = 12.dp,
+                    ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(
@@ -1109,50 +1207,68 @@ private fun MacSidebarShell(
                         .height(0.7.dp)
                         .background(AppleColors.HairlineBorder.copy(alpha = 0.8f)),
                 )
-                telemetryCard()
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val verInteraction = remember { MutableInteractionSource() }
-                    val verHovered by verInteraction.collectIsHoveredAsState()
-                    AppTooltip(
-                        text = strings.versionTooltip,
-                        modifier = Modifier.weight(1f, fill = false),
-                    ) {
-                        Text(
-                            text = AppVersion.display,
-                            style = TabularNumberStyle,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(animateHoverWash(hovered = verHovered))
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(
-                                    interactionSource = verInteraction,
-                                    indication = null,
-                                    role = Role.Button,
-                                    onClick = onOpenAbout,
-                                )
-                                .padding(horizontal = 5.dp, vertical = 3.dp),
-                        )
+                if (expanded) {
+                    telemetryCard()
+                } else {
+                    AppTooltip(text = strings.sidebarDiskOpenUsageHint) {
+                        IconButton(
+                            onClick = onOpenUsage,
+                            modifier = Modifier.fillMaxWidth().height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = strings.sidebarDiskOpenUsageHint, tint = AppleColors.LabelSecondary, modifier = Modifier.size(17.dp))
+                        }
                     }
+                }
 
-                    Spacer(Modifier.width(4.dp))
+                if (expanded) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        SidebarLanguagePill(
-                            currentLanguage = currentLanguage,
-                            onSelectLanguage = onSelectLanguage,
-                        )
-                        SidebarThemeTogglePill(isDark = isDark)
+                        val verInteraction = remember { MutableInteractionSource() }
+                        val verHovered by verInteraction.collectIsHoveredAsState()
+                        AppTooltip(
+                            text = strings.versionTooltip,
+                            modifier = Modifier.weight(1f, fill = false),
+                        ) {
+                            Text(
+                                text = AppVersion.display,
+                                style = TabularNumberStyle,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(animateHoverWash(hovered = verHovered))
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(
+                                        interactionSource = verInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onOpenAbout,
+                                    )
+                                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            SidebarLanguagePill(currentLanguage, onSelectLanguage)
+                            SidebarThemeTogglePill(isDark)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SidebarLanguagePill(currentLanguage, onSelectLanguage, compact = true)
+                        SidebarThemeTogglePill(isDark, compact = true)
                     }
                 }
             }
@@ -1164,6 +1280,7 @@ private fun MacSidebarShell(
 private fun SidebarLanguagePill(
     currentLanguage: AppLanguage,
     onSelectLanguage: ((AppLanguage) -> Unit)?,
+    compact: Boolean = false,
 ) {
     val strings = LocalAppStrings.current
     val isDark = AppleColors.isDark
@@ -1192,7 +1309,7 @@ private fun SidebarLanguagePill(
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                         expanded = !expanded
                     }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -1200,16 +1317,18 @@ private fun SidebarLanguagePill(
                     imageVector = Icons.Outlined.Language,
                     contentDescription = strings.languageSwitchTooltip,
                     tint = if (expanded) AppleColors.Accent else AppleColors.LabelSecondary,
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(if (compact) 14.dp else 12.dp),
                 )
-                Text(
-                    text = currentLanguage.shortCode,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AppleColors.LabelPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                if (!compact) {
+                    Text(
+                        text = currentLanguage.shortCode,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleColors.LabelPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
 
@@ -1286,7 +1405,7 @@ private fun SidebarLanguagePill(
 }
 
 @Composable
-private fun SidebarThemeTogglePill(isDark: Boolean) {
+private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val strings = LocalAppStrings.current
     val themeController = LocalThemeTransitionController.current
     val toggleCenterHolder = remember { OffsetHolder() }
@@ -1322,7 +1441,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean) {
                         MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                     }
                 }
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 5.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -1331,18 +1450,20 @@ private fun SidebarThemeTogglePill(isDark: Boolean) {
                 contentDescription = null,
                 tint = if (isDark) AppleColors.LabelSecondary else AppleColors.SystemOrange,
                 modifier = Modifier
-                    .size(12.dp)
+                    .size(if (compact) 14.dp else 12.dp)
                     .graphicsLayer { rotationZ = iconRotationState.value },
             )
-            Text(
-                text = if (isDark) strings.themeDark else strings.themeLight,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = AppleColors.LabelPrimary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (!compact) {
+                Text(
+                    text = if (isDark) strings.themeDark else strings.themeLight,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AppleColors.LabelPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1518,6 +1639,7 @@ internal fun MacSidebarItem(
     badgeColor: Color,
     onClick: () -> Unit,
     useSharedIndicator: Boolean = false,
+    expanded: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalAppStrings.current
@@ -1568,8 +1690,9 @@ internal fun MacSidebarItem(
         selected -> 0.7.dp
         else -> 0.dp
     }
+    AppTooltip(text = if (expanded) "" else labelText, modifier = modifier) {
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .desktopPressScale(interaction, targetScale = 0.985f)
             .clip(itemShape)
@@ -1590,13 +1713,18 @@ internal fun MacSidebarItem(
             )
             .let { rowModifier ->
                 if (useSharedIndicator) {
-                    rowModifier.padding(start = 18.dp, end = 10.dp, top = 8.5.dp, bottom = 8.5.dp)
+                    rowModifier.padding(
+                        start = if (expanded) 18.dp else 0.dp,
+                        end = if (expanded) 10.dp else 0.dp,
+                        top = 8.5.dp,
+                        bottom = 8.5.dp,
+                    )
                 } else {
                     rowModifier.padding(horizontal = 10.dp, vertical = 8.5.dp)
                 }
             },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = if (expanded) Arrangement.spacedBy(9.dp) else Arrangement.Center,
     ) {
         if (selected && !useSharedIndicator) {
             Box(
@@ -1607,8 +1735,8 @@ internal fun MacSidebarItem(
                     .background(AppleColors.Accent),
             )
         }
-        Icon(item.icon, contentDescription = null, tint = iconInk, modifier = Modifier.size(16.dp))
-        Text(
+        Icon(item.icon, contentDescription = if (expanded) null else labelText, tint = iconInk, modifier = Modifier.size(16.dp))
+        if (expanded) Text(
             labelText,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -1617,7 +1745,7 @@ internal fun MacSidebarItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (badge != null) {
+        if (badge != null && expanded) {
             Text(
                 badge,
                 fontSize = 11.sp,
@@ -1631,5 +1759,6 @@ internal fun MacSidebarItem(
                     .padding(horizontal = 6.dp, vertical = 1.dp),
             )
         }
+    }
     }
 }

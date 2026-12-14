@@ -13,13 +13,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,8 +49,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,7 +132,17 @@ internal enum class MonitorRoomAction(val label: String) {
 fun MonitorScreen(
     onRequestPlay: ((PlaybackRequest) -> Unit)? = null,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
+    viewState: MutableState<MediaViewMode> = remember { mutableStateOf(MediaViewMode.Grid) },
+    showcasePreview: Boolean = false,
 ) {
+    if (showcasePreview) {
+        com.liverec.desktop.ui.ShowcaseMonitorScreen(
+            onRequestPlay = onRequestPlay,
+            hotkeyStatusFlow = hotkeyStatusFlow,
+            viewState = viewState,
+        )
+        return
+    }
     val ms = LocalAppStrings.current.monitor
     val streamers by MonitorHost.streamers.collectAsState()
     val isMonitoring by MonitorHost.running.collectAsState()
@@ -199,6 +210,7 @@ fun MonitorScreen(
 
     Box(Modifier.fillMaxSize()) {
         MonitorWorkbench(
+            viewState = viewState,
             streamers = streamers,
             statuses = statuses,
             activeSessions = sessions,
@@ -487,8 +499,10 @@ internal fun MonitorWorkbench(
     hotkeyStatus: HotkeyStatus? = null,
     onReplayTargetSelected: (String?) -> Unit = {},
     onReorderStreamers: (List<String>) -> Unit = {},
+    viewState: MutableState<MediaViewMode> = remember { mutableStateOf(MediaViewMode.Grid) },
 ) {
     val ms = LocalAppStrings.current.monitor
+    var viewMode by viewState
     var filterKind by remember { mutableStateOf(MonitorFilterKind.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -498,6 +512,7 @@ internal fun MonitorWorkbench(
     var restoreFocusTo by remember { mutableStateOf<MonitorOverlay?>(null) }
     val gridState = rememberLazyGridState()
     val attentionFocus = remember { FocusRequester() }
+    val addFocus = remember { FocusRequester() }
 
     val sessionsByKey = remember(activeSessions) { activeSessions.associateBy { it.key } }
     val sessionKeys = sessionsByKey.keys
@@ -565,12 +580,12 @@ internal fun MonitorWorkbench(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= wideThreshold
-        LaunchedEffect(restoreFocusTo, restoreIndex) {
+        LaunchedEffect(restoreFocusTo, restoreIndex, streamers.isEmpty()) {
             if (restoreFocusTo == null) return@LaunchedEffect
             if (restoreIndex < 0) {
                 // The room could have been removed or filtered out by a phase update while the dialog was open.
                 withFrameNanos { }
-                attentionFocus.requestFocus()
+                if (streamers.isEmpty()) addFocus.requestFocus() else attentionFocus.requestFocus()
                 restoreFocusTo = null
             } else if (gridState.layoutInfo.visibleItemsInfo.none { it.key == restoreRoomId }) {
                 gridState.scrollToItem(restoreIndex)
@@ -635,11 +650,7 @@ internal fun MonitorWorkbench(
                             }
                         }
                     }
-                    DesktopPrimaryButton(onClick = onAdd) {
-                        Icon(Icons.Default.Add, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(ms.addStreamerLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                    if (streamers.isNotEmpty()) AddRoomButton(onAdd)
                 },
             )
 
@@ -689,7 +700,7 @@ internal fun MonitorWorkbench(
                         .padding(start = 24.dp, end = 24.dp + animatedReservedEndDp, top = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    MonitorFilterSearchBar(
+                    if (streamers.isNotEmpty()) MonitorFilterSearchBar(
                         totalCount = streamers.size,
                         liveCount = rows.count { it.isLive },
                         recordingCount = activeSessions.count { it.phase == Phase.RECORDING || it.phase == Phase.PREPARING },
@@ -701,6 +712,8 @@ internal fun MonitorWorkbench(
                         searchQuery = searchQuery,
                         allowRecordingPulse = allowRecordingPulse,
                         attentionFocus = attentionFocus,
+                        viewMode = viewMode,
+                        onViewChange = { viewMode = it },
                         onSelectFilter = { filterKind = it },
                         onSearchQueryChange = { searchQuery = it },
                         onAttentionClick = {
@@ -719,7 +732,7 @@ internal fun MonitorWorkbench(
                         val emptyConfig = streamers.isEmpty()
                         DesktopStatePanel(
                             state = DesktopContentState.Empty(
-                                Icons.Default.LiveTv,
+                                if (emptyConfig) Icons.Default.LiveTv else Icons.Outlined.Radar,
                                 if (emptyConfig) ms.emptyNoStreamersTitle else ms.emptyNoMatchesTitle,
                                 if (emptyConfig) ms.emptyNoStreamersBody else ms.emptyNoMatchesBody,
                             ),
@@ -728,7 +741,9 @@ internal fun MonitorWorkbench(
                                 .fillMaxWidth()
                                 .padding(bottom = 18.dp)
                                 .appleCardSurface(AppDimens.RadiusCard),
-                            action = if (emptyConfig) null else {
+                            action = if (emptyConfig) {
+                                { AddRoomButton(onAdd, Modifier.focusRequester(addFocus).height(36.dp)) }
+                            } else {
                                 {
                                     MonitorButton(ms.clearFiltersLabel, {
                                         filterKind = MonitorFilterKind.ALL
@@ -740,13 +755,20 @@ internal fun MonitorWorkbench(
                     } else {
                         // 按终态可用宽度锁定列数，避免侧栏推开途中发生 2 列 ↔ 1 列整表坍塌跳动
                         val settledGridWidth = this@BoxWithConstraints.maxWidth - 48.dp - settledReservedEndDp
-                        val colCount = if (settledGridWidth >= 516.dp) 2 else 1
+                        val compact = viewMode == MediaViewMode.List
+                        val colCount = when {
+                            compact || settledGridWidth < 516.dp -> 1
+                            settledGridWidth >= 1230.dp -> (settledGridWidth / 410.dp).toInt()
+                            else -> 2
+                        }
                         val isDark = AppleColors.isDark
                         DraggableCardGrid(
                             items = visibleRows,
                             key = { it.streamer.id },
                             columns = colCount,
                             gridState = gridState,
+                            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp),
+                            cardCornerRadius = if (compact) 10.dp else AppDimens.RoomCardRadius,
                             contentPadding = PaddingValues(end = 10.dp, bottom = 20.dp),
                             dragEnabled = visibleRows.size > 1,
                             allowMotion = allowRecordingPulse,
@@ -770,6 +792,7 @@ internal fun MonitorWorkbench(
                             ).main
                             val activeSession = sessionFor(row)
                             PlatformPassCard(
+                                compact = compact,
                                 row = row,
                                 label = cardLabel,
                                 entry = directory[streamer.sessionKey],
@@ -1101,6 +1124,16 @@ private fun MonitorToolsMenuItem(
 }
 
 @Composable
+private fun AddRoomButton(onAdd: () -> Unit, modifier: Modifier = Modifier) {
+    DesktopPrimaryButton(onClick = onAdd, modifier = modifier) {
+        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(LocalAppStrings.current.monitor.addStreamerLabel, maxLines = 1)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun MonitorFilterSearchBar(
     totalCount: Int,
     liveCount: Int,
@@ -1113,22 +1146,17 @@ private fun MonitorFilterSearchBar(
     searchQuery: String,
     allowRecordingPulse: Boolean,
     attentionFocus: FocusRequester,
+    viewMode: MediaViewMode,
+    onViewChange: (MediaViewMode) -> Unit,
     onSelectFilter: (MonitorFilterKind) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onAttentionClick: () -> Unit,
     ms: MonitorStrings,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
+    Layout(modifier = Modifier.fillMaxWidth(), content = {
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             MonitorToolbarPill(
                 selected = selectedFilter == MonitorFilterKind.ALL,
@@ -1151,7 +1179,7 @@ private fun MonitorFilterSearchBar(
                 MonitorToolbarPill(
                     selected = selectedFilter == MonitorFilterKind.RECORDING,
                     label = ms.filterRecordingLabel(recordingCount),
-                    accentColor = StatusColors.Recording,
+                    accentColor = AppleColors.DangerText,
                     accentBg = StatusColors.RecordingBg,
                     onClick = {
                         onSelectFilter(
@@ -1176,7 +1204,7 @@ private fun MonitorFilterSearchBar(
                 MonitorToolbarPill(
                     selected = selectedFilter == MonitorFilterKind.REPLAY,
                     label = ms.filterReplayLabel(replayCount),
-                    accentColor = StatusColors.Info,
+                    accentColor = AppleColors.InfoText,
                     accentBg = StatusColors.InfoBg,
                     onClick = {
                         onSelectFilter(
@@ -1204,6 +1232,7 @@ private fun MonitorFilterSearchBar(
         ) {
             MonitorToolbarPill(
                 selected = false,
+                filter = false,
                 label = if (attentionCount == 0) ms.attentionIdleLabel else ms.attentionCountLabel(attentionCount),
                 textColorOverride = if (attentionCount > 0) AppleColors.WarningText else null,
                 onClick = onAttentionClick,
@@ -1223,9 +1252,22 @@ private fun MonitorFilterSearchBar(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
                 placeholder = ms.searchPlaceholder,
-                shape = AppDimens.RadiusPill,
-                modifier = Modifier.widthIn(min = 160.dp, max = 230.dp),
+                modifier = Modifier.weight(1f),
             )
+            CompactViewSelector(viewMode, onViewChange)
+        }
+    }) { children, constraints ->
+        val width = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val filters = children[0].measure(loose)
+        val remaining = width - filters.width - 12.dp.roundToPx()
+        val stacked = remaining < 342.dp.roundToPx()
+        val toolsWidth = if (stacked) width else minOf(remaining, 414.dp.roundToPx())
+        val tools = children[1].measure(loose.copy(minWidth = toolsWidth, maxWidth = toolsWidth))
+        val height = if (stacked) filters.height + 8.dp.roundToPx() + tools.height else maxOf(filters.height, tools.height)
+        layout(width, height) {
+            filters.placeRelative(0, if (stacked) 0 else (height - filters.height) / 2)
+            tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
         }
     }
 }
@@ -1239,6 +1281,7 @@ private fun MonitorToolbarPill(
     accentColor: Color = AppleColors.Accent,
     accentBg: Color = AppleColors.AccentSoft,
     textColorOverride: Color? = null,
+    filter: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1249,7 +1292,7 @@ private fun MonitorToolbarPill(
         targetValue = when {
             selected -> accentBg
             hovered -> AppleColors.CardHover
-            else -> AppleColors.CardBackground
+            else -> Color.Transparent
         },
         animationSpec = AppMotion.quickTween(),
         label = "monitor_pill_bg",
@@ -1259,7 +1302,7 @@ private fun MonitorToolbarPill(
             focused -> AppleColors.Accent.copy(alpha = 0.65f)
             selected -> accentColor.copy(alpha = 0.42f)
             hovered -> AppleColors.HairlineBorderLight
-            else -> AppleColors.HairlineBorder
+            else -> Color.Transparent
         },
         animationSpec = AppMotion.quickTween(),
         label = "monitor_pill_border",
@@ -1277,21 +1320,22 @@ private fun MonitorToolbarPill(
 
     Row(
         modifier = modifier
-            .height(30.dp)
+            .height(32.dp)
             .onFocusChanged { focused = it.isFocused }
             .desktopPressScale(interaction, targetScale = 0.97f)
-            .clip(CircleShape)
+            .clip(AppDimens.RadiusControl)
             .background(bg)
-            .border(if (focused) 1.2.dp else 0.7.dp, border, CircleShape)
+            .border(if (focused) 1.5.dp else 0.8.dp, border, AppDimens.RadiusControl)
+            .semantics { if (filter) this.selected = selected }
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                role = Role.Button,
+                role = if (filter) Role.Tab else Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
