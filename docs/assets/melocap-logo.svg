@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-label="MeloCap 西瓜录制 Logo">
+  <rect width="108" height="108" rx="23.76" fill="#1A1B22"/>
+  <g transform="rotate(-26 54 54)">
+    <path d="M 83 44 A 29 29 0 0 1 25 44 Z" fill="#20B438"/>
+    <path d="M 79.5 44 A 25.5 25.5 0 0 1 28.5 44 Z" fill="#F2F2F5"/>
+    <path d="M 76.5 44 A 22.5 22.5 0 0 1 31.5 44 Z" fill="#FF453A"/>
+    <ellipse cx="44" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+    <ellipse cx="64" cy="54.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+    <ellipse cx="54" cy="60.3" rx="2.2" ry="3.3" fill="#1A1B22"/>
+  </g>
+</svg>
