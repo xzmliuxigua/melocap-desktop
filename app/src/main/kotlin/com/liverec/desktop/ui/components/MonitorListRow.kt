@@ -87,7 +87,12 @@ internal fun MonitorListRow(
             .border(1.dp, if (selected) AppleColors.HairlineActive else AppleColors.HairlineBorder, shape),
     ) {
         val narrow = maxWidth < 670.dp
-        val actionWidth = if (narrow) 164.dp else 194.dp
+        val actionWidth = when {
+            row.activeRecording && narrow -> 196.dp
+            row.activeRecording -> 224.dp
+            narrow -> 164.dp
+            else -> 194.dp
+        }
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
                 .then(if (isDragOverlay) Modifier else Modifier.testTag("monitor-details:${room.id}"))

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.outlined.Build
@@ -52,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +73,8 @@ import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingSession
 import com.liverec.desktop.recorder.RoomOverrides
+import com.liverec.desktop.recorder.SplitSegmentOutcome
+import com.liverec.desktop.recorder.SplitSegmentRequestStatus
 import com.liverec.desktop.replay.ReplayController
 import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySession
@@ -100,7 +104,7 @@ import java.awt.datatransfer.StringSelection
 
 internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
-    Start("立即录制"), Stop("停止录制"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
+    Start("立即录制"), Stop("停止录制"), SplitSegment("立即切段"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
     SaveReplay("保存即时回放"), ForwardCaptureReplay("前瞻抓拍（续录）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
@@ -112,6 +116,7 @@ internal enum class MonitorRoomAction(val label: String) {
         Check -> ms.roomActionCheck
         Start -> ms.roomActionStart
         Stop -> ms.roomActionStop
+        SplitSegment -> ms.roomActionSplitSegment
         Mark -> ms.roomActionMark
         Pause -> ms.roomActionSetWatchOnly
         Resume -> ms.roomActionSetAutoRecord
@@ -202,9 +207,44 @@ fun MonitorScreen(
         }
     }
 
+    val latestMs by rememberUpdatedState(ms)
+
     fun handleRemoveMarker(session: RecordingSession, markerId: String) {
         showMarkerResult(RecordingController.submitRemoveLiveMarker(session, markerId), ms.actionDelete) { removed ->
             FeedbackMessage(DesktopFeedbackTone.Info, ms.markerRemoved(Format.formatClock(removed.positionMillis)))
+        }
+    }
+
+    fun handleSplitSegment(session: RecordingSession) {
+        val submission = RecordingController.submitSplitSegment(session)
+        when (submission.status) {
+            SplitSegmentRequestStatus.QUEUED -> {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, latestMs.splitSegmentQueued)
+                val completion = submission.completion ?: return
+                coroutineScope.launch {
+                    when (val outcome = completion.await()) {
+                        is SplitSegmentOutcome.Completed -> {
+                            feedback = FeedbackMessage(
+                                DesktopFeedbackTone.Success,
+                                latestMs.splitSegmentCompleted(outcome.file.name, Format.formatClock(outcome.durationMillis)),
+                            )
+                        }
+                        SplitSegmentOutcome.Cancelled -> {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Info, latestMs.splitSegmentCancelled)
+                        }
+                    }
+                }
+            }
+            SplitSegmentRequestStatus.ALREADY_PENDING -> {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, latestMs.splitSegmentAlreadyPending)
+            }
+            SplitSegmentRequestStatus.NOT_READY -> {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, latestMs.splitSegmentNotReady)
+            }
+            SplitSegmentRequestStatus.NOT_RECORDING,
+            SplitSegmentRequestStatus.UNSUPPORTED -> {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, latestMs.splitSegmentNotRecording)
+            }
         }
     }
 
@@ -282,8 +322,9 @@ fun MonitorScreen(
                             RecordingController.stop(streamer.legacyMonitorSessionKey)
                         }
                     }
-                    // 打点由卡片或检视器绑定当前 RecordingSession 提交，不按房间回查另一场录制。
-                    MonitorRoomAction.Mark -> Unit
+                    // 打点与切段由卡片或检视器绑定当前 RecordingSession 提交，不按房间回查另一场录制。
+                    MonitorRoomAction.Mark,
+                    MonitorRoomAction.SplitSegment -> Unit
                     MonitorRoomAction.Pause -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.WATCH_ONLY)
                     MonitorRoomAction.Resume -> MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.FULL_RECORD)
                     MonitorRoomAction.SaveReplay -> ReplayController.saveReplay(streamer.sessionKey, viaHotkey = false)
@@ -376,6 +417,7 @@ fun MonitorScreen(
             onAddMarker = ::handleAddMarker,
             onRenameMarker = ::handleRenameMarker,
             onRemoveMarker = ::handleRemoveMarker,
+            onSplitSegment = ::handleSplitSegment,
             onReplayTargetSelected = ReplayController::setSelectedTarget,
             onReorderStreamers = MonitorHost::reorderStreamers,
         )
@@ -494,6 +536,7 @@ internal fun MonitorWorkbench(
     onAddMarker: (RecordingSession) -> Unit = {},
     onRenameMarker: (RecordingSession, String, String) -> Unit = { _, _, _ -> },
     onRemoveMarker: (RecordingSession, String) -> Unit = { _, _ -> },
+    onSplitSegment: (RecordingSession) -> Unit = {},
     replaySessions: List<ReplaySession> = emptyList(),
     pinnedReplayKey: String? = null,
     hotkeyStatus: HotkeyStatus? = null,
@@ -803,10 +846,10 @@ internal fun MonitorWorkbench(
                                 onFocusRestored = { restoreFocusTo = null },
                                 onDetails = { openRoom(streamer.id, wide) },
                                 onAction = { action ->
-                                    if (action == MonitorRoomAction.Mark) {
-                                        activeSession?.let(onAddMarker)
-                                    } else {
-                                        onRoomAction(streamer, action)
+                                    when (action) {
+                                        MonitorRoomAction.Mark -> activeSession?.let(onAddMarker)
+                                        MonitorRoomAction.SplitSegment -> activeSession?.let(onSplitSegment)
+                                        else -> onRoomAction(streamer, action)
                                     }
                                 },
                                 replaySession = replay,
@@ -818,16 +861,30 @@ internal fun MonitorWorkbench(
                                 showDragHint = visibleRows.size > 1,
                                 markOverlay = if (activeSession != null && activeSession.phase == Phase.RECORDING) {
                                     {
-                                        LiveCardMarkPill(
-                                            markerCount = activeSession.markers.size,
-                                            allowMotion = allowRecordingPulse,
-                                            onClick = { onAddMarker(activeSession) },
-                                            modifier = if (isDragOverlay) {
-                                                Modifier
-                                            } else {
-                                                Modifier.testTag("monitor-mark:${streamer.id}")
-                                            },
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            LiveCardSplitButton(
+                                                pending = activeSession.splitPending,
+                                                onClick = { onSplitSegment(activeSession) },
+                                                modifier = if (isDragOverlay) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier.testTag("monitor-split:${streamer.id}")
+                                                },
+                                            )
+                                            LiveCardMarkPill(
+                                                markerCount = activeSession.markers.size,
+                                                allowMotion = allowRecordingPulse,
+                                                onClick = { onAddMarker(activeSession) },
+                                                modifier = if (isDragOverlay) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier.testTag("monitor-mark:${streamer.id}")
+                                                },
+                                            )
+                                        }
                                     }
                                 } else {
                                     null
@@ -958,6 +1015,7 @@ internal fun MonitorWorkbench(
                                         onAddMarker = onAddMarker,
                                         onRenameMarker = onRenameMarker,
                                         onRemoveMarker = onRemoveMarker,
+                                        onSplitSegment = onSplitSegment,
                                         config = config,
                                         replaySession = replayFor(inspectorRow),
                                         isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
@@ -996,6 +1054,7 @@ internal fun MonitorWorkbench(
                         onAddMarker = onAddMarker,
                         onRenameMarker = onRenameMarker,
                         onRemoveMarker = onRemoveMarker,
+                        onSplitSegment = onSplitSegment,
                         config = config,
                         replaySession = replayFor(overlayRow),
                         isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
@@ -1381,6 +1440,7 @@ internal fun monitorActions(
             if (replaySession.phase != ReplayPhase.STOPPING) add(MonitorRoomAction.StopReplay)
         }
         row.activeRecording -> {
+            add(MonitorRoomAction.SplitSegment)
             add(MonitorRoomAction.Mark)
             add(MonitorRoomAction.Stop)
         }
@@ -1410,6 +1470,75 @@ internal fun monitorActionLabel(
     } ?: action.localizedLabel(ms)
     MonitorRoomAction.ToggleReplayPin -> if (isReplayPinned) ms.roomActionUnpinReplay else ms.roomActionPinReplay
     else -> action.localizedLabel(ms)
+}
+
+@Composable
+private fun LiveCardSplitButton(
+    pending: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ms = LocalAppStrings.current.monitor
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(8.dp)
+    val ink = if (pending) AppleColors.Accent else AppleColors.LabelPrimary
+    val bg by animateColorAsState(
+        targetValue = when {
+            pending -> AppleColors.AccentSoft
+            hovered -> AppleColors.AccentSoft
+            else -> AppleColors.CardBackground.copy(alpha = 0.92f)
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "card_split_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            pending -> AppleColors.Accent.copy(alpha = 0.72f)
+            hovered -> AppleColors.Accent
+            else -> AppleColors.HairlineBorder
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "card_split_border",
+    )
+    AppTooltip(if (pending) ms.splitSegmentPendingLabel else ms.splitSegmentTooltip) {
+        Box(
+            modifier = modifier
+                .size(24.dp)
+                .semantics {
+                    contentDescription = if (pending) ms.splitSegmentPendingLabel else ms.roomActionSplitSegment
+                }
+                .desktopPressScale(interaction, targetScale = 0.94f)
+                .clip(pillShape)
+                .background(bg)
+                .border(0.8.dp, border, pillShape)
+                .hoverable(interaction)
+                .then(if (pending) Modifier else Modifier.pointerHoverIcon(PointerIcon.Hand))
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = !pending,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (pending) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = AppleColors.Accent,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.ContentCut,
+                    contentDescription = ms.roomActionSplitSegment,
+                    tint = if (hovered) AppleColors.Accent else ink,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -904,7 +904,9 @@ fun ClipEditorScreen(
     var saveFailed by remember(projectId) { mutableStateOf(false) }
     val trackScrollPxRef = remember(projectId) { floatArrayOf(0f) }
     var sourceMaxDurations by remember(projectId) { mutableStateOf<Map<ClipSource, Long>>(emptyMap()) }
-    val resolvedMaterials = remember(projectId) { mutableMapOf<ClipSource, ClipMaterial>() }
+    val resolvedMaterials = remember(projectId) {
+        java.util.concurrent.ConcurrentHashMap<ClipSource, ClipMaterial>()
+    }
     var draftSubtitleStyle by remember(projectId) {
         mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
     }
@@ -949,8 +951,10 @@ fun ClipEditorScreen(
     val focusManager = LocalFocusManager.current
     val parentWindow = LocalWindowDragScope.current?.window
 
+    val storageRevision by RecordingStorage.revision.collectAsState()
     var materials by remember(projectId) { mutableStateOf<List<MaterialItem>>(emptyList()) }
     var materialsLoading by remember(projectId) { mutableStateOf(true) }
+    var materialsLoaded by remember(projectId) { mutableStateOf(false) }
     var mediaVersion by remember(projectId) { mutableIntStateOf(0) }
     var materialTab by remember(projectId) { mutableStateOf(MaterialTab.RECORDING) }
     var busyMaterialIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -1232,11 +1236,18 @@ fun ClipEditorScreen(
         syncSingleSelection(0, loaded?.segments.orEmpty())
     }
 
-    LaunchedEffect(mediaVersion, editorRoot, projectDir) {
-        materialsLoading = true
-        materials = withContext(Dispatchers.IO) {
+    LaunchedEffect(mediaVersion, storageRevision, editorRoot, projectDir) {
+        // 仅首次加载展示转圈；后续后台切段或手动刷新静默更新，不卸载列表也不打断拖拽/滚动
+        if (!materialsLoaded) {
+            materialsLoading = true
+        }
+        val fresh = withContext(Dispatchers.IO) {
             loadRecordingMaterials(editorRoot) + loadProjectMedia(projectDir)
         }
+        if (fresh != materials) {
+            materials = fresh
+        }
+        materialsLoaded = true
         materialsLoading = false
     }
 
@@ -1645,6 +1656,7 @@ fun ClipEditorScreen(
                 val ranges = contiguousMaterialRanges(resolved.parts)
                 if (ranges.isNotEmpty()) {
                     val maxEnd = ranges.maxOf { it.endMillis }
+                    resolvedMaterials[item.source] = resolved
                     sourceMaxDurations = sourceMaxDurations + (item.source to maxEnd)
                     return ranges.map { range -> ClipSegment.Video(source = item.source, range = range) }
                 }
@@ -1941,15 +1953,19 @@ fun ClipEditorScreen(
     val current = project
     val segments = current?.segments.orEmpty()
     val addedIds = remember(segments) { addedMaterialIds(segments) }
-    LaunchedEffect(coverKey, resolver) {
+    val videoSources = remember(segments) {
+        segments.filterIsInstance<ClipSegment.Video>().map { it.source }.distinct()
+    }
+    LaunchedEffect(videoSources, resolver, storageRevision) {
         val activeResolver = resolver ?: return@LaunchedEffect
-        val videoSources = segments.filterIsInstance<ClipSegment.Video>().map { it.source }.distinct()
-        val missing = videoSources.filter { it !in sourceMaxDurations || it !in resolvedMaterials }
-        if (missing.isEmpty()) return@LaunchedEffect
+        val targets = videoSources.filter {
+            it !in sourceMaxDurations || !resolvedMaterials.containsKey(it) || it.kind == ClipSourceKind.SESSION
+        }
+        if (targets.isEmpty()) return@LaunchedEffect
         val resolvedPair = withContext(Dispatchers.IO) {
             val maxDur = mutableMapOf<ClipSource, Long>()
             val mats = mutableMapOf<ClipSource, ClipMaterial>()
-            for (src in missing) {
+            for (src in targets) {
                 val mat = activeResolver.resolve(src) ?: continue
                 mats[src] = mat
                 val maxEnd = mat.parts
@@ -1964,7 +1980,10 @@ fun ClipEditorScreen(
             resolvedMaterials.putAll(resolvedPair.second)
         }
         if (resolvedPair.first.isNotEmpty()) {
-            sourceMaxDurations = sourceMaxDurations + resolvedPair.first
+            val changed = resolvedPair.first.any { (k, v) -> sourceMaxDurations[k] != v }
+            if (changed) {
+                sourceMaxDurations = sourceMaxDurations + resolvedPair.first
+            }
         }
     }
 

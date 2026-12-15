@@ -5,6 +5,8 @@ import com.liverec.desktop.core.Http
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -23,8 +25,27 @@ import okio.source
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.min
+
+enum class SplitSegmentRequestStatus {
+    QUEUED,
+    ALREADY_PENDING,
+    NOT_READY,
+    NOT_RECORDING,
+    UNSUPPORTED,
+}
+
+sealed interface SplitSegmentOutcome {
+    data class Completed(val file: File, val durationMillis: Long) : SplitSegmentOutcome
+    data object Cancelled : SplitSegmentOutcome
+}
+
+data class SplitSegmentSubmission(
+    val status: SplitSegmentRequestStatus,
+    val completion: Deferred<SplitSegmentOutcome>? = null,
+)
 
 interface FlvTagSink {
     /** 处理一条已完成时间戳归一化且脚本头已清理的 FLV Tag，返回写入/计费字节数。 */
@@ -100,8 +121,43 @@ class FlvRecorder(
     /** 当前全局输出时间轴位置（毫秒），供弹幕等对时使用，不受状态流节流影响。 */
     fun currentOutputDurationMillis(): Long = maxOutputTs.coerceAtLeast(0L)
 
+    /** 是否已有手动切段请求正在等待下一个关键帧。 */
+    fun isSplitPending(): Boolean = pendingManualSplit.get() != null
+
+    /**
+     * 请求在下一个关键帧（视频 IDR / 纯音频帧）无损切出当前分段并无缝开启下一段。
+     * 即使当前配置为「不切割」也生效；首帧媒体负载尚未落盘时返回 [SplitSegmentRequestStatus.NOT_READY]。
+     */
+    fun requestSegmentSplit(): SplitSegmentSubmission {
+        if (tagSink != null) return SplitSegmentSubmission(SplitSegmentRequestStatus.UNSUPPORTED)
+        if (!running || stopped) return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+        if (!segmentReadyForSplit) return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_READY)
+        val deferred = CompletableDeferred<SplitSegmentOutcome>()
+        if (!pendingManualSplit.compareAndSet(null, deferred)) {
+            return SplitSegmentSubmission(SplitSegmentRequestStatus.ALREADY_PENDING, pendingManualSplit.get())
+        }
+        // 竞态兜底（完整 Dekker 屏障）：若恰好在 CAS 之后进入停录、收尾或切段重置，立即回滚避免遗留到新分段或永久挂起
+        if (!running || stopped || !segmentReadyForSplit) {
+            if (pendingManualSplit.compareAndSet(deferred, null)) {
+                deferred.complete(SplitSegmentOutcome.Cancelled)
+                val status = if (!running || stopped) {
+                    SplitSegmentRequestStatus.NOT_RECORDING
+                } else {
+                    SplitSegmentRequestStatus.NOT_READY
+                }
+                return SplitSegmentSubmission(status)
+            }
+        }
+        AppLog.i(TAG, "已登记手动切段请求，等待下一个关键帧无损封口")
+        return SplitSegmentSubmission(SplitSegmentRequestStatus.QUEUED, deferred)
+    }
+
     internal var onFinishing: (() -> Unit)? = null
     private var firstMarkerFrameOutTs: Long? = null
+    private val pendingManualSplit = AtomicReference<CompletableDeferred<SplitSegmentOutcome>?>(null)
+
+    @Volatile
+    private var segmentReadyForSplit = false
 
     @Volatile
     private var running = false
@@ -150,6 +206,7 @@ class FlvRecorder(
     private var segment: SegmentWriter? = null
     private var segmentSeq = 0
     private var segmentHasFrames = false
+    private var segmentMediaFrames = 0
 
     @Volatile
     private var maxOutputTs = -1L
@@ -243,6 +300,8 @@ class FlvRecorder(
             }
             val outputMillis = maxOutputTs.coerceAtLeast(0L)
             running = false
+            segmentReadyForSplit = false
+            pendingManualSplit.getAndSet(null)?.complete(SplitSegmentOutcome.Cancelled)
             kbps = 0
             currentSegmentBytes = 0L
             publishStatsNow()
@@ -476,19 +535,27 @@ class FlvRecorder(
         if (normalizedTag.isVideoConfig) videoConfig = normalizedTag
         if (normalizedTag.isAudioConfig) audioConfig = normalizedTag
 
+        val hasManualSplit = pendingManualSplit.get() != null
         if (segment == null) {
             if (!canOpenSegment(normalizedTag)) return 0L
             segment = openSegment()
-        } else if (pendingRotate && normalizedTag.canStartSegment(seenVideo)) {
+        } else if ((pendingRotate || hasManualSplit) && segmentMediaFrames > 0 && normalizedTag.canStartSegment(seenVideo)) {
             val nextOutTs = (normalizedTag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
-            closeSegment(endOutTs = nextOutTs)
-            segment = openSegment()
+            // 先关闭切段就绪标志再取出等待者，配合 requestSegmentSplit 内的回滚屏障杜绝切段窗口内的新请求泄露到新分段
+            segmentReadyForSplit = false
+            val splitWaiter = pendingManualSplit.getAndSet(null)
             pendingRotate = false
+            val outcome = closeSegment(endOutTs = nextOutTs, deferManualSplitCompletion = true)
+            try {
+                segment = openSegment()
+            } finally {
+                splitWaiter?.complete(outcome)
+            }
         }
 
         val active = segment ?: return 0L
         val written = writeTagTo(active, normalizedTag)
-        if (!pendingRotate && active.durationMillis() >= segmentMillis) {
+        if (!pendingRotate && segmentMillis in 1L until Long.MAX_VALUE && active.durationMillis() >= segmentMillis) {
             pendingRotate = true
         }
         return written
@@ -510,6 +577,8 @@ class FlvRecorder(
         seg.writeTag(tag, outTs - segmentStartOutTs)
 
         if ((tag.isVideo || tag.isAudio) && !tag.isVideoConfig && !tag.isAudioConfig && tag.data.isNotEmpty()) {
+            segmentMediaFrames++
+            segmentReadyForSplit = true
             val origin = firstMarkerFrameOutTs ?: outTs.also { firstMarkerFrameOutTs = it }
             markerPositionMillis = outTs - origin
         }
@@ -533,6 +602,8 @@ class FlvRecorder(
         }
 
         segmentHasFrames = false
+        segmentMediaFrames = 0
+        segmentReadyForSplit = false
         segmentsOpened++
         currentSegmentBytes = writer.bytes
         publishStatsNow()
@@ -540,28 +611,44 @@ class FlvRecorder(
         return writer
     }
 
-    private fun closeSegment(endOutTs: Long = maxOutputTs) {
-        val seg = segment ?: return
+    private fun closeSegment(
+        endOutTs: Long = maxOutputTs,
+        deferManualSplitCompletion: Boolean = false,
+    ): SplitSegmentOutcome {
+        segmentReadyForSplit = false
+        val seg = segment
+        val waiter = if (deferManualSplitCompletion) null else pendingManualSplit.getAndSet(null)
+        if (seg == null) {
+            waiter?.complete(SplitSegmentOutcome.Cancelled)
+            return SplitSegmentOutcome.Cancelled
+        }
         segment = null
+        segmentMediaFrames = 0
         // 时长必须在 finish() 之前取，而且用整场输出时间轴的差值（切段时衔接下段首帧起点，消除帧间隔误差）
         val spanEnd = endOutTs
         val spanStart = segmentStartOutTs
         val finished = seg.finish()
-        if (finished != null) {
+        return if (finished != null) {
             val span = (spanEnd - spanStart).coerceAtLeast(0L)
             synchronized(finishedSpans) { finishedSpans.add(finished.name to span) }
-            runCatching { onSegmentClosed?.invoke(finished, spanStart) }
             segmentsFinished++
             currentSegmentBytes = 0L
             publishStatsNow()
+            runCatching { onSegmentClosed?.invoke(finished, spanStart) }
+            val outcome = SplitSegmentOutcome.Completed(finished, span)
+            waiter?.complete(outcome)
             AppLog.i(
                 TAG,
                 "分段收尾 ${finished.name} ${RecordingStorage.formatSize(finished.length())} " +
                     "${seg.durationMillis() / 1000}s",
             )
+            outcome
         } else {
             currentSegmentBytes = 0L
             seg.abandon()
+            publishStatsNow()
+            waiter?.complete(SplitSegmentOutcome.Cancelled)
+            SplitSegmentOutcome.Cancelled
         }
     }
 
@@ -589,6 +676,7 @@ class FlvRecorder(
         kbps = kbps,
         lastError = lastError,
         markerPositionMillis = markerPositionMillis,
+        splitPending = pendingManualSplit.get() != null,
     )
 
     private fun publishStatsNow() {
@@ -641,4 +729,5 @@ data class RecorderStats(
     val kbps: Int = 0,
     val lastError: String? = null,
     val markerPositionMillis: Long = 0L,
+    val splitPending: Boolean = false,
 )

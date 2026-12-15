@@ -301,18 +301,23 @@ object RecordingStorage {
         // 迁移必须在**任何扫描之前**完成。Windows 下只要目录里有一个文件句柄开着
         // （启动时 `RoomDirectory.seedFrom(sessions())` 就在读 session.json），
         // 整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。
+        var migrated = 0
         if (migrateLegacy && excludedSessionDirs.isEmpty()) {
-            val migrated = migrateLegacyRoomDirs(rootDir)
+            migrated = migrateLegacyRoomDirs(rootDir)
             if (migrated > 0) {
                 AppLog.i(TAG, "启动迁移：$migrated 个历史目录已改为主播名")
             }
         }
-        return try {
+        val recovered = try {
             sweep(rootDir, System.currentTimeMillis() - minAgeMillis, excludedSessionDirs)
         } catch (e: Exception) {
             AppLog.e(TAG, "扫描崩溃残留分段失败：${e.message}", e)
             0
         }
+        if (recovered > 0 || migrated > 0) {
+            notifyChanged()
+        }
+        return recovered
     }
 
     /**
@@ -464,17 +469,26 @@ object RecordingStorage {
         return ref
     }
 
+    internal fun normalizePathKey(file: File): String {
+        val resolved = runCatching { file.canonicalFile.toPath().normalize().toString() }
+            .getOrElse { file.absoluteFile.toPath().normalize().toString() }
+        return if (File.separatorChar == '\\') resolved.lowercase(java.util.Locale.ROOT) else resolved
+    }
+
+    internal fun normalizePathKey(path: String): String = normalizePathKey(File(path))
+
     private fun sweep(
         rootDir: File,
         cutoffMillis: Long,
         excludedSessionDirs: Set<String> = emptySet(),
     ): Int {
+        val normalizedExcluded = excludedSessionDirs.mapTo(HashSet()) { normalizePathKey(it) }
         var recovered = 0
         rootDir.walkTopDown()
             .filter { it.isFile && it.name == "$MP4_NAME.tmp" }
             .forEach { part ->
                 val parentDir = part.parentFile ?: return@forEach
-                if (cleanupIncompleteReplayTemp(part, parentDir, cutoffMillis, excludedSessionDirs)) {
+                if (cleanupIncompleteReplayTemp(part, parentDir, cutoffMillis, normalizedExcluded)) {
                     recovered++
                 }
             }
@@ -482,8 +496,8 @@ object RecordingStorage {
         rootDir.walkTopDown()
             .filter { it.isFile && it.name.endsWith(PART_SUFFIX) }
             .forEach { part ->
-                val parentPath = part.parentFile?.absolutePath
-                if (parentPath != null && parentPath in excludedSessionDirs) {
+                val parentDir = part.parentFile
+                if (parentDir != null && normalizePathKey(parentDir) in normalizedExcluded) {
                     return@forEach
                 }
                 if (part.lastModified() > cutoffMillis) {
@@ -514,11 +528,11 @@ object RecordingStorage {
         part: File,
         parentDir: File,
         cutoffMillis: Long,
-        excludedSessionDirs: Set<String>,
+        normalizedExcludedSessionDirs: Set<String>,
     ): Boolean {
         fun stillEligible(): Boolean {
             if (!parentDir.isDirectory || !part.isFile || part.name != "$MP4_NAME.tmp") return false
-            if (parentDir.absolutePath in excludedSessionDirs || part.lastModified() > cutoffMillis) return false
+            if (normalizePathKey(parentDir) in normalizedExcludedSessionDirs || part.lastModified() > cutoffMillis) return false
             val finalMp4 = mp4In(parentDir)
             val finalMp4Exists = Files.exists(finalMp4.toPath(), LinkOption.NOFOLLOW_LINKS)
             if (finalMp4Exists && (!finalMp4.isFile || finalMp4.length() > 0L)) return false

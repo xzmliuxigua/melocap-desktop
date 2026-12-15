@@ -181,7 +181,7 @@ internal fun ShowcaseMonitorScreen(
                 MonitorRoomAction.Pause -> replayIds = replayIds - streamer.id
                 MonitorRoomAction.Resume -> attentionById = attentionById - streamer.id
                 MonitorRoomAction.Check -> attentionById = attentionById - streamer.id
-                MonitorRoomAction.Mark -> Unit
+                MonitorRoomAction.Mark, MonitorRoomAction.SplitSegment -> Unit
                 MonitorRoomAction.Remove -> rooms = rooms.filterNot { it.id == streamer.id }
                 MonitorRoomAction.Edit -> roomToEdit = rooms.firstOrNull { it.id == streamer.id }
                 MonitorRoomAction.OpenLibrary -> onNavRequested?.invoke(NavItem.LIBRARY)
@@ -200,6 +200,7 @@ internal fun ShowcaseMonitorScreen(
         onAddMarker = {},
         onRenameMarker = { _, _, _ -> },
         onRemoveMarker = { _, _ -> },
+        onSplitSegment = {},
         hotkeyStatus = hotkeyStatusFlow?.value,
         onReplayTargetSelected = {},
         onReorderStreamers = { order ->

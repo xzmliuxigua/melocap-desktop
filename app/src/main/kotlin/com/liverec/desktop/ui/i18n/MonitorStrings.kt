@@ -96,6 +96,16 @@ data class MonitorExtraStrings(
     val pickerUnitDays: (Int) -> String,
     val pickerRangeHint: (min: String, max: String) -> String,
     val pickerAutoAdjustedHint: (String) -> String,
+    // 不断流手动立即切段
+    val roomActionSplitSegment: String,
+    val splitSegmentTooltip: String,
+    val splitSegmentPendingLabel: String,
+    val splitSegmentQueued: String,
+    val splitSegmentAlreadyPending: String,
+    val splitSegmentNotReady: String,
+    val splitSegmentNotRecording: String,
+    val splitSegmentCompleted: (name: String, duration: String) -> String,
+    val splitSegmentCancelled: String,
 )
 
 @Immutable
@@ -378,6 +388,15 @@ data class MonitorStrings(
     val pickerUnitDays: (Int) -> String get() = extras.pickerUnitDays
     val pickerRangeHint: (min: String, max: String) -> String get() = extras.pickerRangeHint
     val pickerAutoAdjustedHint: (String) -> String get() = extras.pickerAutoAdjustedHint
+    val roomActionSplitSegment: String get() = extras.roomActionSplitSegment
+    val splitSegmentTooltip: String get() = extras.splitSegmentTooltip
+    val splitSegmentPendingLabel: String get() = extras.splitSegmentPendingLabel
+    val splitSegmentQueued: String get() = extras.splitSegmentQueued
+    val splitSegmentAlreadyPending: String get() = extras.splitSegmentAlreadyPending
+    val splitSegmentNotReady: String get() = extras.splitSegmentNotReady
+    val splitSegmentNotRecording: String get() = extras.splitSegmentNotRecording
+    val splitSegmentCompleted: (name: String, duration: String) -> String get() = extras.splitSegmentCompleted
+    val splitSegmentCancelled: String get() = extras.splitSegmentCancelled
 }
 
 private val ZhCnPlatformNames = mapOf(
@@ -533,6 +552,15 @@ private val ZhCnMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "$it 天" },
     pickerRangeHint = { min, max -> "范围：$min ~ $max" },
     pickerAutoAdjustedHint = { "（将自动调整为 $it）" },
+    roomActionSplitSegment = "立即切段",
+    splitSegmentTooltip = "不断流在下一个关键帧切出当前分段，切完可直接在录播媒体库或剪辑专区使用",
+    splitSegmentPendingLabel = "等待关键帧切段…",
+    splitSegmentQueued = "已请求切段，等待下一个关键帧无损落盘…",
+    splitSegmentAlreadyPending = "已在等待下一个关键帧切段，请稍候",
+    splitSegmentNotReady = "当前分段刚开启，请等画面写入后再切段",
+    splitSegmentNotRecording = "该录制已结束或正在收尾，无法切段",
+    splitSegmentCompleted = { name, duration -> "已切出分段 $name（$duration），可到录播媒体库或剪辑专区直接使用" },
+    splitSegmentCancelled = "录制在关键帧到来前已收尾，未额外切段",
 )
 
 private val ZhCnMonitorStrings = MonitorStrings(
@@ -812,6 +840,15 @@ private val ZhTwMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "$it 天" },
     pickerRangeHint = { min, max -> "範圍：$min ~ $max" },
     pickerAutoAdjustedHint = { "（將自動調整為 $it）" },
+    roomActionSplitSegment = "立即切段",
+    splitSegmentTooltip = "不斷流在下一個關鍵影格切出目前分段，切完可直接在錄播媒體庫或剪輯專區使用",
+    splitSegmentPendingLabel = "等待關鍵影格切段…",
+    splitSegmentQueued = "已請求切段，等待下一個關鍵影格無損落盤…",
+    splitSegmentAlreadyPending = "已在等待下一個關鍵影格切段，請稍候",
+    splitSegmentNotReady = "目前分段剛開啟，請等畫面寫入後再切段",
+    splitSegmentNotRecording = "該錄製已結束或正在收尾，無法切段",
+    splitSegmentCompleted = { name, duration -> "已切出分段 $name（$duration），可到錄播媒體庫或剪輯專區直接使用" },
+    splitSegmentCancelled = "錄製在關鍵影格到來前已收尾，未額外切段",
 )
 
 private val ZhTwMonitorStrings = ZhCnMonitorStrings.copy(
@@ -1091,6 +1128,15 @@ private val EnMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it}d" },
     pickerRangeHint = { min, max -> "Range: $min – $max" },
     pickerAutoAdjustedHint = { " (adjusted to $it)" },
+    roomActionSplitSegment = "Split segment",
+    splitSegmentTooltip = "Cut the current segment cleanly at the next keyframe without stopping recording",
+    splitSegmentPendingLabel = "Waiting for keyframe…",
+    splitSegmentQueued = "Segment split queued; waiting for the next keyframe…",
+    splitSegmentAlreadyPending = "Already waiting for the next keyframe to split",
+    splitSegmentNotReady = "Current segment just started; wait for media frames before splitting",
+    splitSegmentNotRecording = "Recording has ended or is stopping; cannot split segment",
+    splitSegmentCompleted = { name, duration -> "Split segment $name ($duration); ready in Library and Clip Editor" },
+    splitSegmentCancelled = "Recording finished before the next keyframe; no extra split created",
 )
 
 private val EnMonitorStrings = MonitorStrings(
@@ -1370,6 +1416,15 @@ private val JaMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it}日" },
     pickerRangeHint = { min, max -> "範囲: $min ~ $max" },
     pickerAutoAdjustedHint = { "（$it に調整されます）" },
+    roomActionSplitSegment = "今すぐ分割",
+    splitSegmentTooltip = "録画を止めずに次のキーフレームで現在のセグメントを確定し、すぐ編集可能にします",
+    splitSegmentPendingLabel = "キーフレーム待機中…",
+    splitSegmentQueued = "分割を予約しました。次のキーフレームを待機しています…",
+    splitSegmentAlreadyPending = "次のキーフレームでの分割をすでに待機中です",
+    splitSegmentNotReady = "セグメント開始直後のため、映像が書き込まれてから分割してください",
+    splitSegmentNotRecording = "録画は終了または終了処理中のため分割できません",
+    splitSegmentCompleted = { name, duration -> "セグメント $name（$duration）を確定しました。ライブラリと編集ですぐ使えます" },
+    splitSegmentCancelled = "次のキーフレーム前に録画が終了したため、追加分割はありません",
 )
 
 private val JaMonitorStrings = EnMonitorStrings.copy(
@@ -1649,6 +1704,15 @@ private val KoMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it}일" },
     pickerRangeHint = { min, max -> "범위: $min ~ $max" },
     pickerAutoAdjustedHint = { " (${it}로 조정됨)" },
+    roomActionSplitSegment = "지금 분할",
+    splitSegmentTooltip = "녹화를 중단하지 않고 다음 키프레임에서 현재 세그먼트를 저장해 바로 편집할 수 있습니다",
+    splitSegmentPendingLabel = "키프레임 대기 중…",
+    splitSegmentQueued = "세그먼트 분할을 요청했습니다. 다음 키프레임을 기다리는 중…",
+    splitSegmentAlreadyPending = "이미 다음 키프레임 분할을 기다리고 있습니다",
+    splitSegmentNotReady = "세그먼트가 방금 시작되었습니다. 프레임이 기록된 뒤 분할하세요",
+    splitSegmentNotRecording = "녹화가 종료되었거나 마무리 중이라 분할할 수 없습니다",
+    splitSegmentCompleted = { name, duration -> "세그먼트 $name ($duration) 저장 완료. 라이브러리와 편집기에서 바로 사용할 수 있습니다" },
+    splitSegmentCancelled = "다음 키프레임 전에 녹화가 종료되어 추가 분할되지 않았습니다",
 )
 
 private val KoMonitorStrings = EnMonitorStrings.copy(
@@ -1928,6 +1992,15 @@ private val EsMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it} d" },
     pickerRangeHint = { min, max -> "Rango: $min – $max" },
     pickerAutoAdjustedHint = { " (ajustado a $it)" },
+    roomActionSplitSegment = "Dividir segmento",
+    splitSegmentTooltip = "Corta el segmento actual en el siguiente fotograma clave sin detener la grabación",
+    splitSegmentPendingLabel = "Esperando fotograma clave…",
+    splitSegmentQueued = "División en cola; esperando el siguiente fotograma clave…",
+    splitSegmentAlreadyPending = "Ya se está esperando el siguiente fotograma clave para dividir",
+    splitSegmentNotReady = "El segmento acaba de empezar; espera a que lleguen fotogramas antes de dividir",
+    splitSegmentNotRecording = "La grabación ha terminado o se está deteniendo; no se puede dividir",
+    splitSegmentCompleted = { name, duration -> "Segmento $name ($duration) guardado; ya disponible en Biblioteca y Editor" },
+    splitSegmentCancelled = "La grabación terminó antes del siguiente fotograma clave; no hubo corte adicional",
 )
 
 private val EsMonitorStrings = EnMonitorStrings.copy(
@@ -2205,6 +2278,15 @@ private val FrMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it} j" },
     pickerRangeHint = { min, max -> "Plage : $min – $max" },
     pickerAutoAdjustedHint = { " (ajusté à $it)" },
+    roomActionSplitSegment = "Couper le segment",
+    splitSegmentTooltip = "Coupe proprement le segment en cours à la prochaine image clé sans arrêter l'enregistrement",
+    splitSegmentPendingLabel = "Attente d'image clé…",
+    splitSegmentQueued = "Découpe demandée, en attente de la prochaine image clé…",
+    splitSegmentAlreadyPending = "Découpe déjà en attente de la prochaine image clé",
+    splitSegmentNotReady = "Le segment vient de démarrer ; attendez quelques images avant de couper",
+    splitSegmentNotRecording = "L'enregistrement est terminé ou en cours d'arrêt ; découpe impossible",
+    splitSegmentCompleted = { name, duration -> "Segment $name ($duration) créé ; prêt dans la Bibliothèque et l'Éditeur" },
+    splitSegmentCancelled = "L'enregistrement s'est terminé avant la prochaine image clé ; aucune découpe supplémentaire",
 )
 
 private val FrMonitorStrings = EnMonitorStrings.copy(
@@ -2482,6 +2564,15 @@ private val DeMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it} T." },
     pickerRangeHint = { min, max -> "Bereich: $min – $max" },
     pickerAutoAdjustedHint = { " (angepasst auf $it)" },
+    roomActionSplitSegment = "Segment teilen",
+    splitSegmentTooltip = "Schließt das aktuelle Segment am nächsten Keyframe ab, ohne die Aufnahme zu stoppen",
+    splitSegmentPendingLabel = "Warte auf Keyframe…",
+    splitSegmentQueued = "Segmentteilung vorgemerkt; warte auf den nächsten Keyframe…",
+    splitSegmentAlreadyPending = "Segmentteilung wartet bereits auf den nächsten Keyframe",
+    splitSegmentNotReady = "Das Segment hat gerade erst begonnen; bitte kurz warten",
+    splitSegmentNotRecording = "Aufnahme beendet oder wird gestoppt; Teilung nicht möglich",
+    splitSegmentCompleted = { name, duration -> "Segment $name ($duration) gespeichert; sofort in Mediathek und Editor verfügbar" },
+    splitSegmentCancelled = "Aufnahme endete vor dem nächsten Keyframe; keine zusätzliche Teilung",
 )
 
 private val DeMonitorStrings = EnMonitorStrings.copy(
@@ -2759,6 +2850,15 @@ private val RuMonitorExtraStrings = MonitorExtraStrings(
     pickerUnitDays = { "${it} д" },
     pickerRangeHint = { min, max -> "Диапазон: $min – $max" },
     pickerAutoAdjustedHint = { " (приведено к $it)" },
+    roomActionSplitSegment = "Разделить сегмент",
+    splitSegmentTooltip = "Сохраняет текущий сегмент на следующем ключевом кадре без остановки записи",
+    splitSegmentPendingLabel = "Ожидание ключевого кадра…",
+    splitSegmentQueued = "Запрос принят, ожидание следующего ключевого кадра…",
+    splitSegmentAlreadyPending = "Разделение уже ожидает следующий ключевой кадр",
+    splitSegmentNotReady = "Сегмент только начался, дождитесь записи кадров",
+    splitSegmentNotRecording = "Запись уже завершена или останавливается, разделение недоступно",
+    splitSegmentCompleted = { name, duration -> "Сегмент $name ($duration) сохранён и доступен в библиотеке и редакторе" },
+    splitSegmentCancelled = "Запись завершилась до ключевого кадра, дополнительный сегмент не создан",
 )
 
 private val RuMonitorStrings = EnMonitorStrings.copy(

@@ -166,6 +166,7 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -213,6 +214,15 @@ fun LibraryScreen(
             .map { list -> list.mapTo(HashSet(list.size)) { it.key } as Set<String> }
             .distinctUntilChanged()
     }.collectAsState(initial = emptySet())
+    val activeRecordingPaths by remember {
+        RecordingController.sessions
+            .map { list -> list.mapNotNullTo(HashSet(list.size)) { it.sessionDir?.absolutePath } as Set<String> }
+            .distinctUntilChanged()
+            .map { paths ->
+                paths.mapTo(HashSet(paths.size)) { RecordingStorage.normalizePathKey(it) } as Set<String>
+            }
+            .flowOn(Dispatchers.IO)
+    }.collectAsState(initial = emptySet())
     val directory by RoomDirectory.entries.collectAsState()
     val allowMotion = rememberRecordingPulseAllowed()
 
@@ -220,6 +230,7 @@ fun LibraryScreen(
         config = config,
         keepForeverRoomKeys = keepForeverRoomKeys,
         activeSessionKeys = activeSessionKeys,
+        activeRecordingPaths = activeRecordingPaths,
         directory = directory,
         allowMotion = allowMotion,
         onUpdateRoomOrder = { nextOrder ->
@@ -238,6 +249,7 @@ internal fun LibraryWorkbench(
     config: MonitorConfig = MonitorConfig(),
     keepForeverRoomKeys: Set<String> = emptySet(),
     activeSessionKeys: Set<String> = emptySet(),
+    activeRecordingPaths: Set<String> = emptySet(),
     directory: Map<String, RoomDirectory.Entry> = emptyMap(),
     allowMotion: Boolean = true,
     resolveRoomAvatars: Boolean = true,
@@ -250,6 +262,16 @@ internal fun LibraryWorkbench(
     val strings = LocalAppStrings.current
     val ls = strings.library
     val isWindowResizing = LocalIsWindowResizing.current
+    val normalizedActiveRecordingPaths = remember(activeRecordingPaths) {
+        if (activeRecordingPaths.isEmpty()) {
+            emptySet()
+        } else {
+            activeRecordingPaths.mapTo(HashSet(activeRecordingPaths.size)) { RecordingStorage.normalizePathKey(it) }
+        }
+    }
+    fun isSessionRecording(dir: File): Boolean =
+        normalizedActiveRecordingPaths.isNotEmpty() &&
+            RecordingStorage.normalizePathKey(dir) in normalizedActiveRecordingPaths
 
     val coroutineScope = rememberCoroutineScope()
     val reloadMutex = remember { Mutex() }
@@ -525,8 +547,8 @@ internal fun LibraryWorkbench(
 
     LaunchedEffect(refreshTrigger, storageRevision) { reload(force = true) }
 
-    LaunchedEffect(activeSessionKeys.isNotEmpty()) {
-        if (activeSessionKeys.isNotEmpty()) {
+    LaunchedEffect(activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty()) {
+        if (activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty()) {
             while (true) {
                 delay(15_000)
                 reload()
@@ -719,7 +741,12 @@ internal fun LibraryWorkbench(
                             hoverWash = true,
                             onClick = {
                                 coroutineScope.launch {
-                                    val recovered = withContext(Dispatchers.IO) { RecordingStorage.recoverOrphans() }
+                                    val recovered = withContext(Dispatchers.IO) {
+                                        RecordingStorage.recoverOrphans(
+                                            excludedSessionDirs = RecordingController.activeSessionPaths(),
+                                            migrateLegacy = false,
+                                        )
+                                    }
                                     feedback = if (recovered > 0) {
                                         FeedbackMessage(DesktopFeedbackTone.Success, ls.recoverResultFound(recovered))
                                     } else {
@@ -832,8 +859,8 @@ internal fun LibraryWorkbench(
                     val selectedItems = remember(roomSessions, selectedSessionPaths) {
                         roomSessions.filter { it.dir.absolutePath in selectedSessionPaths }
                     }
-                    val remuxTargets = remember(selectedItems) {
-                        selectedItems.filter { it.segmentCount > 0 }
+                    val remuxTargets = remember(selectedItems, normalizedActiveRecordingPaths) {
+                        selectedItems.filter { it.segmentCount > 0 && !isSessionRecording(it.dir) }
                     }
                     val selectedBytes = remember(selectedItems) { selectedItems.sumOf { it.occupiedBytes } }
                     val allSelected = roomSessions.isNotEmpty() && selectedItems.size == roomSessions.size
@@ -981,7 +1008,9 @@ internal fun LibraryWorkbench(
                                         modifier = Modifier.fillMaxSize(),
                                     ) { g, isPlaceholder, isDragOverlay, dragActive ->
                                         val roomPairKey = "${g.platformKey}:${g.roomId}"
-                                        val isLive = g.key in activeSessionKeys || roomPairKey in activeSessionKeys
+                                        val isLive = g.key in activeSessionKeys ||
+                                            roomPairKey in activeSessionKeys ||
+                                            (normalizedActiveRecordingPaths.isNotEmpty() && g.sessions.any { isSessionRecording(it.dir) })
                                         val isKeepForever = roomPairKey in keepForeverRoomKeys
                                         RoomGroupRow(
                                             group = g,
@@ -1016,6 +1045,7 @@ internal fun LibraryWorkbench(
                                         onMediaDurationResolved = { mediaDurationRevision++ },
                                         markerRevision = markerRevision,
                                         isKeepForever = "${group.platformKey}:${group.roomId}" in keepForeverRoomKeys,
+                                        activeRecordingPaths = normalizedActiveRecordingPaths,
                                         sortMode = sortMode,
                                         selectionMode = selectionMode,
                                         selectedSessionPaths = selectedSessionPaths,
@@ -1039,8 +1069,12 @@ internal fun LibraryWorkbench(
                                             coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(summary.dir) }
                                         },
                                         onRemuxMp4 = { summary ->
-                                            ConversionController.enqueueRemuxMp4(summary.dir)
-                                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMp4Queued)
+                                            if (isSessionRecording(summary.dir)) {
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.pillRecordingNowFull)
+                                            } else {
+                                                ConversionController.enqueueRemuxMp4(summary.dir)
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMp4Queued)
+                                            }
                                         },
                                         onInspectDanmaku = { inspectingDanmakuSession = it },
                                         onOpenProperties = { openPropertiesAsync(it) },
@@ -1087,10 +1121,12 @@ internal fun LibraryWorkbench(
             val target = sessions.firstOrNull { it.dir.absolutePath == path }
             if (target != null) {
                 val isTargetKeepForever = "${target.platformKey}:${target.roomId}" in keepForeverRoomKeys
+                val isTargetRecording = isSessionRecording(target.dir)
                 SessionDetailSheet(
                     summary = target,
                     directory = directory,
                     isKeepForever = isTargetKeepForever,
+                    isRecording = isTargetRecording,
                     visible = detailVisible,
                     allowMotion = allowMotion && !isWindowResizing,
                     onRefreshLibrary = { refreshTrigger++ },
@@ -1114,14 +1150,28 @@ internal fun LibraryWorkbench(
                         launchPlayback(dismissDetailFirst = true) { playbackRequestOf(target, isClipping = true) }
                     },
                     onRemuxMp4 = {
-                        ConversionController.enqueueRemuxMp4(target.dir)
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMp4Queued)
+                        if (isSessionRecording(target.dir)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.pillRecordingNowFull)
+                        } else {
+                            ConversionController.enqueueRemuxMp4(target.dir)
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMp4Queued)
+                        }
                     },
                     onRemuxMkv = {
-                        ConversionController.enqueueRemuxMkv(target.dir)
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMkvQueued)
+                        if (isSessionRecording(target.dir)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.pillRecordingNowFull)
+                        } else {
+                            ConversionController.enqueueRemuxMkv(target.dir)
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMkvQueued)
+                        }
                     },
-                    onBurnDanmaku = { requestBurnOptions(target) },
+                    onBurnDanmaku = {
+                        if (isSessionRecording(target.dir)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.pillRecordingNowFull)
+                        } else {
+                            requestBurnOptions(target)
+                        }
+                    },
                     onOpenProperties = { openPropertiesAsync(target) },
                     onOpenExternal = {
                         coroutineScope.launch {
@@ -1923,6 +1973,7 @@ private fun RoomSessionsGrid(
     onMediaDurationResolved: () -> Unit,
     markerRevision: Long,
     isKeepForever: Boolean,
+    activeRecordingPaths: Set<String> = emptySet(),
     sortMode: LibrarySessionSort,
     selectionMode: Boolean,
     selectedSessionPaths: Set<String>,
@@ -1986,6 +2037,8 @@ private fun RoomSessionsGrid(
             directory = directory,
             markerRevision = markerRevision,
             isKeepForever = isKeepForever,
+            isRecording = activeRecordingPaths.isNotEmpty() &&
+                RecordingStorage.normalizePathKey(summary.dir) in activeRecordingPaths,
             selectionMode = selectionMode,
             selected = path in selectedSessionPaths,
             convertPhase = convertingPhaseByCanonicalPath[safeCanonicalPath(summary.dir)],
@@ -2158,6 +2211,7 @@ private fun SessionGridCard(
     directory: Map<String, RoomDirectory.Entry>,
     markerRevision: Long = 0L,
     isKeepForever: Boolean = false,
+    isRecording: Boolean = false,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     convertPhase: ConvertPhase? = null,
@@ -2302,7 +2356,7 @@ private fun SessionGridCard(
                 ContextMenuItem(ls.menuOpenDetail) { onOpenDetail() },
                 if (summary.hasVideo) ContextMenuItem(ls.menuClipHighlight) { onOpenClipDialog() } else null,
                 ContextMenuItem(ls.menuOpenFolder) { onOpenFolder() },
-                if (summary.segmentCount > 0) ContextMenuItem(ls.menuRemuxMp4) { onRemuxMp4() } else null,
+                if (!isRecording && summary.segmentCount > 0) ContextMenuItem(ls.menuRemuxMp4) { onRemuxMp4() } else null,
                 ContextMenuItem(ls.menuProperties) { onOpenProperties() },
                 ContextMenuItem(ls.menuSubtitles) { onOpenSubtitles() },
                 if (hasDanmaku) ContextMenuItem(ls.menuInspectDanmaku) { onInspectDanmaku() } else null,
@@ -2313,7 +2367,11 @@ private fun SessionGridCard(
         if (compact) {
             val markerSuffix = if (markers.isNotEmpty()) ls.listMarkerSuffix(markers.size) else ""
             val segSuffix = if (summary.segmentCount > 1) " · ${ls.badgeSegments(summary.segmentCount)}" else ""
-            val prefix = if (summary.isInstantReplay) "${ls.badgeInstantReplay} · " else ""
+            val prefix = when {
+                isRecording -> "${ls.badgeRecordingNow} · "
+                summary.isInstantReplay -> "${ls.badgeInstantReplay} · "
+                else -> ""
+            }
             MediaListItem(
                 title = sessionTitle,
                 description = labels.sub,
@@ -2411,7 +2469,11 @@ private fun SessionGridCard(
                             if (isKeepForever) {
                                 GridBadge(ls.badgeKeepForever, AppleColors.SystemTeal, isDark)
                             }
-                            if (summary.incomplete) {
+                            if (isRecording) {
+                                AppTooltip(ls.recordingNowTooltip) {
+                                    GridBadge(ls.badgeRecordingNow, StatusColors.Recording, isDark)
+                                }
+                            } else if (summary.incomplete) {
                                 AppTooltip(ls.incompleteTooltip) {
                                     GridBadge(ls.badgeIncomplete, AppleColors.SystemRed, isDark)
                                 }
@@ -2669,16 +2731,15 @@ internal fun sessionDeleteBlockReason(
     subtitleBusy: Boolean,
     strings: LibraryStrings? = null,
 ): String? {
-    val canonical = runCatching { sessionDir.canonicalPath }.getOrElse { sessionDir.absolutePath }
+    val canonical = RecordingStorage.normalizePathKey(sessionDir)
     val activeCanonicalRecs = activeRecordingPaths.mapTo(mutableSetOf()) { p ->
-        runCatching { File(p).canonicalPath }.getOrElse { File(p).absolutePath }
+        RecordingStorage.normalizePathKey(p)
     }
     if (canonical in activeCanonicalRecs) {
         return strings?.deleteBusyRecording ?: "该场次正在录制中，请先停止录制后再删除"
     }
     val isConverting = activeConvertDirs.any { d ->
-        val dc = runCatching { d.canonicalPath }.getOrElse { d.absolutePath }
-        dc == canonical
+        RecordingStorage.normalizePathKey(d) == canonical
     }
     if (isConverting) {
         return strings?.deleteBusyConverting ?: "该场次正在转封装或压制中，请先取消转换任务"

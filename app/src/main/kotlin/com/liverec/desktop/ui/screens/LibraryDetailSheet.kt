@@ -364,6 +364,7 @@ internal fun SessionDetailSheet(
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
     isKeepForever: Boolean = false,
+    isRecording: Boolean = false,
     coverThumbnail: File? = null,
     previewBitmap: ImageBitmap? = null,
     hasDanmakuOverride: Boolean? = null,
@@ -840,6 +841,7 @@ internal fun SessionDetailSheet(
                     // 3. 可选状态、衍生文件与实时任务胶囊条
                     val convertTask = activeConvertTask
                     val hasDerivedBadges = isKeepForever ||
+                        isRecording ||
                         summary.isInstantReplay ||
                         summary.hasMp4 ||
                         summary.hasMkv ||
@@ -863,7 +865,11 @@ internal fun SessionDetailSheet(
                                 if (summary.hasDanmakuMp4) SessionMetaPill(ls.pillBurned(Format.formatBytes(summary.danmakuMp4Bytes)), AppleColors.SystemOrange)
                                 if (existingClipsCount > 0) SessionMetaPill(ls.pillClips(existingClipsCount), AppleColors.SystemBlue)
                                 if (markers.isNotEmpty()) SessionMetaPill(ls.pillMarkers(markers.size), AppleColors.Accent)
-                                if (summary.incomplete) SessionMetaPill(ls.pillIncompleteFull, AppleColors.SystemRed)
+                                if (isRecording) {
+                                    SessionMetaPill(ls.pillRecordingNowFull, StatusColors.Recording)
+                                } else if (summary.incomplete) {
+                                    SessionMetaPill(ls.pillIncompleteFull, AppleColors.SystemRed)
+                                }
                                 if (convertTask != null) {
                                     when (convertTask.phase) {
                                         ConvertPhase.QUEUED -> SessionMetaPill(ls.taskQueueConverting, AppleColors.SystemOrange)
@@ -1069,9 +1075,9 @@ internal fun SessionDetailSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                DetailAction(ls.actionRemuxMp4, Icons.Default.Movie, onRemuxMp4, enabled = summary.segmentCount > 0)
-                                DetailAction(ls.actionRemuxMkv, Icons.Default.Subtitles, onRemuxMkv)
-                                DetailAction(ls.actionBurnDanmaku, Icons.Default.LocalFireDepartment, onBurnDanmaku)
+                                DetailAction(ls.actionRemuxMp4, Icons.Default.Movie, onRemuxMp4, enabled = !isRecording && summary.segmentCount > 0)
+                                DetailAction(ls.actionRemuxMkv, Icons.Default.Subtitles, onRemuxMkv, enabled = !isRecording)
+                                DetailAction(ls.actionBurnDanmaku, Icons.Default.LocalFireDepartment, onBurnDanmaku, enabled = !isRecording)
                                 DetailAction(ls.actionSpeechSubtitle, Icons.Default.Subtitles, {
                                     detailCoroutineScope.launch {
                                         subtitleFiles = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }

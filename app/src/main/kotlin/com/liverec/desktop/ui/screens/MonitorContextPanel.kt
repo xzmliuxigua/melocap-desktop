@@ -24,12 +24,14 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -345,6 +347,7 @@ internal fun MonitorRoomDetail(
     onAddMarker: ((RecordingSession) -> Unit)? = null,
     onRenameMarker: ((RecordingSession, String, String) -> Unit)? = null,
     onRemoveMarker: ((RecordingSession, String) -> Unit)? = null,
+    onSplitSegment: ((RecordingSession) -> Unit)? = null,
     config: MonitorConfig = MonitorConfig(),
     replaySession: ReplaySession? = null,
     isHotkeyTarget: Boolean = false,
@@ -591,6 +594,44 @@ internal fun MonitorRoomDetail(
                     onClick = { onAction(MonitorRoomAction.Check) },
                     modifier = Modifier.weight(1f),
                 )
+            }
+            if (session != null && session.phase == Phase.RECORDING && onSplitSegment != null) {
+                val pending = session.splitPending
+                AppTooltip(if (pending) ms.splitSegmentPendingLabel else ms.splitSegmentTooltip) {
+                    DesktopTonalButton(
+                        onClick = { onSplitSegment(session) },
+                        enabled = !pending,
+                        modifier = Modifier.fillMaxWidth().testTag("monitor-detail-split:${streamer.id}"),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (pending) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = AppleColors.Accent,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCut,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            Text(
+                                text = if (pending) ms.splitSegmentPendingLabel else ms.roomActionSplitSegment,
+                                style = TabularNumberStyle,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
             if (row.canStartReplay(replaySession)) {
                 MonitorButton(MonitorRoomAction.StartReplay.localizedLabel(ms), { onAction(MonitorRoomAction.StartReplay) }, Modifier.fillMaxWidth())

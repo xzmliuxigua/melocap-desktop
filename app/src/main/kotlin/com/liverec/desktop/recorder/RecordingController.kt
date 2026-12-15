@@ -75,6 +75,7 @@ data class RecordingSession(
     val stats: RecorderStats = RecorderStats(),
     val markers: List<SessionMarker> = emptyList(),
     val recordingId: String = UUID.randomUUID().toString(),
+    val splitPending: Boolean = false,
 ) {
     val label: String get() = displayName?.takeIf { it.isNotBlank() } ?: roomId ?: roomInput
 }
@@ -266,6 +267,35 @@ object RecordingController {
     suspend fun removeLiveMarker(key: String, markerId: String): SessionMarker? =
         session(key)?.let { submitRemoveLiveMarker(it, markerId) }?.await()
 
+    /**
+     * 对正在录制的会话发起不断流手动立即切段：
+     * - 立即把会话的 [RecordingSession.splitPending] 置为 true，便于 UI 即刻反馈；
+     * - 下一个关键帧落盘成正式 `.flv` 后自动清除 pending 并完成返回的 [SplitSegmentSubmission.completion]。
+     */
+    fun submitSplitSegment(session: RecordingSession): SplitSegmentSubmission {
+        val (recorder, current) = synchronized(lock) {
+            if (shuttingDown) return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+            val live = session(session.key)?.takeIf {
+                it.recordingId == session.recordingId && it.phase == Phase.RECORDING
+            } ?: return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+            val rec = recorders[live.key] ?: return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+            rec to live
+        }
+        val submission = recorder.requestSegmentSplit()
+        if (submission.status == SplitSegmentRequestStatus.QUEUED) {
+            mutate(current) { it.copy(splitPending = recorder.isSplitPending()) }
+            submission.completion?.invokeOnCompletion {
+                mutate(current) { it.copy(splitPending = recorder.isSplitPending()) }
+            }
+        } else if (submission.status == SplitSegmentRequestStatus.ALREADY_PENDING) {
+            mutate(current) { it.copy(splitPending = recorder.isSplitPending()) }
+        }
+        return submission
+    }
+
+    fun submitSplitSegment(key: String): SplitSegmentSubmission =
+        session(key)?.let(::submitSplitSegment) ?: SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+
     fun start(
         platform: PlatformId,
         roomInput: String,
@@ -340,7 +370,12 @@ object RecordingController {
         _sessions.update { current -> current.filterNot { it.key == session.key } + session }
     }
 
+    internal fun attachRecorderForTest(key: String, recorder: FlvRecorder) = synchronized(lock) {
+        recorders[key] = recorder
+    }
+
     internal fun removeSessionForTest(key: String) {
+        synchronized(lock) { recorders.remove(key) }
         _sessions.update { current -> current.filterNot { it.key == key } }
     }
 
@@ -488,12 +523,18 @@ object RecordingController {
                 ffmpegBinProvider = ffmpegPathProvider,
             )
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
-            if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
-                val options = com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
-                recorder.onSegmentClosed = { file, offset ->
+            val subtitleOptions = if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
+                com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
+            } else {
+                null
+            }
+            // 无条件挂载：无论是否启用自动字幕，分段落地即通知媒体库与剪辑器静默刷新
+            recorder.onSegmentClosed = { file, offset ->
+                RecordingStorage.notifyChanged()
+                if (subtitleOptions != null) {
                     val liveConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()
                     if (liveConfig == null || (liveConfig.subtitleModuleEnabled && liveConfig.autoSubtitle)) {
-                        com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, options)
+                        com.liverec.desktop.translate.SubtitleService.onSegmentClosed(dir, file, offset, subtitleOptions)
                     }
                 }
             }
@@ -538,6 +579,7 @@ object RecordingController {
                         mutate(key, recordingId) {
                             it.copy(
                                 stats = stats,
+                                splitPending = recorder.isSplitPending(),
                                 title = info?.roomTitle ?: it.title,
                                 anchorName = info?.anchorName ?: it.anchorName,
                                 qualityLabel = info?.qualityLabel ?: it.qualityLabel,
@@ -558,6 +600,7 @@ object RecordingController {
                             prev.firstTagAtMillis != stats.firstTagAtMillis ||
                             prev.segmentsOpened != stats.segmentsOpened ||
                             prev.segmentsFinished != stats.segmentsFinished ||
+                            prev.splitPending != stats.splitPending ||
                             prev.reconnects != stats.reconnects ||
                             prev.lastError != stats.lastError ||
                             (info?.roomTitle != null && info.roomTitle != lastPublishedTitle) ||
@@ -662,6 +705,7 @@ object RecordingController {
                             segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
                         )
                         SessionMetaStore.write(dir, finalMeta)
+                        RecordingStorage.notifyChanged()
                         com.liverec.desktop.translate.SubtitleService.finishSession(dir)
 
                         // 录制结束时，若抓到了弹幕，在 IO 线程池自动输出一份标准的 ASS 字幕与 B站 XML
