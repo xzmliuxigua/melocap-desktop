@@ -61,16 +61,16 @@ val LightAppColors = AppColors(
     hairlineBorderLight = Color(0xFFB8C3D6),
     hairlineActive = Color(0x70086B44),
     labelPrimary = Color(0xFF171F2A),
-    labelSecondary = Color(0xFF475365),
-    labelTertiary = Color(0xFF606B79),
-    labelQuaternary = Color(0xFFA0A5B3),    // 四级占位弱文本
+    labelSecondary = Color(0xFF3A4556),
+    labelTertiary = Color(0xFF4E5968),
+    labelQuaternary = Color(0xFF687385),    // 四级占位弱文本（保证浮层/输入框清晰可读）
     cardHover = Color(0xFFF6F9FD),
     popoverSurface = Color(0xFCFFFFFF),
     inputWell = Color(0xFFF1F4F9),
     inputWellHover = Color(0xFFF8FAFE),
     inputWellFocused = Color(0xFFFFFFFF),
     accentHover = Color(0xFF055735),
-    infoText = Color(0xFF0B63CE),
+    infoText = Color(0xFF0956B5),
 )
 
 // 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑并强化层级边界与可读对比)
@@ -86,9 +86,9 @@ val DarkAppColors = AppColors(
     hairlineBorderLight = Color(0xFF46515F),
     hairlineActive = Color(0x8851D590),
     labelPrimary = Color(0xFFF4F5F7),       // 高纯度主文字
-    labelSecondary = Color(0xFFB8C1CF),
-    labelTertiary = Color(0xFF939FB0),
-    labelQuaternary = Color(0xFF5D6072),    // 占位弱文本
+    labelSecondary = Color(0xFFC4CCD9),
+    labelTertiary = Color(0xFFA2AEBF),
+    labelQuaternary = Color(0xFF7E8799),    // 占位弱文本（保证深色表面清晰可读）
     cardHover = Color(0xFF222833),
     popoverSurface = Color(0xF51D202B),
     inputWell = Color(0xFF13151D),
@@ -137,9 +137,9 @@ object AppleColors {
     val SystemGreen = Color(0xFF20B438)
     val Accent: Color @Composable get() = if (isDark) AccentDark else AccentLight
     val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF16372B) else Color(0xFFDDF2E7)
-    val WarningText: Color @Composable get() = if (isDark) Color(0xFFFFB340) else Color(0xFFA25A00)
+    val WarningText: Color @Composable get() = if (isDark) Color(0xFFFFB84D) else Color(0xFF8C4B00)
     val SuccessText: Color @Composable get() = Accent
-    val DangerText: Color @Composable get() = if (isDark) Color(0xFFFF6961) else Color(0xFFCB3026)
+    val DangerText: Color @Composable get() = if (isDark) Color(0xFFFF7A73) else Color(0xFFB8251C)
     val SystemRed = Color(0xFFFF453A)
     val SystemBlue = Color(0xFF0A84FF)
     val SystemOrange = Color(0xFFFF9F0A)
@@ -197,10 +197,9 @@ object AppDimens {
     val HeightControlSmall = 28.dp
 }
 
-// Windows 上 Microsoft YaHei UI Bold (msyhbd.ttc) 的 gasp 仅含 7（缺对称平滑），
-// 在 Skia/DirectWrite 12–16sp UI 字号下会导致「备份」「从」「清除凭据」等加粗汉字挤压变形。
-// 优先选用 Windows 10/11 原生等线（DengXian，gasp=15 全对称平滑且 0-9 数字原生等宽），
-// 缺失时自动回退 Microsoft YaHei UI / Microsoft YaHei。
+// 优先选用 Windows 原生 Microsoft YaHei UI（11–14sp 实心像素密度达 68%–74%，
+// 远高于 DengXian 细体的 27%–34%，在 100%–150% DPI 下正文与辅助文字均清晰锐利）；
+// 缺失时按序回退 Microsoft YaHei / DengXian。
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 val DesktopFontFamily: FontFamily by lazy { resolveDesktopFontFamily() }
 
@@ -208,7 +207,7 @@ val DesktopFontFamily: FontFamily by lazy { resolveDesktopFontFamily() }
 internal fun resolveDesktopFontFamily(): FontFamily {
     val preferred = runCatching {
         val fm = org.jetbrains.skia.FontMgr.default
-        listOf("DengXian", "Microsoft YaHei UI", "Microsoft YaHei").firstOrNull { candidate ->
+        listOf("Microsoft YaHei UI", "Microsoft YaHei", "DengXian").firstOrNull { candidate ->
             val tf = fm.matchFamilyStyle(candidate, org.jetbrains.skia.FontStyle.BOLD)
             try {
                 tf != null && tf.familyName.equals(candidate, ignoreCase = true)
@@ -235,7 +234,7 @@ val DesktopTypography: androidx.compose.material3.Typography by lazy {
         titleLarge = text(18, 26, FontWeight.Bold), titleMedium = text(15, 22, FontWeight.Bold),
         titleSmall = text(13, 20, FontWeight.Bold),
         bodyLarge = text(14, 21), bodyMedium = text(13, 20), bodySmall = text(12, 18),
-        labelLarge = text(13, 18), labelMedium = text(12, 17), labelSmall = text(11, 16),
+        labelLarge = text(13, 18), labelMedium = text(12, 17), labelSmall = text(12, 17),
     )
 }
 

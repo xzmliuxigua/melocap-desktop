@@ -216,7 +216,7 @@ internal fun SubtitleEnginePicker(
                     }
                     Text(
                         text = highlight,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.Accent,
                     )
@@ -231,12 +231,12 @@ internal fun SubtitleEnginePicker(
             )
             Text(
                 text = "适用场景：$scenarios",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelPrimary,
             )
             Text(
                 text = "资费成本：$cost",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelPrimary,
             )
 
@@ -322,7 +322,7 @@ internal fun SubtitleEnginePicker(
                                 )
                                 Text(
                                     text = selectedOpenSpec.ollamaCommand,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = AppleColors.Accent,
                                 )
@@ -336,20 +336,20 @@ internal fun SubtitleEnginePicker(
                                             testBanner = SubtitleBannerTone.INFO to "已复制命令到剪贴板"
                                         },
                                     ) {
-                                        Text("复制启动命令", fontSize = 11.5.sp)
+                                        Text("复制启动命令", fontSize = 12.sp)
                                     }
                                     if (selectedOpenSpec.modelScopeUrl.isNotBlank()) {
                                         DesktopSecondaryButton(
                                             onClick = { DesktopUtils.openUrl(selectedOpenSpec.modelScopeUrl) },
                                         ) {
-                                            Text("魔搭下载", fontSize = 11.5.sp)
+                                            Text("魔搭下载", fontSize = 12.sp)
                                         }
                                     }
                                     if (selectedOpenSpec.hfMirrorUrl.isNotBlank()) {
                                         DesktopSecondaryButton(
                                             onClick = { DesktopUtils.openUrl(selectedOpenSpec.hfMirrorUrl) },
                                         ) {
-                                            Text("HF 镜像", fontSize = 11.5.sp)
+                                            Text("HF 镜像", fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -392,7 +392,7 @@ internal fun SubtitleEnginePicker(
                             )
                             Text(
                                 text = "点击挑选推荐模型或实时拉取 /v1/models 探测可用性",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
                         }
@@ -424,7 +424,7 @@ internal fun SubtitleEnginePicker(
                                 )
                                 Text(
                                     text = "开启更精准但耗时显著增加；直播字幕批量翻译建议关闭",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = AppleColors.LabelSecondary,
                                 )
                             }
@@ -524,7 +524,7 @@ internal fun SubtitleEnginePicker(
                                 guideSteps.forEachIndexed { idx, step ->
                                     Text(
                                         text = "${idx + 1}. $step",
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                         color = AppleColors.LabelSecondary,
                                     )

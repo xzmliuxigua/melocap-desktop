@@ -654,11 +654,6 @@ class PlayerDanmakuParityTest {
                 scene.render()
                 saveCaptureIfRequested(scene.snapshot(), "player-settings-sheet-style.png")
 
-                // 滚动到过滤区块截图（展示正则错误提醒、重复时间窗、纯表情/纯符号、字数与 SC 豁免限流）
-                scrollTarget.value = 680
-                scene.render()
-                saveCaptureIfRequested(scene.snapshot(), "player-settings-sheet-filter.png")
-
                 // 点击样式快捷档位：1.5x 字号、50% 透明度、半屏区域、1.25x 速度
                 clickByTag(scene, "player-danmaku-font-preset-1.5x")
                 clickByTag(scene, "player-danmaku-opacity-preset-50%")
@@ -670,7 +665,10 @@ class PlayerDanmakuParityTest {
                 assertEquals(0.5f, latestStyle.areaRatio, 1e-4f)
                 assertEquals(1.25f, latestStyle.speedFactor, 1e-4f)
 
-                // 检查非法与 ReDoS 正则实时错误提示
+                // 切换到独立「弹幕过滤」标签页检查非法与 ReDoS 正则实时错误提示及去重开关
+                clickByTag(scene, "player-settings-tab-FILTER")
+                saveCaptureIfRequested(scene.snapshot(), "player-settings-sheet-filter.png")
+
                 val errorNode = scene.semanticsNodes().firstOrNull {
                     it.config.getOrNull(SemanticsProperties.TestTag) == "player-danmaku-regex-error"
                 }

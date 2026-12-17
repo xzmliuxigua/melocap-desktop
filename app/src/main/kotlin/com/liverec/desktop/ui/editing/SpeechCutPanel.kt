@@ -437,7 +437,7 @@ fun SpeechCutPanel(
                         Text(
                             text = "· $activeUtteranceCount 句",
                             color = EditorColors.TextSecondary,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             maxLines = 1,
                         )
@@ -495,7 +495,7 @@ fun SpeechCutPanel(
                             Text(
                                 text = if (isRecognizing) "识别中…" else "识别字幕",
                                 color = if (recEnabled) EditorColors.Accent else EditorColors.TextSecondary,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -533,7 +533,7 @@ fun SpeechCutPanel(
                                     Text(
                                         text = "整条时间线（优先复用录播场次字幕）",
                                         color = EditorColors.TextSecondary,
-                                        fontSize = 10.sp,
+                                        fontSize = 12.sp,
                                     )
                                 }
                             },
@@ -549,14 +549,14 @@ fun SpeechCutPanel(
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = "识别当前片段",
-                                            color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.55f),
+                                            color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.70f),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
                                         Text(
                                             text = selectedSegSubtitle,
-                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.9f else 0.55f),
-                                            fontSize = 10.sp,
+                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.95f else 0.70f),
+                                            fontSize = 12.sp,
                                             style = TabularNumberStyle,
                                         )
                                     }
@@ -586,7 +586,7 @@ fun SpeechCutPanel(
                                         Text(
                                             text = "忽略已有缓存，强制重新语音识别",
                                             color = EditorColors.TextSecondary,
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                         )
                                     }
                                 },
@@ -601,14 +601,14 @@ fun SpeechCutPanel(
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = "重新识别当前片段",
-                                            color = if (canRecognizeSelected) EditorColors.Warning else EditorColors.TextSecondary.copy(alpha = 0.55f),
+                                            color = if (canRecognizeSelected) EditorColors.Warning else EditorColors.TextSecondary.copy(alpha = 0.70f),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
                                         Text(
                                             text = selectedSegSubtitle,
-                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.9f else 0.55f),
-                                            fontSize = 10.sp,
+                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.95f else 0.70f),
+                                            fontSize = 12.sp,
                                             style = TabularNumberStyle,
                                         )
                                     }
@@ -643,7 +643,7 @@ fun SpeechCutPanel(
                         Text(
                             text = "${recognitionProgress.stage} · ${(recognitionProgress.fraction.coerceIn(0f, 1f) * 100f).toInt()}%",
                             color = EditorColors.Accent,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TabularNumberStyle,
                             maxLines = 1,
@@ -655,13 +655,13 @@ fun SpeechCutPanel(
                             contentPadding = PaddingValues(horizontal = 6.dp),
                             modifier = Modifier.height(22.dp),
                         ) {
-                            Text("取消", fontSize = 10.sp)
+                            Text("取消", fontSize = 12.sp)
                         }
                     }
                     Text(
                         text = recognitionProgress.message,
                         color = EditorColors.TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -696,13 +696,13 @@ fun SpeechCutPanel(
                         Text(
                             text = recognitionError,
                             color = EditorColors.TextPrimary,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
                             lineHeight = 14.sp,
                         )
                         Text(
                             text = "请前往「设置 → 语音字幕」检查或启用引擎与模型配置",
                             color = EditorColors.Warning,
-                            fontSize = 10.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -751,7 +751,7 @@ fun SpeechCutPanel(
                         Text(
                             text = "时间线已手动调整，现有字幕时间戳已失效，请重新识别后再剪口播或烧录",
                             color = EditorColors.TextPrimary,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
                             lineHeight = 14.sp,
                             modifier = Modifier.weight(1f),
                         )
@@ -762,7 +762,7 @@ fun SpeechCutPanel(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp).align(Alignment.End),
                     ) {
-                        Text("重新识别", fontSize = 10.sp)
+                        Text("重新识别", fontSize = 12.sp)
                     }
                 }
             }
@@ -914,7 +914,7 @@ fun SpeechCutPanel(
                             Text(
                                 text = "$deletedCount",
                                 color = if (showDeleted) EditorColors.Accent else EditorColors.TextSecondary,
-                                fontSize = 10.sp,
+                                fontSize = 12.sp,
                                 style = TabularNumberStyle,
                             )
                         }
@@ -1240,8 +1240,8 @@ private fun SpeechCutTranscriptFlow(
         val currentHovered = hoveredEntry
         Text(
             text = currentHovered?.let(::formatEntryHoverHint) ?: "点击词条定位 · Ctrl/Shift 多选 · 悬停查看时间戳",
-            color = if (currentHovered != null) EditorColors.TextPrimary.copy(alpha = 0.84f) else EditorColors.TextSecondary.copy(alpha = 0.72f),
-            fontSize = 10.sp,
+            color = if (currentHovered != null) EditorColors.TextPrimary.copy(alpha = 0.84f) else EditorColors.TextSecondary,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1289,7 +1289,7 @@ private fun UtteranceTokenChip(
         else -> Color.Transparent
     }
     val textColor = when {
-        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.52f)
+        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.68f)
         activePlayhead -> EditorColors.TextPrimary
         else -> EditorColors.TextPrimary.copy(alpha = 0.94f)
     }
@@ -1350,7 +1350,7 @@ private fun UtteranceTokenChip(
             Text(
                 text = if (entry.isRepeat && !entry.isFiller) "重复" else "水词",
                 color = EditorColors.Warning,
-                fontSize = 9.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
@@ -1390,7 +1390,7 @@ private fun PauseTokenChip(
         else -> EditorColors.Divider.copy(alpha = 0.7f)
     }
     val ink = when {
-        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.48f)
+        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.66f)
         activePlayhead -> EditorColors.Accent
         selected -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
@@ -1415,7 +1415,7 @@ private fun PauseTokenChip(
         Text(
             text = entry.formatLabel(),
             color = ink,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
             textDecoration = if (entry.deleted) TextDecoration.LineThrough else TextDecoration.None,
             maxLines = 1,
@@ -1454,7 +1454,7 @@ private fun SpeechCutSelectionBar(
             Text(
                 text = summaryText,
                 color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1542,7 +1542,7 @@ private fun SelectionActionButton(
         else -> EditorColors.Raised
     }
     val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
+        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.64f)
         danger -> EditorColors.Danger
         else -> EditorColors.TextPrimary
     }
@@ -1577,7 +1577,7 @@ private fun SelectionActionButton(
                 Text(
                     text = label,
                     color = ink,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1630,7 +1630,7 @@ private fun SpeechCutSearchBar(
             keyboardActions = KeyboardActions(onSearch = { onSubmitEnter() }),
             textStyle = TextStyle(
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextPrimary,
             ),
             cursorBrush = SolidColor(EditorColors.Accent),
@@ -1659,8 +1659,8 @@ private fun SpeechCutSearchBar(
                     if (value.isEmpty()) {
                         Text(
                             text = "输入关键词快速定位",
-                            color = EditorColors.TextSecondary.copy(alpha = 0.75f),
-                            fontSize = 11.sp,
+                            color = EditorColors.TextSecondary,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1673,7 +1673,7 @@ private fun SpeechCutSearchBar(
             Text(
                 text = "$matchIndex/$matchTotal",
                 color = if (matchTotal > 0) EditorColors.Accent else EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
                 maxLines = 1,
             )
@@ -1757,7 +1757,7 @@ private fun SpeechToolbarChip(
         else -> EditorColors.Divider
     }
     val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.48f)
+        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.66f)
         highlighted -> accent
         else -> EditorColors.TextPrimary
     }
@@ -1785,7 +1785,7 @@ private fun SpeechToolbarChip(
             Text(
                 text = label,
                 color = ink,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
                 style = TabularNumberStyle,
                 maxLines = 1,
@@ -1831,13 +1831,13 @@ private fun SpeechCutSilenceTuningMenuContent(
             Text(
                 text = "静音气口判定阈值",
                 color = EditorColors.TextPrimary,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = "≥${formatThresholdSec(options.minPauseMillis)}",
                 color = EditorColors.Accent,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -1897,13 +1897,13 @@ private fun SpeechCutSilenceTuningMenuContent(
             Text(
                 text = "剪除后保留呼吸留白",
                 color = EditorColors.TextPrimary,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = "${options.keepPausePaddingMillis}ms",
                 color = EditorColors.Accent,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -2026,7 +2026,7 @@ private fun SpeechCutInlineCustomStepper(
                     singleLine = true,
                     textStyle = TabularNumberStyle.copy(
                         fontFamily = DesktopFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = EditorColors.TextPrimary,
                         textAlign = TextAlign.End,
                     ),
@@ -2069,7 +2069,7 @@ private fun SpeechCutInlineCustomStepper(
                 Text(
                     text = suffix,
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
                 )
             }
@@ -2096,7 +2096,7 @@ private fun SpeechCutInlineCustomStepper(
                 Text(
                     text = "应用",
                     color = EditorColors.OnAccent,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -2104,7 +2104,7 @@ private fun SpeechCutInlineCustomStepper(
         Text(
             text = rangeHint,
             color = EditorColors.TextSecondary,
-            fontSize = 9.5.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
         )
     }
@@ -2130,7 +2130,7 @@ private fun SpeechCutStepperBtn(
         Text(
             text = label,
             color = EditorColors.TextPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
         )
@@ -2158,7 +2158,7 @@ private fun CompactOptionPill(
         Text(
             text = label,
             color = if (selected) EditorColors.Accent else EditorColors.TextPrimary,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             style = TabularNumberStyle,
         )
@@ -2184,7 +2184,7 @@ private fun SpeechCutEmptyState(
             Icon(
                 imageVector = Icons.Default.Subtitles,
                 contentDescription = null,
-                tint = EditorColors.TextSecondary.copy(alpha = 0.55f),
+                tint = EditorColors.TextSecondary.copy(alpha = 0.70f),
                 modifier = Modifier.size(26.dp),
             )
             Text(
@@ -2205,7 +2205,7 @@ private fun SpeechCutEmptyState(
                     else -> "请先点击上方「识别字幕」识别口播内容，再标注气口停顿与语气水词并一键精剪。"
                 },
                 color = EditorColors.TextSecondary,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 lineHeight = 15.sp,
                 textAlign = TextAlign.Center,
             )
@@ -2215,7 +2215,7 @@ private fun SpeechCutEmptyState(
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier.height(28.dp),
                 ) {
-                    Text("显示已删片段", fontSize = 11.sp)
+                    Text("显示已删片段", fontSize = 12.sp)
                 }
             } else if (hasSegments) {
                 DesktopPrimaryButton(
@@ -2224,7 +2224,7 @@ private fun SpeechCutEmptyState(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier.height(30.dp),
                 ) {
-                    Text(if (isRecognizing) "识别中…" else "识别全部字幕", fontSize = 11.5.sp)
+                    Text(if (isRecognizing) "识别中…" else "识别全部字幕", fontSize = 12.sp)
                 }
                 if (selectedSegment != null && selectedSegment.isVideo) {
                     DesktopSecondaryButton(
@@ -2235,7 +2235,7 @@ private fun SpeechCutEmptyState(
                     ) {
                         Text(
                             text = "仅识别第 ${selectedSegment.index + 1} 段",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                         )
                     }

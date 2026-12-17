@@ -968,9 +968,11 @@ fun ClipEditorScreen(
     val coverSignatures = remember(projectId) { mutableMapOf<String, String>() }
     var rawDanmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
     var rawProjectedDanmaku by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
+    var previewDanmakuPlatform by remember(projectId) { mutableStateOf<PlatformId?>(null) }
     var previewDanmakuItems by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
     var rawSessionDanmakuCount by remember(projectId) { mutableIntStateOf(0) }
     var previewDanmakuEmotes by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var previewDanmakuAvatars by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var rawGiftMarkers by remember(projectId) { mutableStateOf<List<GiftHighlightMarker>>(emptyList()) }
     LaunchedEffect(rawGiftMarkers.isNotEmpty()) {
         if (!giftHighlightsUserToggled) {
@@ -2117,11 +2119,12 @@ fun ClipEditorScreen(
         val snapshotSlices = plannedPreview.slices
         if (snapshotSlices.isEmpty() && snapshotSegments.isEmpty()) {
             rawProjectedDanmaku = emptyList()
+            previewDanmakuPlatform = null
             rawSessionDanmakuCount = 0
             rawGiftMarkers = emptyList()
             return@LaunchedEffect
         }
-        val (projectedRaw, computedGifts) = withContext(Dispatchers.IO) {
+        val (projectedRaw, computedGifts, resolvedPlatform) = withContext(Dispatchers.IO) {
             val materialCache = HashMap<ClipSource, com.liverec.desktop.editing.ClipMaterial?>()
             val cachedMaterial: (ClipSource) -> com.liverec.desktop.editing.ClipMaterial? = { source ->
                 materialCache.getOrPut(source) { activeResolver.resolve(source) }
@@ -2168,9 +2171,18 @@ fun ClipEditorScreen(
                 platformOf = EditorSessionDanmakuCache::readPlatform,
                 materialOf = cachedMaterial,
             )
-            raw to gifts
+            val slicePlatforms = snapshotSlices.asSequence()
+                .filter { !it.isStill && it.sourceDurationMillis > 0L }
+                .mapNotNull { com.liverec.desktop.editing.defaultDanmakuSessionDirOf(it.file) }
+                .distinctBy { it.absolutePath }
+                .filter { EditorSessionDanmakuCache.readDanmaku(it).isNotEmpty() }
+                .map { EditorSessionDanmakuCache.readPlatform(it) }
+                .toSet()
+            val singlePlatform = slicePlatforms.singleOrNull()
+            Triple(raw, gifts, singlePlatform)
         }
         rawProjectedDanmaku = projectedRaw
+        previewDanmakuPlatform = resolvedPlatform
         rawSessionDanmakuCount = projectedRaw.size
         rawGiftMarkers = computedGifts
     }
@@ -2181,6 +2193,8 @@ fun ClipEditorScreen(
         rawProjectedDanmaku,
         config.danmakuStyle.showNormal,
         config.danmakuStyle.showSuperChat,
+        config.danmakuStyle.displayMode,
+        config.danmakuStyle.chatShowGifts,
         config.danmakuFilter,
     ) {
         val currentRaw = rawProjectedDanmaku
@@ -2195,13 +2209,20 @@ fun ClipEditorScreen(
         if (!isNewProjection) delay(150)
         val showNormal = config.danmakuStyle.showNormal
         val showSuperChat = config.danmakuStyle.showSuperChat
+        val keepChatGifts = config.danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+            config.danmakuStyle.chatShowGifts
         val filterSnap = config.danmakuFilter.sanitized()
         val (filteredItems, timestamps) = withContext(Dispatchers.Default) {
             val byKind = when {
-                !showNormal && !showSuperChat -> emptyList()
+                !showNormal && !showSuperChat && !keepChatGifts -> emptyList()
                 showNormal && showSuperChat -> currentRaw
-                showNormal -> currentRaw.filter { it.kind != DanmakuKind.SUPER_CHAT }
-                else -> currentRaw.filter { it.kind == DanmakuKind.SUPER_CHAT }
+                else -> currentRaw.filter { item ->
+                    when (item.kind) {
+                        DanmakuKind.SUPER_CHAT -> showSuperChat
+                        DanmakuKind.GIFT, DanmakuKind.MEMBER -> showNormal || keepChatGifts
+                        else -> showNormal
+                    }
+                }
             }
             val filtered = DanmakuFilter.apply(byKind, filterSnap)
             filtered to filtered.map { it.atMillis }
@@ -2215,6 +2236,29 @@ fun ClipEditorScreen(
         if (!showDanmaku || previewDanmakuItems.isEmpty()) return@LaunchedEffect
         EmoteImages.preloadProgressive(previewDanmakuItems) { loaded ->
             previewDanmakuEmotes = loaded
+        }
+    }
+
+    // 聊天流模式开启头像时渐进预载 64px 缩图头像（含 B 站 UID 批量解析补齐）
+    val needPreviewChatAvatars = showDanmaku &&
+        activeDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+        activeDanmakuStyle.chatShowAvatar
+    LaunchedEffect(needPreviewChatAvatars, previewDanmakuItems, previewDanmakuPlatform) {
+        if (!needPreviewChatAvatars || previewDanmakuItems.isEmpty()) {
+            previewDanmakuAvatars = emptyMap()
+            return@LaunchedEffect
+        }
+        try {
+            EmoteImages.preloadProgressiveChatAvatarsForItems(
+                items = previewDanmakuItems,
+                sessionPlatform = previewDanmakuPlatform,
+            ) { loaded ->
+                previewDanmakuAvatars = loaded
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("ClipEditorScreen", "加载剪辑预览聊天流头像失败：${e.message}")
         }
     }
 
@@ -3160,7 +3204,7 @@ fun ClipEditorScreen(
                                 )
                                 Text(
                                     text = "草稿保存失败，请检查磁盘空间或文件权限",
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     color = EditorColors.TextPrimary,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -3169,7 +3213,7 @@ fun ClipEditorScreen(
                                     contentPadding = PaddingValues(horizontal = 10.dp),
                                     modifier = Modifier.height(26.dp),
                                 ) {
-                                    Text("重试保存", fontSize = 11.sp)
+                                    Text("重试保存", fontSize = 12.sp)
                                 }
                             }
                         }
@@ -3457,6 +3501,7 @@ fun ClipEditorScreen(
                                             danmakuStyle = activeDanmakuStyle,
                                             danmakuFilter = config.danmakuFilter,
                                             danmakuEmoteBitmaps = previewDanmakuEmotes,
+                                            danmakuAvatarBitmaps = previewDanmakuAvatars,
                                             shuttleSpeed = shuttleSpeed,
                                             currentSliceDisabled = currentSliceDisabled,
                                             chatAdjusting = chatAdjusting,
@@ -3892,7 +3937,7 @@ fun ClipEditorScreen(
                     Text(
                         text = item.title,
                         color = EditorColors.TextPrimary,
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -3900,7 +3945,7 @@ fun ClipEditorScreen(
                     Text(
                         text = hintText,
                         color = hintColor,
-                        fontSize = 9.5.sp,
+                        fontSize = 12.sp,
                         style = TabularNumberStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -4172,7 +4217,7 @@ internal fun ClipEditorTopBar(
                 ) {
                     Text(
                         text = subtitle,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = EditorColors.TextSecondary,
                         style = TabularNumberStyle,
                         maxLines = 1,
@@ -4457,7 +4502,7 @@ private fun EditorViewTogglePill(
             Text(
                 text = label,
                 color = ink,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
             )
@@ -4540,12 +4585,12 @@ private fun EditorDanmakuPopover(
                 Text(
                     text = if (burnDanmaku) "成片导出：已开启弹幕烧录" else "成片导出：未开启弹幕烧录",
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.5.sp,
+                    fontSize = 12.sp,
                 )
                 Text(
                     text = "导出烧录设置 →",
                     color = EditorColors.Accent,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -4581,13 +4626,13 @@ private fun SubtitleProgressBanner(
             CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = EditorColors.Accent)
             Text(
                 text = "字幕识别 · ${progress.stage}",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = EditorColors.Accent,
             )
             Text(
                 text = progress.message,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -4595,7 +4640,7 @@ private fun SubtitleProgressBanner(
             )
             Text(
                 text = "${(progress.fraction.coerceIn(0f, 1f) * 100f).toInt()}%",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextSecondary,
                 style = TabularNumberStyle,
             )
@@ -4604,7 +4649,7 @@ private fun SubtitleProgressBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(24.dp),
             ) {
-                Text("查看剪口播", fontSize = 10.5.sp)
+                Text("查看剪口播", fontSize = 12.sp)
             }
             DesktopGhostButton(
                 onClick = onCancel,
@@ -4612,7 +4657,7 @@ private fun SubtitleProgressBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(24.dp),
             ) {
-                Text("取消", fontSize = 10.5.sp)
+                Text("取消", fontSize = 12.sp)
             }
         }
         LinearProgressIndicator(
@@ -4686,7 +4731,7 @@ private fun ExportBanner(
             if (!message.isNullOrBlank()) {
                 Text(
                     text = message,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = EditorColors.TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -4697,7 +4742,7 @@ private fun ExportBanner(
             }
             Text(
                 text = "${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextSecondary,
                 style = TabularNumberStyle,
             )
@@ -4709,7 +4754,7 @@ private fun ExportBanner(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("取消", fontSize = 11.sp)
+                        Text("取消", fontSize = 12.sp)
                     }
                 }
                 ExportPhase.COMPLETED -> {
@@ -4721,7 +4766,7 @@ private fun ExportBanner(
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("打开目录", fontSize = 11.sp, maxLines = 1)
+                            Text("打开目录", fontSize = 12.sp, maxLines = 1)
                         }
                     }
                     DesktopSecondaryButton(
@@ -4731,14 +4776,14 @@ private fun ExportBanner(
                     ) {
                         Icon(Icons.Default.MovieFilter, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("查看导出作品", fontSize = 11.sp, maxLines = 1)
+                        Text("查看导出作品", fontSize = 12.sp, maxLines = 1)
                     }
                     DesktopGhostButton(
                         onClick = onDismiss,
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("收起", fontSize = 11.sp)
+                        Text("收起", fontSize = 12.sp)
                     }
                 }
                 else -> {
@@ -4747,7 +4792,7 @@ private fun ExportBanner(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("收起", fontSize = 11.sp)
+                        Text("收起", fontSize = 12.sp)
                     }
                 }
             }
@@ -4772,7 +4817,7 @@ internal fun ClipAiHighlightsAction(hasVideo: Boolean, onClick: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 8.dp),
         modifier = Modifier.height(30.dp),
     ) {
-        Text(availability.actionLabel, fontSize = 11.5.sp, maxLines = 1)
+        Text(availability.actionLabel, fontSize = 12.sp, maxLines = 1)
     }
 }
 
@@ -4825,7 +4870,7 @@ private fun SaveStatusBadge(
         Text(
             text = label,
             color = tint,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -4915,7 +4960,7 @@ private fun CollapsedPanelRail(
                     Text(
                         text = ch.toString(),
                         color = if (hovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                     )
                 }
@@ -4983,7 +5028,7 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
                     Text(
                         text = "光标位于搜索框或数字输入框时，单键自动让行文字输入",
                         color = EditorColors.TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                     )
                 }
                 DesktopGhostButton(
@@ -4993,7 +5038,7 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
                 ) {
                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("关闭 (Esc)", fontSize = 11.sp)
+                    Text("关闭 (Esc)", fontSize = 12.sp)
                 }
             }
 
@@ -5070,7 +5115,7 @@ private fun ShortcutHelpGroup(
         Text(
             text = title,
             color = EditorColors.Accent,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
         )
         entries.forEach { (keys, desc) ->
@@ -5082,7 +5127,7 @@ private fun ShortcutHelpGroup(
                 Text(
                     text = desc,
                     color = EditorColors.TextSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -5090,7 +5135,7 @@ private fun ShortcutHelpGroup(
                 Text(
                     text = keys,
                     color = EditorColors.TextPrimary,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     style = TabularNumberStyle,
                     modifier = Modifier

@@ -236,8 +236,8 @@ internal fun MediaInfoDialog(
                     Text(
                         text = info.title,
                         fontFamily = DesktopFontFamily,
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.5.sp,
+                        color = Color.White.copy(alpha = 0.84f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -304,13 +304,13 @@ private fun InfoRow(label: String, value: String) {
         Text(
             text = label,
             fontFamily = DesktopFontFamily,
-            fontSize = 11.sp,
-            color = Color.White.copy(alpha = 0.6f),
+            fontSize = 12.sp,
+            color = Color.White.copy(alpha = 0.84f),
         )
         Text(
             text = value,
             style = TabularNumberStyle,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             color = EditorColors.TextPrimary,
         )
     }

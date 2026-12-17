@@ -131,7 +131,7 @@ internal fun SubtitleGlossaryView(
                     text = "清空全部",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = AppleColors.SystemRed,
+                    color = AppleColors.DangerText,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .pointerHoverIcon(PointerIcon.Hand)
@@ -163,7 +163,7 @@ internal fun SubtitleGlossaryView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(if (term.enabled) 1f else 0.55f)
+                            .alpha(if (term.enabled) 1f else 0.72f)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

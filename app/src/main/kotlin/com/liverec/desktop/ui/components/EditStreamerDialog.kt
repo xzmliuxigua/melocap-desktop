@@ -289,8 +289,8 @@ fun EditStreamerDialog(
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = when (result) {
-                                is QualityProbe.Failed -> MaterialTheme.colorScheme.error
-                                QualityProbe.Offline -> MaterialTheme.colorScheme.outline
+                                is QualityProbe.Failed -> AppleColors.DangerText
+                                QualityProbe.Offline -> AppleColors.LabelSecondary
                                 is QualityProbe.Ok -> MaterialTheme.colorScheme.onSurface
                             },
                         )

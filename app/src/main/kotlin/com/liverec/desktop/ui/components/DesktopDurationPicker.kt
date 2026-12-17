@@ -494,7 +494,7 @@ fun DesktopDurationPicker(
                             Text(
                                 text = ms.pickerInputTitle,
                                 fontFamily = DesktopFontFamily,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleColors.LabelSecondary,
                                 maxLines = 1,
@@ -503,7 +503,7 @@ fun DesktopDurationPicker(
                                 Text(
                                     text = "= ${formatDurationBound(clampedValue, unit, ms)}",
                                     style = TabularNumberStyle,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = AppleColors.Accent,
                                     maxLines = 1,
@@ -583,7 +583,7 @@ fun DesktopDurationPicker(
                         Text(
                             text = rangeText,
                             style = TabularNumberStyle,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             lineHeight = 15.sp,
                             color = if (wasClamped) AppleColors.WarningText else AppleColors.LabelTertiary,
                             modifier = Modifier.fillMaxWidth().testTag("$tagPrefix-range"),
@@ -606,7 +606,7 @@ fun DesktopDurationPicker(
                                 Text(
                                     text = warningHint,
                                     style = TabularNumberStyle,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     lineHeight = 15.sp,
                                     color = AppleColors.WarningText,
                                     modifier = Modifier.weight(1f),
@@ -767,7 +767,7 @@ private fun DurationUnitToggle(
                 Text(
                     text = label,
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     lineHeight = 13.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
@@ -913,9 +913,9 @@ private fun DurationCustomInputBox(
                 Text(
                     text = unitSuffix,
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     lineHeight = 14.sp,
-                    color = AppleColors.LabelTertiary,
+                    color = AppleColors.LabelSecondary,
                     maxLines = 1,
                 )
             }
@@ -1170,8 +1170,8 @@ fun EditableNumericReadout(
                 Text(
                     text = unitSuffix.trim(),
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.sp,
-                    color = AppleColors.LabelTertiary,
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelSecondary,
                     maxLines = 1,
                 )
             }

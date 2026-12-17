@@ -395,7 +395,7 @@ private fun UnifiedExtraTaskCard(
                 Text(
                     item.kind.label,
                     color = AppleColors.Accent,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(AppDimens.RadiusPill)
@@ -413,15 +413,15 @@ private fun UnifiedExtraTaskCard(
                 )
                 DesktopStatusBadge(conversionStatusModel(item.state))
                 if (item.state == ConversionUiState.Completed && item.outputFile != null) {
-                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 11.5.sp) }
+                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 12.sp) }
                 }
                 if (item.folder != null) {
-                    DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 11.5.sp) }
+                    DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 12.sp) }
                 }
                 if (item.canCancel) {
-                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 11.5.sp) }
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 12.sp) }
                 } else if (item.canDismiss) {
-                    DesktopGhostButton(onClick = onDismiss) { Text("移除记录", fontSize = 11.5.sp) }
+                    DesktopGhostButton(onClick = onDismiss) { Text("移除记录", fontSize = 12.sp) }
                 }
             }
             val detail = listOfNotNull(item.message?.takeIf { it.isNotBlank() }, item.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
@@ -450,7 +450,7 @@ private fun ConversionTaskCard(
                 Text(
                     task.mode.displayName,
                     color = AppleColors.LabelSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(AppDimens.RadiusPill)
@@ -468,17 +468,17 @@ private fun ConversionTaskCard(
                 )
                 DesktopStatusBadge(conversionStatusModel(state))
                 if (state == ConversionUiState.Completed && task.outputFile != null) {
-                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 11.5.sp) }
+                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 12.sp) }
                 }
-                DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 11.5.sp) }
+                DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 12.sp) }
                 if (state == ConversionUiState.Failed) {
-                    DesktopTonalButton(onClick = onRetry) { Text("重试", fontSize = 11.5.sp) }
+                    DesktopTonalButton(onClick = onRetry) { Text("重试", fontSize = 12.sp) }
                 }
                 if (state == ConversionUiState.Running || state == ConversionUiState.Queued) {
-                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 11.5.sp) }
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 12.sp) }
                 } else {
                     AppTooltip("仅移除此任务的历史记录，不删除产物或录播") {
-                        DesktopGhostButton(onClick = onRemove) { Text("移除记录", fontSize = 11.5.sp) }
+                        DesktopGhostButton(onClick = onRemove) { Text("移除记录", fontSize = 12.sp) }
                     }
                 }
             }

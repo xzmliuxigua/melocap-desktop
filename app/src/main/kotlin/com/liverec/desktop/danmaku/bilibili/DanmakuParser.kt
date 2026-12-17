@@ -55,11 +55,14 @@ internal object DanmakuParser {
 
         var medalName: String? = null
         var medalLevel = 0
+        var faceUrl: String? = null
 
         val authoritative = info.optJSONArray(0)?.optJSONObject(15)?.optJSONObject("user")
         if (authoritative != null) {
             uid = authoritative.optLong("uid", uid)
-            user = authoritative.optJSONObject("base")?.optString("name", user) ?: user
+            val base = authoritative.optJSONObject("base")
+            user = base?.optString("name", user) ?: user
+            faceUrl = normalizeBilibiliGiftIconUrl(base?.optString("face", "").orEmpty())
 
             val medal = authoritative.optJSONObject("medal")
             if (medal != null) {
@@ -85,6 +88,7 @@ internal object DanmakuParser {
             medalName = medalName,
             medalLevel = medalLevel,
             emotes = parseEmotes(info, text),
+            userFaceUrl = faceUrl,
         )
     }
 
@@ -185,6 +189,7 @@ internal object DanmakuParser {
             blindBoxName = blindBoxName,
             blindBoxPriceCoin = blind?.let { coin(it, "original_gift_price") } ?: 0,
         )
+        val faceUrl = extractSenderFace(d)
         tracker?.recordSendGift(comboId, num, totalCoin)
         return DanmakuItem(
             atMillis = atMillis,
@@ -194,6 +199,7 @@ internal object DanmakuParser {
             kind = DanmakuKind.GIFT,
             price = paidPrice(meta),
             gift = meta,
+            userFaceUrl = faceUrl,
         )
     }
 
@@ -233,6 +239,7 @@ internal object DanmakuParser {
             kind = DanmakuKind.GIFT,
             price = paidPrice(meta),
             gift = meta,
+            userFaceUrl = extractSenderFace(d),
         )
     }
 
@@ -275,7 +282,16 @@ internal object DanmakuParser {
             medalLevel = guardLevel,
             price = paidPrice(meta),
             gift = meta,
+            userFaceUrl = extractSenderFace(d),
         )
+    }
+
+    private fun extractSenderFace(d: JSONObject): String? {
+        val raw = nonBlank(d, "face")
+            ?: d.optJSONObject("sender_uinfo")?.optJSONObject("base")?.let { nonBlank(it, "face") }
+            ?: d.optJSONObject("user_info")?.let { nonBlank(it, "face") }
+            ?: return null
+        return normalizeBilibiliGiftIconUrl(raw)
     }
 
     private fun giftIcon(d: JSONObject, giftId: Int, resolver: ((Int) -> String?)?): String? =

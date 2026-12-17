@@ -1830,7 +1830,7 @@ internal fun RoomGroupRow(
                                     .background(AppleColors.SurfaceElevated)
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
-                                Text(group.platformKey, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelSecondary)
+                                Text(group.platformKey, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelSecondary)
                             }
                         }
                         Box(
@@ -1843,7 +1843,7 @@ internal fun RoomGroupRow(
                         ) {
                             Text(
                                 text = roomGroupBadge(group, ls),
-                                fontSize = 10.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleColors.LabelSecondary,
                                 style = TabularNumberStyle,
@@ -1861,7 +1861,7 @@ internal fun RoomGroupRow(
                             ) {
                                 Text(
                                     text = ls.badgeKeepForever,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.5.sp,
                                     color = keepForeverInk,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -1905,7 +1905,7 @@ internal fun RoomGroupRow(
                     ) {
                         Text(
                             text = roomGroupRecentLine(group, ls),
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             color = if (isDark) AppleColors.LabelTertiary else AppleColors.LabelSecondary,
                             style = TabularNumberStyle,
                             maxLines = 1,
@@ -2525,7 +2525,7 @@ private fun SessionGridCard(
                         } else {
                             Text(
                                 text = ls.cardViewDetailsShort,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 color = if (bm != null) Color.White else AppleColors.LabelPrimary,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -2586,7 +2586,7 @@ private fun SessionGridCard(
                             )
                             Text(
                                 text = sessionTimeText(summary.startedAtMillis, zone),
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleColors.LabelSecondary,
                                 maxLines = 1,
@@ -2642,7 +2642,7 @@ private fun SessionGridCard(
                                         ) {
                                             Text(
                                                 text = clock,
-                                                fontSize = 10.5.sp,
+                                                fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 style = TabularNumberStyle,
                                                 color = AppleColors.Accent,
@@ -2650,7 +2650,7 @@ private fun SessionGridCard(
                                             )
                                             Text(
                                                 text = marker.label,
-                                                fontSize = 10.5.sp,
+                                                fontSize = 11.5.sp,
                                                 color = AppleColors.LabelPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -2661,7 +2661,7 @@ private fun SessionGridCard(
                                 if (markers.size > previewMarkers.size) {
                                     Text(
                                         text = "+${markers.size - previewMarkers.size}",
-                                        fontSize = 10.5.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
                                         style = TabularNumberStyle,
                                         color = AppleColors.LabelTertiary,
@@ -2683,7 +2683,7 @@ private fun GridBadge(text: String, tone: Color, isDark: Boolean) {
     val bg = lerp(tone, Color.Black, if (isDark) 0.44f else 0.50f).copy(alpha = 0.90f)
     Text(
         text = text,
-        fontSize = 11.sp,
+        fontSize = 11.5.sp,
         fontWeight = FontWeight.Medium,
         color = Color.White,
         maxLines = 1,

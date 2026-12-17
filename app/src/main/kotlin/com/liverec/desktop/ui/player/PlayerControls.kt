@@ -789,7 +789,7 @@ private fun SeekBarHoverBubble(
                 }
                 Text(
                     text = formatPlayerClock(hover.positionMillis),
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     style = TabularNumberStyle,
                     color = if (bm != null) markerColor else EditorColors.TextPrimary,
@@ -799,7 +799,7 @@ private fun SeekBarHoverBubble(
                         Text(
                             text = autoPeakBadge,
                             fontFamily = DesktopFontFamily,
-                            fontSize = 9.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = markerColor,
                             modifier = Modifier
@@ -812,7 +812,7 @@ private fun SeekBarHoverBubble(
                         Text(
                             text = bm.label,
                             fontFamily = DesktopFontFamily,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = EditorColors.TextPrimary,
                             maxLines = 1,
@@ -866,7 +866,7 @@ fun PlayerBookmarkMenuContent(
             Text(
                 text = "快捷键 B",
                 fontFamily = DesktopFontFamily,
-                fontSize = 10.5.sp,
+                fontSize = 11.5.sp,
                 color = EditorColors.TextSecondary,
             )
         }
@@ -990,7 +990,7 @@ private fun BookmarkQuickActionPill(
         Text(
             text = label,
             fontFamily = DesktopFontFamily,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             color = if (accent) EditorColors.Accent else EditorColors.TextPrimary,
             maxLines = 1,
@@ -1042,7 +1042,7 @@ private fun PlayerBookmarkRow(
     ) {
         Text(
             text = formatPlayerClock(bookmark.positionMs),
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
             color = tagColor,
@@ -1050,7 +1050,7 @@ private fun PlayerBookmarkRow(
         Text(
             text = sourceLabel,
             fontFamily = DesktopFontFamily,
-            fontSize = 9.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = tagColor,
             modifier = Modifier
@@ -1234,7 +1234,7 @@ fun PlayerIconButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val tint = when {
-        !enabled -> Color.White.copy(alpha = 0.28f)
+        !enabled -> Color.White.copy(alpha = 0.44f)
         active -> EditorColors.Accent
         hovered -> Color.White
         else -> Color.White.copy(alpha = 0.88f)
@@ -1461,7 +1461,7 @@ fun PlayerPillButton(
         label = "player_pill_bg",
     )
     val fg = when {
-        !enabled -> Color.White.copy(alpha = 0.28f)
+        !enabled -> Color.White.copy(alpha = 0.44f)
         active -> EditorColors.TextPrimary
         else -> Color.White.copy(alpha = 0.88f)
     }
@@ -1490,7 +1490,7 @@ fun PlayerPillButton(
         ) {
             Text(
                 text = text,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
                 fontWeight = FontWeight.Medium,
                 color = fg,
@@ -1514,9 +1514,9 @@ fun PlayerClock(
     }
     Text(
         text = text,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         style = TabularNumberStyle,
-        color = Color.White.copy(alpha = 0.75f),
+        color = Color.White.copy(alpha = 0.90f),
         fontWeight = FontWeight.Medium,
         modifier = modifier,
     )

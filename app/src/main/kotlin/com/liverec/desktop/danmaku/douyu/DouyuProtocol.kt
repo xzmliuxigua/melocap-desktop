@@ -43,6 +43,7 @@ internal object DouyuProtocol {
                 kind = DanmakuKind.CHAT,
                 medalName = map.medalOrNull(),
                 medalLevel = map["bl"]?.toIntOrNull() ?: 0,
+                userFaceUrl = map.avatarUrlOrNull(),
             )
         }
 
@@ -60,6 +61,7 @@ internal object DouyuProtocol {
                 medalName = map.medalOrNull(),
                 medalLevel = map["bl"]?.toIntOrNull() ?: 0,
                 price = DanmakuItem.PRICE_UNKNOWN,
+                userFaceUrl = map.avatarUrlOrNull(),
             )
         }
 
@@ -68,4 +70,26 @@ internal object DouyuProtocol {
 
     private fun Map<String, String>.medalOrNull(): String? =
         this["bnn"]?.takeIf { it.isNotEmpty() }
+
+    private fun Map<String, String>.avatarUrlOrNull(): String? {
+        val raw = this["ic"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val candidate = when {
+            raw.startsWith("https://", ignoreCase = true) ||
+                raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("//") -> raw
+            raw.contains("..") -> return null
+            else -> {
+                val clean = raw.trimStart('/')
+                if (clean.endsWith(".jpg", ignoreCase = true) ||
+                    clean.endsWith(".png", ignoreCase = true) ||
+                    clean.endsWith(".webp", ignoreCase = true)
+                ) {
+                    "https://apic.douyucdn.cn/upload/$clean"
+                } else {
+                    "https://apic.douyucdn.cn/upload/${clean}_small.jpg"
+                }
+            }
+        }
+        return com.liverec.desktop.danmaku.EmoteImages.normalizeChatAvatarUrl(candidate)
+    }
 }

@@ -183,7 +183,7 @@ internal fun MonitorContextPanel(
                                     Format.formatClock(recSession.stats.markerPositionMillis),
                                     recSession.markers.size,
                                 ),
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                                 style = TabularNumberStyle,
                             )
@@ -198,7 +198,7 @@ internal fun MonitorContextPanel(
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = ms.markPillLabel,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AppleColors.Accent,
                                     maxLines = 1,
@@ -221,7 +221,7 @@ internal fun MonitorContextPanel(
                             if (recSession.markers.size > recentMarkers.size) {
                                 Text(
                                     text = ms.overviewMoreMarksHint(recSession.markers.size),
-                                    fontSize = 10.5.sp,
+                                    fontSize = 12.sp,
                                     style = TabularNumberStyle,
                                     color = AppleColors.LabelTertiary,
                                 )
@@ -249,7 +249,7 @@ internal fun MonitorContextPanel(
                     PanelText(ms.overviewEmptyAttention)
                     Text(
                         text = ms.overviewEmptyHint,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         lineHeight = 16.sp,
                         color = AppleColors.LabelTertiary,
                     )
@@ -465,7 +465,7 @@ internal fun MonitorRoomDetail(
                     PanelSectionLabel(ms.detailMarkersTitle)
                     Text(
                         text = ms.detailMarkersCount(session.markers.size),
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = TabularNumberStyle,
                         color = if (session.markers.isNotEmpty()) AppleColors.Accent else AppleColors.LabelTertiary,
@@ -563,7 +563,7 @@ internal fun MonitorRoomDetail(
                         ) {
                             Text(
                                 text = badge.text,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 style = TabularNumberStyle,
                                 fontWeight = if (badge.active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (badge.active) AppleColors.Accent else AppleColors.LabelSecondary,
@@ -774,7 +774,7 @@ internal fun MonitorReplayControls(
         if (replaySession.ramSpilledToDisk) {
             Text(
                 text = ms.replayRamSpilledNotice,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = AppleColors.WarningText,
                 modifier = Modifier.fillMaxWidth().testTag("monitor-replay-ram-spilled-notice"),
@@ -1004,7 +1004,7 @@ private fun LiveMarkerListRow(
     ) {
         Text(
             text = Format.formatClock(marker.positionMillis),
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
             color = AppleColors.Accent,
@@ -1031,7 +1031,7 @@ private fun LiveMarkerListRow(
                 keyboardActions = KeyboardActions(onDone = { commit() }),
                 textStyle = TextStyle(
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 ),
                 cursorBrush = SolidColor(AppleColors.Accent),
@@ -1082,7 +1082,7 @@ private fun LiveMarkerListRow(
         } else {
             Text(
                 text = marker.label,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1132,7 +1132,7 @@ private fun LiveMarkerListRow(
 private fun PanelTitle(text: String) = Text(text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelPrimary)
 
 @Composable
-private fun PanelSectionLabel(text: String) = Text(text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelSecondary)
+private fun PanelSectionLabel(text: String) = Text(text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = AppleColors.LabelSecondary)
 
 @Composable
 private fun PanelText(text: String) = Text(text, fontSize = 12.sp, color = AppleColors.LabelSecondary, style = TabularNumberStyle)

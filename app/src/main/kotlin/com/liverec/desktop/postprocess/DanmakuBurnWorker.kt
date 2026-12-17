@@ -48,8 +48,9 @@ internal fun DanmakuOverlaySpec.hasSelectedDanmaku(): Boolean = resolvedItems().
             DanmakuChatLayout.isChatStreamItem(
                 item = item,
                 includeNormal = effectiveIncludeNormal,
-                includeGifts = effectiveIncludeGiftBanners,
+                includeGifts = effectiveIncludeGiftBanners && effectiveStyle.chatShowGifts,
                 sessionPlatform = sessionPlatform,
+                showChatGifts = effectiveStyle.chatShowGifts,
             )
         item.isGiftBannerEvent(sessionPlatform) -> effectiveIncludeGiftBanners
         item.isScrollingDanmaku(sessionPlatform) -> effectiveIncludeNormal
@@ -214,6 +215,7 @@ object DanmakuBurnWorker {
         var loadedEmotes: LoadedSkiaEmotes? = null
         var loadedGiftIcons: LoadedSkiaEmotes? = null
         var loadedScAvatars: LoadedSkiaEmotes? = null
+        var loadedChatAvatars: LoadedSkiaEmotes? = null
         var pendingOverlayResources: DanmakuOverlayResourceOwner? = null
 
         try {
@@ -277,6 +279,23 @@ object DanmakuBurnWorker {
                             }
                         }
                     }
+                    if (spec.isChatStreamMode() && spec.effectiveStyle.chatShowAvatar) {
+                        val visibleChatItems = com.liverec.desktop.danmaku.DanmakuChatLayout.prepareChatStreamItems(
+                            items = spec.resolvedItems(),
+                            includeNormal = spec.effectiveIncludeNormal,
+                            includeGifts = spec.effectiveIncludeGiftBanners && spec.effectiveStyle.chatShowGifts,
+                            sessionPlatform = spec.sessionPlatform,
+                            showChatGifts = spec.effectiveStyle.chatShowGifts,
+                        )
+                        if (visibleChatItems.isNotEmpty()) {
+                            runInterruptible(Dispatchers.IO) {
+                                loadedChatAvatars = EmoteImages.preloadSkiaChatAvatarsForItems(
+                                    items = visibleChatItems,
+                                    sessionPlatform = spec.sessionPlatform,
+                                )
+                            }
+                        }
+                    }
                     val emotes = loadedEmotes?.images.orEmpty()
                     val renderer = DanmakuOverlayRenderer(
                         videoWidth = videoWidth,
@@ -291,12 +310,16 @@ object DanmakuBurnWorker {
                         giftIcons = loadedGiftIcons?.images.orEmpty(),
                         scAvatars = loadedScAvatars?.images.orEmpty(),
                         preloadMissingScAvatars = false,
+                        chatAvatars = loadedChatAvatars?.images.orEmpty(),
                     )
-                    val resources = DanmakuOverlayResourceOwner(listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars))
+                    val resources = DanmakuOverlayResourceOwner(
+                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars, loadedChatAvatars),
+                    )
                     pendingOverlayResources = resources
                     loadedEmotes = null
                     loadedGiftIcons = null
                     loadedScAvatars = null
+                    loadedChatAvatars = null
                     AppLog.i(TAG, "表情诊断（硬压制）：${renderer.emoteStatsReport(emotes.size)}")
                     val session = DanmakuOverlayStreamSession(renderer, totalDurationMillis, videoFps, resources)
                     // 线程启动成功后，renderer、表情、礼物图标和 SC 头像均由同一个资源令牌确定性释放。
@@ -377,7 +400,7 @@ object DanmakuBurnWorker {
         } finally {
             try {
                 DanmakuOverlayResourceOwner(
-                    listOfNotNull(pendingOverlayResources, loadedEmotes, loadedGiftIcons, loadedScAvatars),
+                    listOfNotNull(pendingOverlayResources, loadedEmotes, loadedGiftIcons, loadedScAvatars, loadedChatAvatars),
                 ).close()
             } finally {
                 if (tmpFile.exists()) tmpFile.delete()

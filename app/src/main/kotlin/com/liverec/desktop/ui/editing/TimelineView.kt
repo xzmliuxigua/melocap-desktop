@@ -1191,7 +1191,7 @@ private fun TimelineToolbar(
             Text(
                 text = TimelineMetrics.formatZoomScale(pxPerSecond),
                 color = EditorColors.TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
                 maxLines = 1,
                 modifier = Modifier.padding(start = 4.dp),
@@ -1226,7 +1226,7 @@ private fun ToolIcon(
                 contentDescription = description,
                 modifier = Modifier.size(16.dp),
                 tint = when {
-                    !enabled -> EditorColors.TextSecondary.copy(alpha = 0.35f)
+                    !enabled -> EditorColors.TextSecondary.copy(alpha = 0.62f)
                     active -> EditorColors.Accent
                     else -> EditorColors.TextPrimary
                 },
@@ -1280,7 +1280,7 @@ internal fun TimelineToolChip(
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.35f), fontSize = 11.sp, lineHeight = 16.sp)
+            Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.62f), fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
     if (tooltip != null) {
@@ -1409,7 +1409,7 @@ private fun GiftMarkerStrip(
                                 Text(
                                     text = amount.ifBlank { marker.title.take(6) },
                                     color = markerColor,
-                                    fontSize = 9.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1450,8 +1450,8 @@ private fun TrackHead(
             ) {
                 Text(
                     text = "时间刻度",
-                    color = EditorColors.TextSecondary.copy(alpha = 0.72f),
-                    fontSize = 9.5.sp,
+                    color = EditorColors.TextSecondary,
+                    fontSize = 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 6.dp),
@@ -1470,7 +1470,7 @@ private fun TrackHead(
                     Text(
                         text = "弹幕高能",
                         color = EditorColors.Accent.copy(alpha = 0.90f),
-                        fontSize = 9.5.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1491,7 +1491,7 @@ private fun TrackHead(
                     Text(
                         text = "礼物打点",
                         color = giftColor,
-                        fontSize = 9.5.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1511,7 +1511,7 @@ private fun TrackHead(
                 Text(
                     text = if (showGiftMarkerTrack) "主轨 · 高能" else "主轨",
                     color = if (showGiftMarkerTrack) giftColor else EditorColors.TextPrimary,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1519,7 +1519,7 @@ private fun TrackHead(
                 Text(
                     text = "$segmentCount 段",
                     color = EditorColors.TextSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
                 )
             }
@@ -1560,7 +1560,7 @@ private fun TimeRuler(
     val labelStyle = remember(labelColor) {
         TextStyle(
             fontFamily = DesktopFontFamily,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             color = labelColor,
             fontFeatureSettings = "tnum",
         )
@@ -2457,7 +2457,7 @@ private fun TrackContent(
                     Text(
                         text = pillText,
                         color = EditorColors.TextPrimary,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         style = TabularNumberStyle,
                         maxLines = 1,
@@ -2554,7 +2554,7 @@ private fun ClipBlock(
                     Text(
                         text = "第 ${index + 1} 段",
                         color = if (selected) EditorColors.TextPrimary else EditorColors.TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Clip,
                         style = TabularNumberStyle,
@@ -2564,7 +2564,7 @@ private fun ClipBlock(
                             Text(
                                 text = "已隐藏",
                                 color = EditorColors.Danger,
-                                fontSize = 9.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -2572,7 +2572,7 @@ private fun ClipBlock(
                             Text(
                                 text = "倒放",
                                 color = EditorColors.Accent,
-                                fontSize = 9.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                             )
@@ -2580,7 +2580,7 @@ private fun ClipBlock(
                             Text(
                                 text = "静音",
                                 color = EditorColors.TextSecondary,
-                                fontSize = 9.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
@@ -3126,7 +3126,7 @@ private fun SnapGuideOverlay(
     val labelStyle = remember(snapColor) {
         TextStyle(
             fontFamily = DesktopFontFamily,
-            fontSize = 9.5.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
             color = snapColor,
             fontFeatureSettings = "tnum",

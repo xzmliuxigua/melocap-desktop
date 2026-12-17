@@ -65,10 +65,10 @@ val DarkEditorPalette = EditorPalette(
     accentSoft = Color(0xFF132D1D),
     onAccent = Color(0xFF051C0B),
     textPrimary = Color(0xFFF3F4F8),
-    textSecondary = Color(0xFF989CAB),
+    textSecondary = Color(0xFFB5BCCB),
     playhead = Color(0xFFFF453A),
     divider = Color(0xFF252936),
-    danger = Color(0xFFFF5247),
+    danger = Color(0xFFFF6B61),
     warning = Color(0xFFFFB340),
     snapGuide = Color(0xFF38BDF8),
 )
@@ -89,11 +89,11 @@ val LightEditorPalette = EditorPalette(
     accentSoft = Color(0xFFE3F4E7),
     onAccent = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF11131A),
-    textSecondary = Color(0xFF555966),
+    textSecondary = Color(0xFF454B59),
     playhead = Color(0xFFD92D20),
     divider = Color(0xFFD6DCE6),
-    danger = Color(0xFFCB3026),
-    warning = Color(0xFFA25A00),
+    danger = Color(0xFFB8251C),
+    warning = Color(0xFF8C4B00),
     snapGuide = Color(0xFF0369A1),
 )
 

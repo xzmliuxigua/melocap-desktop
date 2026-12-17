@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,12 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -44,6 +47,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.data.SubtitleAlign
@@ -57,6 +61,7 @@ import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.theme.DarkAppColors
+import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.LightAppColors
 import com.liverec.desktop.ui.theme.LocalAppColors
@@ -78,9 +83,84 @@ private val SUBTITLE_Y_PRESETS = listOf(
     12 to "顶部 12%",
 )
 
+@Immutable
+private data class SubtitleFieldPalette(
+    val panelBg: Color,
+    val panelBorder: Color,
+    val accent: Color,
+    val accentSoft: Color,
+    val chipSelectedBorder: Color,
+    val chipBg: Color,
+    val chipHover: Color,
+    val chipBorder: Color,
+    val chipText: Color,
+    val sliderInactive: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+)
+
+@Composable
+private fun resolveSubtitleFieldPalette(useEditorPalette: Boolean): SubtitleFieldPalette {
+    if (!useEditorPalette) {
+        val scheme = MaterialTheme.colorScheme
+        return remember(scheme) {
+            SubtitleFieldPalette(
+                panelBg = scheme.surface,
+                panelBorder = scheme.outline,
+                accent = scheme.primary,
+                accentSoft = scheme.primary.copy(alpha = 0.12f),
+                chipSelectedBorder = scheme.primary.copy(alpha = 0.55f),
+                chipBg = scheme.surfaceVariant,
+                chipHover = scheme.surfaceVariant,
+                chipBorder = scheme.outline,
+                chipText = scheme.onSurface,
+                sliderInactive = scheme.surfaceVariant,
+                textPrimary = scheme.onSurface,
+                textSecondary = scheme.onSurfaceVariant,
+            )
+        }
+    }
+    val isDark = EditorColors.isDark
+    val lightAccent = EditorColors.Accent
+    val lightAccentSoft = EditorColors.AccentSoft
+    return remember(isDark, lightAccent, lightAccentSoft) {
+        if (isDark) {
+            SubtitleFieldPalette(
+                panelBg = Color(0xFF0F1219),
+                panelBorder = Color(0xFF30394C),
+                accent = Color(0xFF56E38B),
+                accentSoft = Color(0xFF153825),
+                chipSelectedBorder = Color(0xFF3FD97A).copy(alpha = 0.72f),
+                chipBg = Color(0xFF252C3C),
+                chipHover = Color(0xFF2F384C),
+                chipBorder = Color(0xFF3B455C),
+                chipText = Color(0xFFF2F5FB),
+                sliderInactive = Color(0xFF2E3648),
+                textPrimary = Color(0xFFF7F9FC),
+                textSecondary = Color(0xFFC2CAD8),
+            )
+        } else {
+            SubtitleFieldPalette(
+                panelBg = Color(0xFFFFFFFF),
+                panelBorder = Color(0xFFC9D2E0),
+                accent = lightAccent,
+                accentSoft = lightAccentSoft,
+                chipSelectedBorder = lightAccent.copy(alpha = 0.55f),
+                chipBg = Color(0xFFEBF0F7),
+                chipHover = Color(0xFFDFE7F2),
+                chipBorder = Color(0xFFC4CEDE),
+                chipText = Color(0xFF141A24),
+                sliderInactive = Color(0xFFD7DFEB),
+                textPrimary = Color(0xFF111620),
+                textSecondary = Color(0xFF475266),
+            )
+        }
+    }
+}
+
 /**
  * 字幕样式自由精细调节侧边浮层面板（不占焦点、不遮挡左侧视频与可拖拽字幕）。
- * 配色完全走 [EditorColors]，在剪辑工作台跟随深/浅双主题，在播放器暗色视频层保持暗色高对比。
+ * 配色跟随深/浅双主题高对比调色板，在播放器暗色视频层保持暗色高对比。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -93,14 +173,13 @@ fun SubtitleStylePanel(
 ) {
     val clean = style.sanitized()
     val isDark = EditorColors.isDark
+    val palette = resolveSubtitleFieldPalette(useEditorPalette = true)
     val panelShape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = EditorColors.Accent,
-        activeTrackColor = EditorColors.Accent,
-        inactiveTrackColor = EditorColors.Raised,
-    )
 
-    CompositionLocalProvider(LocalAppColors provides if (isDark) DarkAppColors else LightAppColors) {
+    CompositionLocalProvider(
+        LocalAppColors provides if (isDark) DarkAppColors else LightAppColors,
+        LocalContentColor provides palette.textPrimary,
+    ) {
         Column(
             modifier = modifier
                 .width(332.dp)
@@ -112,8 +191,8 @@ fun SubtitleStylePanel(
                     spotColor = Color.Black.copy(alpha = if (isDark) 0.42f else 0.14f),
                 )
                 .clip(panelShape)
-                .background(EditorColors.OverlaySurface)
-                .border(0.9.dp, EditorColors.Divider, panelShape)
+                .background(palette.panelBg)
+                .border(0.9.dp, palette.panelBorder, panelShape)
                 .pointerInput(Unit) { detectTapGestures { /* 防止点击穿透到底层画面触发暂停 */ } }
                 .padding(16.dp),
         ) {
@@ -124,8 +203,10 @@ fun SubtitleStylePanel(
             ) {
                 Text(
                     text = "字幕样式微调",
-                    color = EditorColors.TextPrimary,
-                    fontSize = 14.sp,
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Row(
@@ -134,17 +215,17 @@ fun SubtitleStylePanel(
                 ) {
                     DesktopGhostButton(
                         onClick = onCancel,
-                        modifier = Modifier.height(30.dp),
+                        modifier = Modifier.height(32.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("取消", fontSize = 12.sp)
+                        Text("取消", fontSize = 12.5.sp)
                     }
                     DesktopPrimaryButton(
                         onClick = onSave,
-                        modifier = Modifier.height(30.dp),
+                        modifier = Modifier.height(32.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
-                        Text("保存", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("保存", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -152,20 +233,22 @@ fun SubtitleStylePanel(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "可直接用鼠标拖动视频画面中的字幕框，保存后在播放器与硬压制导出同时生效",
-                color = EditorColors.Accent,
-                fontSize = 10.5.sp,
-                lineHeight = 15.sp,
+                fontFamily = DesktopFontFamily,
+                color = palette.accent,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 text = formatStyleSummary(clean),
-                color = EditorColors.TextSecondary,
+                color = palette.textSecondary,
                 style = TabularNumberStyle,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
             )
 
             Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = EditorColors.Divider, thickness = 0.8.dp)
+            HorizontalDivider(color = palette.panelBorder, thickness = 0.8.dp)
 
             Column(
                 modifier = Modifier
@@ -184,7 +267,7 @@ fun SubtitleStylePanel(
                     onClick = { onChange(SubtitleStyleConfig()) },
                     modifier = Modifier.fillMaxWidth().height(32.dp),
                 ) {
-                    Text("恢复默认样式", fontSize = 12.sp)
+                    Text("恢复默认样式", fontSize = 12.5.sp)
                 }
             }
         }
@@ -198,41 +281,64 @@ fun SubtitleStyleEditorFields(
     onChange: (SubtitleStyleConfig) -> Unit,
     useEditorPalette: Boolean = false,
 ) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SubtitlePositionFields(
+            style = style,
+            onChange = onChange,
+            useEditorPalette = useEditorPalette,
+        )
+        SubtitleAppearanceFields(
+            style = style,
+            onChange = onChange,
+            useEditorPalette = useEditorPalette,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SubtitlePositionFields(
+    style: SubtitleStyleConfig,
+    onChange: (SubtitleStyleConfig) -> Unit,
+    useEditorPalette: Boolean = false,
+) {
     val clean = style.sanitized()
-    val accent = if (useEditorPalette) EditorColors.Accent else MaterialTheme.colorScheme.primary
-    val accentSoft = if (useEditorPalette) EditorColors.AccentSoft else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    val raised = if (useEditorPalette) EditorColors.Raised else MaterialTheme.colorScheme.surfaceVariant
-    val hover = if (useEditorPalette) EditorColors.Hover else MaterialTheme.colorScheme.surfaceVariant
-    val divider = if (useEditorPalette) EditorColors.Divider else MaterialTheme.colorScheme.outline
-    val textPrimary = if (useEditorPalette) EditorColors.TextPrimary else MaterialTheme.colorScheme.onSurface
-    val textSecondary = if (useEditorPalette) EditorColors.TextSecondary else MaterialTheme.colorScheme.onSurfaceVariant
+    val palette = resolveSubtitleFieldPalette(useEditorPalette)
     val sliderColors = SliderDefaults.colors(
-        thumbColor = accent,
-        activeTrackColor = accent,
-        inactiveTrackColor = raised,
+        thumbColor = palette.accent,
+        activeTrackColor = palette.accent,
+        inactiveTrackColor = palette.sliderInactive,
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 1. 垂直位置 Y 轴
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("垂直位置 (Y轴)", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "垂直位置 (Y轴)",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallStepChip("-1%", hover, raised, divider, textPrimary) {
+                    SmallStepChip("-1%", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, -1)))
                     }
                     Text(
                         "${clean.posYPercent}%",
-                        color = accent,
+                        color = palette.accent,
                         style = TabularNumberStyle,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    SmallStepChip("+1%", hover, raised, divider, textPrimary) {
+                    SmallStepChip("+1%", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posYPercent = stepPosY(clean.posYPercent, 1)))
                     }
                 }
@@ -242,6 +348,7 @@ fun SubtitleStyleEditorFields(
                 onValueChange = { onChange(clean.copy(posYPercent = it.toInt())) },
                 valueRange = 0f..100f,
                 colors = sliderColors,
+                modifier = Modifier.height(28.dp),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SUBTITLE_Y_PRESETS.forEach { (presetY, label) ->
@@ -250,12 +357,13 @@ fun SubtitleStyleEditorFields(
                         label = label,
                         selected = selected,
                         onClick = { onChange(clean.copy(posYPercent = presetY)) },
-                        accent = accent,
-                        accentSoft = accentSoft,
-                        hover = hover,
-                        raised = raised,
-                        divider = divider,
-                        textSecondary = textSecondary,
+                        accent = palette.accent,
+                        accentSoft = palette.accentSoft,
+                        selectedBorder = palette.chipSelectedBorder,
+                        hover = palette.chipHover,
+                        raised = palette.chipBg,
+                        divider = palette.chipBorder,
+                        textPrimary = palette.chipText,
                     )
                 }
             }
@@ -273,12 +381,19 @@ fun SubtitleStyleEditorFields(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("水平位置 / 对齐", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "水平对齐",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallStepChip("← 左移", hover, raised, divider, textPrimary) {
+                    SmallStepChip("← 左移", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posXPercent = (baseX - 2f).coerceIn(0f, 100f)))
                     }
-                    SmallStepChip("右移 →", hover, raised, divider, textPrimary) {
+                    SmallStepChip("右移 →", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posXPercent = (baseX + 2f).coerceIn(0f, 100f)))
                     }
                 }
@@ -297,37 +412,63 @@ fun SubtitleStyleEditorFields(
                         onClick = { onChange(clean.copy(alignMode = align, posXPercent = null)) },
                         modifier = Modifier.weight(1f),
                         centered = true,
-                        accent = accent,
-                        accentSoft = accentSoft,
-                        hover = hover,
-                        raised = raised,
-                        divider = divider,
-                        textSecondary = textSecondary,
+                        accent = palette.accent,
+                        accentSoft = palette.accentSoft,
+                        selectedBorder = palette.chipSelectedBorder,
+                        hover = palette.chipHover,
+                        raised = palette.chipBg,
+                        divider = palette.chipBorder,
+                        textPrimary = palette.chipText,
                     )
                 }
             }
         }
+    }
+}
 
+@Composable
+fun SubtitleAppearanceFields(
+    style: SubtitleStyleConfig,
+    onChange: (SubtitleStyleConfig) -> Unit,
+    useEditorPalette: Boolean = false,
+) {
+    val clean = style.sanitized()
+    val palette = resolveSubtitleFieldPalette(useEditorPalette)
+    val sliderColors = SliderDefaults.colors(
+        thumbColor = palette.accent,
+        activeTrackColor = palette.accent,
+        inactiveTrackColor = palette.sliderInactive,
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 3. 字号
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("字号大小", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "字号大小",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallStepChip("-1", hover, raised, divider, textPrimary) {
+                    SmallStepChip("-1", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, -1)))
                     }
                     Text(
                         "${clean.fontSizeSp} sp",
-                        color = accent,
+                        color = palette.accent,
                         style = TabularNumberStyle,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
                         fontWeight = FontWeight.Bold,
                     )
-                    SmallStepChip("+1", hover, raised, divider, textPrimary) {
+                    SmallStepChip("+1", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(fontSizeSp = stepFontSize(clean.fontSizeSp, 1)))
                     }
                 }
@@ -337,12 +478,20 @@ fun SubtitleStyleEditorFields(
                 onValueChange = { onChange(clean.copy(fontSizeSp = it.toInt())) },
                 valueRange = 12f..28f,
                 colors = sliderColors,
+                modifier = Modifier.height(28.dp),
             )
         }
 
         // 4. 文字颜色
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("原文颜色（译文固定琥珀金）", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = "原文颜色（译文固定琥珀金）",
+                fontFamily = DesktopFontFamily,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SUBTITLE_COLOR_SWATCHES.forEach { (colorLong, swatchName) ->
                     val selected = clean.textColorArgb == colorLong
@@ -354,7 +503,7 @@ fun SubtitleStyleEditorFields(
                                 .background(Color(colorLong))
                                 .border(
                                     width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) accent else divider,
+                                    color = if (selected) palette.accent else palette.chipBorder,
                                     shape = CircleShape,
                                 )
                                 .pointerHoverIcon(PointerIcon.Hand)
@@ -368,18 +517,26 @@ fun SubtitleStyleEditorFields(
         }
 
         // 5. 底色透明度
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("背景底色不透明度", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "背景底色深浅",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                )
                 Text(
                     "${clean.bgOpacityPercent}%",
-                    color = accent,
+                    color = palette.accent,
                     style = TabularNumberStyle,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -388,6 +545,7 @@ fun SubtitleStyleEditorFields(
                 onValueChange = { onChange(clean.copy(bgOpacityPercent = it.toInt())) },
                 valueRange = 0f..100f,
                 colors = sliderColors,
+                modifier = Modifier.height(28.dp),
             )
         }
 
@@ -398,8 +556,21 @@ fun SubtitleStyleEditorFields(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("文字阴影 / 描边", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
-                Text("浅色画面依然保持清晰边缘", color = textSecondary, fontSize = 10.sp)
+                Text(
+                    text = "文字阴影 / 描边",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "浅色画面依然保持清晰边缘",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
             }
             DesktopSwitch(
                 checked = clean.hasShadow,
@@ -418,10 +589,11 @@ private fun StyleOptionChip(
     centered: Boolean = false,
     accent: Color,
     accentSoft: Color,
+    selectedBorder: Color,
     hover: Color,
     raised: Color,
     divider: Color,
-    textSecondary: Color,
+    textPrimary: Color,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -430,13 +602,15 @@ private fun StyleOptionChip(
         hovered -> hover
         else -> raised
     }
-    val border = if (selected) accent.copy(alpha = 0.55f) else divider
-    val ink = if (selected) accent else textSecondary
+    val border = if (selected) selectedBorder else divider
+    val ink = if (selected) accent else textPrimary
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .heightIn(min = 30.dp)
+            .clip(shape)
             .background(bg)
-            .border(0.8.dp, border, RoundedCornerShape(8.dp))
+            .border(0.8.dp, border, shape)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -445,16 +619,19 @@ private fun StyleOptionChip(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 9.dp, vertical = 5.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
     ) {
         Text(
             text = label,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = ink,
             style = TabularNumberStyle,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -470,11 +647,12 @@ private fun SmallStepChip(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(7.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(shape)
             .background(if (hovered) hover else raised)
-            .border(0.7.dp, divider, RoundedCornerShape(6.dp))
+            .border(0.8.dp, divider, shape)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -483,8 +661,18 @@ private fun SmallStepChip(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = textPrimary, fontSize = 10.sp, style = TabularNumberStyle)
+        Text(
+            text = label,
+            color = textPrimary,
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            style = TabularNumberStyle,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

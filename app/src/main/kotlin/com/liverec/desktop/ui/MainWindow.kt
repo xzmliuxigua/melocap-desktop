@@ -1235,10 +1235,10 @@ private fun MacSidebarShell(
                             Text(
                                 text = AppVersion.display,
                                 style = TabularNumberStyle,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
+                                color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(animateHoverWash(hovered = verHovered))
@@ -1621,7 +1621,7 @@ private fun SidebarActivityContent(
             Text(
                 text = if (isMonitoring) strings.sidebarMonitoringActive else strings.sidebarMonitoringPaused,
                 fontSize = 12.sp,
-                color = AppleColors.LabelTertiary,
+                color = AppleColors.LabelSecondary,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -84,6 +84,9 @@ import androidx.compose.ui.window.PopupProperties
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.data.DanmakuChatEnterAnim
+import com.liverec.desktop.data.DanmakuChatLayoutMode
+import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
@@ -120,7 +123,6 @@ private val AREA_RATIO_OPTIONS = listOf(
 private val FONT_SCALE_PRESETS = listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%")
 private val OPACITY_PRESETS = listOf(0.40f to "40%", 0.65f to "65%", 0.85f to "85%", 1.0f to "100%")
 private val SPEED_PRESETS = listOf(0.75f to "0.75x", 1.0f to "1.0x", 1.25f to "1.25x", 1.5f to "1.5x")
-private val CHAT_WIDTH_PRESETS = listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%")
 private val DUPLICATE_WINDOW_PRESETS = DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.map { it to "${it / 1000L}s" }
 private val DENSITY_LIMIT_PRESETS = listOf(0 to "不限", 5 to "5/s", 10 to "10/s", 20 to "20/s", 30 to "30/s")
 
@@ -334,7 +336,7 @@ fun DanmakuControlPanel(
                     Text(
                         text = "与 1:1 预览及成片硬压制导出实时同步",
                         color = EditorColors.Accent,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                     )
                 }
                 if (onClose != null) {
@@ -389,7 +391,7 @@ fun DanmakuControlPanel(
                         Text(
                             text = label,
                             color = if (selected) EditorColors.OnAccent else EditorColors.TextSecondary,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             style = TabularNumberStyle,
                         )
@@ -455,11 +457,11 @@ private fun DanmakuStyleSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("弹幕形式", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text("弹幕形式", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = if (isChatMode) "右侧聊天流" else "传统滚动",
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -481,23 +483,138 @@ private fun DanmakuStyleSection(
             )
         }
         if (isChatMode) {
-            Text(
-                text = "礼物/上舰融入右侧流 · SC 保留左下角 · 外部 .ass 字幕仍为传统滚动",
-                color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
-                lineHeight = 13.5.sp,
-            )
+            var advancedChatExpanded by remember { mutableStateOf(false) }
+
+            // 外观风格（3 选 1）与排版方式（2 选 1）
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                DanmakuChatStyle.entries.forEach { option ->
+                    PopoverOptionChip(
+                        label = option.label,
+                        selected = clean.chatStyle == option,
+                        onClick = { onStyleChange(clean.copy(chatStyle = option)) },
+                        modifier = Modifier.weight(1f).testTag("editor-danmaku-chat-style-${option.id}"),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                DanmakuChatLayoutMode.entries.forEach { layout ->
+                    PopoverOptionChip(
+                        label = layout.label,
+                        selected = clean.chatLayout == layout,
+                        onClick = { onStyleChange(clean.copy(chatLayout = layout)) },
+                        modifier = Modifier.weight(1f).testTag("editor-danmaku-chat-layout-${layout.id}"),
+                    )
+                }
+            }
+
+            // 5 项显示元素紧凑开关
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PopoverOptionChip(
+                    label = "头像",
+                    selected = clean.chatShowAvatar,
+                    onClick = { onStyleChange(clean.copy(chatShowAvatar = !clean.chatShowAvatar)) },
+                    modifier = Modifier.testTag("editor-danmaku-chat-show-avatar"),
+                )
+                PopoverOptionChip(
+                    label = "昵称",
+                    selected = clean.chatShowUser,
+                    onClick = { onStyleChange(clean.copy(chatShowUser = !clean.chatShowUser)) },
+                    modifier = Modifier.testTag("editor-danmaku-chat-show-user"),
+                )
+                PopoverOptionChip(
+                    label = "勋章",
+                    selected = clean.chatShowMedal,
+                    onClick = { onStyleChange(clean.copy(chatShowMedal = !clean.chatShowMedal)) },
+                    modifier = Modifier.testTag("editor-danmaku-chat-show-medal"),
+                )
+                PopoverOptionChip(
+                    label = "礼物",
+                    selected = clean.chatShowGifts,
+                    onClick = { onStyleChange(clean.copy(chatShowGifts = !clean.chatShowGifts)) },
+                    modifier = Modifier.testTag("editor-danmaku-chat-show-gifts"),
+                )
+                PopoverOptionChip(
+                    label = "顶渐隐",
+                    selected = clean.chatFadeTop,
+                    onClick = { onStyleChange(clean.copy(chatFadeTop = !clean.chatFadeTop)) },
+                    modifier = Modifier.testTag("editor-danmaku-chat-fade-top"),
+                )
+            }
+
+            // 出场动效（6 选 1）
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("列宽占比", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    Text("出场动效", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(clean.effectiveChatEnterAnim.label, color = EditorColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    DanmakuChatEnterAnim.entries.forEach { anim ->
+                        PopoverOptionChip(
+                            label = anim.label,
+                            selected = clean.effectiveChatEnterAnim == anim,
+                            onClick = { onStyleChange(clean.withChatEnterAnim(anim)) },
+                            modifier = Modifier.testTag("editor-danmaku-chat-anim-${anim.id}"),
+                        )
+                    }
+                }
+            }
+
+            if (clean.chatStyle != DanmakuChatStyle.MINIMAL) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (clean.chatStyle == DanmakuChatStyle.PANEL) "面板深浅" else "气泡深浅",
+                            color = EditorColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "${(clean.chatBgOpacity * 100f).roundToInt()}%",
+                            color = EditorColors.Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TabularNumberStyle,
+                        )
+                    }
+                    Slider(
+                        value = clean.chatBgOpacity,
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f)
+                                .coerceIn(DanmakuStyleConfig.MIN_CHAT_BG_OPACITY, DanmakuStyleConfig.MAX_CHAT_BG_OPACITY)
+                            onStyleChange(clean.copy(chatBgOpacity = snapped))
+                        },
+                        valueRange = DanmakuStyleConfig.MIN_CHAT_BG_OPACITY..DanmakuStyleConfig.MAX_CHAT_BG_OPACITY,
+                        colors = sliderColors,
+                        modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-danmaku-chat-bg-opacity-slider"),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("列宽占比", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(
                         text = "${(clean.chatWidthRatio * 100f).roundToInt()}%",
                         color = EditorColors.Accent,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = TabularNumberStyle,
                     )
@@ -513,15 +630,6 @@ private fun DanmakuStyleSection(
                     colors = sliderColors,
                     modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-danmaku-chat-width-slider"),
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    CHAT_WIDTH_PRESETS.forEach { (preset, label) ->
-                        PopoverOptionChip(
-                            label = label,
-                            selected = abs(clean.chatWidthRatio - preset) < 0.015f,
-                            onClick = { onStyleChange(clean.copy(chatWidthRatio = preset)) },
-                        )
-                    }
-                }
             }
             if (onStartChatAdjust != null || clean.hasCustomChatPosition) {
                 Row(
@@ -531,7 +639,7 @@ private fun DanmakuStyleSection(
                 ) {
                     if (onStartChatAdjust != null) {
                         PopoverOptionChip(
-                            label = "画面内拖拽调位置与大小",
+                            label = "拖拽画面调位置与大小",
                             selected = true,
                             onClick = onStartChatAdjust,
                             modifier = Modifier.weight(1f).testTag("editor-danmaku-chat-adjust-btn"),
@@ -539,7 +647,7 @@ private fun DanmakuStyleSection(
                     }
                     if (clean.hasCustomChatPosition) {
                         PopoverOptionChip(
-                            label = "恢复默认位置",
+                            label = "复位",
                             selected = false,
                             onClick = { onStyleChange(clean.resetChatLayout()) },
                             modifier = Modifier.testTag("editor-danmaku-chat-reset-pos"),
@@ -547,20 +655,93 @@ private fun DanmakuStyleSection(
                     }
                 }
             }
-            PopoverSwitchRow(
-                title = "显示彩色昵称",
-                subtitle = "发送者固定配色；匿名、* 与 (xN) 自动隐藏",
-                checked = clean.chatShowUser,
-                onCheckedChange = { onStyleChange(clean.copy(chatShowUser = it)) },
-                switchModifier = Modifier.testTag("editor-danmaku-chat-show-user"),
-            )
-            PopoverSwitchRow(
-                title = "顶部渐隐",
-                subtitle = "消息上推到顶部边缘时平滑淡出",
-                checked = clean.chatFadeTop,
-                onCheckedChange = { onStyleChange(clean.copy(chatFadeTop = it)) },
-                switchModifier = Modifier.testTag("editor-danmaku-chat-fade-top"),
-            )
+
+            // 可折叠精细排版
+            val spacingText = String.format(java.util.Locale.ROOT, "%.1fx", clean.chatLineSpacing)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(EditorColors.Panel)
+                    .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(7.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { advancedChatExpanded = !advancedChatExpanded }
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                    .testTag("editor-danmaku-chat-fine-toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("精细排版", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "圆角 ${clean.chatCornerRadius.roundToInt()} · 间距 $spacingText · ${clean.chatMaxLines}行 · ${clean.chatMaxItems}条",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 12.sp,
+                        style = TabularNumberStyle,
+                    )
+                }
+                Text(
+                    text = if (advancedChatExpanded) "收起 ▲" else "展开 ▼",
+                    color = EditorColors.Accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (advancedChatExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(EditorColors.Panel.copy(alpha = 0.65f))
+                        .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(7.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (clean.chatStyle != DanmakuChatStyle.MINIMAL) {
+                        Text("圆角大小", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0f to "直角", 6f to "微圆", 10f to "柔和", 16f to "胶囊").forEach { (r, label) ->
+                                PopoverOptionChip(
+                                    label = label,
+                                    selected = abs(clean.chatCornerRadius - r) < 1.5f,
+                                    onClick = { onStyleChange(clean.copy(chatCornerRadius = r)) },
+                                    modifier = Modifier.testTag("editor-danmaku-chat-corner-${r.roundToInt()}"),
+                                )
+                            }
+                        }
+                    }
+                    Text("消息间距", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(0.65f to "紧凑", 1.0f to "标准", 1.35f to "宽松").forEach { (sp, label) ->
+                            PopoverOptionChip(
+                                label = label,
+                                selected = abs(clean.chatLineSpacing - sp) < 0.10f,
+                                onClick = { onStyleChange(clean.copy(chatLineSpacing = sp)) },
+                            )
+                        }
+                    }
+                    Text("单条最多行数", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(1, 2, 3, 4, 5).forEach { lines ->
+                            PopoverOptionChip(
+                                label = "${lines}行",
+                                selected = clean.chatMaxLines == lines,
+                                onClick = { onStyleChange(clean.copy(chatMaxLines = lines)) },
+                            )
+                        }
+                    }
+                    Text("同屏条数上限", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(12, 18, 24, 36, 48).forEach { count ->
+                            PopoverOptionChip(
+                                label = "${count}条",
+                                selected = clean.chatMaxItems == count,
+                                onClick = { onStyleChange(clean.copy(chatMaxItems = count)) },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -573,11 +754,11 @@ private fun DanmakuStyleSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("字号大小", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text("字号大小", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = "${(style.fontScale * 100f).roundToInt()}%",
                 color = EditorColors.Accent,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 style = TabularNumberStyle,
             )
@@ -611,11 +792,11 @@ private fun DanmakuStyleSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("不透明度", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text("不透明度", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = "${(style.opacity * 100f).roundToInt()}%",
                 color = EditorColors.Accent,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 style = TabularNumberStyle,
             )
@@ -652,13 +833,13 @@ private fun DanmakuStyleSection(
             Text(
                 text = if (isChatMode) "聊天流高度" else "显示区域",
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
                 text = "${(style.areaRatio * 100f).roundToInt()}%",
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -692,7 +873,7 @@ private fun DanmakuStyleSection(
             Text(
                 text = if (isChatMode) "上推节奏" else "滚动速度",
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
@@ -702,7 +883,7 @@ private fun DanmakuStyleSection(
                     "${String.format(Locale.US, "%.2fx", style.speedFactor)} · ${String.format(Locale.US, "%.1fs", travelSec)}"
                 },
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -736,11 +917,11 @@ private fun DanmakuStyleSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("弹幕时间偏移", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text("弹幕时间偏移", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = formatDanmakuOffsetLabel(style.offsetMillis),
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -764,13 +945,13 @@ private fun DanmakuStyleSection(
                 text = "← 提前（往前）",
                 fontFamily = DesktopFontFamily,
                 color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
             )
             Text(
                 text = "延后（往后）→",
                 fontFamily = DesktopFontFamily,
                 color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
             )
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -824,7 +1005,7 @@ private fun DanmakuStyleSection(
     ) {
         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(5.dp))
-        Text("恢复默认样式", fontSize = 11.5.sp)
+        Text("恢复默认样式", fontSize = 12.sp)
     }
 }
 
@@ -922,7 +1103,7 @@ private fun DanmakuFilterSection(
             Text(
                 text = "无效或高危正则（已忽略）：${invalidRegexes.joinToString("、")}",
                 color = EditorColors.Danger,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 lineHeight = 14.sp,
             )
         }
@@ -960,7 +1141,7 @@ private fun DanmakuFilterSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("重复合并窗口", color = EditorColors.TextSecondary, fontSize = 11.sp)
+                Text("重复合并窗口", color = EditorColors.TextSecondary, fontSize = 12.sp)
                 EditableDuplicateWindowReadout(
                     millis = filter.duplicateWindowMillis,
                     onCommitMillis = { nextMs ->
@@ -1013,7 +1194,7 @@ private fun DanmakuFilterSection(
 
     // 6. 字数范围（最小 / 最大）
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("字数范围（0 或留空为不限）", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text("字数范围（0 或留空为不限）", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1031,7 +1212,7 @@ private fun DanmakuFilterSection(
                 onFocusChanged = { markFilterField("min-len", it) },
                 modifier = Modifier.weight(1f),
             )
-            Text("—", color = EditorColors.TextSecondary, fontSize = 11.sp)
+            Text("—", color = EditorColors.TextSecondary, fontSize = 12.sp)
             CompactNumberField(
                 label = "最多",
                 value = maxLenText,
@@ -1054,11 +1235,11 @@ private fun DanmakuFilterSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("每秒密度上限", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text("每秒密度上限", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = if (filter.maxPerSecond <= 0) "不限" else "${filter.maxPerSecond} 条/秒",
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -1066,7 +1247,7 @@ private fun DanmakuFilterSection(
         Text(
             text = "高能刷屏时限制普通弹幕条数（SC 醒目留言豁免限流）",
             color = EditorColors.TextSecondary,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             DENSITY_LIMIT_PRESETS.forEach { (limit, label) ->
@@ -1086,7 +1267,7 @@ private fun DanmakuFilterSection(
     ) {
         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(5.dp))
-        Text("重置过滤规则", fontSize = 11.5.sp)
+        Text("重置过滤规则", fontSize = 12.sp)
     }
 }
 
@@ -1126,7 +1307,7 @@ private fun PopoverOptionChip(
         Text(
             text = label,
             color = ink,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             style = TabularNumberStyle,
             maxLines = 1,
@@ -1148,11 +1329,11 @@ private fun PopoverSwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(
                 text = subtitle,
                 color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1182,13 +1363,13 @@ private fun PopoverRuleTextField(
         else -> EditorColors.Divider
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             textStyle = TextStyle(
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = EditorColors.TextPrimary,
             ),
@@ -1214,8 +1395,8 @@ private fun PopoverRuleTextField(
                     if (value.isEmpty()) {
                         Text(
                             text = hint,
-                            color = EditorColors.TextSecondary.copy(alpha = 0.72f),
-                            fontSize = 10.5.sp,
+                            color = EditorColors.TextSecondary,
+                            fontSize = 12.sp,
                             lineHeight = 15.sp,
                         )
                     }
@@ -1305,7 +1486,7 @@ private fun EditableDuplicateWindowReadout(
                 singleLine = true,
                 textStyle = TabularNumberStyle.copy(
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = EditorColors.TextPrimary,
                     textAlign = TextAlign.End,
@@ -1350,7 +1531,7 @@ private fun EditableDuplicateWindowReadout(
             Text(
                 text = "s",
                 color = EditorColors.TextSecondary,
-                fontSize = 10.5.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
             )
         }
@@ -1382,7 +1563,7 @@ private fun EditableDuplicateWindowReadout(
             Text(
                 text = displayText,
                 color = EditorColors.Accent,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -1414,12 +1595,12 @@ private fun CompactNumberField(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Text(label, color = EditorColors.TextSecondary, fontSize = 10.5.sp)
+        Text(label, color = EditorColors.TextSecondary, fontSize = 12.sp)
         BasicTextField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = TabularNumberStyle.copy(fontSize = 11.sp, color = EditorColors.TextPrimary),
+            textStyle = TabularNumberStyle.copy(fontSize = 12.sp, color = EditorColors.TextPrimary),
             cursorBrush = SolidColor(EditorColors.Accent),
             modifier = Modifier
                 .weight(1f)
@@ -1430,7 +1611,7 @@ private fun CompactNumberField(
             decorationBox = { inner ->
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
-                        Text("不限", color = EditorColors.TextSecondary.copy(alpha = 0.65f), fontSize = 10.5.sp)
+                        Text("不限", color = EditorColors.TextSecondary.copy(alpha = 0.85f), fontSize = 12.sp)
                     }
                     inner()
                 }

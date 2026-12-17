@@ -226,7 +226,7 @@ fun <T> DesktopSegmentedControl(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier.width(naturalWidth))
             .height(34.dp)
-            .alpha(if (enabled) 1f else 0.55f)
+            .alpha(if (enabled) 1f else 0.72f)
             .clip(AppDimens.RadiusControl)
             .background(AppleColors.SurfaceElevated)
             .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)

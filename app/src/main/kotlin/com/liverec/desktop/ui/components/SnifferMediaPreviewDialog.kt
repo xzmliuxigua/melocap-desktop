@@ -530,8 +530,8 @@ fun SnifferMediaPreviewDialog(
                                         "当前流未报告总时长（支持实时播放与暂停）"
                                     },
                                     fontFamily = DesktopFontFamily,
-                                    fontSize = 11.sp,
-                                    color = Color.White.copy(alpha = 0.62f),
+                                    fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.84f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -745,7 +745,7 @@ private fun PreviewAudioStage(
                     text = audioMeta,
                     fontSize = 12.sp,
                     style = TabularNumberStyle,
-                    color = Color.White.copy(alpha = 0.64f),
+                    color = Color.White.copy(alpha = 0.84f),
                 )
             }
             Box(
@@ -766,9 +766,9 @@ private fun PreviewAudioStage(
                 Text(
                     text = statusText,
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (state.isPlaying) EditorColors.Accent else Color.White.copy(alpha = 0.80f),
+                    color = if (state.isPlaying) EditorColors.Accent else Color.White.copy(alpha = 0.88f),
                 )
             }
         }
@@ -819,9 +819,9 @@ private fun PreviewErrorOverlay(
                 Text(
                     text = hint,
                     fontFamily = DesktopFontFamily,
-                    fontSize = 11.5.sp,
-                    lineHeight = 17.sp,
-                    color = Color.White.copy(alpha = 0.60f),
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = Color.White.copy(alpha = 0.84f),
                     textAlign = TextAlign.Center,
                 )
             }

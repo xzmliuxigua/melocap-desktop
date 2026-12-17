@@ -387,6 +387,7 @@ object FilmExporter {
         var loadedEmotes: LoadedSkiaEmotes? = null
         var loadedGiftIcons: LoadedSkiaEmotes? = null
         var loadedScAvatars: LoadedSkiaEmotes? = null
+        var loadedChatAvatars: LoadedSkiaEmotes? = null
         var overlayRenderer: DanmakuOverlayRenderer? = null
 
         try {
@@ -556,6 +557,23 @@ object FilmExporter {
                             }
                         }
                     }
+                    if (spec.isChatStreamMode() && spec.effectiveStyle.chatShowAvatar) {
+                        val visibleChatItems = com.liverec.desktop.danmaku.DanmakuChatLayout.prepareChatStreamItems(
+                            items = spec.resolvedItems(),
+                            includeNormal = spec.effectiveIncludeNormal,
+                            includeGifts = spec.effectiveIncludeGiftBanners && spec.effectiveStyle.chatShowGifts,
+                            sessionPlatform = spec.sessionPlatform,
+                            showChatGifts = spec.effectiveStyle.chatShowGifts,
+                        )
+                        if (visibleChatItems.isNotEmpty()) {
+                            runInterruptible(Dispatchers.IO) {
+                                loadedChatAvatars = EmoteImages.preloadSkiaChatAvatarsForItems(
+                                    items = visibleChatItems,
+                                    sessionPlatform = spec.sessionPlatform,
+                                )
+                            }
+                        }
+                    }
                     val emoteImages = loadedEmotes?.images.orEmpty()
                     val giftIcons = loadedGiftIcons?.images.orEmpty()
                     val renderer = DanmakuOverlayRenderer(
@@ -571,16 +589,18 @@ object FilmExporter {
                         giftIcons = giftIcons,
                         scAvatars = loadedScAvatars?.images.orEmpty(),
                         preloadMissingScAvatars = false,
+                        chatAvatars = loadedChatAvatars?.images.orEmpty(),
                     )
                     overlayRenderer = renderer
                     val resources = DanmakuOverlayResourceOwner(
-                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars),
+                        listOfNotNull(renderer, loadedEmotes, loadedGiftIcons, loadedScAvatars, loadedChatAvatars),
                     )
                     pendingOverlayResources = resources
                     overlayRenderer = null
                     loadedEmotes = null
                     loadedGiftIcons = null
                     loadedScAvatars = null
+                    loadedChatAvatars = null
                     if (emoteImages.isNotEmpty()) {
                         AppLog.i(TAG, "表情诊断（切片/剪辑压制）：${renderer.emoteStatsReport(emoteImages.size)}")
                     }
@@ -714,6 +734,11 @@ object FilmExporter {
                 loadedScAvatars?.close()
             } catch (t: Throwable) {
                 AppLog.w(TAG, "SC 头像清理失败：${t.message}", t)
+            }
+            try {
+                loadedChatAvatars?.close()
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "聊天流头像清理失败：${t.message}", t)
             }
             // 成功时它已经被改名走了（不存在）；失败、超时、取消都靠这里收尾。
             if (tmp.exists()) tmp.delete()

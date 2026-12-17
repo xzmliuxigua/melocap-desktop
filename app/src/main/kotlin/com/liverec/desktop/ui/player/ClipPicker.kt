@@ -468,7 +468,7 @@ fun ClipMarkBar(
                 Text(
                     text = errorMessage,
                     fontSize = 12.sp,
-                    color = AppleColors.SystemRed,
+                    color = AppleColors.DangerText,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -483,7 +483,7 @@ fun ClipMarkBar(
             Button(
                 onClick = { picker.onMark(positionMillis) },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (pending == null) AppleColors.SystemGreen else AppleColors.SystemBlue,
+                    containerColor = if (pending == null) Color(0xFF147A33) else Color(0xFF1967D2),
                 ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
@@ -530,7 +530,7 @@ fun ClipMarkBar(
 
             Button(
                 onClick = picker.onDone,
-                colors = ButtonDefaults.buttonColors(containerColor = AppleColors.SystemGreen),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF147A33)),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
@@ -761,7 +761,7 @@ fun ClipConfirmDialog(
                 ) {
                     Text(
                         text = styleLine,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         style = TabularNumberStyle,
                         color = AppleColors.LabelPrimary,
@@ -769,7 +769,7 @@ fun ClipConfirmDialog(
                     if (filterLine != null) {
                         Text(
                             text = filterLine,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.5.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelSecondary,
                         )
@@ -833,25 +833,25 @@ fun ClipConfirmDialog(
                             Text(
                                 text = subtitleEngineHint?.takeIf { it.isNotBlank() }
                                     ?: "请先在「设置 → 语音字幕」完成引擎与联网/模型配置",
-                                fontSize = 11.sp,
-                                color = AppleColors.LabelTertiary,
+                                fontSize = 12.sp,
+                                color = AppleColors.LabelSecondary,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp),
                             )
                             if (onOpenSubtitleConfig != null) {
                                 DesktopGhostButton(
                                     onClick = onOpenSubtitleConfig,
-                                    modifier = Modifier.height(26.dp),
+                                    modifier = Modifier.height(28.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("查看字幕配置", fontSize = 11.sp)
+                                    Text("查看字幕配置", fontSize = 12.sp)
                                 }
                             }
                         }
                     } else if (!effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
                         Text(
                             text = "$subtitleEngineHint · 仅识别所选片段，不耗时扫描整场",
-                            fontSize = 11.sp,
-                            color = AppleColors.LabelTertiary,
+                            fontSize = 12.sp,
+                            color = AppleColors.LabelSecondary,
                             modifier = Modifier.padding(start = 34.dp),
                         )
                     }
@@ -877,21 +877,21 @@ fun ClipConfirmDialog(
                     ) {
                         Text(
                             text = "字幕烧录样式与位置",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AppleColors.LabelPrimary,
                         )
                         Text(
                             text = styleSummary,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelSecondary,
                         )
                         if (effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
                             Text(
                                 text = "引擎：$subtitleEngineHint（仅识别所选片段）",
-                                fontSize = 10.5.sp,
-                                color = AppleColors.LabelTertiary,
+                                fontSize = 11.5.sp,
+                                color = AppleColors.LabelSecondary,
                             )
                         }
                     }
@@ -901,7 +901,7 @@ fun ClipConfirmDialog(
                             modifier = Modifier.height(30.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp),
                         ) {
-                            Text("调整样式与位置", fontSize = 11.5.sp)
+                            Text("调整样式与位置", fontSize = 12.sp)
                         }
                     }
                 }
@@ -916,7 +916,7 @@ fun ClipConfirmDialog(
                     else ->
                         "无损切片将进入「转码队列」极速导出并自动归档至「导出作品」。"
                 },
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
         }

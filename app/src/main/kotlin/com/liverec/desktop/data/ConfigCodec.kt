@@ -534,6 +534,18 @@ internal object ConfigCodec {
                 put("chatFadeTop", clean.chatFadeTop)
                 put("chatPosX", clean.chatPosX?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
                 put("chatPosY", clean.chatPosY?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
+                put("chatStyle", clean.chatStyle.id)
+                put("chatLayout", clean.chatLayout.id)
+                put("chatBgOpacity", kotlin.math.round(clean.chatBgOpacity * 1000.0) / 1000.0)
+                put("chatCornerRadius", kotlin.math.round(clean.chatCornerRadius * 100.0) / 100.0)
+                put("chatShowAvatar", clean.chatShowAvatar)
+                put("chatShowMedal", clean.chatShowMedal)
+                put("chatShowGifts", clean.chatShowGifts)
+                put("chatLineSpacing", kotlin.math.round(clean.chatLineSpacing * 1000.0) / 1000.0)
+                put("chatMaxLines", clean.chatMaxLines)
+                put("chatMaxItems", clean.chatMaxItems)
+                put("chatEnterAnim", clean.chatEnterAnim)
+                put("chatEnterAnimStyle", clean.effectiveChatEnterAnim.id)
             },
         )
     }
@@ -550,6 +562,18 @@ internal object ConfigCodec {
         } else {
             null
         }
+        val rawEnterEnabled = json.optBoolean("chatEnterAnim", true)
+        val parsedAnimStyle = if (json.has("chatEnterAnimStyle")) {
+            DanmakuChatEnterAnim.fromId(json.optString("chatEnterAnimStyle", ""))
+                ?: DanmakuStyleConfig.DEFAULT_CHAT_ENTER_ANIM_STYLE
+        } else {
+            if (rawEnterEnabled) DanmakuStyleConfig.DEFAULT_CHAT_ENTER_ANIM_STYLE else DanmakuChatEnterAnim.NONE
+        }
+        val resolvedAnimStyle = if (json.has("chatEnterAnim") && !rawEnterEnabled) {
+            DanmakuChatEnterAnim.NONE
+        } else {
+            parsedAnimStyle
+        }
         return DanmakuStyleConfig(
             fontScale = json.optDouble("fontScale", DanmakuStyleConfig.DEFAULT_FONT_SCALE.toDouble()).toFloat(),
             opacity = json.optDouble("opacity", DanmakuStyleConfig.DEFAULT_OPACITY.toDouble()).toFloat(),
@@ -564,6 +588,18 @@ internal object ConfigCodec {
             chatFadeTop = json.optBoolean("chatFadeTop", true),
             chatPosX = posX,
             chatPosY = posY,
+            chatStyle = DanmakuChatStyle.fromId(json.optString("chatStyle", "")),
+            chatLayout = DanmakuChatLayoutMode.fromId(json.optString("chatLayout", "")),
+            chatBgOpacity = json.optDouble("chatBgOpacity", DanmakuStyleConfig.DEFAULT_CHAT_BG_OPACITY.toDouble()).toFloat(),
+            chatCornerRadius = json.optDouble("chatCornerRadius", DanmakuStyleConfig.DEFAULT_CHAT_CORNER_RADIUS.toDouble()).toFloat(),
+            chatShowAvatar = json.optBoolean("chatShowAvatar", true),
+            chatShowMedal = json.optBoolean("chatShowMedal", true),
+            chatShowGifts = json.optBoolean("chatShowGifts", true),
+            chatLineSpacing = json.optDouble("chatLineSpacing", DanmakuStyleConfig.DEFAULT_CHAT_LINE_SPACING.toDouble()).toFloat(),
+            chatMaxLines = json.optInt("chatMaxLines", DanmakuStyleConfig.DEFAULT_CHAT_MAX_LINES),
+            chatMaxItems = json.optInt("chatMaxItems", DanmakuStyleConfig.DEFAULT_CHAT_MAX_ITEMS),
+            chatEnterAnim = resolvedAnimStyle != DanmakuChatEnterAnim.NONE,
+            chatEnterAnimStyle = resolvedAnimStyle,
         ).sanitized()
     }
 

@@ -229,7 +229,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 Text(
                                     text = "正在导出",
                                     color = AppleColors.Accent,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier
                                         .clip(AppDimens.RadiusPill)
@@ -248,7 +248,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 Text(
                                     text = "${job.message?.takeIf { it.isNotBlank() } ?: "处理中…"} · $pct%",
                                     style = TabularNumberStyle,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = AppleColors.LabelSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -258,7 +258,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.height(26.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("查看队列", fontSize = 11.sp)
+                                    Text("查看队列", fontSize = 12.sp)
                                 }
                                 DesktopGhostButton(
                                     onClick = { EditingExportController.cancel(job.id) },
@@ -266,7 +266,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.height(26.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("取消", fontSize = 11.sp)
+                                    Text("取消", fontSize = 12.sp)
                                 }
                             }
                             LinearProgressIndicator(
@@ -671,7 +671,7 @@ internal fun ExportGridCard(
                         itemDetails.forEach { detail ->
                             Text(
                                 text = detail,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = AppleColors.LabelPrimary,
                                 maxLines = 1,
@@ -684,7 +684,7 @@ internal fun ExportGridCard(
                         if (!item.isPlayable) {
                             Text(
                                 text = "⚠ 空文件",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = Color.White,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -695,7 +695,7 @@ internal fun ExportGridCard(
                         if (subtitleJob?.busy == true) {
                             Text(
                                 text = "字幕 ${(subtitleJob.progress * 100).toInt()}%",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = Color.White,
                                 style = TabularNumberStyle,
                                 modifier = Modifier
@@ -706,7 +706,7 @@ internal fun ExportGridCard(
                         } else if (hasSubtitle) {
                             Text(
                                 text = "CC",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 modifier = Modifier
@@ -754,7 +754,7 @@ internal fun ExportGridCard(
                         )
                         Text(
                             text = sessionTimeText(item.atMillis, zone),
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = AppleColors.LabelSecondary,
                             maxLines = 1,
@@ -773,7 +773,7 @@ internal fun ExportGridCard(
                         Text(
                             text = item.originName ?: Format.formatBytes(item.sizeBytes),
                             style = LocalTextStyle.current.merge(TabularNumberStyle),
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

@@ -14,17 +14,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.IntSize
 import com.liverec.desktop.data.ConfigCodec
 import com.liverec.desktop.data.ConfigTransfer
+import com.liverec.desktop.data.DanmakuChatEnterAnim
+import com.liverec.desktop.data.DanmakuChatLayoutMode
+import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.danmaku.bilibili.BilibiliAvatarResolver
+import com.liverec.desktop.danmaku.bilibili.DanmakuParser
+import com.liverec.desktop.danmaku.bilibili.Parsed
+import com.liverec.desktop.danmaku.douyin.DouyinProtocol
+import com.liverec.desktop.danmaku.douyu.DouyuProtocol
+import com.liverec.desktop.danmaku.kuaishou.KuaishouGiftTracker
+import com.liverec.desktop.danmaku.kuaishou.KuaishouProtocol
+import com.liverec.desktop.danmaku.douyin.pbBytes
+import com.liverec.desktop.danmaku.douyin.pbStr
+import com.liverec.desktop.danmaku.douyin.pbVarint
 import com.liverec.desktop.editing.EditingExportController
 import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.editing.projectSliceDanmakuItems
@@ -42,6 +56,7 @@ import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -117,10 +132,15 @@ class DanmakuChatStreamTest {
             chatWidthRatio = 0.30f,
             fontScale = 1.25f,
             opacity = 0.90f,
+            chatStyle = DanmakuChatStyle.BUBBLE,
         )
         assertEquals(
-            "右侧聊天流 · 宽度 30% · 字号 125% · 透明度 90%",
+            "右侧聊天流 · 磨砂气泡 · 宽度 30% · 字号 125% · 透明度 90%",
             formatDanmakuStyleBrief(chatStyle),
+        )
+        assertEquals(
+            "右侧聊天流 · 统一面板 · 宽度 30% · 字号 125% · 透明度 90%",
+            formatDanmakuStyleBrief(chatStyle.copy(chatStyle = DanmakuChatStyle.PANEL)),
         )
     }
 
@@ -923,6 +943,805 @@ class DanmakuChatStreamTest {
                 scene.render()
                 assertEquals("手柄按下滑出范围后松手不得穿透触发底层点击", 0, bgClicks)
             }
+        }
+    }
+
+    @Test
+    fun `新增聊天流外观、排版与元素选项支持编解码、清洗与跨端向后兼容`() {
+        val custom = DanmakuStyleConfig(
+            displayMode = DanmakuDisplayMode.CHAT_STREAM,
+            chatStyle = DanmakuChatStyle.PANEL,
+            chatLayout = DanmakuChatLayoutMode.COMPACT,
+            chatBgOpacity = 0.65f,
+            chatCornerRadius = 16f,
+            chatShowAvatar = false,
+            chatShowMedal = false,
+            chatShowGifts = false,
+            chatLineSpacing = 1.35f,
+            chatMaxLines = 5,
+            chatMaxItems = 40,
+            chatEnterAnim = false,
+        )
+        val encoded = JSONObject(ConfigCodec.encodeConfig(MonitorConfig(danmakuStyle = custom)).toString())
+        val decoded = ConfigCodec.decodeConfig(encoded).danmakuStyle
+        assertEquals(custom, decoded)
+
+        val dirty = DanmakuStyleConfig(
+            chatBgOpacity = 3.0f,
+            chatCornerRadius = -5f,
+            chatLineSpacing = Float.NaN,
+            chatMaxLines = 99,
+            chatMaxItems = 2,
+        ).sanitized()
+        assertEquals(DanmakuStyleConfig.MAX_CHAT_BG_OPACITY, dirty.chatBgOpacity, 1e-4f)
+        assertEquals(DanmakuStyleConfig.MIN_CHAT_CORNER_RADIUS, dirty.chatCornerRadius, 1e-4f)
+        assertEquals(DanmakuStyleConfig.DEFAULT_CHAT_LINE_SPACING, dirty.chatLineSpacing, 1e-4f)
+        assertEquals(DanmakuStyleConfig.MAX_CHAT_MAX_LINES, dirty.chatMaxLines)
+        assertEquals(DanmakuStyleConfig.MIN_CHAT_MAX_ITEMS, dirty.chatMaxItems)
+
+        // 导入旧端仅含基础字段的导出时，保留本机新增聊天流设置
+        val legacyIncoming = ConfigTransfer.parse(
+            JSONObject()
+                .put("kind", ConfigTransfer.KIND)
+                .put("version", ConfigTransfer.FORMAT_VERSION)
+                .put("config", JSONObject().put("danmakuStyle", JSONObject().put("fontScale", 1.1)))
+                .put("streamers", JSONArray())
+                .toString(),
+        )!!
+        val merged = ConfigTransfer.applyImportedConfig(MonitorConfig(danmakuStyle = custom), legacyIncoming).danmakuStyle
+        assertEquals(DanmakuChatStyle.PANEL, merged.chatStyle)
+        assertEquals(DanmakuChatLayoutMode.COMPACT, merged.chatLayout)
+        assertEquals(0.65f, merged.chatBgOpacity, 1e-4f)
+        assertFalse(merged.chatShowAvatar)
+        assertFalse(merged.chatShowMedal)
+        assertFalse(merged.chatShowGifts)
+        assertEquals(5, merged.chatMaxLines)
+        assertEquals(40, merged.chatMaxItems)
+        assertFalse(merged.chatEnterAnim)
+    }
+
+    @Test
+    fun `多平台弹幕解析提取真实头像并经白名单与 64px 缩图解码防护`() {
+        // 1) B 站 DANMU_MSG 与 SEND_GIFT 头像解析
+        val biliDanmu = JSONObject().put("cmd", "DANMU_MSG").put(
+            "info",
+            JSONArray()
+                .put(
+                    JSONArray().apply {
+                        repeat(15) { put(0) }
+                        put(
+                            JSONObject().put(
+                                "user",
+                                JSONObject()
+                                    .put("uid", 12345L)
+                                    .put(
+                                        "base",
+                                        JSONObject()
+                                            .put("name", "星野")
+                                            .put("face", "http://i0.hdslb.com/bfs/face/abc.jpg"),
+                                    ),
+                            ),
+                        )
+                    },
+                )
+                .put("你好世界"),
+        )
+        val parsedBili = (DanmakuParser.parse(biliDanmu.toString(), 1_000L) as? Parsed.Item)?.value
+        assertEquals("https://i0.hdslb.com/bfs/face/abc.jpg", parsedBili?.userFaceUrl)
+
+        val biliGift = JSONObject().put("cmd", "SEND_GIFT").put(
+            "data",
+            JSONObject()
+                .put("giftName", "小花花")
+                .put("giftId", 31036)
+                .put("num", 1)
+                .put("coin_type", "gold")
+                .put("total_coin", 100)
+                .put("uname", "礼物君")
+                .put("uid", 666L)
+                .put("face", "https://i1.hdslb.com/bfs/face/gift.jpg"),
+        )
+        val parsedBiliGift = (DanmakuParser.parse(biliGift.toString(), 2_000L) as? Parsed.Item)?.value
+        assertEquals("https://i1.hdslb.com/bfs/face/gift.jpg", parsedBiliGift?.userFaceUrl)
+
+        // 2) 抖音 Protobuf User.avatarThumb (field 9 -> Image.urlList field 1)
+        val dyImg = pbStr(1, "https://p3-webcast.douyinpic.com/img/avatar.jpeg")
+        val dyUser = pbVarint(1, 9001L) + pbStr(3, "抖友") + pbBytes(9, dyImg)
+        val dyChat = pbBytes(2, dyUser) + pbStr(3, "抖一抖")
+        val parsedDy = DouyinProtocol.parseChat(dyChat)
+        assertEquals("https://p3-webcast.douyinpic.com/img/avatar.jpeg", parsedDy?.faceUrl)
+
+        // 3) 斗鱼 STT ic 相对路径与路径穿越拦截
+        val dyuItem = DouyuProtocol.toItem(
+            mapOf("type" to "chatmsg", "txt" to "斗鱼测试", "nn" to "鱼丸", "uid" to "77", "ic" to "avatar_v3/2026/a1"),
+            3_000L,
+        )
+        assertEquals("https://apic.douyucdn.cn/upload/avatar_v3/2026/a1_small.jpg", dyuItem?.userFaceUrl)
+        val dyuBad = DouyuProtocol.toItem(
+            mapOf("type" to "chatmsg", "txt" to "bad", "nn" to "x", "ic" to "../evil"),
+            3_100L,
+        )
+        assertNull("含路径穿越的 ic 字段应被拒绝", dyuBad?.userFaceUrl)
+
+        // 4) 快手 Protobuf SimpleUserInfo.headUrl (field 3)
+        val ksUser = pbStr(1, "ks123") + pbStr(2, "快手老铁") + pbStr(3, "https://tx2.a.kwimgs.com/uhead/k1.jpg")
+        val ksComment = pbBytes(2, ksUser) + pbStr(3, "666")
+        val ksParsed = KuaishouProtocol.parseFeedPush(
+            payloadType = KuaishouProtocol.PAYLOAD_SC_WEB_COMMENT_FEED,
+            payload = ksComment,
+            atMillis = 4_000L,
+            giftTracker = KuaishouGiftTracker(),
+        )
+        assertEquals("https://tx2.a.kwimgs.com/uhead/k1.jpg", ksParsed.singleOrNull()?.userFaceUrl)
+
+        // 5) 白名单拒绝非官方域名，且 64px 缩图解码将大图压缩至 64x64
+        assertNull(EmoteImages.normalizeChatAvatarUrl("https://evil.example.com/face.png"))
+        assertNull(EmoteImages.normalizeChatAvatarUrl("http://127.0.0.1/internal.png"))
+
+        val bigPng = org.jetbrains.skia.Surface.makeRasterN32Premul(256, 192).use { surf ->
+            surf.canvas.clear(0xFF33AA66.toInt())
+            surf.makeImageSnapshot().use { img -> img.encodeToData()!!.bytes }
+        }
+        EmoteImages.decodeSkiaAvatarThumbnail(bigPng)!!.use { thumb ->
+            assertEquals(EmoteImages.CHAT_AVATAR_MAX_DIM_PX, thumb.width)
+            assertEquals(EmoteImages.CHAT_AVATAR_MAX_DIM_PX, thumb.height)
+        }
+    }
+
+    @Test
+    fun `三套外观风格、双排版模式、头像与粉丝勋章在 Compose 与 Skia 硬压制均可正常渲染`() {
+        val sampleItems = listOf(
+            DanmakuItem(
+                atMillis = 1_000L,
+                text = "带粉丝牌和首字头像的普通弹幕，验证气泡与面板风格渲染",
+                user = "星河漫游",
+                uid = 101L,
+                medalName = "星辰",
+                medalLevel = 25,
+                userFaceUrl = "https://i0.hdslb.com/bfs/face/test.png",
+            ),
+            DanmakuItem(
+                atMillis = 1_500L,
+                text = "小花花×2",
+                user = "船长",
+                uid = 202L,
+                kind = DanmakuKind.GIFT,
+                gift = GiftMeta(sourcePlatform = "bilibili", giftName = "小花花", count = 2, coinType = "gold", totalCoin = 2_000),
+                price = 2,
+            ),
+            DanmakuItem(atMillis = 1_800L, text = "666 (x8)", user = "星河漫游", uid = 101L),
+        )
+
+        // 折叠汇总条自动隐藏头像与勋章，普通用户生成确定性首字与四档勋章
+        assertNull(DanmakuChatLayout.resolveChatAvatar(sampleItems[2]))
+        assertNull(DanmakuChatLayout.resolveMedalDisplay(sampleItems[2]))
+        val avatarSpec = DanmakuChatLayout.resolveChatAvatar(sampleItems[0])!!
+        assertEquals("星", avatarSpec.glyph)
+        assertEquals("星辰 25", DanmakuChatLayout.resolveMedalDisplay(sampleItems[0])?.label)
+
+        // 构造真实 32x32 Skia 头像验证实图裁切路径
+        val fakeAvatar = org.jetbrains.skia.Surface.makeRasterN32Premul(32, 32).use { s ->
+            s.canvas.clear(0xFF4D96FF.toInt())
+            s.makeImageSnapshot()
+        }
+        try {
+            val combos = listOf(
+                DanmakuChatStyle.BUBBLE to DanmakuChatLayoutMode.STACKED,
+                DanmakuChatStyle.PANEL to DanmakuChatLayoutMode.COMPACT,
+                DanmakuChatStyle.MINIMAL to DanmakuChatLayoutMode.COMPACT,
+            )
+            for ((chatStyle, layoutMode) in combos) {
+                val cfg = DanmakuStyleConfig(
+                    displayMode = DanmakuDisplayMode.CHAT_STREAM,
+                    chatStyle = chatStyle,
+                    chatLayout = layoutMode,
+                    chatShowAvatar = true,
+                    chatShowMedal = true,
+                    chatShowGifts = true,
+                    chatEnterAnim = true,
+                )
+                DanmakuOverlayRenderer(
+                    videoWidth = 640,
+                    videoHeight = 360,
+                    items = sampleItems,
+                    emoteImages = emptyMap(),
+                    includeNormal = true,
+                    includeSuperChat = false,
+                    style = cfg,
+                    includeGiftBanners = true,
+                    sessionPlatform = PlatformId.BILIBILI,
+                    preloadMissingScAvatars = false,
+                    chatAvatars = mapOf("https://i0.hdslb.com/bfs/face/test.png" to fakeAvatar),
+                ).use { renderer ->
+                    val pixels = renderer.snapshotPixels(2_200L)
+                    var nonZero = 0
+                    for (y in 40 until 350 step 2) {
+                        for (x in 420 until 635 step 2) {
+                            if ((pixels[(y * 640 + x) * 4 + 3].toInt() and 0xFF) > 0) nonZero++
+                        }
+                    }
+                    assertTrue("Skia 渲染 $chatStyle/$layoutMode 应绘制可见像素：$nonZero", nonZero > 50)
+                }
+
+                // Compose 渲染同样验证零异常
+                SwingUtilities.invokeAndWait {
+                    TypographyScene(IntSize(640, 360), 1f) {
+                        LiveRecDesktopTheme(isDark = true) {
+                            DanmakuChatOverlay(
+                                items = sampleItems,
+                                playheadMsProvider = { 2_200L },
+                                viewportRect = Rect(0f, 0f, 640f, 360f),
+                                style = cfg,
+                                sessionPlatform = PlatformId.BILIBILI,
+                                includeGifts = true,
+                            )
+                        }
+                    }.use { scene ->
+                        scene.render()
+                    }
+                }
+            }
+
+            // 验证关闭 chatShowGifts 时，仅有礼物事件的聊天流不渲染且硬压制直接跳过，
+            // 且非 B 站（抖音/斗鱼）与 B 站免费礼物在 showNormal=true 时也会一并隐藏。
+            val giftOnlyStyle = DanmakuStyleConfig(
+                displayMode = DanmakuDisplayMode.CHAT_STREAM,
+                showNormal = false,
+                chatShowGifts = false,
+            )
+            val giftOnlySpec = DanmakuOverlaySpec(
+                items = listOf(sampleItems[1]),
+                includeNormal = true,
+                includeGiftBanners = true,
+                style = giftOnlyStyle,
+                sessionPlatform = PlatformId.BILIBILI,
+            )
+            assertFalse(giftOnlySpec.isChatStreamMode())
+            assertFalse(giftOnlySpec.hasSelectedDanmaku())
+            assertEquals(
+                DanmakuBurnStrategy.SKIP,
+                DanmakuBurnWorker.resolveBurnStrategy(giftOnlySpec, reliableDimensions = true, totalDurationMillis = 10_000L),
+            )
+
+            val douyinGift = DanmakuItem(
+                atMillis = 1_600L,
+                text = "小心心×5",
+                user = "抖音观众",
+                uid = 303L,
+                kind = DanmakuKind.GIFT,
+                gift = GiftMeta(sourcePlatform = PlatformId.DOUYIN.key, giftName = "小心心", count = 5, totalCoin = 50),
+                price = 0,
+            )
+            val freeSilverGift = DanmakuItem(
+                atMillis = 1_700L,
+                text = "辣条×1",
+                user = "白嫖观众",
+                uid = 304L,
+                kind = DanmakuKind.GIFT,
+                gift = GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, giftName = "辣条", count = 1, coinType = "silver", totalCoin = 100),
+                price = 0,
+            )
+            val filteredWithoutGifts = DanmakuChatLayout.prepareChatStreamItems(
+                items = listOf(sampleItems[0], sampleItems[1], douyinGift, freeSilverGift),
+                includeNormal = true,
+                includeGifts = false,
+                sessionPlatform = PlatformId.DOUYIN,
+                showChatGifts = false,
+            )
+            assertEquals(listOf(sampleItems[0]), filteredWithoutGifts)
+        } finally {
+            fakeAvatar.close()
+        }
+    }
+
+    @Test
+    fun `剪辑弹幕弹窗支持切换外观风格、排版方式、头像勋章胶囊并展开精细排版`() {
+        SwingUtilities.invokeAndWait {
+            var styleState by mutableStateOf(DanmakuStyleConfig(displayMode = DanmakuDisplayMode.CHAT_STREAM))
+            TypographyScene(IntSize(380, 620), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    EditorTheme {
+                        DanmakuControlPanel(
+                            style = styleState,
+                            filter = DanmakuFilterConfig(),
+                            onStyleChange = { styleState = it },
+                            onFilterChange = {},
+                            onClose = {},
+                        )
+                    }
+                }
+            }.use { scene ->
+                fun invokeTag(tag: String) {
+                    val node = scene.semanticsNodes().first {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == tag
+                    }
+                    assertTrue("节点 $tag 应可点击", node.config[SemanticsActions.OnClick].action?.invoke() == true)
+                    scene.render()
+                }
+                scene.render()
+                invokeTag("editor-danmaku-chat-style-panel")
+                assertEquals(DanmakuChatStyle.PANEL, styleState.chatStyle)
+
+                invokeTag("editor-danmaku-chat-layout-compact")
+                assertEquals(DanmakuChatLayoutMode.COMPACT, styleState.chatLayout)
+
+                invokeTag("editor-danmaku-chat-show-avatar")
+                invokeTag("editor-danmaku-chat-show-medal")
+                invokeTag("editor-danmaku-chat-show-gifts")
+                invokeTag("editor-danmaku-chat-anim-none")
+                assertFalse(styleState.chatShowAvatar)
+                assertFalse(styleState.chatShowMedal)
+                assertFalse(styleState.chatShowGifts)
+                assertFalse(styleState.chatEnterAnim)
+                assertEquals(DanmakuChatEnterAnim.NONE, styleState.effectiveChatEnterAnim)
+
+                invokeTag("editor-danmaku-chat-anim-pop")
+                assertTrue(styleState.chatEnterAnim)
+                assertEquals(DanmakuChatEnterAnim.POP, styleState.effectiveChatEnterAnim)
+
+                // 展开精细排版区并点击圆角 16 预设
+                invokeTag("editor-danmaku-chat-fine-toggle")
+                invokeTag("editor-danmaku-chat-corner-16")
+                assertEquals(16f, styleState.chatCornerRadius, 1e-3f)
+            }
+        }
+    }
+
+    @Test
+    fun `6档出场动效序列化兼容、帧变换曲线及 Compose 与 Skia 渲染一致`() {
+        for (anim in DanmakuChatEnterAnim.entries) {
+            val cfg = MonitorConfig(
+                danmakuStyle = DanmakuStyleConfig(displayMode = DanmakuDisplayMode.CHAT_STREAM).withChatEnterAnim(anim),
+            )
+            val encoded = JSONObject(ConfigCodec.encodeConfig(cfg).toString())
+            val decoded = ConfigCodec.decodeConfig(encoded)
+            assertEquals("动效 $anim 往返应一致", anim, decoded.danmakuStyle.effectiveChatEnterAnim)
+            assertEquals(anim != DanmakuChatEnterAnim.NONE, decoded.danmakuStyle.chatEnterAnim)
+
+            val transferJson = ConfigTransfer.export(cfg, emptyList(), 1_700_000_000_000L)
+            val parsed = ConfigTransfer.parse(transferJson)!!
+            val merged = ConfigTransfer.applyImportedConfig(MonitorConfig(), parsed)
+            assertEquals("跨端传输应保留动效 $anim", anim, merged.danmakuStyle.effectiveChatEnterAnim)
+        }
+
+        // 兼容旧配置：仅传 chatEnterAnim=false 时自动映射到 NONE
+        val legacyFalse = ConfigCodec.decodeDanmakuStyle(JSONObject().put("chatEnterAnim", false))
+        assertEquals(DanmakuChatEnterAnim.NONE, legacyFalse.effectiveChatEnterAnim)
+        assertFalse(legacyFalse.chatEnterAnim)
+
+        // 验证各类出场动效中段帧变换特征
+        val midRight = DanmakuChatLayout.computeEnterTransform(
+            itemAtMillis = 1_000L,
+            nowMillis = 1_080L,
+            enterAnimMillis = 260L,
+            animStyle = DanmakuChatEnterAnim.SLIDE_RIGHT,
+            columnWidthPx = 300f,
+            itemHeightPx = 40f,
+        )
+        assertTrue("右侧滑入中段应向右偏移", midRight.offsetXPx > 5f)
+        assertTrue("右侧滑入中段应半透明淡入", midRight.alpha in 0.1f..0.95f)
+
+        val midFade = DanmakuChatLayout.computeEnterTransform(
+            itemAtMillis = 1_000L,
+            nowMillis = 1_080L,
+            enterAnimMillis = 260L,
+            animStyle = DanmakuChatEnterAnim.FADE,
+        )
+        assertEquals("柔和淡入不应水平位移", 0f, midFade.offsetXPx, 1e-4f)
+        assertEquals("柔和淡入不应垂直位移", 0f, midFade.offsetYPx, 1e-4f)
+        assertEquals("柔和淡入列推力应为 0", 0f, DanmakuChatLayout.computeEnterPushPx(1_000L, 1_080L, 260L, 48f, DanmakuChatEnterAnim.FADE), 1e-4f)
+
+        val midPop = DanmakuChatLayout.computeEnterTransform(
+            itemAtMillis = 1_000L,
+            nowMillis = 1_040L,
+            enterAnimMillis = 260L,
+            animStyle = DanmakuChatEnterAnim.POP,
+        )
+        assertTrue("轻弹缩放初期应低于 1.0 倍", midPop.scale < 0.99f)
+
+        val midSpring = DanmakuChatLayout.computeEnterTransform(
+            itemAtMillis = 1_000L,
+            nowMillis = 1_050L,
+            enterAnimMillis = 300L,
+            animStyle = DanmakuChatEnterAnim.SPRING_UP,
+        )
+        assertTrue("弹性上浮初期应产生向下位移再回弹", midSpring.offsetYPx > 2f)
+
+        // 验证极简配色契约：昵称统一银灰、礼物无彩色 Emoji、中性首字头像无高饱和彩虹色
+        val u1 = DanmakuItem(atMillis = 1_000L, text = "你好", user = "用户甲", uid = 1L)
+        val u2 = DanmakuItem(atMillis = 1_100L, text = "世界", user = "用户乙", uid = 2L)
+        assertEquals("不同用户应共享克制统一银灰昵称色", DanmakuChatLayout.userColorArgbFor(u1), DanmakuChatLayout.userColorArgbFor(u2))
+        val avatar1 = DanmakuChatLayout.resolveChatAvatar(u1)!!
+        assertEquals("首字默认头像应为纯色平底无双色渐变", avatar1.bgTopArgb, avatar1.bgBottomArgb)
+        val giftItem = DanmakuItem(
+            atMillis = 1_200L,
+            text = "火箭×1",
+            user = "船长",
+            uid = 3L,
+            kind = DanmakuKind.GIFT,
+            gift = GiftMeta(sourcePlatform = PlatformId.BILIBILI.key, giftName = "火箭", count = 1, coinType = "gold", totalCoin = 500_000),
+            price = 500,
+        )
+        val giftDisplay = DanmakuChatLayout.resolveGiftDisplay(giftItem)
+        assertFalse("礼物抬头不应包含花哨 Emoji", giftDisplay.userLine.contains("🎁") || giftDisplay.userLine.contains("⚓"))
+
+        // Skia 对全部 6 种出场动效渲染中段帧均零异常
+        for (anim in DanmakuChatEnterAnim.entries) {
+            val style = DanmakuStyleConfig(displayMode = DanmakuDisplayMode.CHAT_STREAM).withChatEnterAnim(anim)
+            DanmakuOverlayRenderer(
+                videoWidth = 640,
+                videoHeight = 360,
+                items = listOf(u1, u2, giftItem),
+                emoteImages = emptyMap(),
+                style = style,
+                includeGiftBanners = true,
+                sessionPlatform = PlatformId.BILIBILI,
+                preloadMissingScAvatars = false,
+            ).use { renderer ->
+                val pixels = renderer.snapshotPixels(1_260L)
+                assertTrue("Skia 动效 $anim 应产出有效像素", pixels.any { it.toInt() != 0 })
+            }
+        }
+    }
+
+    @Test
+    fun `头像缓存默认落盘于录制盘同级、保存缩图且支持 LRU 自动清理与一键清空`() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("avatar-cache-governance").toFile()
+        val prevOverride = EmoteImages.avatarCacheDirOverride
+        try {
+            val fakeRecordingsRoot = File(tempRoot, "LiveRecRecordings").apply { mkdirs() }
+            EmoteImages.avatarCacheDirOverride = null
+            val chatCacheDir = EmoteImages.defaultChatAvatarCacheDir(fakeRecordingsRoot)
+            assertEquals(
+                File(tempRoot, "${EmoteImages.DANMAKU_CACHE_ROOT_DIR_NAME}/${EmoteImages.CHAT_AVATAR_DIR_NAME}").absolutePath,
+                chatCacheDir.absolutePath,
+            )
+            assertFalse("头像缓存不得放在录制根目录内部", chatCacheDir.absolutePath.startsWith(fakeRecordingsRoot.absolutePath))
+
+            // 256x256 原图编码为缩图字节后应压到 <=64x64
+            val bigPng = org.jetbrains.skia.Surface.makeRasterN32Premul(256, 256).use { s ->
+                s.canvas.clear(0xFF336699.toInt())
+                s.makeImageSnapshot().encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+            }
+            val thumbBytes = EmoteImages.encodeAvatarThumbnailBytes(bigPng)!!
+            org.jetbrains.skia.Image.makeFromEncoded(thumbBytes).use { decoded ->
+                assertTrue("缩图宽度应 <=64，实际 ${decoded.width}", decoded.width <= EmoteImages.CHAT_AVATAR_MAX_DIM_PX)
+                assertTrue("缩图高度应 <=64，实际 ${decoded.height}", decoded.height <= EmoteImages.CHAT_AVATAR_MAX_DIM_PX)
+            }
+
+            // 构造 4 个文件（1 个过期 + 3 个活跃）及 1 个 .tmp 临时文件验证 LRU 清理
+            chatCacheDir.mkdirs()
+            val now = 2_000_000_000_000L
+            val expired = File(chatCacheDir, "expired.png").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(now - EmoteImages.AVATAR_DISK_MAX_AGE_MILLIS - 10_000L)
+            }
+            val oldest = File(chatCacheDir, "oldest.png").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(now - 3_000L)
+            }
+            val middle = File(chatCacheDir, "middle.png").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(now - 2_000L)
+            }
+            val newest = File(chatCacheDir, "newest.png").apply {
+                writeBytes(ByteArray(100))
+                setLastModified(now - 1_000L)
+            }
+            val tmpFile = File(chatCacheDir, "inflight.tmp").apply {
+                writeBytes(ByteArray(50))
+                setLastModified(now - 99_999_999L)
+            }
+
+            val pruneReport = EmoteImages.pruneDiskCache(
+                dir = chatCacheDir,
+                maxBytes = 220L,
+                maxFiles = 2,
+                maxAgeMillis = EmoteImages.AVATAR_DISK_MAX_AGE_MILLIS,
+                nowMillis = now,
+            )
+            assertEquals(2, pruneReport.deletedFiles)
+            assertEquals(2, pruneReport.remainingFiles)
+            assertFalse("过期文件应被清理", expired.exists())
+            assertFalse("超额时最旧文件应优先淘汰", oldest.exists())
+            assertTrue("较新文件应保留", middle.exists() && newest.exists())
+            assertTrue(".tmp 写入中临时文件不得被误删", tmpFile.exists())
+
+            val usageBefore = EmoteImages.inspectAvatarCacheUsage(fakeRecordingsRoot, includeLegacy = false)
+            assertEquals(2, usageBefore.totalFiles)
+            assertEquals(200L, usageBefore.totalBytes)
+
+            val cleared = EmoteImages.clearAvatarCaches(fakeRecordingsRoot, includeLegacy = false)
+            assertEquals("一键清空应删掉 2 个缓存文件并跳过 .tmp", 2, cleared.deletedFiles)
+            assertTrue("一键清空不得误删写入中的 .tmp 文件", tmpFile.exists())
+            assertNull("非标准端口头像链接应被白名单拒绝", EmoteImages.normalizeChatAvatarUrl("https://i0.hdslb.com:8443/face.png"))
+            assertNull("HTTP :80 升级不应生成无效 https://...:80", EmoteImages.normalizeChatAvatarUrl("http://i0.hdslb.com:80/face.png"))
+            val usageAfter = EmoteImages.inspectAvatarCacheUsage(fakeRecordingsRoot, includeLegacy = false)
+            assertEquals(0, usageAfter.totalFiles)
+            assertEquals(0L, usageAfter.totalBytes)
+        } finally {
+            EmoteImages.avatarCacheDirOverride = prevOverride
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `BilibiliAvatarResolver 按频次收集 UID、50人分批解析、校验白名单并持久化磁盘缓存`() = runBlocking {
+        val tempRoot = java.nio.file.Files.createTempDirectory("bili-avatar-resolver").toFile()
+        val prevOverride = BilibiliAvatarResolver.cacheFileOverride
+        try {
+            val cacheFile = File(tempRoot, BilibiliAvatarResolver.CACHE_FILE_NAME)
+            BilibiliAvatarResolver.cacheFileOverride = cacheFile
+
+            // 1) collectMissingUids：过滤 uid<=0、自带 face、折叠汇总条，并按频次降序截断
+            val sampleItems = listOf(
+                DanmakuItem(atMillis = 100L, text = "a", user = "路人", uid = 0L),
+                DanmakuItem(atMillis = 200L, text = "b", user = "自带头像", uid = 1001L, userFaceUrl = "https://i0.hdslb.com/bfs/face/has.jpg"),
+                DanmakuItem(atMillis = 300L, text = "666 (x12)", user = "折叠", uid = 1002L),
+                DanmakuItem(atMillis = 400L, text = "一次", user = "甲", uid = 2001L),
+                DanmakuItem(atMillis = 500L, text = "常客1", user = "乙", uid = 2002L),
+                DanmakuItem(atMillis = 600L, text = "常客2", user = "乙", uid = 2002L),
+                DanmakuItem(atMillis = 700L, text = "常客3", user = "乙", uid = 2002L),
+                DanmakuItem(atMillis = 800L, text = "二次1", user = "丙", uid = 2003L),
+                DanmakuItem(atMillis = 900L, text = "二次2", user = "丙", uid = 2003L),
+            )
+            assertEquals(
+                listOf(2002L, 2003L),
+                BilibiliAvatarResolver.collectMissingUids(sampleItems, maxUids = 2),
+            )
+
+            // 2) parseMultipleResponse：升级 http→https、过滤非法域名与非 0 code
+            val rawResp = JSONObject()
+                .put("code", 0)
+                .put(
+                    "data",
+                    JSONObject()
+                        .put("53128963", JSONObject().put("info", JSONObject().put("face", "http://i1.hdslb.com/bfs/face/a.webp")))
+                        .put("38304102", JSONObject().put("info", JSONObject().put("face", "https://evil.example.com/pwn.png")))
+                        .put("99999", JSONObject().put("info", JSONObject().put("face", ""))),
+                )
+                .toString()
+            val parsed = BilibiliAvatarResolver.parseMultipleResponse(rawResp)!!
+            assertEquals(mapOf(53128963L to "https://i1.hdslb.com/bfs/face/a.webp"), parsed)
+            assertNull(BilibiliAvatarResolver.parseMultipleResponse("""{"code":-400,"data":{}}"""))
+
+            // 3) >50 个 UID 自动按 50/批拆分，且二次查询命中内存/磁盘零网络请求
+            val batchSizes = mutableListOf<Int>()
+            val all65 = (10_001L..10_065L).toList()
+            val firstResolved = BilibiliAvatarResolver.resolveUids(
+                uids = all65,
+                cacheFile = cacheFile,
+            ) { batch ->
+                synchronized(batchSizes) { batchSizes += batch.size }
+                val data = JSONObject()
+                batch.forEach { uid ->
+                    data.put(uid.toString(), JSONObject().put("info", JSONObject().put("face", "https://i0.hdslb.com/bfs/face/$uid.jpg")))
+                }
+                JSONObject().put("code", 0).put("data", data).toString()
+            }
+            assertEquals(65, firstResolved.size)
+            assertEquals(listOf(15, 50), batchSizes.sorted())
+            assertTrue("解析后应持久化索引文件到磁盘", cacheFile.isFile && cacheFile.length() > 0L)
+
+            // 模拟重启清空内存后从同一磁盘文件重读：应零网络命中全部 65 人
+            BilibiliAvatarResolver.clearCache()
+            // clearCache 会删掉文件，重新验证持久化加载路径：先写一次再换路径指针重读
+            val cacheFile2 = File(tempRoot, "reload_cache.json")
+            BilibiliAvatarResolver.cacheFileOverride = cacheFile2
+            BilibiliAvatarResolver.resolveUids(listOf(53128963L, 38304102L), cacheFile = cacheFile2) { batch ->
+                val data = JSONObject()
+                batch.forEach { uid ->
+                    data.put(uid.toString(), JSONObject().put("info", JSONObject().put("face", "https://i0.hdslb.com/bfs/face/$uid.png")))
+                }
+                JSONObject().put("code", 0).put("data", data).toString()
+            }
+            // 用另一份副本路径触发 ensureDiskLoaded 从盘重载（非内存命中）
+            val reloadedCopy = File(tempRoot, "reloaded_copy.json")
+            cacheFile2.copyTo(reloadedCopy, overwrite = true)
+            var reloadFetchCalls = 0
+            val reloaded = BilibiliAvatarResolver.resolveUids(
+                uids = listOf(53128963L, 38304102L),
+                cacheFile = reloadedCopy,
+            ) {
+                reloadFetchCalls++
+                null
+            }
+            assertEquals("磁盘索引命中时不得再发网络请求", 0, reloadFetchCalls)
+            assertEquals("https://i0.hdslb.com/bfs/face/53128963.png", reloaded[53128963L])
+            assertEquals("https://i0.hdslb.com/bfs/face/38304102.png", reloaded[38304102L])
+
+            // 4) 单批超时/异常隔离：第 1 批抛 InterruptedIOException("timeout") 不得中止第 2 批，第 2 批结果照常返回并落盘
+            val isoCacheFile = File(tempRoot, "iso_timeout_cache.json")
+            BilibiliAvatarResolver.cacheFileOverride = isoCacheFile
+            val isoUids = (20_001L..20_060L).toList()
+            val isoResult = BilibiliAvatarResolver.resolveUids(
+                uids = isoUids,
+                cacheFile = isoCacheFile,
+            ) { batch ->
+                if (20_001L in batch) {
+                    throw java.io.InterruptedIOException("timeout")
+                }
+                val data = JSONObject()
+                batch.forEach { uid ->
+                    data.put(uid.toString(), JSONObject().put("info", JSONObject().put("face", "https://i0.hdslb.com/bfs/face/$uid.png")))
+                }
+                JSONObject().put("code", 0).put("data", data).toString()
+            }
+            assertEquals("第 1 批超时后第 2 批 10 人仍应成功解析并落盘", 10, isoResult.size)
+            assertTrue("部分成功批次应正常落盘", isoCacheFile.isFile && isoCacheFile.length() > 0L)
+        } finally {
+            BilibiliAvatarResolver.clearCache()
+            BilibiliAvatarResolver.cacheFileOverride = prevOverride
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `头像缓存统计与一键清空联动 bilibili_uid_faces 索引并支持 preloadSkiaChatAvatarsForItems`() = runBlocking {
+        val tempRoot = java.nio.file.Files.createTempDirectory("uid-cache-integration").toFile()
+        val prevAvatarOverride = EmoteImages.avatarCacheDirOverride
+        val prevBiliOverride = BilibiliAvatarResolver.cacheFileOverride
+        try {
+            val fakeRecordingsRoot = File(tempRoot, "LiveRecRecordings").apply { mkdirs() }
+            EmoteImages.avatarCacheDirOverride = null
+            BilibiliAvatarResolver.cacheFileOverride = null
+
+            val uidCacheFile = BilibiliAvatarResolver.defaultCacheFile(fakeRecordingsRoot)
+            val chatCacheDir = EmoteImages.defaultChatAvatarCacheDir(fakeRecordingsRoot).apply { mkdirs() }
+            val faceUrl = "https://i0.hdslb.com/bfs/face/skia_uid_778899.png"
+            val greenPng = org.jetbrains.skia.Surface.makeRasterN32Premul(32, 32).use { s ->
+                s.canvas.clear(0xFF00FF66.toInt())
+                s.makeImageSnapshot().encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+            }
+            File(chatCacheDir, EmoteImages.cacheName(faceUrl)).writeBytes(greenPng)
+
+            BilibiliAvatarResolver.resolveUids(listOf(778899L), cacheFile = uidCacheFile) {
+                JSONObject()
+                    .put("code", 0)
+                    .put("data", JSONObject().put("778899", JSONObject().put("info", JSONObject().put("face", faceUrl))))
+                    .toString()
+            }
+            assertTrue("UID 映射索引应落盘到录制盘同级目录", uidCacheFile.isFile && uidCacheFile.length() > 0L)
+
+            // 直接调用 preloadSkiaChatAvatarsForItems（全走本地缓存，零网络）验证 URL + uid 别名及释放安全
+            val skiaLoaded = EmoteImages.preloadSkiaChatAvatarsForItems(
+                items = listOf(DanmakuItem(atMillis = 500L, text = "压制测试", user = "绿光", uid = 778899L)),
+                sessionPlatform = PlatformId.BILIBILI,
+                cacheDir = chatCacheDir,
+                uidCacheFile = uidCacheFile,
+            )
+            val uidKey = EmoteImages.chatAvatarUidKey(778899L)
+            skiaLoaded.use { holder ->
+                assertTrue("Skia 预载应命中 URL 键", faceUrl in holder.images)
+                assertTrue("Skia 预载应命中 uid 别名键", uidKey in holder.images)
+                assertTrue("同图应复用同一 SkiaImage 实例", holder.images[faceUrl] === holder.images[uidKey])
+            }
+            assertTrue("释放后 SkiaImage 应已关闭", skiaLoaded.images[faceUrl]!!.isClosed)
+
+            val usageBefore = EmoteImages.inspectAvatarCacheUsage(fakeRecordingsRoot, includeLegacy = false)
+            assertEquals("统计应包含 1 张头像 + 1 个 UID 索引文件", 2, usageBefore.totalFiles)
+            assertTrue(usageBefore.totalBytes > uidCacheFile.length())
+
+            val clearReport = EmoteImages.clearAvatarCaches(fakeRecordingsRoot, includeLegacy = false)
+            assertEquals("一键清空应删掉头像缩图与 UID 索引共 2 个文件", 2, clearReport.deletedFiles)
+            assertEquals(0, clearReport.remainingFiles)
+            assertFalse("UID 索引文件应已被彻底删除", uidCacheFile.exists())
+            assertTrue(
+                "清空后内存 UID 缓存也应同步失效",
+                BilibiliAvatarResolver.cachedFaceUrls(listOf(778899L), cacheFile = uidCacheFile).isEmpty(),
+            )
+        } finally {
+            BilibiliAvatarResolver.clearCache()
+            BilibiliAvatarResolver.cacheFileOverride = prevBiliOverride
+            EmoteImages.avatarCacheDirOverride = prevAvatarOverride
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `聊天流头像按 UID 别名补齐真实位图、Skia 压制支持 UID 回退且同图多键安全释放`() = runBlocking {
+        val tempRoot = java.nio.file.Files.createTempDirectory("chat-avatar-uid-fallback").toFile()
+        val prevBiliOverride = BilibiliAvatarResolver.cacheFileOverride
+        try {
+            val chatCacheDir = File(tempRoot, "chat_avatars").apply { mkdirs() }
+            val uidCacheFile = File(tempRoot, BilibiliAvatarResolver.CACHE_FILE_NAME)
+            BilibiliAvatarResolver.cacheFileOverride = uidCacheFile
+
+            // 预置一张纯亮青色 32×32 PNG 到本地头像缓存，全程离线不访问网络
+            val faceUrl = "https://i0.hdslb.com/bfs/face/uid_test_53128963.png"
+            val cyanPng = org.jetbrains.skia.Surface.makeRasterN32Premul(32, 32).use { s ->
+                s.canvas.clear(0xFF00E5FF.toInt())
+                s.makeImageSnapshot().encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)!!.bytes
+            }
+            File(chatCacheDir, EmoteImages.cacheName(faceUrl)).writeBytes(cyanPng)
+
+            val oldBiliItem = DanmakuItem(
+                atMillis = 1_200L,
+                text = "旧录播无face字段但有真实UID",
+                user = "雪墨染",
+                uid = 53128963L,
+                userFaceUrl = null,
+            )
+            assertEquals(53128963L, DanmakuChatLayout.resolveChatAvatar(oldBiliItem)?.uid)
+
+            // 1) 非 B 站平台绝不调用 B 站 UID 批量接口
+            var douyinFetchCount = 0
+            val douyinResult = EmoteImages.preloadProgressiveChatAvatarsForItems(
+                items = listOf(oldBiliItem),
+                sessionPlatform = PlatformId.DOUYIN,
+                cacheDir = chatCacheDir,
+                uidCacheFile = uidCacheFile,
+                fetchUidBatch = {
+                    douyinFetchCount++
+                    null
+                },
+                onUpdate = {},
+            )
+            assertEquals("非 B 站平台不得触发 B 站 UID 解析", 0, douyinFetchCount)
+            assertTrue(douyinResult.isEmpty())
+
+            // 2) B 站平台自动通过 UID 解析并同时暴露 URL 键与 uid:<id> 别名（共享同一位图对象）
+            var latestSnapshot: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap()
+            val biliResult = EmoteImages.preloadProgressiveChatAvatarsForItems(
+                items = listOf(oldBiliItem),
+                sessionPlatform = PlatformId.BILIBILI,
+                cacheDir = chatCacheDir,
+                uidCacheFile = uidCacheFile,
+                fetchUidBatch = {
+                    JSONObject()
+                        .put("code", 0)
+                        .put(
+                            "data",
+                            JSONObject().put(
+                                "53128963",
+                                JSONObject().put("info", JSONObject().put("face", faceUrl)),
+                            ),
+                        )
+                        .toString()
+                },
+                onUpdate = { latestSnapshot = it },
+            )
+            val uidKey = EmoteImages.chatAvatarUidKey(53128963L)
+            assertTrue("应包含真实 URL 键", faceUrl in biliResult)
+            assertTrue("应包含 uid:<id> 回退别名键", uidKey in biliResult)
+            assertTrue("同一用户 URL 与 uid 别名应共享同一 ImageBitmap 实例", biliResult[faceUrl] === biliResult[uidKey])
+            assertTrue("onUpdate 终态回调应包含 uid 别名", uidKey in latestSnapshot)
+
+            // 3) Skia 压制端：仅提供 uid:<id> 键且 item.userFaceUrl==null 时应真实绘出青色头像，且多键同图 close() 零异常
+            val skiaImg = org.jetbrains.skia.Image.makeFromEncoded(cyanPng)
+            val loaded = LoadedSkiaEmotes(mapOf(faceUrl to skiaImg, uidKey to skiaImg))
+            loaded.use { holder ->
+                DanmakuOverlayRenderer(
+                    videoWidth = 640,
+                    videoHeight = 360,
+                    items = listOf(oldBiliItem),
+                    emoteImages = emptyMap(),
+                    style = DanmakuStyleConfig(
+                        displayMode = DanmakuDisplayMode.CHAT_STREAM,
+                        chatShowAvatar = true,
+                        chatEnterAnim = false,
+                    ),
+                    sessionPlatform = PlatformId.BILIBILI,
+                    preloadMissingScAvatars = false,
+                    chatAvatars = holder.images,
+                ).use { renderer ->
+                    val pixels = renderer.snapshotPixels(1_800L)
+                    var cyanPixels = 0
+                    for (i in pixels.indices step 4) {
+                        val b = pixels[i].toInt() and 0xFF
+                        val g = pixels[i + 1].toInt() and 0xFF
+                        val r = pixels[i + 2].toInt() and 0xFF
+                        val a = pixels[i + 3].toInt() and 0xFF
+                        if (a > 180 && r < 40 && g > 180 && b > 180) cyanPixels++
+                    }
+                    assertTrue("Skia 聊天流应通过 uid 别名真实绘出青色用户头像，实际命中像素=$cyanPixels", cyanPixels > 25)
+                }
+            }
+            assertTrue("LoadedSkiaEmotes 关闭后底层 SkiaImage 应安全释放", skiaImg.isClosed)
+        } finally {
+            BilibiliAvatarResolver.clearCache()
+            BilibiliAvatarResolver.cacheFileOverride = prevBiliOverride
+            tempRoot.deleteRecursively()
         }
     }
 }

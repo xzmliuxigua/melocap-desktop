@@ -103,6 +103,8 @@ fun PlayerSurface(
     danmakuTopInset: Float = 0f,
     /** 弹幕表情图：url -> 位图。空表时所有弹幕都按纯文字画。 */
     emoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
+    /** 聊天流用户头像图：url -> 64px 缩图。空表或缺失时自动回退彩色首字圆形头像。 */
+    avatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     /** 统一弹幕样式配置（非空时完全接管字号、不透明度、区域、速度与常规/SC 开关，与硬压制 1:1 对齐）。 */
     danmakuStyle: DanmakuStyleConfig? = null,
     sessionPlatform: PlatformId? = null,
@@ -181,6 +183,7 @@ fun PlayerSurface(
                     viewportRect = viewportRect,
                     style = effectiveStyle,
                     emoteBitmaps = emoteBitmaps,
+                    avatarBitmaps = avatarBitmaps,
                     sessionPlatform = sessionPlatform,
                     includeGifts = giftBannersEnabled,
                     showSampleWhenEmpty = chatShowSampleWhenEmpty,

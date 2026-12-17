@@ -374,9 +374,17 @@ fun PlayerScreen(
     }
     fun startChatAdjust() {
         if (playbackSourceAlreadyBurned) return
-        subtitleAdjusting = false
-        draftSubtitleStyle = null
-        settingsOpen = false
+        if (subtitleAdjusting) {
+            val pending = draftSubtitleStyle
+            if (pending != null && pending.sanitized() != config.subtitleStyle.sanitized()) {
+                MonitorHost.store.updateConfig { it.copy(subtitleStyle = pending.sanitized()) }
+            }
+            draftSubtitleStyle = null
+            subtitleAdjusting = false
+        }
+        if (settingsOpen) {
+            settingsInitialTab = PlayerSettingsTab.DANMAKU
+        }
         danmakuOn = true
         val initial = if (danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
             danmakuStyle
@@ -422,6 +430,52 @@ fun PlayerScreen(
             draftSubtitleStyle = null
             clipAutoRecognizeSubtitles = false
             reopenClipConfirmAfterStyle = false
+            if (settingsInitialTab == PlayerSettingsTab.SUBTITLE) {
+                settingsInitialTab = PlayerSettingsTab.DANMAKU
+            }
+        }
+    }
+    fun commitPendingSubtitleDraft(showToast: Boolean = false) {
+        val pending = draftSubtitleStyle
+        val saved = (pending ?: config.subtitleStyle).sanitized()
+        if (pending != null && saved != config.subtitleStyle.sanitized()) {
+            MonitorHost.store.updateConfig { it.copy(subtitleStyle = saved) }
+        }
+        draftSubtitleStyle = null
+        if (showToast) showHud("字幕样式与位置已保存", false)
+    }
+    fun openSidebarTab(tab: PlayerSettingsTab) {
+        val resolvedTab = if (tab == PlayerSettingsTab.SUBTITLE && !allowSubtitleTools) {
+            PlayerSettingsTab.DANMAKU
+        } else {
+            tab
+        }
+        highlightsOpen = false
+        if (resolvedTab == PlayerSettingsTab.SUBTITLE) {
+            finishChatAdjust(commit = true)
+            draftSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
+            subtitleAdjusting = true
+        } else if (subtitleAdjusting) {
+            commitPendingSubtitleDraft(showToast = false)
+            subtitleAdjusting = false
+        }
+        settingsInitialTab = resolvedTab
+        settingsOpen = true
+    }
+    fun closeSidebar(saveSubtitleDraft: Boolean = true) {
+        settingsTextEditing = false
+        settingsOpen = false
+        if (subtitleAdjusting) {
+            if (saveSubtitleDraft) {
+                commitPendingSubtitleDraft(showToast = false)
+            } else {
+                draftSubtitleStyle = null
+            }
+            subtitleAdjusting = false
+        }
+        if (reopenClipConfirmAfterStyle) {
+            reopenClipConfirmAfterStyle = false
+            clipConfirm = true
         }
     }
     val subtitleEngineState by produceState(
@@ -484,6 +538,7 @@ fun PlayerScreen(
     }
     var emoteBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var giftIconBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var chatAvatarBitmaps by remember(controller) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     LaunchedEffect(controller, sessionDir, resolvedPlatform, resolvedFfmpegPath, reloadNonce) {
         val dir = sessionDir
         if (dir == null) {
@@ -550,6 +605,25 @@ fun PlayerScreen(
             } catch (e: Exception) {
                 AppLog.w("PlayerScreen", "加载礼物图标失败：${e.message}")
             }
+        }
+    }
+
+    val needChatAvatars = danmakuOn &&
+        activeDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+        activeDanmakuStyle.chatShowAvatar
+    LaunchedEffect(controller, loadedDanmaku, sessionPlatform, needChatAvatars) {
+        if (!needChatAvatars || loadedDanmaku.isEmpty()) return@LaunchedEffect
+        try {
+            EmoteImages.preloadProgressiveChatAvatarsForItems(
+                items = loadedDanmaku,
+                sessionPlatform = sessionPlatform,
+            ) { snapshot ->
+                chatAvatarBitmaps = snapshot
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w("PlayerScreen", "加载聊天流头像失败：${e.message}")
         }
     }
 
@@ -668,8 +742,14 @@ fun PlayerScreen(
             fullscreen = next
         }
     }
+    val latestSubtitleAdjusting by rememberUpdatedState(subtitleAdjusting)
+    val latestDraftSubtitleStyle by rememberUpdatedState(draftSubtitleStyle)
     val exitPlayer: () -> Unit = {
         finishChatAdjust(commit = true)
+        if (subtitleAdjusting) {
+            commitPendingSubtitleDraft(showToast = false)
+            subtitleAdjusting = false
+        }
         if (fullscreen) applyFullscreen(false)
         onBack()
     }
@@ -679,6 +759,14 @@ fun PlayerScreen(
         onDispose {
             if (latestChatAdjusting) {
                 latestDraftDanmakuStyle?.let { updateDanmakuStyle(it) }
+            }
+            if (latestSubtitleAdjusting) {
+                latestDraftSubtitleStyle?.let { pending ->
+                    val saved = pending.sanitized()
+                    if (saved != MonitorHost.store.config.value.subtitleStyle.sanitized()) {
+                        MonitorHost.store.updateConfig { it.copy(subtitleStyle = saved) }
+                    }
+                }
             }
             if (fullscreen) {
                 windowState?.let {
@@ -811,10 +899,175 @@ fun PlayerScreen(
     }
 
     val consumedPlayerDownKeys = remember { HashSet<Key>() }
-    Row(Modifier.fillMaxSize()) {
-    Box(
+    val topBar: @Composable () -> Unit = {
+        // ---- 标题与窗口控制区（始终全宽置顶，打开侧边栏时窗口控制键固定在整窗右上角不裁切）----
+        if (controlsVisible) {
+            val topCapsuleShape = RoundedCornerShape(16.dp)
+            val topCapsuleContent: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(topCapsuleShape)
+                            .background(Color(0xCC12141C))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlayerIconButton(
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            onClick = exitPlayer,
+                            contentDescription = "返回",
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            val meta = buildString {
+                                subtitle?.let { append(it) }
+                                if (state.segmentCount > 1) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
+                                }
+                                if (state.media.width > 0) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("${state.media.width}×${state.media.height}")
+                                }
+                            }
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    text = meta,
+                                    color = Color.White.copy(alpha = 0.84f),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        PlayerTopBarSubtitleActions(
+                            allowSubtitleTools = allowSubtitleTools,
+                            hasSubtitles = subtitleCues.isNotEmpty(),
+                            subtitleEnabled = config.subtitleEnabled,
+                            subtitleAdjusting = subtitleAdjusting,
+                            onOpenSubtitles = { if (allowSubtitleTools) subtitleOpen = true },
+                            onAdjustSubtitleStyle = {
+                                if (allowSubtitleTools) {
+                                    if (settingsOpen && settingsInitialTab == PlayerSettingsTab.SUBTITLE) {
+                                        closeSidebar(saveSubtitleDraft = true)
+                                    } else {
+                                        openSidebarTab(PlayerSettingsTab.SUBTITLE)
+                                    }
+                                }
+                            },
+                            onToggleSubtitles = {
+                                MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
+                            },
+                        )
+                        if (allowSubtitleTools || subtitleCues.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        PlayerAiHighlightsAction {
+                            closeSidebar(saveSubtitleDraft = true)
+                            controller?.pause()
+                            highlightsOpen = true
+                        }
+                        if (rawDanmaku.isNotEmpty()) {
+                            PlayerDanmakuQuickControls(
+                                enabled = liveDanmakuEnabled,
+                                style = activeDanmakuStyle,
+                                filter = danmakuFilter,
+                                filteredCount = danmaku.size,
+                                rawCount = rawDanmaku.size,
+                                onToggleEnabled = {
+                                    val nextEnabled = !danmakuOn && !playbackSourceAlreadyBurned
+                                    if (!nextEnabled) finishChatAdjust(commit = true)
+                                    danmakuOn = nextEnabled
+                                },
+                                onOpenDanmakuSettings = {
+                                    if (settingsOpen && (settingsInitialTab == PlayerSettingsTab.DANMAKU || settingsInitialTab == PlayerSettingsTab.FILTER)) {
+                                        closeSidebar(saveSubtitleDraft = true)
+                                    } else {
+                                        openSidebarTab(PlayerSettingsTab.DANMAKU)
+                                    }
+                                },
+                                chatAdjusting = chatAdjusting,
+                                onAdjustChatLayout = if (!playbackSourceAlreadyBurned) {
+                                    {
+                                        if (chatAdjusting) finishChatAdjust(commit = true) else startChatAdjust()
+                                    }
+                                } else null,
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        PlayerIconButton(
+                            icon = Icons.Default.Info,
+                            onClick = { mediaInfoOpen = true },
+                            active = mediaInfoOpen,
+                            contentDescription = "视频属性与诊断（I）",
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        PlayerIconButton(
+                            icon = Icons.Default.Settings,
+                            onClick = {
+                                if (settingsOpen) {
+                                    closeSidebar(saveSubtitleDraft = true)
+                                } else {
+                                    val defaultTab = if (rawDanmaku.isEmpty() && allowSubtitleTools) {
+                                        PlayerSettingsTab.SUBTITLE
+                                    } else {
+                                        PlayerSettingsTab.DANMAKU
+                                    }
+                                    openSidebarTab(defaultTab)
+                                }
+                            },
+                            active = settingsOpen,
+                            contentDescription = "弹幕与字幕调整",
+                        )
+                        if (!fullscreen && LocalWindowChromeActions.current != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            WindowCaptionButtons(onDarkSurface = true)
+                        }
+                    }
+                }
+            }
+            if (!fullscreen) {
+                WindowDragHandleArea(
+                    modifier = Modifier.fillMaxWidth(),
+                    onDoubleClick = windowState?.let { ws ->
+                        {
+                            ws.placement = if (ws.placement == WindowPlacement.Maximized) {
+                                WindowPlacement.Floating
+                            } else {
+                                WindowPlacement.Maximized
+                            }
+                        }
+                    },
+                ) {
+                    topCapsuleContent()
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    topCapsuleContent()
+                }
+            }
+        }
+    }
+
+    // 快捷键监听与焦点挂载在外层全屏容器上，确保焦点在右侧停靠侧边栏时 Esc 与控播键仍正常响应（输入态按规则隔离）。
+    Column(
         modifier = Modifier
-            .weight(1f).fillMaxHeight()
+            .fillMaxSize()
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (shouldIgnorePlayerShortcutKey(settingsOpen, settingsTextEditing, event.key)) {
@@ -899,15 +1152,10 @@ fun PlayerScreen(
                             mediaInfoOpen -> mediaInfoOpen = false
                             chatAdjusting -> finishChatAdjust(commit = true)
                             allowSubtitleTools && subtitleAdjusting -> {
-                                draftSubtitleStyle = null
-                                subtitleAdjusting = false
-                                if (reopenClipConfirmAfterStyle) {
-                                    reopenClipConfirmAfterStyle = false
-                                    clipConfirm = true
-                                }
+                                closeSidebar(saveSubtitleDraft = !reopenClipConfirmAfterStyle)
                             }
                             highlightsOpen -> highlightsOpen = false
-                            settingsOpen -> settingsOpen = false
+                            settingsOpen -> closeSidebar(saveSubtitleDraft = true)
                             giftHighlightsMenuOpen -> giftHighlightsMenuOpen = false
                             bookmarkMenuOpen -> bookmarkMenuOpen = false
                             speedMenuOpen -> speedMenuOpen = false
@@ -927,6 +1175,14 @@ fun PlayerScreen(
                 notifyPointerActivity()
             },
     ) {
+    topBar()
+    Row(Modifier.weight(1f).fillMaxWidth()) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .background(Color.Black),
+    ) {
         val activeSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
         val videoContent: @Composable BoxScope.() -> Unit = {
             // PlayerViewportLayout 已为控制栏预留独立空间，浮层无需再额外避让控制栏。
@@ -937,6 +1193,7 @@ fun PlayerScreen(
                 media = state.media,
                 danmaku = danmaku,
                 emoteBitmaps = emoteBitmaps,
+                avatarBitmaps = chatAvatarBitmaps,
                 sessionPlatform = sessionPlatform,
                 danmakuEnabled = liveDanmakuEnabled,
                 superChatEnabled = liveSuperChatEnabled && hasSuperChat,
@@ -962,8 +1219,8 @@ fun PlayerScreen(
                 ) {
                     Text(
                         "当前播放已压制弹幕成片，已自动隐藏实时叠层防重影",
-                        color = Color.White.copy(alpha = 0.86f),
-                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontSize = 12.sp,
                     )
                 }
             }
@@ -1162,153 +1419,6 @@ fun PlayerScreen(
             }
         }
 
-        val topBar: @Composable () -> Unit = {
-            // ---- 标题与窗口控制区 ----
-            if (controlsVisible) {
-                val topCapsuleShape = RoundedCornerShape(16.dp)
-                val topCapsuleContent: @Composable () -> Unit = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(topCapsuleShape)
-                                .background(Color(0xCC12141C))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PlayerIconButton(
-                                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                onClick = exitPlayer,
-                                contentDescription = "返回",
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = title,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                val meta = buildString {
-                                    subtitle?.let { append(it) }
-                                    if (state.segmentCount > 1) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
-                                    }
-                                    if (state.media.width > 0) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("${state.media.width}×${state.media.height}")
-                                    }
-                                }
-                                if (meta.isNotEmpty()) {
-                                    Text(
-                                        text = meta,
-                                        color = Color.White.copy(alpha = 0.58f),
-                                        fontSize = 10.sp,
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            PlayerTopBarSubtitleActions(
-                                allowSubtitleTools = allowSubtitleTools,
-                                hasSubtitles = subtitleCues.isNotEmpty(),
-                                subtitleEnabled = config.subtitleEnabled,
-                                subtitleAdjusting = subtitleAdjusting,
-                                onOpenSubtitles = { if (allowSubtitleTools) subtitleOpen = true },
-                                onAdjustSubtitleStyle = {
-                                    if (allowSubtitleTools) {
-                                        finishChatAdjust(commit = true)
-                                        draftSubtitleStyle = config.subtitleStyle
-                                        subtitleAdjusting = true
-                                    }
-                                },
-                                onToggleSubtitles = {
-                                    MonitorHost.store.updateConfig { it.copy(subtitleEnabled = !config.subtitleEnabled) }
-                                },
-                            )
-                            if (allowSubtitleTools || subtitleCues.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            PlayerAiHighlightsAction { controller?.pause(); highlightsOpen = true }
-                            if (rawDanmaku.isNotEmpty()) {
-                                PlayerDanmakuQuickControls(
-                                    enabled = liveDanmakuEnabled,
-                                    style = activeDanmakuStyle,
-                                    filter = danmakuFilter,
-                                    filteredCount = danmaku.size,
-                                    rawCount = rawDanmaku.size,
-                                    onToggleEnabled = {
-                                        val nextEnabled = !danmakuOn && !playbackSourceAlreadyBurned
-                                        if (!nextEnabled) finishChatAdjust(commit = true)
-                                        danmakuOn = nextEnabled
-                                    },
-                                    onOpenDanmakuSettings = {
-                                        finishChatAdjust(commit = true)
-                                        settingsInitialTab = PlayerSettingsTab.DANMAKU
-                                        settingsOpen = true
-                                    },
-                                    chatAdjusting = chatAdjusting,
-                                    onAdjustChatLayout = if (!playbackSourceAlreadyBurned) {
-                                        {
-                                            if (chatAdjusting) finishChatAdjust(commit = true) else startChatAdjust()
-                                        }
-                                    } else null,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                            }
-                            PlayerIconButton(
-                                icon = Icons.Default.Info,
-                                onClick = { mediaInfoOpen = true },
-                                active = mediaInfoOpen,
-                                contentDescription = "视频属性与诊断（I）",
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            PlayerIconButton(
-                                icon = Icons.Default.Settings,
-                                onClick = {
-                                    finishChatAdjust(commit = true)
-                                    settingsInitialTab = PlayerSettingsTab.PLAYBACK
-                                    settingsOpen = true
-                                },
-                                contentDescription = "播放设置",
-                            )
-                            if (!fullscreen && LocalWindowChromeActions.current != null) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                WindowCaptionButtons(onDarkSurface = true)
-                            }
-                        }
-                    }
-                }
-                if (!fullscreen) {
-                    WindowDragHandleArea(
-                        modifier = Modifier.fillMaxWidth(),
-                        onDoubleClick = windowState?.let { ws ->
-                            {
-                                ws.placement = if (ws.placement == WindowPlacement.Maximized) {
-                                    WindowPlacement.Floating
-                                } else {
-                                    WindowPlacement.Maximized
-                                }
-                            }
-                        },
-                    ) {
-                        topCapsuleContent()
-                    }
-                } else {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        topCapsuleContent()
-                    }
-                }
-            }
-        }
-
         val bottomBar: @Composable () -> Unit = {
             // ---- 进度、切片与播放控制区 ----
             if (controlsVisible) {
@@ -1416,20 +1526,34 @@ fun PlayerScreen(
                                 DropdownMenu(
                                     expanded = giftHighlightsMenuOpen,
                                     onDismissRequest = { giftHighlightsMenuOpen = false },
+                                    shape = RoundedCornerShape(12.dp),
+                                    containerColor = Color(0xF21B1E28),
+                                    tonalElevation = 0.dp,
+                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                                 ) {
                                     giftMarkers.forEach { marker ->
                                         DropdownMenuItem(
                                             text = {
                                                 Column {
-                                                    Text(marker.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, fontSize = 12.sp)
-                                                    Text("${formatPlayerClock(marker.atMillis)} · ${marker.subtitle}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        marker.title,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                        fontSize = 12.5.sp,
+                                                        color = Color.White.copy(alpha = 0.95f),
+                                                    )
+                                                    Text(
+                                                        "${formatPlayerClock(marker.atMillis)} · ${marker.subtitle}",
+                                                        fontSize = 11.5.sp,
+                                                        color = Color(0xFFC4CCD9),
+                                                    )
                                                 }
                                             },
                                             leadingIcon = {
                                                 androidx.compose.material3.Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp), tint = EditorColors.Accent)
                                             },
                                             trailingIcon = {
-                                                Text("切高光", color = EditorColors.Accent, fontSize = 10.sp)
+                                                Text("切高光", color = EditorColors.Accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                             },
                                             onClick = {
                                                 triggerPresetGiftClip(marker.clipStartMs, marker.clipEndMs, marker.atMillis)
@@ -1565,7 +1689,7 @@ fun PlayerScreen(
             }
         }
 
-        PlayerViewportLayout(topBar = topBar, bottomBar = bottomBar, content = videoContent)
+        PlayerViewportLayout(topBar = {}, bottomBar = bottomBar, content = videoContent)
 
         // ---- 切片确认导出弹窗 ----
         if (clipConfirm) {
@@ -1606,8 +1730,7 @@ fun PlayerScreen(
                         controller?.pause()
                         clipConfirm = false
                         reopenClipConfirmAfterStyle = true
-                        draftSubtitleStyle = config.subtitleStyle
-                        subtitleAdjusting = true
+                        openSidebarTab(PlayerSettingsTab.SUBTITLE)
                     }
                 } else null,
                 onOpenSubtitleConfig = if (allowSubtitleTools) { { subtitleOpen = true } } else null,
@@ -1680,13 +1803,13 @@ fun PlayerScreen(
                 Text(
                     text = "${activeQuickClipJob.message ?: "正在导出切片…"}  $pct%",
                     color = Color.White,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     style = com.liverec.desktop.ui.theme.TabularNumberStyle,
                 )
                 Text(
                     text = "查看队列",
                     color = EditorColors.Accent,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1699,7 +1822,7 @@ fun PlayerScreen(
                 Text(
                     text = "取消",
                     color = StatusColors.Error,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
@@ -1725,33 +1848,6 @@ fun PlayerScreen(
         if (allowSubtitleTools && subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(files, sessionDir,
             onDismiss = { subtitleOpen = false }, onChanged = { subtitleRevision++ })
 
-        if (allowSubtitleTools && subtitleAdjusting) {
-            SubtitleStylePanel(
-                style = activeSubtitleStyle,
-                onChange = { draftSubtitleStyle = it },
-                onSave = {
-                    val savedStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
-                    MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
-                    draftSubtitleStyle = null
-                    subtitleAdjusting = false
-                    if (reopenClipConfirmAfterStyle) {
-                        reopenClipConfirmAfterStyle = false
-                        clipConfirm = true
-                    }
-                    showHud("字幕样式与位置已保存", false)
-                },
-                onCancel = {
-                    draftSubtitleStyle = null
-                    subtitleAdjusting = false
-                    if (reopenClipConfirmAfterStyle) {
-                        reopenClipConfirmAfterStyle = false
-                        clipConfirm = true
-                    }
-                },
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
-        }
-
         if (mediaInfoOpen) {
             PlayerMediaInfoDialogSlot(
                 title = title,
@@ -1775,96 +1871,81 @@ fun PlayerScreen(
                 onDismiss = { mediaInfoOpen = false },
             )
         }
-
-        // ---- 设置菜单 ----
-        if (settingsOpen) {
-            PlayerSettingsSheet(
-                resizeMode = resizeMode,
-                rotation = rotation,
-                mirror = mirror,
-                zoom = zoom,
-                night = night,
-                warm = warm,
-                danmakuOn = liveDanmakuEnabled,
-                danmakuStyle = danmakuStyle,
-                danmakuFilter = danmakuFilter,
-                giftBannersOn = liveGiftBannersEnabled,
-                onGiftBannersOn = { giftBannersOn = it && !playbackSourceAlreadyBurned },
-                hasGiftBanners = hasGiftBanners && !playbackSourceAlreadyBurned,
-                superChatOn = liveSuperChatEnabled,
-                onSuperChatOn = { superChatOn = it && !playbackSourceAlreadyBurned },
-                hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
-                timeDisplay = timeDisplay,
-                nudgeStep = nudgeStepSpec.preset,
-                sleepTimer = sleepTimerSpec.preset,
-                customNudgeSeconds = nudgeStepSpec.effectiveCustomSeconds,
-                customSleepMinutes = sleepTimerSpec.effectiveCustomMinutes,
-                abRepeatActive = state.abRepeat.isActive,
-                onResizeMode = { resizeMode = it },
-                onRotation = { rotation = it },
-                onMirror = { mirror = it },
-                onZoom = { zoom = it },
-                onNight = { night = it },
-                onWarm = { warm = it },
-                onDanmakuOn = { danmakuOn = it && !playbackSourceAlreadyBurned },
-                onDanmakuStyleChange = updateDanmakuStyle,
-                onDanmakuFilterChange = updateDanmakuFilter,
-                onTimeDisplay = { timeDisplay = it },
-                onNudgeStep = {
-                    nudgeStepSpec = PlaybackNudgeStepSpec.preset(it)
-                    showHud("快进步长：${it.buttonText}", false)
-                },
-                onCustomNudgeSeconds = { sec ->
-                    val next = PlaybackNudgeStepSpec.custom(sec)
-                    nudgeStepSpec = next
-                    showHud("快进步长：${next.buttonText}", false)
-                },
-                onSleepTimer = {
-                    sleepTimerSpec = PlaybackSleepTimerSpec.preset(it)
-                    sleepTimerNonce++
-                    val msg = when (it) {
-                        PlaybackSleepTimer.OFF -> "已关闭睡眠定时"
-                        PlaybackSleepTimer.END_OF_SEGMENT -> "睡眠定时：本段播完后暂停"
-                        else -> "睡眠定时：${it.label}后自动暂停"
+    }
+    // ---- 右侧常驻停靠侧边栏（完全不遮挡左侧完整视频画面）----
+    if (settingsOpen) {
+        val subtitleDirty = draftSubtitleStyle != null &&
+            draftSubtitleStyle!!.sanitized() != config.subtitleStyle.sanitized()
+        PlayerAdjustSidebar(
+            danmakuOn = liveDanmakuEnabled,
+            danmakuStyle = activeDanmakuStyle,
+            danmakuFilter = danmakuFilter,
+            onDanmakuOn = { enabled ->
+                val next = enabled && !playbackSourceAlreadyBurned
+                if (!next) finishChatAdjust(commit = true)
+                danmakuOn = next
+            },
+            onDanmakuStyleChange = { next ->
+                val clean = next.sanitized()
+                if (chatAdjusting) {
+                    if (clean.displayMode != DanmakuDisplayMode.CHAT_STREAM) {
+                        finishChatAdjust(commit = false)
+                    } else {
+                        draftDanmakuStyle = clean
                     }
-                    showHud(msg, false)
-                },
-                onCustomSleepMinutes = { min ->
-                    val next = PlaybackSleepTimerSpec.custom(min)
-                    sleepTimerSpec = next
-                    sleepTimerNonce++
-                    showHud("睡眠定时：${next.label}后自动暂停", false)
-                },
-                onClearAbRepeat = { controller?.clearAbRepeat() },
-                onDismiss = {
-                    settingsTextEditing = false
+                }
+                updateDanmakuStyle(clean)
+            },
+            onDanmakuFilterChange = updateDanmakuFilter,
+            onStartChatAdjust = if (!playbackSourceAlreadyBurned) {
+                { startChatAdjust() }
+            } else null,
+            giftBannersOn = liveGiftBannersEnabled,
+            onGiftBannersOn = { giftBannersOn = it && !playbackSourceAlreadyBurned },
+            hasGiftBanners = hasGiftBanners && !playbackSourceAlreadyBurned,
+            superChatOn = liveSuperChatEnabled,
+            onSuperChatOn = { superChatOn = it && !playbackSourceAlreadyBurned },
+            hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
+            filteredDanmakuCount = danmaku.size,
+            rawDanmakuCount = rawDanmaku.size,
+            allowSubtitleTools = allowSubtitleTools,
+            subtitleEnabled = config.subtitleEnabled,
+            onSubtitleEnabled = { enabled ->
+                MonitorHost.store.updateConfig { it.copy(subtitleEnabled = enabled) }
+            },
+            subtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle).sanitized(),
+            onSubtitleStyleChange = { next ->
+                draftSubtitleStyle = next.sanitized()
+                if (!subtitleAdjusting && allowSubtitleTools) subtitleAdjusting = true
+            },
+            onSaveSubtitleStyle = {
+                commitPendingSubtitleDraft(showToast = true)
+                if (reopenClipConfirmAfterStyle) {
+                    reopenClipConfirmAfterStyle = false
+                    subtitleAdjusting = false
                     settingsOpen = false
-                },
-                onTextEditingChange = { settingsTextEditing = it },
-                boostSpeed = boostSpeed,
-                onBoostSpeed = { boostSpeed = it },
-                onOpenSubtitleStyle = if (allowSubtitleTools) {
-                    {
-                        finishChatAdjust(commit = true)
-                        draftSubtitleStyle = config.subtitleStyle
-                        subtitleAdjusting = true
-                    }
-                } else null,
-                onStartChatAdjust = if (!playbackSourceAlreadyBurned) {
-                    { startChatAdjust() }
-                } else null,
-                onOpenMediaInfo = { mediaInfoOpen = true },
-                initialTab = settingsInitialTab,
-                filteredDanmakuCount = danmaku.size,
-                rawDanmakuCount = rawDanmaku.size,
-            )
-        }
+                    clipConfirm = true
+                }
+            },
+            onResetSubtitleDraft = {
+                draftSubtitleStyle = config.subtitleStyle
+            },
+            subtitleDirty = subtitleDirty,
+            onOpenSubtitleManager = if (allowSubtitleTools) {
+                { subtitleOpen = true }
+            } else null,
+            activeTab = settingsInitialTab,
+            onActiveTabChange = { openSidebarTab(it) },
+            onDismiss = { closeSidebar(saveSubtitleDraft = true) },
+            onTextEditingChange = { settingsTextEditing = it },
+        )
     }
     if (highlightsOpen) {
         com.liverec.desktop.ui.components.HighlightAnalysisDialog(files, sessionDir,
             onDismiss = { highlightsOpen = false },
             onPreview = { controller?.seekTo(it.startMillis) },
             docked = true, modifier = Modifier.width(310.dp).fillMaxHeight())
+    }
     }
     }
 
@@ -1918,6 +1999,7 @@ private fun PlayerVideoLayer(
     media: MediaInfo,
     danmaku: List<DanmakuItem>,
     emoteBitmaps: Map<String, ImageBitmap>,
+    avatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     sessionPlatform: PlatformId?,
     danmakuEnabled: Boolean,
     superChatEnabled: Boolean,
@@ -1945,6 +2027,7 @@ private fun PlayerVideoLayer(
         positionMillis = 0L,
         danmaku = danmaku,
         emoteBitmaps = emoteBitmaps,
+        avatarBitmaps = avatarBitmaps,
         sessionPlatform = sessionPlatform,
         danmakuEnabled = danmakuEnabled,
         danmakuStyle = danmakuStyle,

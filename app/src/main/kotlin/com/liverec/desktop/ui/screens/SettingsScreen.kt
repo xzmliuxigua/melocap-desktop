@@ -63,9 +63,11 @@ import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.data.*
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.player.DANMAKU_FONT_SCALE_PRESETS
@@ -2220,6 +2222,34 @@ internal fun DanmakuSettingsTab(
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
             var previewDraftStyle by remember(safeStyle) { mutableStateOf(safeStyle) }
+            var previewBrightScene by remember { mutableStateOf(false) }
+            var previewPlayheadMs by remember { mutableStateOf(3_600L) }
+            var lastReplayedAnim by remember { mutableStateOf(safeStyle.effectiveChatEnterAnim) }
+            var advancedChatExpanded by remember { mutableStateOf(false) }
+
+            // 切换出场动效时，在 16:9 预览舞台回放一次末条入场动画（空闲零开销）
+            LaunchedEffect(previewDraftStyle.effectiveChatEnterAnim) {
+                val anim = previewDraftStyle.effectiveChatEnterAnim
+                if (anim == lastReplayedAnim) return@LaunchedEffect
+                lastReplayedAnim = anim
+                val animDuration = DanmakuChatLayout.enterAnimMillisFor(anim)
+                if (animDuration <= 0L) {
+                    previewPlayheadMs = 3_600L
+                    return@LaunchedEffect
+                }
+                val startPlayhead = 3_100L
+                val totalSweepMs = animDuration + 80L
+                val startNanos = withFrameNanos { it }
+                while (true) {
+                    val elapsedMs = (withFrameNanos { it } - startNanos) / 1_000_000L
+                    if (elapsedMs >= totalSweepMs) {
+                        previewPlayheadMs = 3_600L
+                        break
+                    }
+                    previewPlayheadMs = startPlayhead + elapsedMs
+                }
+            }
+
             val draftWidthPct = (previewDraftStyle.chatWidthRatio * 100f).roundToInt()
             val draftHeightPct = (previewDraftStyle.areaRatio * 100f).roundToInt()
             val posSummary = if (previewDraftStyle.hasCustomChatPosition) {
@@ -2244,36 +2274,61 @@ internal fun DanmakuSettingsTab(
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text("位置与大小可视化预览", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text("效果与位置预览", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            text = "直接拖框挪位置、拽四边四角调大小（宽 $draftWidthPct% · 高 $draftHeightPct% · $posSummary）",
+                            text = "拖框挪位置、拽边角调大小（${previewDraftStyle.chatStyle.label} · 宽 $draftWidthPct% · 高 $draftHeightPct% · $posSummary）",
                             style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                             color = AppleColors.LabelSecondary,
                         )
                     }
-                    DesktopSecondaryButton(
-                        onClick = {
-                            val reset = previewDraftStyle.resetChatLayout()
-                            previewDraftStyle = reset
-                            updateStyle(reset)
-                        },
-                        enabled = canResetChatLayout,
-                        modifier = Modifier.testTag("settings-danmaku-chat-reset-layout"),
-                    ) {
-                        Text("恢复默认位置")
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        DesktopFilterPill(
+                            selected = !previewBrightScene,
+                            onClick = { previewBrightScene = false },
+                            label = "暗景",
+                            modifier = Modifier.testTag("settings-danmaku-chat-preview-dark"),
+                        )
+                        DesktopFilterPill(
+                            selected = previewBrightScene,
+                            onClick = { previewBrightScene = true },
+                            label = "亮景",
+                            modifier = Modifier.testTag("settings-danmaku-chat-preview-light"),
+                        )
+                        DesktopSecondaryButton(
+                            onClick = {
+                                val reset = previewDraftStyle.resetChatLayout()
+                                previewDraftStyle = reset
+                                updateStyle(reset)
+                            },
+                            enabled = canResetChatLayout,
+                            modifier = Modifier.testTag("settings-danmaku-chat-reset-layout"),
+                        ) {
+                            Text("复位位置")
+                        }
                     }
                 }
 
+                val stageBrush = remember(previewBrightScene) {
+                    if (previewBrightScene) {
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(Color(0xFFCFDCE8), Color(0xFFE9EFF5), Color(0xFFD8E4D8)),
+                        )
+                    } else {
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(Color(0xFF0E131C), Color(0xFF1A2232), Color(0xFF141B24)),
+                        )
+                    }
+                }
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = 560.dp)
                         .aspectRatio(16f / 9f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF141820))
+                        .background(stageBrush)
                         .border(1.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
                         .drawBehind {
-                            val gridColor = Color.White.copy(alpha = 0.06f)
+                            val gridColor = if (previewBrightScene) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f)
                             drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokeWidth = 1f)
                             drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokeWidth = 1f)
                             drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokeWidth = 1f)
@@ -2287,7 +2342,7 @@ internal fun DanmakuSettingsTab(
                         val stageRect = androidx.compose.ui.geometry.Rect(0f, 0f, wPx, hPx)
                         com.liverec.desktop.ui.components.DanmakuChatOverlay(
                             items = emptyList(),
-                            playheadMsProvider = { 3_600L },
+                            playheadMsProvider = { previewPlayheadMs },
                             viewportRect = stageRect,
                             style = previewDraftStyle,
                             showSampleWhenEmpty = true,
@@ -2315,8 +2370,148 @@ internal fun DanmakuSettingsTab(
 
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
+            // 外观风格 + 排版方式（单行精简）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("外观风格", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DanmakuChatStyle.entries.forEach { option ->
+                        DesktopFilterPill(
+                            selected = safeStyle.chatStyle == option,
+                            onClick = { updateStyle(safeStyle.copy(chatStyle = option)) },
+                            label = option.label,
+                            modifier = Modifier.testTag("settings-danmaku-chat-style-${option.id}"),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("排版方式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DanmakuChatLayoutMode.entries.forEach { layout ->
+                        DesktopFilterPill(
+                            selected = safeStyle.chatLayout == layout,
+                            onClick = { updateStyle(safeStyle.copy(chatLayout = layout)) },
+                            label = layout.label,
+                            modifier = Modifier.testTag("settings-danmaku-chat-layout-${layout.id}"),
+                        )
+                    }
+                }
+            }
+
+            // 显示元素：一排紧凑开关胶囊
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "显示元素",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DesktopFilterPill(
+                        selected = safeStyle.chatShowAvatar,
+                        onClick = { updateStyle(safeStyle.copy(chatShowAvatar = !safeStyle.chatShowAvatar)) },
+                        label = "头像",
+                        modifier = Modifier.testTag("settings-danmaku-chat-show-avatar"),
+                    )
+                    DesktopFilterPill(
+                        selected = safeStyle.chatShowUser,
+                        onClick = { updateStyle(safeStyle.copy(chatShowUser = !safeStyle.chatShowUser)) },
+                        label = "昵称",
+                        modifier = Modifier.testTag("settings-danmaku-chat-show-user"),
+                    )
+                    DesktopFilterPill(
+                        selected = safeStyle.chatShowMedal,
+                        onClick = { updateStyle(safeStyle.copy(chatShowMedal = !safeStyle.chatShowMedal)) },
+                        label = "勋章",
+                        modifier = Modifier.testTag("settings-danmaku-chat-show-medal"),
+                    )
+                    DesktopFilterPill(
+                        selected = safeStyle.chatShowGifts,
+                        onClick = { updateStyle(safeStyle.copy(chatShowGifts = !safeStyle.chatShowGifts)) },
+                        label = "礼物",
+                        modifier = Modifier.testTag("settings-danmaku-chat-show-gifts"),
+                    )
+                    DesktopFilterPill(
+                        selected = safeStyle.chatFadeTop,
+                        onClick = { updateStyle(safeStyle.copy(chatFadeTop = !safeStyle.chatFadeTop)) },
+                        label = "顶渐隐",
+                        modifier = Modifier.testTag("settings-danmaku-chat-fade-top"),
+                    )
+                }
+            }
+
+            // 出场动效（6 档可选，点选即在上方舞台回放）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "出场动效",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(end = 12.dp),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DanmakuChatEnterAnim.entries.forEach { anim ->
+                        DesktopFilterPill(
+                            selected = safeStyle.effectiveChatEnterAnim == anim,
+                            onClick = { updateStyle(safeStyle.withChatEnterAnim(anim)) },
+                            label = anim.label,
+                            modifier = Modifier.testTag("settings-danmaku-chat-anim-${anim.id}"),
+                        )
+                    }
+                }
+            }
+
+            if (safeStyle.chatStyle != DanmakuChatStyle.MINIMAL) {
+                val bgPct = (safeStyle.chatBgOpacity * 100f).roundToInt()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (safeStyle.chatStyle == DanmakuChatStyle.PANEL) "面板深浅" else "气泡深浅",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "$bgPct%",
+                            style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleColors.Accent,
+                        )
+                    }
+                    SettingsDanmakuSlider(
+                        value = safeStyle.chatBgOpacity,
+                        valueRange = DanmakuStyleConfig.MIN_CHAT_BG_OPACITY..DanmakuStyleConfig.MAX_CHAT_BG_OPACITY,
+                        onValueChange = { raw ->
+                            val stepped = ((raw * 20f).roundToInt() / 20f)
+                                .coerceIn(DanmakuStyleConfig.MIN_CHAT_BG_OPACITY, DanmakuStyleConfig.MAX_CHAT_BG_OPACITY)
+                            updateStyle(safeStyle.copy(chatBgOpacity = stepped))
+                        },
+                        modifier = Modifier.testTag("settings-danmaku-chat-bg-opacity-slider"),
+                    )
+                }
+            }
+
             val widthPct = (safeStyle.chatWidthRatio * 100f).roundToInt()
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2340,63 +2535,197 @@ internal fun DanmakuSettingsTab(
                     },
                     modifier = Modifier.testTag("settings-danmaku-chat-width-slider"),
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+            }
+
+            // 低频精细微调收纳至折叠区，默认保持界面简洁
+            val fineSummary = "圆角 ${safeStyle.chatCornerRadius.roundToInt()} · 间距 ${formatDanmakuScaleFactor(safeStyle.chatLineSpacing)} · ${safeStyle.chatMaxLines}行 · ${safeStyle.chatMaxItems}条"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AppleColors.SurfaceElevated.copy(alpha = 0.45f))
+                    .border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(8.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { advancedChatExpanded = !advancedChatExpanded }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("settings-danmaku-chat-fine-toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%").forEach { (ratio, label) ->
-                        DesktopFilterPill(
-                            selected = abs(safeStyle.chatWidthRatio - ratio) < 0.015f,
-                            onClick = { updateStyle(safeStyle.copy(chatWidthRatio = ratio)) },
-                            label = label,
-                            modifier = Modifier.testTag("settings-danmaku-chat-width-$label"),
-                        )
+                    Text("更多排版微调", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = fineSummary,
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                Text(
+                    text = if (advancedChatExpanded) "收起" else "展开",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = AppleColors.Accent,
+                )
+            }
+
+            if (advancedChatExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AppleColors.SurfaceElevated.copy(alpha = 0.35f))
+                        .border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (safeStyle.chatStyle != DanmakuChatStyle.MINIMAL) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("圆角大小", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0f to "直角", 6f to "微圆", 10f to "柔和", 16f to "胶囊").forEach { (r, label) ->
+                                    DesktopFilterPill(
+                                        selected = abs(safeStyle.chatCornerRadius - r) < 1.5f,
+                                        onClick = { updateStyle(safeStyle.copy(chatCornerRadius = r)) },
+                                        label = label,
+                                        modifier = Modifier.testTag("settings-danmaku-chat-corner-${r.roundToInt()}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("消息条间距", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.65f to "紧凑", 1.0f to "标准", 1.35f to "宽松").forEach { (sp, label) ->
+                                DesktopFilterPill(
+                                    selected = abs(safeStyle.chatLineSpacing - sp) < 0.10f,
+                                    onClick = { updateStyle(safeStyle.copy(chatLineSpacing = sp)) },
+                                    label = label,
+                                    modifier = Modifier.testTag("settings-danmaku-chat-spacing-$label"),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("单条行数上限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 2, 3, 4, 5).forEach { lines ->
+                                DesktopFilterPill(
+                                    selected = safeStyle.chatMaxLines == lines,
+                                    onClick = { updateStyle(safeStyle.copy(chatMaxLines = lines)) },
+                                    label = "${lines} 行",
+                                    modifier = Modifier.testTag("settings-danmaku-chat-max-lines-$lines"),
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("同屏条数上限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(12, 18, 24, 36, 48).forEach { count ->
+                                DesktopFilterPill(
+                                    selected = safeStyle.chatMaxItems == count,
+                                    onClick = { updateStyle(safeStyle.copy(chatMaxItems = count)) },
+                                    label = "$count 条",
+                                    modifier = Modifier.testTag("settings-danmaku-chat-max-items-$count"),
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
 
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+        // 头像缓存状态条（不依赖显示模式或头像开关，随时可查占盘并清理录制盘缓存及旧 C 盘残留）
+        val cacheScope = rememberCoroutineScope()
+        val effectiveRecRoot = remember(config.recordingRootPath) {
+            config.recordingRootPath.trim().takeIf { it.isNotEmpty() }?.let(::File) ?: RecordingStorage.root()
+        }
+        var avatarCacheUsage by remember { mutableStateOf<EmoteImages.AvatarCacheUsage?>(null) }
+        var avatarCacheCleaning by remember { mutableStateOf(false) }
+        var avatarCacheNotice by remember { mutableStateOf<String?>(null) }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("显示发送者彩色昵称", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        "固定生成高对比彩色昵称；匿名、* 与 (xN) 折叠消息自动隐藏昵称",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
-                DesktopSwitch(
-                    checked = safeStyle.chatShowUser,
-                    onCheckedChange = { updateStyle(safeStyle.copy(chatShowUser = it)) },
-                    modifier = Modifier.testTag("settings-danmaku-chat-show-user"),
-                )
+        LaunchedEffect(effectiveRecRoot) {
+            avatarCacheNotice = null
+            avatarCacheUsage = withContext(Dispatchers.IO) {
+                EmoteImages.inspectAvatarCacheUsage(effectiveRecRoot)
             }
+        }
 
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        val usage = avatarCacheUsage
+        val legacyHint = if (usage != null && usage.legacyBytes > 0L) {
+            "（含旧 C 盘 ${Format.formatBytes(usage.legacyBytes)}）"
+        } else {
+            ""
+        }
+        val usageText = when {
+            avatarCacheNotice != null -> avatarCacheNotice!!
+            usage == null -> "头像缓存存于录制盘同级 · 单类上限 64 MB 自动清理"
+            usage.totalFiles == 0 -> "头像缓存（录制盘同级）· 当前 0 KB · 单类上限 64 MB 自动清理"
+            else -> "头像缓存（录制盘同级）· ${usage.totalFiles} 张 / ${Format.formatBytes(usage.totalBytes)}$legacyHint · 单类上限 64 MB 自动清理"
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(AppleColors.SurfaceElevated.copy(alpha = 0.45f))
+                .border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = usageText,
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                color = AppleColors.LabelSecondary,
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+            )
+            DesktopSecondaryButton(
+                onClick = {
+                    if (avatarCacheCleaning) return@DesktopSecondaryButton
+                    avatarCacheCleaning = true
+                    cacheScope.launch {
+                        try {
+                            val report = withContext(Dispatchers.IO) { EmoteImages.clearAvatarCaches(effectiveRecRoot) }
+                            avatarCacheUsage = withContext(Dispatchers.IO) { EmoteImages.inspectAvatarCacheUsage(effectiveRecRoot) }
+                            avatarCacheNotice = when {
+                                report.remainingFiles > 0 ->
+                                    "已清理 ${report.deletedFiles} 张，另有 ${report.remainingFiles} 张正在占用未删除"
+                                report.deletedFiles > 0 ->
+                                    "已清理 ${report.deletedFiles} 张头像，释放 ${Format.formatBytes(report.deletedBytes)}"
+                                else -> "当前头像缓存已为空"
+                            }
+                        } catch (e: Exception) {
+                            avatarCacheNotice = "清理失败：${e.message ?: "请稍后重试"}"
+                        } finally {
+                            avatarCacheCleaning = false
+                        }
+                    }
+                },
+                enabled = !avatarCacheCleaning,
+                modifier = Modifier.testTag("settings-danmaku-chat-clear-avatar-cache"),
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("顶部边缘平滑渐隐", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        "聊天流最上方消息随高度渐隐消失，不生硬截断",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
-                DesktopSwitch(
-                    checked = safeStyle.chatFadeTop,
-                    onCheckedChange = { updateStyle(safeStyle.copy(chatFadeTop = it)) },
-                    modifier = Modifier.testTag("settings-danmaku-chat-fade-top"),
-                )
+                Text(if (avatarCacheCleaning) "清理中…" else "清理缓存")
             }
         }
 

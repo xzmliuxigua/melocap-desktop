@@ -180,7 +180,7 @@ fun EditorLeftPanelModeSwitch(
                         Text(
                             text = label,
                             color = ink,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             style = TabularNumberStyle,
                             maxLines = 1,
@@ -287,7 +287,7 @@ fun MaterialLibraryPanel(
                 Text(
                     text = "${visible.size} 项",
                     color = EditorColors.TextSecondary,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -321,7 +321,7 @@ fun MaterialLibraryPanel(
                             Text(
                                 text = "刷新",
                                 color = EditorColors.TextSecondary,
-                                fontSize = 10.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
@@ -369,7 +369,7 @@ fun MaterialLibraryPanel(
                             Text(
                                 text = if (importEnabled) "导入文件" else "导入中…",
                                 color = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
@@ -396,7 +396,7 @@ fun MaterialLibraryPanel(
                         Text(
                             text = "导入 ${importProgress.completed}/${importProgress.total} · ${importProgress.currentName}",
                             color = EditorColors.TextPrimary,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -447,7 +447,7 @@ fun MaterialLibraryPanel(
                                 else -> "还没有导入过${tab.label}，可点击右上角或直接拖入窗口"
                             },
                             color = EditorColors.TextSecondary,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             textAlign = TextAlign.Center,
                             lineHeight = 16.sp,
                         )
@@ -563,7 +563,7 @@ private fun MaterialSearchField(
             singleLine = true,
             textStyle = TextStyle(
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextPrimary,
             ),
             cursorBrush = SolidColor(EditorColors.Accent),
@@ -586,8 +586,8 @@ private fun MaterialSearchField(
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
-                            color = EditorColors.TextSecondary.copy(alpha = 0.75f),
-                            fontSize = 11.sp,
+                            color = EditorColors.TextSecondary,
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -661,7 +661,7 @@ private fun TabChip(
                 Text(
                     text = shortLabel,
                     color = textColor,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -821,7 +821,7 @@ private fun MaterialCard(
                         Text(
                             text = "已在轨",
                             color = EditorColors.Accent,
-                            fontSize = 9.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
@@ -909,7 +909,7 @@ private fun MaterialCard(
                     Text(
                         text = item.title,
                         color = EditorColors.TextPrimary,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -918,7 +918,7 @@ private fun MaterialCard(
                     Text(
                         text = item.subtitle,
                         color = EditorColors.TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         style = TabularNumberStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

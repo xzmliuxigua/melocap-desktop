@@ -187,6 +187,26 @@ internal object ConfigTransfer {
                     chatFadeTop = if (dsRaw.has("chatFadeTop")) decoded.danmakuStyle.chatFadeTop else local.danmakuStyle.chatFadeTop,
                     chatPosX = if (dsRaw.has("chatPosX")) decoded.danmakuStyle.chatPosX else local.danmakuStyle.chatPosX,
                     chatPosY = if (dsRaw.has("chatPosY")) decoded.danmakuStyle.chatPosY else local.danmakuStyle.chatPosY,
+                    chatStyle = if (dsRaw.has("chatStyle")) decoded.danmakuStyle.chatStyle else local.danmakuStyle.chatStyle,
+                    chatLayout = if (dsRaw.has("chatLayout")) decoded.danmakuStyle.chatLayout else local.danmakuStyle.chatLayout,
+                    chatBgOpacity = if (dsRaw.has("chatBgOpacity")) decoded.danmakuStyle.chatBgOpacity else local.danmakuStyle.chatBgOpacity,
+                    chatCornerRadius = if (dsRaw.has("chatCornerRadius")) decoded.danmakuStyle.chatCornerRadius else local.danmakuStyle.chatCornerRadius,
+                    chatShowAvatar = if (dsRaw.has("chatShowAvatar")) decoded.danmakuStyle.chatShowAvatar else local.danmakuStyle.chatShowAvatar,
+                    chatShowMedal = if (dsRaw.has("chatShowMedal")) decoded.danmakuStyle.chatShowMedal else local.danmakuStyle.chatShowMedal,
+                    chatShowGifts = if (dsRaw.has("chatShowGifts")) decoded.danmakuStyle.chatShowGifts else local.danmakuStyle.chatShowGifts,
+                    chatLineSpacing = if (dsRaw.has("chatLineSpacing")) decoded.danmakuStyle.chatLineSpacing else local.danmakuStyle.chatLineSpacing,
+                    chatMaxLines = if (dsRaw.has("chatMaxLines")) decoded.danmakuStyle.chatMaxLines else local.danmakuStyle.chatMaxLines,
+                    chatMaxItems = if (dsRaw.has("chatMaxItems")) decoded.danmakuStyle.chatMaxItems else local.danmakuStyle.chatMaxItems,
+                    chatEnterAnim = if (dsRaw.has("chatEnterAnimStyle") || dsRaw.has("chatEnterAnim")) {
+                        decoded.danmakuStyle.chatEnterAnim
+                    } else {
+                        local.danmakuStyle.chatEnterAnim
+                    },
+                    chatEnterAnimStyle = if (dsRaw.has("chatEnterAnimStyle") || dsRaw.has("chatEnterAnim")) {
+                        decoded.danmakuStyle.effectiveChatEnterAnim
+                    } else {
+                        local.danmakuStyle.effectiveChatEnterAnim
+                    },
                 ).sanitized()
             } else {
                 local.danmakuStyle

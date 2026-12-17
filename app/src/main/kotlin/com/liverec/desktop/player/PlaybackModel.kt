@@ -308,7 +308,7 @@ fun formatDanmakuStyleBrief(style: DanmakuStyleConfig): String {
     val opacityPct = (clean.opacity * 100f).roundToInt()
     if (clean.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
         val widthPct = (clean.chatWidthRatio * 100f).roundToInt()
-        return "右侧聊天流 · 宽度 $widthPct% · 字号 $fontPct% · 透明度 $opacityPct%"
+        return "右侧聊天流 · ${clean.chatStyle.label} · 宽度 $widthPct% · 字号 $fontPct% · 透明度 $opacityPct%"
     }
     val areaLabel = formatDanmakuAreaLabel(clean.areaRatio)
     val speedLabel = formatDanmakuScaleFactor(clean.speedFactor)

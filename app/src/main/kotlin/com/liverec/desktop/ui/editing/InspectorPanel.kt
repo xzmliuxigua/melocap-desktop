@@ -632,7 +632,7 @@ private fun InspectorTabPill(
         Text(
             text = label,
             color = textColor,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -678,7 +678,7 @@ private fun OverlayInspectorTab(
             "当前预览已关闭「字幕」叠加层，可在顶栏开启「字幕」查看实时样式效果。"
         },
         color = if (showSubtitlesPreview) EditorColors.TextSecondary else EditorColors.Warning,
-        fontSize = 10.5.sp,
+        fontSize = 12.sp,
         lineHeight = 15.sp,
     )
 
@@ -698,7 +698,7 @@ private fun OverlayInspectorTab(
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.weight(1f).height(32.dp),
             ) {
-                Text("恢复默认", fontSize = 11.5.sp, maxLines = 1)
+                Text("恢复默认", fontSize = 12.sp, maxLines = 1)
             }
         }
         AppTooltip("将字幕样式保存到全局配置") {
@@ -708,7 +708,7 @@ private fun OverlayInspectorTab(
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.weight(1f).height(32.dp),
             ) {
-                Text(if (subtitleStyleDirty) "保存样式" else "已保存", fontSize = 11.5.sp, maxLines = 1)
+                Text(if (subtitleStyleDirty) "保存样式" else "已保存", fontSize = 12.sp, maxLines = 1)
             }
         }
     }
@@ -723,11 +723,11 @@ private fun OverlayInspectorTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text("弹幕样式与过滤", color = EditorColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text("弹幕样式与过滤", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(
                         text = "字号 ${(cleanDanmakuStyle.fontScale * 100f).roundToInt()}% · 过滤 $filterCount 项",
                         color = EditorColors.TextSecondary,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         style = TabularNumberStyle,
                     )
                 }
@@ -750,11 +750,11 @@ private fun OverlayInspectorTab(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("导出压制设置", color = EditorColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Text("导出压制设置", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Text(
                     text = if (burnDanmaku) "已开启弹幕烧录（在导出页管理）" else "字幕导出模式与弹幕烧录统一在导出页配置",
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                 )
             }
             InspectorChip(label = "去导出页", selected = false, onClick = onGoToExportTab)
@@ -806,7 +806,7 @@ private fun ExportInspectorTab(
             Text(
                 text = "仅导出标记区间 ${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}（原草稿保持完整）",
                 color = EditorColors.Accent,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 16.sp,
             )
@@ -815,7 +815,7 @@ private fun ExportInspectorTab(
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.fillMaxWidth().height(30.dp),
             ) {
-                Text("清除区间，改为导出整条时间轴", fontSize = 10.5.sp, maxLines = 1)
+                Text("清除区间，改为导出整条时间轴", fontSize = 12.sp, maxLines = 1)
             }
         }
     }
@@ -830,7 +830,7 @@ private fun ExportInspectorTab(
             Text(
                 text = "字幕导出模式",
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
             InspectorChip(label = "字幕样式", selected = false, onClick = onGoToOverlayTab)
@@ -860,7 +860,7 @@ private fun ExportInspectorTab(
                 else -> "跟随系统设置中的「剪辑成片字幕」偏好"
             },
             color = if (subtitlesStale) EditorColors.Warning else EditorColors.TextSecondary,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             lineHeight = 14.sp,
         )
     }
@@ -932,7 +932,7 @@ private fun ExportInspectorTab(
                 Text(
                     text = "编码后端",
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.5.sp,
+                    fontSize = 12.sp,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -986,7 +986,7 @@ private fun ExportInspectorTab(
             Text(
                 text = "请至少选择普通弹幕、SC 或礼物横幅中的一项。",
                 color = EditorColors.Danger,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
             )
         }
         if (hasValidExportRange) {
@@ -1061,7 +1061,7 @@ private fun InspectorOptionChip(
         Text(
             text = label,
             color = if (selected) EditorColors.Accent else EditorColors.TextPrimary.copy(alpha = 0.88f),
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
@@ -1087,14 +1087,14 @@ private fun InspectorSwitchRow(
             Text(
                 text = title,
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     lineHeight = 14.sp,
                 )
             }
@@ -1119,7 +1119,7 @@ private fun EmptyState(segments: List<ClipSegment>) {
     Text(
         text = "单击时间线上的片段即可查看与精调区间、音量、倍速等参数。",
         color = EditorColors.TextSecondary,
-        fontSize = 11.sp,
+        fontSize = 12.sp,
         lineHeight = 16.sp,
     )
 }
@@ -1143,7 +1143,7 @@ private fun BatchSelectionCard(
             Text(
                 text = "已选 $selectedCount 段",
                 color = EditorColors.Accent,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
@@ -1292,7 +1292,7 @@ private fun SegmentDetails(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("音量", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("音量", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1300,7 +1300,7 @@ private fun SegmentDetails(
                             Text(
                                 text = if (shownMuted) "已静音" else "${(shownVol * 100f).roundToInt()}%",
                                 color = if (shownMuted) EditorColors.Danger else EditorColors.Accent,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 style = TabularNumberStyle,
                             )
@@ -1399,11 +1399,11 @@ private fun SegmentDetails(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("倍速", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("倍速", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = formatSpeedLabel(segment.speed),
                             color = EditorColors.Accent,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TabularNumberStyle,
                         )
@@ -1465,9 +1465,9 @@ private fun SegmentDetails(
                                 tint = if (segment.reversed) EditorColors.Accent else EditorColors.TextSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text("视频倒放", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("视频倒放", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("画面与音频从末尾向开头倒序播放", color = EditorColors.TextSecondary, fontSize = 10.sp)
+                        Text("画面与音频从末尾向开头倒序播放", color = EditorColors.TextSecondary, fontSize = 12.sp)
                     }
                     DesktopSwitch(
                         checked = segment.reversed,
@@ -1495,9 +1495,9 @@ private fun SegmentDetails(
                                 tint = if (segment.disabled) EditorColors.Danger else EditorColors.TextSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text("隐藏片段 (V)", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text("隐藏片段 (V)", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("预览跳过且成片导出时自动排除", color = EditorColors.TextSecondary, fontSize = 10.sp)
+                        Text("预览跳过且成片导出时自动排除", color = EditorColors.TextSecondary, fontSize = 12.sp)
                     }
                     DesktopSwitch(
                         checked = segment.disabled,
@@ -1515,11 +1515,11 @@ private fun SegmentDetails(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     text = if (selectedSegmentHasSubtitles) "已有字幕" else "未识别",
                     color = if (selectedSegmentHasSubtitles) EditorColors.Accent else EditorColors.TextSecondary,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -1577,7 +1577,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.weight(1f).height(30.dp),
                 ) {
-                    Text("跳到此段", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("跳到此段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DesktopGhostButton(
                     onClick = onDelete,
@@ -1585,7 +1585,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.weight(1f).height(30.dp),
                 ) {
-                    Text("删除这一段", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("删除这一段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         } else {
@@ -1598,7 +1598,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.fillMaxWidth().height(28.dp),
                 ) {
-                    Text("跳到此段", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("跳到此段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DesktopGhostButton(
                     onClick = onDelete,
@@ -1606,7 +1606,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.fillMaxWidth().height(28.dp),
                 ) {
-                    Text("删除这一段", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("删除这一段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1687,7 +1687,7 @@ private fun StillDurationSection(
         ) {
             Text(
                 text = "显示时长（秒）",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = EditorColors.TextPrimary,
             )
@@ -1797,7 +1797,7 @@ private fun StillDurationSection(
         Text(
             text = "范围 ${ClipProject.MIN_STILL_MILLIS / 1000} 秒 .. ${ClipProject.MAX_STILL_MILLIS / 1000 / 60} 分钟（支持小数秒）",
             color = EditorColors.TextSecondary,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
         )
     }
@@ -1831,7 +1831,7 @@ private fun VideoTrimSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("区间精调", color = EditorColors.TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("区间精调", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             if (onVideoResetTrimById != null && canResetTrim) {
                 AppTooltip("恢复到该素材完整起止范围") {
                     InspectorChip(
@@ -1847,7 +1847,7 @@ private fun VideoTrimSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("步长", color = EditorColors.TextSecondary, fontSize = 10.5.sp)
+            Text("步长", color = EditorColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.weight(1f))
             VIDEO_TRIM_STEP_CHOICES.forEach { (ms, label) ->
                 InspectorChip(
@@ -1884,7 +1884,7 @@ private fun VideoTrimSection(
         Text(
             text = "可直输秒数（如 12.5）或时间码（如 01:30）",
             color = EditorColors.TextSecondary,
-            fontSize = 9.5.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
         )
     }
@@ -1973,7 +1973,7 @@ private fun VideoTrimEdgeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, color = EditorColors.TextSecondary, fontSize = 11.sp, maxLines = 1)
+        Text(label, color = EditorColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
         val inputShape = RoundedCornerShape(6.dp)
         BasicTextField(
             value = text,
@@ -1995,7 +1995,7 @@ private fun VideoTrimEdgeRow(
             }),
             textStyle = TabularNumberStyle.copy(
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = EditorColors.TextPrimary,
             ),
             cursorBrush = SolidColor(EditorColors.Accent),
@@ -2102,10 +2102,10 @@ private fun InspectorMiniAction(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                val ink = if (enabled) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.45f)
+                val ink = if (enabled) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.68f)
                 Icon(icon, contentDescription = label, tint = ink, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(3.dp))
-                Text(label, color = ink, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(label, color = ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -2147,7 +2147,7 @@ private fun InspectorChip(
         Text(
             text = label,
             color = ink,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             style = TabularNumberStyle,
             maxLines = 1,
@@ -2185,13 +2185,13 @@ private fun InfoRow(label: String, value: String) {
         Text(
             text = label,
             color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             maxLines = 1,
         )
         Text(
             text = value,
             color = EditorColors.TextPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2211,13 +2211,13 @@ private fun InfoBlockRow(label: String, value: String) {
         Text(
             text = label,
             color = EditorColors.TextSecondary,
-            fontSize = 10.5.sp,
+            fontSize = 12.sp,
             maxLines = 1,
         )
         Text(
             text = value,
             color = EditorColors.TextPrimary,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             style = TabularNumberStyle,
             maxLines = 1,

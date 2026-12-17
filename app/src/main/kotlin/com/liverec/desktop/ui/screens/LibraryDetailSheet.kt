@@ -976,15 +976,15 @@ internal fun SessionDetailSheet(
                             ) {
                                 Text(
                                     text = ls.markersSectionTitle(markers.size),
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     style = TabularNumberStyle,
-                                    color = AppleColors.LabelTertiary,
+                                    color = AppleColors.LabelSecondary,
                                 )
                                 Text(
                                     text = ls.markersSectionHint,
-                                    fontSize = 10.5.sp,
-                                    color = AppleColors.LabelTertiary,
+                                    fontSize = 12.sp,
+                                    color = AppleColors.LabelSecondary,
                                 )
                             }
                             Column(
@@ -1042,9 +1042,9 @@ internal fun SessionDetailSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
                                 text = ls.sectionInspectAndClip,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AppleColors.LabelTertiary,
+                                color = AppleColors.LabelSecondary,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             FlowRow(
@@ -1065,9 +1065,9 @@ internal fun SessionDetailSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text(
                                 text = ls.sectionTranscodeAndSubtitle,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = AppleColors.LabelTertiary,
+                                color = AppleColors.LabelSecondary,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             FlowRow(
@@ -1164,7 +1164,7 @@ private fun SessionSegmentsExpandableSection(
             )
             Text(
                 text = if (expanded) ls.segmentsCollapseAction else ls.segmentsExpandAction,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AppleColors.Accent,
             )
@@ -1220,7 +1220,7 @@ private fun SessionSegmentsExpandableSection(
                         ) {
                             Text(
                                 text = ls.segmentItemLabel(index + 1, file.name),
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = AppleColors.LabelPrimary,
                                 maxLines = 1,
@@ -1229,7 +1229,7 @@ private fun SessionSegmentsExpandableSection(
                             )
                             Text(
                                 text = Format.formatBytes(file.length()),
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 style = TabularNumberStyle,
                                 color = AppleColors.LabelSecondary,
                                 maxLines = 1,
@@ -1240,7 +1240,7 @@ private fun SessionSegmentsExpandableSection(
                             ) {
                                 Text(
                                     text = ls.segmentPlayAction,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (rowHovered) AppleColors.Accent else AppleColors.LabelSecondary,
                                 )
@@ -1274,8 +1274,8 @@ private fun SessionStatColumn(
     ) {
         Text(
             text = label,
-            fontSize = 10.5.sp,
-            color = AppleColors.LabelTertiary,
+            fontSize = 12.sp,
+            color = AppleColors.LabelSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
@@ -1331,7 +1331,7 @@ private fun SessionMetaPill(text: String, tint: Color) {
     ) {
         Text(
             text = text,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = ink,
             style = TabularNumberStyle,
@@ -1441,7 +1441,7 @@ private fun SessionMarkerDetailRow(
     ) {
         Text(
             text = clock,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
             color = AppleColors.Accent,
@@ -1457,7 +1457,7 @@ private fun SessionMarkerDetailRow(
         }
         Text(
             text = sourceLabel,
-            fontSize = 10.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = sourceColor,
             modifier = Modifier

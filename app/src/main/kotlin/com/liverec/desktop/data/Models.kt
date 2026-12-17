@@ -310,6 +310,58 @@ enum class DanmakuDisplayMode(val id: String) {
 }
 
 /**
+ * 右侧悬浮聊天流视觉外观风格：
+ * - BUBBLE：磨砂圆角气泡（每条消息独立自适应半透明深底 + 极细高光微边框）。
+ * - PANEL：统一毛玻璃面板（整个聊天区域共用柔和深色容器底板，内部消息整洁直排）。
+ * - MINIMAL：无底框极简描边（纯透明背景 + 高对比描边）。
+ */
+enum class DanmakuChatStyle(val id: String, val label: String) {
+    BUBBLE("bubble", "磨砂气泡"),
+    PANEL("panel", "统一面板"),
+    MINIMAL("minimal", "无框极简"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DanmakuChatStyle =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: BUBBLE
+    }
+}
+
+/**
+ * 右侧悬浮聊天流排版模式：
+ * - STACKED：双行舒适（头像对齐顶部，上行勋章+昵称，下行正文与表情）。
+ * - COMPACT：同行紧凑（小号头像 + 勋章 + 彩色昵称与正文紧贴同行混排）。
+ */
+enum class DanmakuChatLayoutMode(val id: String, val label: String) {
+    STACKED("stacked", "双行舒适"),
+    COMPACT("compact", "同行紧凑"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DanmakuChatLayoutMode =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: STACKED
+    }
+}
+
+/**
+ * 右侧悬浮聊天流新消息出场动效类型（实时预览与 Skia 硬压制共用同一套帧曲线）。
+ */
+enum class DanmakuChatEnterAnim(val id: String, val label: String) {
+    NONE("none", "关闭"),
+    SLIDE_UP("slide_up", "上推淡入"),
+    SLIDE_RIGHT("slide_right", "右侧滑入"),
+    FADE("fade", "柔和淡入"),
+    POP("pop", "轻弹缩放"),
+    SPRING_UP("spring_up", "弹性上浮"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DanmakuChatEnterAnim? =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
  * 弹幕统一视觉样式配置（预览、ASS 导出与 Skia 硬压制共用同一套比例公式与渲染参数）。
  */
 data class DanmakuStyleConfig(
@@ -332,9 +384,42 @@ data class DanmakuStyleConfig(
     val chatPosX: Float? = null,
     /** 聊天流顶边缘相对视频内容高度的归一化比例（`0f..1f`，`null` 表示默认贴右下角）。 */
     val chatPosY: Float? = null,
+    /** 右侧聊天流外观风格（磨砂气泡 / 统一面板 / 无框极简）。 */
+    val chatStyle: DanmakuChatStyle = DEFAULT_CHAT_STYLE,
+    /** 右侧聊天流排版模式（双行舒适 / 同行紧凑）。 */
+    val chatLayout: DanmakuChatLayoutMode = DEFAULT_CHAT_LAYOUT,
+    /** 气泡或统一面板的背景不透明度（`0.0f..0.85f`）。 */
+    val chatBgOpacity: Float = DEFAULT_CHAT_BG_OPACITY,
+    /** 气泡或统一面板的基准圆角大小（`0f..20f`，按画幅自适应缩放）。 */
+    val chatCornerRadius: Float = DEFAULT_CHAT_CORNER_RADIUS,
+    /** 是否展示发送者圆形头像（真实头像优先，缺失时自动显示彩色首字头像）。 */
+    val chatShowAvatar: Boolean = true,
+    /** 是否展示粉丝勋章微胶囊。 */
+    val chatShowMedal: Boolean = true,
+    /** 是否在聊天流内联展示礼物与大航海卡片。 */
+    val chatShowGifts: Boolean = true,
+    /** 消息条间距倍率（`0.4f..1.6f`，紧凑 / 标准 / 宽松）。 */
+    val chatLineSpacing: Float = DEFAULT_CHAT_LINE_SPACING,
+    /** 单条消息正文最多折行数（`1..5`）。 */
+    val chatMaxLines: Int = DEFAULT_CHAT_MAX_LINES,
+    /** 聊天流窗口同屏最多显示条数（`8..48`）。 */
+    val chatMaxItems: Int = DEFAULT_CHAT_MAX_ITEMS,
+    /** 新消息是否启用出场动效（兼容旧版布尔开关，与 [chatEnterAnimStyle] 保持同步）。 */
+    val chatEnterAnim: Boolean = true,
+    /** 新消息出场动效风格（关闭 / 上推淡入 / 右侧滑入 / 柔和淡入 / 轻弹缩放 / 弹性上浮）。 */
+    val chatEnterAnimStyle: DanmakuChatEnterAnim =
+        if (chatEnterAnim) DEFAULT_CHAT_ENTER_ANIM_STYLE else DanmakuChatEnterAnim.NONE,
 ) {
     val hasCustomChatPosition: Boolean
         get() = chatPosX != null || chatPosY != null
+
+    val effectiveChatEnterAnim: DanmakuChatEnterAnim
+        get() = if (!chatEnterAnim) DanmakuChatEnterAnim.NONE else chatEnterAnimStyle
+
+    fun withChatEnterAnim(anim: DanmakuChatEnterAnim): DanmakuStyleConfig = copy(
+        chatEnterAnim = anim != DanmakuChatEnterAnim.NONE,
+        chatEnterAnimStyle = anim,
+    )
 
     fun resetChatLayout(): DanmakuStyleConfig = copy(
         chatPosX = null,
@@ -343,18 +428,34 @@ data class DanmakuStyleConfig(
         areaRatio = DEFAULT_AREA_RATIO,
     )
 
-    fun sanitized(): DanmakuStyleConfig = copy(
-        fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
-        opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
-        areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
-        speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
-        offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
-        chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
-            ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
-            ?: DEFAULT_CHAT_WIDTH_RATIO,
-        chatPosX = chatPosX?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
-        chatPosY = chatPosY?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
-    )
+    fun sanitized(): DanmakuStyleConfig {
+        val resolvedAnim = effectiveChatEnterAnim
+        return copy(
+            fontScale = fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE) ?: DEFAULT_FONT_SCALE,
+            opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
+            areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
+            speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
+            offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
+            chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
+                ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
+                ?: DEFAULT_CHAT_WIDTH_RATIO,
+            chatPosX = chatPosX?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+            chatPosY = chatPosY?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+            chatBgOpacity = chatBgOpacity.takeIf { it.isFinite() }
+                ?.coerceIn(MIN_CHAT_BG_OPACITY, MAX_CHAT_BG_OPACITY)
+                ?: DEFAULT_CHAT_BG_OPACITY,
+            chatCornerRadius = chatCornerRadius.takeIf { it.isFinite() }
+                ?.coerceIn(MIN_CHAT_CORNER_RADIUS, MAX_CHAT_CORNER_RADIUS)
+                ?: DEFAULT_CHAT_CORNER_RADIUS,
+            chatLineSpacing = chatLineSpacing.takeIf { it.isFinite() }
+                ?.coerceIn(MIN_CHAT_LINE_SPACING, MAX_CHAT_LINE_SPACING)
+                ?: DEFAULT_CHAT_LINE_SPACING,
+            chatMaxLines = chatMaxLines.coerceIn(MIN_CHAT_MAX_LINES, MAX_CHAT_MAX_LINES),
+            chatMaxItems = chatMaxItems.coerceIn(MIN_CHAT_MAX_ITEMS, MAX_CHAT_MAX_ITEMS),
+            chatEnterAnim = resolvedAnim != DanmakuChatEnterAnim.NONE,
+            chatEnterAnimStyle = resolvedAnim,
+        )
+    }
 
     companion object {
         const val MIN_FONT_SCALE = 0.6f
@@ -380,6 +481,30 @@ data class DanmakuStyleConfig(
         const val MIN_CHAT_WIDTH_RATIO = 0.16f
         const val MAX_CHAT_WIDTH_RATIO = 0.55f
         const val DEFAULT_CHAT_WIDTH_RATIO = 0.24f
+
+        val DEFAULT_CHAT_STYLE = DanmakuChatStyle.BUBBLE
+        val DEFAULT_CHAT_LAYOUT = DanmakuChatLayoutMode.STACKED
+        val DEFAULT_CHAT_ENTER_ANIM_STYLE = DanmakuChatEnterAnim.SLIDE_UP
+
+        const val MIN_CHAT_BG_OPACITY = 0.0f
+        const val MAX_CHAT_BG_OPACITY = 0.85f
+        const val DEFAULT_CHAT_BG_OPACITY = 0.48f
+
+        const val MIN_CHAT_CORNER_RADIUS = 0f
+        const val MAX_CHAT_CORNER_RADIUS = 20f
+        const val DEFAULT_CHAT_CORNER_RADIUS = 10f
+
+        const val MIN_CHAT_LINE_SPACING = 0.4f
+        const val MAX_CHAT_LINE_SPACING = 1.6f
+        const val DEFAULT_CHAT_LINE_SPACING = 1.0f
+
+        const val MIN_CHAT_MAX_LINES = 1
+        const val MAX_CHAT_MAX_LINES = 5
+        const val DEFAULT_CHAT_MAX_LINES = 3
+
+        const val MIN_CHAT_MAX_ITEMS = 8
+        const val MAX_CHAT_MAX_ITEMS = 48
+        const val DEFAULT_CHAT_MAX_ITEMS = 24
     }
 }
 

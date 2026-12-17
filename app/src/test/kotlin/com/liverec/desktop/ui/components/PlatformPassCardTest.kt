@@ -874,7 +874,15 @@ class PlatformPassCardTest {
                 assertTrue("Light roomId contrast on tinted bg must reach 4.5:1 (actual=${contrastOnPixel(roomColor, 310, 42)})", contrastOnPixel(roomColor, 310, 42) >= 4.5)
                 assertTrue("Light offline pill contrast must reach 4.5:1", contrastOnPixel(offlineColor, 260, 100) >= 4.5)
                 assertTrue("Light ghost action contrast on tinted bg must reach 4.5:1 (actual=${contrastOnPixel(openColor, 290, 146)})", contrastOnPixel(openColor, 290, 146) >= 4.5)
-                assertTrue("Light safe action contrast must reach 4.5:1", contrastOnPixel(checkColor, 395, 146) >= 4.5)
+                val checkNode = scene.semanticsNodes().first { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "立即检测" } == true
+                }
+                val checkBgX = (checkNode.boundsInRoot.left.toInt() - cardLeft + 4).coerceIn(0, 439)
+                val checkBgY = (checkNode.boundsInRoot.top.toInt() - cardTop + 4).coerceIn(0, 173)
+                assertTrue(
+                    "Light safe action contrast must reach 4.5:1 (actual=${contrastOnPixel(checkColor, checkBgX, checkBgY)})",
+                    contrastOnPixel(checkColor, checkBgX, checkBgY) >= 4.5,
+                )
 
                 scene.capture("pass-card-light-cleanliness.png")
             }

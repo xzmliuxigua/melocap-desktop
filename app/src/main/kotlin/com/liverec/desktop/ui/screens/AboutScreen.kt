@@ -170,7 +170,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             )
                             Text(
                                 text = "v${AppVersion.NAME}",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleColors.Accent,
                                 style = TabularNumberStyle,
@@ -235,7 +235,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                                 text = "瓜",
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = AppleColors.SystemGreen,
+                                color = AppleColors.Accent,
                             )
                         }
                     }
@@ -310,7 +310,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             )
                             Text(
                                 text = "7x24 小时无人值守挂机必看注意事项与故障自查",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
                         }
@@ -441,7 +441,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         )
                         Text(
                             text = recordRoot.absolutePath,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelSecondary,
                         )
@@ -475,7 +475,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         )
                         Text(
                             text = editingRoot.absolutePath,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelSecondary,
                         )
@@ -507,7 +507,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     )
                     Text(
                         text = "Java ${System.getProperty("java.version")} · Skia GPU 加速",
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         style = TabularNumberStyle,
                         color = AppleColors.LabelSecondary,
                     )

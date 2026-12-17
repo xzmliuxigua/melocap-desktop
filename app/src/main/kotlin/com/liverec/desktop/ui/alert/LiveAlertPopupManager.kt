@@ -907,9 +907,9 @@ internal fun LiveAlertPopupCard(
                         Text(
                             text = "开播提醒",
                             fontFamily = DesktopFontFamily,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = StatusColors.Queued,
+                            color = AppleColors.WarningText,
                             maxLines = 1,
                         )
                         PlatformBadge(streamer.platform)

@@ -739,9 +739,9 @@ private fun DesktopTextFieldLayout(
             Text(
                 text = supportingText,
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.sp,
-                lineHeight = 15.sp,
-                color = if (isError) AppleColors.DangerText else AppleColors.LabelTertiary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = if (isError) AppleColors.DangerText else AppleColors.LabelSecondary,
             )
         }
     }
@@ -784,7 +784,7 @@ fun StudioTextField(
                     .fillMaxWidth()
                     .heightIn(min = 34.dp)
                     .clip(shape)
-                    .background(if (focused) EditorColors.Raised else Color(0xFF14151B))
+                    .background(if (focused) EditorColors.Raised else EditorColors.InputBackground)
                     .border(
                         width = if (focused) 1.2.dp else 0.8.dp,
                         color = if (focused) EditorColors.Accent else EditorColors.Divider,
@@ -794,7 +794,7 @@ fun StudioTextField(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (value.isEmpty() && !placeholder.isNullOrBlank()) {
-                    Text(placeholder, style = style.copy(color = EditorColors.TextSecondary.copy(alpha = 0.65f)))
+                    Text(placeholder, style = style.copy(color = EditorColors.TextSecondary.copy(alpha = 0.85f)))
                 }
                 inner()
             }

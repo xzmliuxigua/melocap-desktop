@@ -428,7 +428,7 @@ fun ResourceSnifferDialog(
                     )
                     Text(
                         text = effectiveSaveRoot.absolutePath,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         color = AppleColors.LabelSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -440,7 +440,7 @@ fun ResourceSnifferDialog(
                 modifier = Modifier.height(28.dp),
                 contentPadding = PaddingValues(horizontal = 9.dp),
             ) {
-                Text("更改目录", fontSize = 11.5.sp)
+                Text("更改目录", fontSize = 12.sp)
             }
             if (customSaveDir != null) {
                 DesktopGhostButton(
@@ -451,7 +451,7 @@ fun ResourceSnifferDialog(
                     modifier = Modifier.height(28.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Text("默认", fontSize = 11.sp, color = AppleColors.LabelTertiary)
+                    Text("默认", fontSize = 12.sp, color = AppleColors.LabelTertiary)
                 }
             }
             DesktopGhostButton(
@@ -461,7 +461,7 @@ fun ResourceSnifferDialog(
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("打开目录", fontSize = 11.5.sp)
+                Text("打开目录", fontSize = 12.sp)
             }
         },
         dismissButton = {
@@ -622,7 +622,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Text(
                                 text = if (webPageState.clearingProfile) "清理中…" else "清登录态",
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
                         }
@@ -927,7 +927,7 @@ private fun LiveStatusPill(label: String) {
         PulsingDot(color = AppleColors.Accent, size = 6.dp, pulsing = true)
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             style = TabularNumberStyle,
             color = AppleColors.Accent,
@@ -965,7 +965,7 @@ private fun CertificateStatusButton(
                 )
                 Text(
                     text = if (busy) "处理中…" else "证书已信任",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = AppleColors.LabelSecondary,
                 )
@@ -993,7 +993,7 @@ private fun CertificateStatusButton(
                 )
                 Text(
                     text = if (busy) "安装中…" else "安装本机证书",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.WarningText,
                 )
@@ -1062,7 +1062,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
             ) {
                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("粘贴", fontSize = 11.5.sp)
+                Text("粘贴", fontSize = 12.sp)
             }
         }
         AppTooltip("在独立窗口打开目标网页完成登录或手动切换 1080P/4K，关闭窗口后将自动用最新登录态重抓") {
@@ -1074,7 +1074,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
             ) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("弹窗登录并重抓", fontSize = 11.5.sp)
+                Text("弹窗登录并重抓", fontSize = 12.sp)
             }
         }
     }
@@ -1269,7 +1269,7 @@ private fun SnifferAuthStatusBar(
         )
         Text(
             text = hint,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             lineHeight = 15.sp,
             color = if (isGuest) AppleColors.WarningText else AppleColors.LabelSecondary,
             maxLines = 1,
@@ -1291,7 +1291,7 @@ private fun SnifferAuthStatusBar(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = "弹窗登录并重抓",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.WarningText,
                 )
@@ -1337,7 +1337,7 @@ private fun SnifferStatusBanner(
     ) {
         Text(
             text = text,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             lineHeight = 16.sp,
             color = when {
                 isError -> AppleColors.DangerText
@@ -1458,7 +1458,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
                 SnifferCheckboxVisual(checked = allVisibleSelected)
                 Text(
                     text = if (selectedVisible.isNotEmpty()) "已选 ${selectedVisible.size}" else "全选",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
                     color = AppleColors.LabelPrimary,
                 )
@@ -1488,7 +1488,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("下载已选 (${selectedVisible.size})", fontSize = 11.5.sp)
+                Text("下载已选 (${selectedVisible.size})", fontSize = 12.sp)
             }
         } else {
             DesktopSecondaryButton(
@@ -1499,7 +1499,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("下载全部 (${batchAllCandidates.size})", fontSize = 11.5.sp)
+                Text("下载全部 (${batchAllCandidates.size})", fontSize = 12.sp)
             }
         }
 
@@ -1509,7 +1509,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             modifier = Modifier.height(34.dp),
             contentPadding = PaddingValues(horizontal = 8.dp),
         ) {
-            Text("清空", fontSize = 11.5.sp, color = AppleColors.LabelSecondary)
+            Text("清空", fontSize = 12.sp, color = AppleColors.LabelSecondary)
         }
     }
 
@@ -1521,7 +1521,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
         ) {
             Text(
                 text = "直播录制备注名",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AppleColors.LabelSecondary,
             )
@@ -1579,8 +1579,8 @@ private fun ColumnScope.CapturedResourceWorkspace(
                         isRunning -> runningSubtitle
                         else -> idleSubtitle
                     },
-                    fontSize = 11.5.sp,
-                    color = AppleColors.LabelTertiary,
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelSecondary,
                     lineHeight = 16.sp,
                 )
             }
@@ -1797,7 +1797,7 @@ private fun CapturedResourceRow(
             ) {
                 Text(
                     text = resource.formatBadge,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = kindTint,
                     modifier = Modifier
@@ -1811,7 +1811,7 @@ private fun CapturedResourceRow(
                 if (codec != null) {
                     Text(
                         text = codec,
-                        fontSize = 10.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppleColors.LabelSecondary,
                         maxLines = 1,
@@ -1833,9 +1833,9 @@ private fun CapturedResourceRow(
                 }
                 Text(
                     text = "$sizeLabel · $timeText",
-                    fontSize = 10.5.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
-                    color = AppleColors.LabelTertiary,
+                    color = AppleColors.LabelSecondary,
                 )
             }
             Row(
@@ -1844,8 +1844,8 @@ private fun CapturedResourceRow(
             ) {
                 Text(
                     text = "${resource.host}  ${resource.url}",
-                    fontSize = 10.5.sp,
-                    color = AppleColors.LabelTertiary,
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1883,7 +1883,7 @@ private fun CapturedResourceRow(
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(Modifier.width(3.dp))
-                        Text("预览", fontSize = 11.sp)
+                        Text("预览", fontSize = 12.sp)
                     }
                 }
             }
@@ -1895,14 +1895,14 @@ private fun CapturedResourceRow(
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 9.dp),
                     ) {
-                        Text("存为 MP4", fontSize = 11.sp)
+                        Text("存为 MP4", fontSize = 12.sp)
                     }
                     DesktopPrimaryButton(
                         onClick = onRecordLive,
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("立即录制", fontSize = 11.sp)
+                        Text("立即录制", fontSize = 12.sp)
                     }
                 } else {
                     DesktopPrimaryButton(
@@ -1910,7 +1910,7 @@ private fun CapturedResourceRow(
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("录为 MP4", fontSize = 11.sp)
+                        Text("录为 MP4", fontSize = 12.sp)
                     }
                 }
             } else {
@@ -1922,7 +1922,7 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("打开位置", fontSize = 11.sp)
+                        Text("打开位置", fontSize = 12.sp)
                     }
                 } else {
                     val isBusy = downloadTask?.phase == SnifferDownloadPhase.RUNNING ||
@@ -1935,7 +1935,7 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (isBusy) "队列中" else "下载", fontSize = 11.sp)
+                        Text(if (isBusy) "队列中" else "下载", fontSize = 12.sp)
                     }
                 }
             }
@@ -1957,7 +1957,7 @@ private fun InlineTaskStatusBadge(task: SnifferDownloadTask) {
     }
     Text(
         text = label,
-        fontSize = 10.sp,
+        fontSize = 12.sp,
         fontWeight = FontWeight.SemiBold,
         style = TabularNumberStyle,
         color = color,
@@ -1993,7 +1993,7 @@ private fun ColumnScope.DownloadQueueTabBody(
     ) {
         Text(
             text = "共 ${tasks.size} 项任务 · 进行中 $runningCount · 已完成 $doneCount（最多 3 路并发，重名自动编号不覆盖）",
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             style = TabularNumberStyle,
             color = AppleColors.LabelSecondary,
             maxLines = 1,
@@ -2002,8 +2002,8 @@ private fun ColumnScope.DownloadQueueTabBody(
         )
         Text(
             text = "默认按 直播与视频 / 音频 / 图片 / 文件 归档",
-            fontSize = 11.sp,
-            color = AppleColors.LabelTertiary,
+            fontSize = 12.sp,
+            color = AppleColors.LabelSecondary,
             maxLines = 1,
         )
     }
@@ -2040,14 +2040,14 @@ private fun ColumnScope.DownloadQueueTabBody(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = "在「指定网页」「实时嗅探」点击下载/批量下载，或在「粘贴直链」入队后，实时进度与速度将显示在这里",
-                    fontSize = 11.5.sp,
-                    color = AppleColors.LabelTertiary,
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelSecondary,
                 )
                 Spacer(Modifier.height(10.dp))
                 DesktopGhostButton(onClick = { onOpenDir(effectiveSaveRoot) }) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("查看已保存目录", fontSize = 11.5.sp)
+                    Text("查看已保存目录", fontSize = 12.sp)
                 }
             }
         } else {
@@ -2126,7 +2126,7 @@ private fun DownloadTaskRow(
             )
             Text(
                 text = task.resource.formatBadge,
-                fontSize = 10.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = kindTint,
                 modifier = Modifier
@@ -2140,7 +2140,7 @@ private fun DownloadTaskRow(
             if (codec != null) {
                 Text(
                     text = codec,
-                    fontSize = 10.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = AppleColors.LabelSecondary,
                     maxLines = 1,
@@ -2157,7 +2157,7 @@ private fun DownloadTaskRow(
             )
             Text(
                 text = task.phase.label,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = phaseColor,
             )
@@ -2170,7 +2170,7 @@ private fun DownloadTaskRow(
                             modifier = Modifier.height(26.dp),
                             contentPadding = PaddingValues(horizontal = 9.dp),
                         ) {
-                            Text("停止并保存", fontSize = 11.sp)
+                            Text("停止并保存", fontSize = 12.sp)
                         }
                     }
                     DesktopGhostButton(
@@ -2178,7 +2178,7 @@ private fun DownloadTaskRow(
                         modifier = Modifier.height(26.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
-                        Text("取消", fontSize = 11.sp, color = AppleColors.LabelSecondary)
+                        Text("取消", fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     }
                 }
                 SnifferDownloadPhase.QUEUED -> {
@@ -2187,7 +2187,7 @@ private fun DownloadTaskRow(
                         modifier = Modifier.height(26.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
-                        Text("取消", fontSize = 11.sp, color = AppleColors.LabelSecondary)
+                        Text("取消", fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     }
                 }
                 SnifferDownloadPhase.FAILED, SnifferDownloadPhase.CANCELLED -> {
@@ -2198,7 +2198,7 @@ private fun DownloadTaskRow(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("重试", fontSize = 11.sp)
+                        Text("重试", fontSize = 12.sp)
                     }
                 }
                 SnifferDownloadPhase.COMPLETED -> {
@@ -2210,7 +2210,7 @@ private fun DownloadTaskRow(
                             modifier = Modifier.height(26.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("打开目录", fontSize = 11.sp)
+                            Text("打开目录", fontSize = 12.sp)
                         }
                         val isMedia = SnifferPreviewSession.isMediaPreviewable(task.resource.kind)
                         val isImage = task.resource.kind == SnifferResourceKind.IMAGE
@@ -2224,7 +2224,7 @@ private fun DownloadTaskRow(
                                     ) {
                                         Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(3.dp))
-                                        Text("预览", fontSize = 11.sp)
+                                        Text("预览", fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -2235,7 +2235,7 @@ private fun DownloadTaskRow(
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("播放", fontSize = 11.sp)
+                                Text("播放", fontSize = 12.sp)
                             }
                         } else if (isImage) {
                             DesktopSecondaryButton(
@@ -2243,7 +2243,7 @@ private fun DownloadTaskRow(
                                 modifier = Modifier.height(26.dp),
                                 contentPadding = PaddingValues(horizontal = 9.dp),
                             ) {
-                                Text("打开文件", fontSize = 11.sp)
+                                Text("打开文件", fontSize = 12.sp)
                             }
                             if (hasValidFile) {
                                 DesktopPrimaryButton(
@@ -2253,7 +2253,7 @@ private fun DownloadTaskRow(
                                 ) {
                                     Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("预览", fontSize = 11.sp)
+                                    Text("预览", fontSize = 12.sp)
                                 }
                             }
                         } else {
@@ -2262,7 +2262,7 @@ private fun DownloadTaskRow(
                                 modifier = Modifier.height(26.dp),
                                 contentPadding = PaddingValues(horizontal = 9.dp),
                             ) {
-                                Text("打开文件", fontSize = 11.sp)
+                                Text("打开文件", fontSize = 12.sp)
                             }
                         }
                     }
@@ -2297,31 +2297,31 @@ private fun DownloadTaskRow(
                 }
                 Text(
                     text = bytesInfo,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
                     color = AppleColors.LabelSecondary,
                 )
                 val speedText = if (task.speedBytesPerSec > 0L) "${Format.formatBytes(task.speedBytesPerSec)}/s" else "连接中…"
                 Text(
                     text = speedText,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     style = TabularNumberStyle,
-                    color = AppleColors.LabelTertiary,
+                    color = AppleColors.LabelSecondary,
                 )
             }
         } else if (task.phase == SnifferDownloadPhase.COMPLETED && task.outputFile != null) {
             Text(
                 text = "${Format.formatBytes(task.downloadedBytes)} · ${task.outputFile.absolutePath}",
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 style = TabularNumberStyle,
-                color = AppleColors.LabelTertiary,
+                color = AppleColors.LabelSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         } else if (task.phase == SnifferDownloadPhase.FAILED && !task.errorMessage.isNullOrBlank()) {
             Text(
                 text = task.errorMessage,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 color = AppleColors.DangerText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -2388,8 +2388,8 @@ private fun ColumnScope.DirectDownloadTabBody(
             }
             Text(
                 text = "若要粘贴普通网页链接抓取其全部媒体，请使用「指定网页」标签",
-                fontSize = 11.5.sp,
-                color = AppleColors.LabelTertiary,
+                fontSize = 12.sp,
+                color = AppleColors.LabelSecondary,
             )
         }
 
@@ -2428,7 +2428,7 @@ private fun ColumnScope.DirectDownloadTabBody(
                     ) {
                         Text(
                             text = "${probedResource.kind.label} · ${probedResource.formatBadge}",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = tint,
                         )
@@ -2443,7 +2443,7 @@ private fun ColumnScope.DirectDownloadTabBody(
                     }
                     Text(
                         text = probeMessage.orEmpty(),
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = AppleColors.LabelSecondary,
                     )
                     Text(
@@ -2452,8 +2452,8 @@ private fun ColumnScope.DirectDownloadTabBody(
                         } else {
                             "下载通道：原生 HTTP 流式直下（自动保留原扩展名并按分类归档）"
                         },
-                        fontSize = 11.sp,
-                        color = AppleColors.LabelTertiary,
+                        fontSize = 12.sp,
+                        color = AppleColors.LabelSecondary,
                     )
                 }
                 if (canPreviewProbed) {
@@ -2468,7 +2468,7 @@ private fun ColumnScope.DirectDownloadTabBody(
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("预览", fontSize = 11.5.sp)
+                        Text("预览", fontSize = 12.sp)
                     }
                 }
             }

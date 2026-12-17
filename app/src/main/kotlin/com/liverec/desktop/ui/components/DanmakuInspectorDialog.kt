@@ -453,7 +453,7 @@ fun DanmakuInspectorDialog(
                             Text(
                                 "波峰表示全场互动名场面/打赏高峰",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline,
+                                color = AppleColors.LabelSecondary,
                             )
                         }
                         val peakColor = MaterialTheme.colorScheme.error
@@ -603,7 +603,7 @@ fun DanmakuInspectorDialog(
                     Text(
                         "共匹配 ${filteredDanmaku.size} 条弹幕",
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = AppleColors.LabelSecondary,
                     )
                     Box(
                         modifier = Modifier
@@ -693,7 +693,7 @@ private fun DanmakuRow(
                 fontFamily = FontFamily.Monospace,
                 fontFeatureSettings = "tnum",
             ),
-            color = MaterialTheme.colorScheme.outline,
+            color = AppleColors.LabelSecondary,
             modifier = Modifier.width(68.dp),
         )
 
@@ -827,7 +827,7 @@ private fun DanmakuRow(
                 AppTooltip("定位到播放器") {
                     TextButton(onClick = { onLocateAt(item.atMillis); onDismissRequest() }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text("定位", fontSize = 11.sp)
+                        Text("定位", fontSize = 12.sp)
                     }
                 }
             }
@@ -842,7 +842,7 @@ private fun DanmakuRow(
                         contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
                     ) {
                         Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text("高光切片", fontSize = 11.sp)
+                        Text("高光切片", fontSize = 12.sp)
                     }
                 }
             }
@@ -856,7 +856,7 @@ private fun GiftStat(title: String, amount: String, detail: String) {
         Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(amount, style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold)
-        Text(detail, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.outline)
+        Text(detail, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle), color = AppleColors.LabelSecondary)
     }
 }
 

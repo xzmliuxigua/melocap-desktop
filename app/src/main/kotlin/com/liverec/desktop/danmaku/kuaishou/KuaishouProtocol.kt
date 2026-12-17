@@ -124,10 +124,11 @@ internal object KuaishouProtocol {
         val content = msg.str(3)?.trim() ?: return null
         if (content.isEmpty()) return null
 
-        // field 2: user (SimpleUserInfo) -> 1: principalId, 2: userName
+        // field 2: user (SimpleUserInfo) -> 1: principalId, 2: userName, 3: headUrl
         val userMsg = msg.bytes(2)?.let { parseMessage(it) }
         val principalId = userMsg?.str(1) ?: ""
         val userName = userMsg?.str(2) ?: ""
+        val faceUrl = userMsg?.str(3)?.let(com.liverec.desktop.danmaku.EmoteImages::normalizeChatAvatarUrl)
         val uid = principalId.toLongOrNull() ?: (principalId.hashCode().toLong() and 0xFFFFFFFFL)
 
         return DanmakuItem(
@@ -136,6 +137,7 @@ internal object KuaishouProtocol {
             user = userName.ifEmpty { principalId },
             uid = uid,
             kind = DanmakuKind.CHAT,
+            userFaceUrl = faceUrl,
         )
     }
 
@@ -154,6 +156,7 @@ internal object KuaishouProtocol {
         val userMsg = msg.bytes(2)?.let { parseMessage(it) }
         val principalId = userMsg?.str(1) ?: ""
         val userName = userMsg?.str(2) ?: ""
+        val faceUrl = userMsg?.str(3)?.let(com.liverec.desktop.danmaku.EmoteImages::normalizeChatAvatarUrl)
         val uid = principalId.toLongOrNull() ?: (principalId.hashCode().toLong() and 0xFFFFFFFFL)
 
         return DanmakuItem(
@@ -163,6 +166,7 @@ internal object KuaishouProtocol {
             uid = uid,
             kind = DanmakuKind.GIFT,
             price = DanmakuItem.PRICE_UNKNOWN,
+            userFaceUrl = faceUrl,
         )
     }
 

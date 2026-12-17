@@ -12,9 +12,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntSize
+import com.liverec.desktop.data.DanmakuChatEnterAnim
+import com.liverec.desktop.data.DanmakuDisplayMode
+import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.ui.TypographyScene
 import com.liverec.desktop.ui.player.MediaInfoDialog
 import com.liverec.desktop.ui.player.PlaybackMediaInfo
+import com.liverec.desktop.ui.player.PlayerAdjustSidebar
 import com.liverec.desktop.ui.player.PlayerSettingsSheet
 import com.liverec.desktop.ui.player.PlayerSettingsTab
 import com.liverec.desktop.ui.player.shouldIgnorePlayerShortcutKey
@@ -271,124 +276,79 @@ class PlaybackModelTest {
     }
 
     @Test
-    fun `PlayerSettingsSheet 抽屉内联自定义步长与睡眠定时无需弹窗即可生效`() {
-        var latestNudge = PlaybackNudgeStepSpec.DEFAULT
-        var latestSleep = PlaybackSleepTimerSpec.OFF
-        val scrollTarget = mutableStateOf(0)
+    fun `PlayerAdjustSidebar 仅展示弹幕与字幕调整并移除画面与操作标签`() {
+        var activeTab = PlayerSettingsTab.DANMAKU
+        var latestStyle = DanmakuStyleConfig(displayMode = DanmakuDisplayMode.CHAT_STREAM)
+        var latestSubStyle = SubtitleStyleConfig()
+        var savedSubtitleCount = 0
 
         SwingUtilities.invokeAndWait {
-            TypographyScene(IntSize(520, 820), 1f) {
+            TypographyScene(IntSize(420, 820), 1f) {
                 LiveRecDesktopTheme(isDark = true) {
-                    var nudge by remember { mutableStateOf(latestNudge) }
-                    var sleep by remember { mutableStateOf(latestSleep) }
-                    val sheetScroll = rememberScrollState()
-                    LaunchedEffect(scrollTarget.value) {
-                        sheetScroll.scrollTo(scrollTarget.value)
-                    }
-                    PlayerSettingsSheet(
-                        resizeMode = PlaybackResizeMode.FIT,
-                        rotation = PlaybackRotation.ROTATION_0,
-                        mirror = PlaybackMirrorMode.NORMAL,
-                        zoom = PlaybackZoomLevel.ZOOM_100,
-                        night = PlaybackNightFilter.OFF,
-                        warm = PlaybackWarmFilter.OFF,
-                        danmakuOn = false,
-                        timeDisplay = PlaybackTimeDisplayMode.TOTAL,
-                        nudgeStep = nudge.preset,
-                        sleepTimer = sleep.preset,
-                        customNudgeSeconds = nudge.effectiveCustomSeconds,
-                        customSleepMinutes = sleep.effectiveCustomMinutes,
-                        abRepeatActive = false,
-                        onResizeMode = {},
-                        onRotation = {},
-                        onMirror = {},
-                        onZoom = {},
-                        onNight = {},
-                        onWarm = {},
-                        onDanmakuOn = {},
-                        onTimeDisplay = {},
-                        onNudgeStep = {
-                            nudge = PlaybackNudgeStepSpec.preset(it)
-                            latestNudge = nudge
+                    var tabState by remember { mutableStateOf(activeTab) }
+                    var styleState by remember { mutableStateOf(latestStyle) }
+                    var subState by remember { mutableStateOf(latestSubStyle) }
+                    PlayerAdjustSidebar(
+                        danmakuOn = true,
+                        danmakuStyle = styleState,
+                        onDanmakuStyleChange = {
+                            styleState = it
+                            latestStyle = it
                         },
-                        onCustomNudgeSeconds = {
-                            nudge = PlaybackNudgeStepSpec.custom(it)
-                            latestNudge = nudge
+                        allowSubtitleTools = true,
+                        subtitleEnabled = true,
+                        subtitleStyle = subState,
+                        onSubtitleStyleChange = {
+                            subState = it
+                            latestSubStyle = it
                         },
-                        onSleepTimer = {
-                            sleep = PlaybackSleepTimerSpec.preset(it)
-                            latestSleep = sleep
+                        onSaveSubtitleStyle = { savedSubtitleCount++ },
+                        subtitleDirty = true,
+                        activeTab = tabState,
+                        onActiveTabChange = {
+                            tabState = it
+                            activeTab = it
                         },
-                        onCustomSleepMinutes = {
-                            sleep = PlaybackSleepTimerSpec.custom(it)
-                            latestSleep = sleep
-                        },
-                        onClearAbRepeat = {},
                         onDismiss = {},
-                        initialTab = PlayerSettingsTab.PLAYBACK,
-                        scrollState = sheetScroll,
                     )
                 }
             }.use { scene ->
-                fun clickTag(tag: String) {
+                fun invokeTag(tag: String) {
                     val node = scene.semanticsNodes().first {
                         it.config.getOrNull(SemanticsProperties.TestTag) == tag
                     }
-                    scene.pointerDown(node.boundsInRoot.center)
-                    scene.pointerUp(node.boundsInRoot.center)
+                    assertTrue("节点 $tag 应可点击", node.config[SemanticsActions.OnClick].action?.invoke() == true)
                     scene.render()
                 }
-                fun hasTag(tag: String) = scene.semanticsNodes().any {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == tag
+                scene.render()
+                val texts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
                 }
+                assertTrue("侧边栏应包含弹幕样式标签", "弹幕样式" in texts)
+                assertTrue("侧边栏应包含弹幕过滤标签", texts.any { it.startsWith("弹幕过滤") })
+                assertTrue("侧边栏应包含字幕调整标签", "字幕调整" in texts)
+                assertFalse("侧边栏不得再出现画面与操作标签", "画面与操作" in texts)
+                assertTrue("弹幕样式页应按语义分组展示位置与区域", "位置与区域" in texts)
 
-                scene.render()
-                // 滚到「操作」区，确保快进步长与睡眠定时均在可视区域内
-                scrollTarget.value = 10_000
-                scene.render()
-                assertFalse(hasTag("player-nudge-custom-row"))
-                assertFalse(hasTag("player-sleep-custom-row"))
+                // 切换出场动效
+                invokeTag("player-danmaku-chat-anim-spring_up")
+                assertEquals(DanmakuChatEnterAnim.SPRING_UP, latestStyle.effectiveChatEnterAnim)
 
-                // 1) 内联展开快进步长自定义，步进 +1 并应用（默认 15 -> 16s）
-                clickTag("player-nudge-custom-chip")
-                assertTrue("点击自定义芯片应在抽屉内联展开步长输入行", hasTag("player-nudge-custom-row"))
-                clickTag("player-nudge-custom-plus")
-                clickTag("player-nudge-custom-confirm")
-                assertEquals(16, latestNudge.effectiveCustomSeconds)
-                assertEquals(16_000L, latestNudge.millis)
-                assertFalse("应用后应收起内联步长输入行", hasTag("player-nudge-custom-row"))
+                // 切到弹幕过滤标签
+                invokeTag("player-settings-tab-FILTER")
+                assertEquals(PlayerSettingsTab.FILTER, activeTab)
 
-                // 2) 内联展开睡眠定时自定义，直接输入 90 分钟并按 Enter 开始
-                scrollTarget.value = 10_001
-                scene.render()
-                clickTag("player-sleep-custom-chip")
-                assertTrue("点击自定义芯片应在抽屉内联展开定时输入行", hasTag("player-sleep-custom-row"))
-                scrollTarget.value = 10_002
-                scene.render()
-                val sleepInput = scene.semanticsNodes().first {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-sleep-custom-input"
-                }
-                sleepInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("90"))
-                scene.render()
-                scene.press(Key.Enter)
-                assertEquals(90, latestSleep.effectiveCustomMinutes)
-                assertEquals(90 * 60_000L, latestSleep.durationMillis)
-                assertFalse("开始后应收起内联定时输入行", hasTag("player-sleep-custom-row"))
-
-                // 3) 切回预设芯片应清除自定义值
-                clickTag("player-nudge-preset-1")
-                assertNull(latestNudge.effectiveCustomSeconds)
-                assertEquals(PlaybackNudgeStep.STEP_5S, latestNudge.preset)
-
-                clickTag("player-sleep-preset-0")
-                assertNull(latestSleep.effectiveCustomMinutes)
-                assertEquals(PlaybackSleepTimer.OFF, latestSleep.preset)
+                // 切到字幕调整并点击保存
+                invokeTag("player-settings-tab-SUBTITLE")
+                assertEquals(PlayerSettingsTab.SUBTITLE, activeTab)
+                invokeTag("player-subtitle-save-btn")
+                assertEquals(1, savedSubtitleCount)
             }
         }
     }
 
     @Test
-    fun `PlayerSettingsSheet 空白自定义输入不误提交且输入态隔离播放器单键快捷键`() {
+    fun `PlayerAdjustSidebar 输入框聚焦时隔离播放器单键快捷键`() {
         assertTrue(shouldIgnorePlayerShortcutKey(settingsOpen = true, settingsTextEditing = true, key = Key.M))
         assertTrue(shouldIgnorePlayerShortcutKey(settingsOpen = true, settingsTextEditing = true, key = Key.F))
         assertTrue(shouldIgnorePlayerShortcutKey(settingsOpen = true, settingsTextEditing = true, key = Key.Spacebar))
@@ -397,116 +357,39 @@ class PlaybackModelTest {
         assertFalse(shouldIgnorePlayerShortcutKey(settingsOpen = true, settingsTextEditing = false, key = Key.M))
         assertFalse(shouldIgnorePlayerShortcutKey(settingsOpen = false, settingsTextEditing = true, key = Key.M))
 
-        var customSleepCalls = 0
-        var lastCustomSleep = -1
-        var customNudgeCalls = 0
         var textEditing = false
         val scrollTarget = mutableStateOf(0)
 
         SwingUtilities.invokeAndWait {
-            TypographyScene(IntSize(520, 820), 1f) {
+            TypographyScene(IntSize(420, 820), 1f) {
                 LiveRecDesktopTheme(isDark = true) {
                     val sheetScroll = rememberScrollState()
                     LaunchedEffect(scrollTarget.value) {
                         sheetScroll.scrollTo(scrollTarget.value)
                     }
                     PlayerSettingsSheet(
-                        resizeMode = PlaybackResizeMode.FIT,
-                        rotation = PlaybackRotation.ROTATION_0,
-                        mirror = PlaybackMirrorMode.NORMAL,
-                        zoom = PlaybackZoomLevel.ZOOM_100,
-                        night = PlaybackNightFilter.OFF,
-                        warm = PlaybackWarmFilter.OFF,
-                        danmakuOn = false,
-                        timeDisplay = PlaybackTimeDisplayMode.TOTAL,
-                        nudgeStep = PlaybackNudgeStep.DEFAULT,
-                        sleepTimer = PlaybackSleepTimer.OFF,
-                        abRepeatActive = false,
-                        onResizeMode = {},
-                        onRotation = {},
-                        onMirror = {},
-                        onZoom = {},
-                        onNight = {},
-                        onWarm = {},
-                        onDanmakuOn = {},
-                        onTimeDisplay = {},
-                        onNudgeStep = {},
-                        onCustomNudgeSeconds = { customNudgeCalls++ },
-                        onSleepTimer = {},
-                        onCustomSleepMinutes = {
-                            customSleepCalls++
-                            lastCustomSleep = it
-                        },
+                        danmakuOn = true,
                         onTextEditingChange = { textEditing = it },
-                        onClearAbRepeat = {},
                         onDismiss = {},
-                        initialTab = PlayerSettingsTab.PLAYBACK,
-                        scrollState = sheetScroll,
+                        initialTab = PlayerSettingsTab.FILTER,
+                        filterScrollState = sheetScroll,
                     )
                 }
             }.use { scene ->
-                fun clickTag(tag: String) {
-                    val node = scene.semanticsNodes().first {
-                        it.config.getOrNull(SemanticsProperties.TestTag) == tag
-                    }
-                    scene.pointerDown(node.boundsInRoot.center)
-                    scene.pointerUp(node.boundsInRoot.center)
-                    scene.render()
+                scene.render()
+                val kwInitial = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-danmaku-keyword-input"
                 }
-                fun hasTag(tag: String) = scene.semanticsNodes().any {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == tag
+                scrollTarget.value = (kwInitial.positionInRoot.y - 300f).toInt().coerceAtLeast(0)
+                scene.render()
+                val kwNode = scene.semanticsNodes().first {
+                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-danmaku-keyword-input"
                 }
-
+                assertTrue("滚动后关键词输入框应位于可见视口内，bounds=${kwNode.boundsInRoot}", kwNode.boundsInRoot.height > 10f)
+                scene.pointerDown(kwNode.boundsInRoot.center)
+                scene.pointerUp(kwNode.boundsInRoot.center)
                 scene.render()
-                scrollTarget.value = 10_000
-                scene.render()
-
-                // 1) 展开自定义睡眠定时 -> 聚焦自动上报输入态
-                clickTag("player-sleep-custom-chip")
-                scrollTarget.value = 10_001
-                scene.render()
-                assertTrue("展开并聚焦自定义输入框时必须通知输入态以隔离快捷键", textEditing)
-
-                // 2) 清空输入框 -> 点「开始」和按 Enter 均不得静默提交默认值 45 分
-                val sleepInput = scene.semanticsNodes().first {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-sleep-custom-input"
-                }
-                sleepInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString(""))
-                scene.render()
-                clickTag("player-sleep-custom-confirm")
-                scene.press(Key.Enter)
-                assertEquals("空白输入不得静默提交默认睡眠定时", 0, customSleepCalls)
-                assertTrue("空白提交被拒后输入行应保持展开", hasTag("player-sleep-custom-row"))
-
-                // 3) 按 Esc 仅收起内联行并自动复位输入态
-                scene.press(Key.Escape)
-                assertFalse("按 Esc 应收起内联输入行", hasTag("player-sleep-custom-row"))
-                assertFalse("收起内联输入行后必须复位输入态", textEditing)
-
-                // 4) 全角数字「４５」正常归一化并提交为 45 分钟
-                clickTag("player-sleep-custom-chip")
-                scrollTarget.value = 10_002
-                scene.render()
-                val fwInput = scene.semanticsNodes().first {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-sleep-custom-input"
-                }
-                fwInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString("４５"))
-                scene.render()
-                scene.press(Key.Enter)
-                assertEquals(1, customSleepCalls)
-                assertEquals(45, lastCustomSleep)
-                assertFalse("提交收起后必须复位输入态", textEditing)
-
-                // 5) 自定义快进步长清空同样不得静默提交默认 15 秒
-                clickTag("player-nudge-custom-chip")
-                val nudgeInput = scene.semanticsNodes().first {
-                    it.config.getOrNull(SemanticsProperties.TestTag) == "player-nudge-custom-input"
-                }
-                nudgeInput.config.getOrNull(SemanticsActions.SetText)?.action?.invoke(AnnotatedString(""))
-                scene.render()
-                clickTag("player-nudge-custom-confirm")
-                scene.press(Key.Enter)
-                assertEquals("空白输入不得静默提交默认步长", 0, customNudgeCalls)
+                assertTrue("聚焦弹幕过滤输入框时必须通知输入态以隔离快捷键", textEditing)
             }
         }
     }

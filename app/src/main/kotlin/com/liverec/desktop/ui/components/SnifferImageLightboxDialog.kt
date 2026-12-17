@@ -350,9 +350,9 @@ fun SnifferImageLightboxDialog(
                         if (metaLine.isNotEmpty()) {
                             Text(
                                 text = metaLine,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 style = TabularNumberStyle,
-                                color = Color.White.copy(alpha = 0.64f),
+                                color = Color.White.copy(alpha = 0.84f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -591,7 +591,7 @@ fun SnifferImageLightboxDialog(
                                         text = "正在加载高清原图…",
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 12.5.sp,
-                                        color = Color.White.copy(alpha = 0.78f),
+                                        color = Color.White.copy(alpha = 0.88f),
                                     )
                                 }
                             } else if (loadError != null) {
@@ -624,7 +624,7 @@ fun SnifferImageLightboxDialog(
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 12.sp,
                                         lineHeight = 18.sp,
-                                        color = Color.White.copy(alpha = 0.72f),
+                                        color = Color.White.copy(alpha = 0.84f),
                                         textAlign = TextAlign.Center,
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))

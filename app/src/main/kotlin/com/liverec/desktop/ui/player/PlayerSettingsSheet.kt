@@ -4,12 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,17 +23,18 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,36 +44,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
+import com.liverec.desktop.data.DanmakuChatEnterAnim
+import com.liverec.desktop.data.DanmakuChatLayoutMode
+import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
@@ -80,10 +73,6 @@ import com.liverec.desktop.player.DANMAKU_FONT_SCALE_PRESETS
 import com.liverec.desktop.player.DANMAKU_MAX_PER_SECOND_PRESETS
 import com.liverec.desktop.player.DANMAKU_OPACITY_PRESETS
 import com.liverec.desktop.player.DANMAKU_SPEED_PRESETS
-import com.liverec.desktop.player.MAX_CUSTOM_NUDGE_SECONDS
-import com.liverec.desktop.player.MAX_CUSTOM_SLEEP_MINUTES
-import com.liverec.desktop.player.MIN_CUSTOM_NUDGE_SECONDS
-import com.liverec.desktop.player.MIN_CUSTOM_SLEEP_MINUTES
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
@@ -97,13 +86,13 @@ import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.player.countActiveDanmakuFilters
 import com.liverec.desktop.player.formatDanmakuAreaReadout
 import com.liverec.desktop.player.formatDanmakuScaleFactor
-import com.liverec.desktop.player.parseCustomNudgeSeconds
-import com.liverec.desktop.player.parseCustomSleepMinutes
-import com.liverec.desktop.player.sanitizeCustomNudgeSeconds
-import com.liverec.desktop.player.sanitizeCustomSleepMinutes
-import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.components.DesktopPrimaryButton
+import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.theme.DarkAppColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.LightAppColors
+import com.liverec.desktop.ui.theme.LocalAppColors
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
@@ -111,71 +100,152 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PlayerSettingsTab(val label: String) {
-    DANMAKU("弹幕样式与过滤"),
-    PLAYBACK("画面与操作"),
+    DANMAKU("弹幕样式"),
+    FILTER("弹幕过滤"),
+    SUBTITLE("字幕调整"),
 }
 
 /**
- * 播放设置面板（右侧抽屉）。
+ * 播放器右侧停靠侧边栏专属高对比调色板（隔离于剪辑工作台通用 EditorColors，
+ * 避免侧栏底色与卡片底色撞色、暗灰次级文字发虚或受外部浅色主题泄漏影响）。
+ */
+@Immutable
+private data class SidebarPalette(
+    val sidebarBg: Color,
+    val cardBg: Color,
+    val cardBorder: Color,
+    val tabTrackBg: Color,
+    val chipBg: Color,
+    val chipBorder: Color,
+    val chipText: Color,
+    val chipSelectedBg: Color,
+    val chipSelectedBorder: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val textPrimary: Color,
+    val sectionTitle: Color,
+    val textSecondary: Color,
+    val inputBg: Color,
+    val inputBorder: Color,
+    val placeholder: Color,
+    val sliderInactive: Color,
+    val danger: Color,
+)
+
+@Composable
+private fun currentSidebarPalette(): SidebarPalette {
+    val isDark = EditorColors.isDark
+    val editorAccent = EditorColors.Accent
+    val editorAccentSoft = EditorColors.AccentSoft
+    val onAccent = EditorColors.OnAccent
+    val danger = EditorColors.Danger
+    return remember(isDark, editorAccent, editorAccentSoft, onAccent, danger) {
+        if (isDark) {
+            SidebarPalette(
+                sidebarBg = Color(0xFF0F1219),
+                cardBg = Color(0xFF1A1F2B),
+                cardBorder = Color(0xFF30394C),
+                tabTrackBg = Color(0xFF141822),
+                chipBg = Color(0xFF252C3C),
+                chipBorder = Color(0xFF3B455C),
+                chipText = Color(0xFFF2F5FB),
+                chipSelectedBg = Color(0xFF153825),
+                chipSelectedBorder = Color(0xFF3FD97A).copy(alpha = 0.72f),
+                accent = Color(0xFF56E38B),
+                onAccent = onAccent,
+                textPrimary = Color(0xFFF7F9FC),
+                sectionTitle = Color(0xFFE7EDF6),
+                textSecondary = Color(0xFFC2CAD8),
+                inputBg = Color(0xFF121621),
+                inputBorder = Color(0xFF364056),
+                placeholder = Color(0xFF939EB2),
+                sliderInactive = Color(0xFF2E3648),
+                danger = danger,
+            )
+        } else {
+            SidebarPalette(
+                sidebarBg = Color(0xFFF1F4F9),
+                cardBg = Color(0xFFFFFFFF),
+                cardBorder = Color(0xFFC9D2E0),
+                tabTrackBg = Color(0xFFE6EBF3),
+                chipBg = Color(0xFFEBF0F7),
+                chipBorder = Color(0xFFC4CEDE),
+                chipText = Color(0xFF141A24),
+                chipSelectedBg = editorAccentSoft,
+                chipSelectedBorder = editorAccent.copy(alpha = 0.55f),
+                accent = editorAccent,
+                onAccent = onAccent,
+                textPrimary = Color(0xFF111620),
+                sectionTitle = Color(0xFF1D2636),
+                textSecondary = Color(0xFF475266),
+                inputBg = Color(0xFFF7F9FC),
+                inputBorder = Color(0xFFBFCADB),
+                placeholder = Color(0xFF616D82),
+                sliderInactive = Color(0xFFD7DFEB),
+                danger = danger,
+            )
+        }
+    }
+}
+
+/**
+ * 播放器右侧停靠调整侧边栏（弹幕样式 + 弹幕过滤 + 字幕调整）。
  *
- * 为什么不用 Dialog：Compose Desktop 的 Dialog 会拿走窗口焦点，
- * 关掉之后播放器的键盘快捷键就失效了（得再点一下画面才恢复）。
- * 用覆盖层实现没有这个副作用。
+ * 位于播放器外层 `Row` 右侧独立停靠，打开时左侧视频等比完整展示、绝不遮挡画面或右侧聊天流。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PlayerSettingsSheet(
-    resizeMode: PlaybackResizeMode,
-    rotation: PlaybackRotation,
-    mirror: PlaybackMirrorMode,
-    zoom: PlaybackZoomLevel,
-    night: PlaybackNightFilter,
-    warm: PlaybackWarmFilter,
+fun PlayerAdjustSidebar(
     danmakuOn: Boolean,
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
-    timeDisplay: PlaybackTimeDisplayMode,
-    nudgeStep: PlaybackNudgeStep,
-    sleepTimer: PlaybackSleepTimer,
-    abRepeatActive: Boolean,
-    onResizeMode: (PlaybackResizeMode) -> Unit,
-    onRotation: (PlaybackRotation) -> Unit,
-    onMirror: (PlaybackMirrorMode) -> Unit,
-    onZoom: (PlaybackZoomLevel) -> Unit,
-    onNight: (PlaybackNightFilter) -> Unit,
-    onWarm: (PlaybackWarmFilter) -> Unit,
-    onDanmakuOn: (Boolean) -> Unit,
+    onDanmakuOn: (Boolean) -> Unit = {},
     onDanmakuStyleChange: (DanmakuStyleConfig) -> Unit = {},
     onDanmakuFilterChange: (DanmakuFilterConfig) -> Unit = {},
-    onTimeDisplay: (PlaybackTimeDisplayMode) -> Unit,
-    onNudgeStep: (PlaybackNudgeStep) -> Unit,
-    onSleepTimer: (PlaybackSleepTimer) -> Unit,
-    onClearAbRepeat: () -> Unit,
-    onDismiss: () -> Unit,
-    boostSpeed: PlaybackBoostSpeed = PlaybackBoostSpeed.BOOST_2X,
-    onBoostSpeed: (PlaybackBoostSpeed) -> Unit = {},
-    onOpenSubtitleStyle: (() -> Unit)? = null,
     onStartChatAdjust: (() -> Unit)? = null,
-    onOpenMediaInfo: (() -> Unit)? = null,
-    initialTab: PlayerSettingsTab = PlayerSettingsTab.DANMAKU,
-    filteredDanmakuCount: Int = 0,
-    rawDanmakuCount: Int = 0,
-    scrollState: ScrollState = rememberScrollState(),
     giftBannersOn: Boolean = true,
     onGiftBannersOn: (Boolean) -> Unit = {},
     hasGiftBanners: Boolean = false,
     superChatOn: Boolean = true,
     onSuperChatOn: (Boolean) -> Unit = {},
     hasSuperChat: Boolean = false,
-    customNudgeSeconds: Int? = null,
-    onCustomNudgeSeconds: (Int) -> Unit = {},
-    customSleepMinutes: Int? = null,
-    onCustomSleepMinutes: (Int) -> Unit = {},
+    filteredDanmakuCount: Int = 0,
+    rawDanmakuCount: Int = 0,
+    allowSubtitleTools: Boolean = false,
+    subtitleEnabled: Boolean = false,
+    onSubtitleEnabled: (Boolean) -> Unit = {},
+    subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    onSubtitleStyleChange: (SubtitleStyleConfig) -> Unit = {},
+    onSaveSubtitleStyle: (() -> Unit)? = null,
+    onResetSubtitleDraft: (() -> Unit)? = null,
+    subtitleDirty: Boolean = false,
+    onOpenSubtitleManager: (() -> Unit)? = null,
+    activeTab: PlayerSettingsTab = PlayerSettingsTab.DANMAKU,
+    onActiveTabChange: (PlayerSettingsTab) -> Unit = {},
+    onDismiss: () -> Unit,
     onTextEditingChange: (Boolean) -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
+    filterScrollState: ScrollState = rememberScrollState(),
+    modifier: Modifier = Modifier,
 ) {
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    val availableTabs = remember(allowSubtitleTools) {
+        if (allowSubtitleTools) {
+            listOf(PlayerSettingsTab.DANMAKU, PlayerSettingsTab.FILTER, PlayerSettingsTab.SUBTITLE)
+        } else {
+            listOf(PlayerSettingsTab.DANMAKU, PlayerSettingsTab.FILTER)
+        }
+    }
+    var localTab by remember(activeTab, availableTabs) {
+        mutableStateOf(if (activeTab in availableTabs) activeTab else availableTabs.first())
+    }
+    LaunchedEffect(activeTab, availableTabs) {
+        val next = if (activeTab in availableTabs) activeTab else availableTabs.first()
+        if (localTab != next) localTab = next
+    }
+    val subtitleScrollState = rememberScrollState()
     val safeStyle = remember(danmakuStyle) { danmakuStyle.sanitized() }
     val safeFilter = remember(danmakuFilter) { danmakuFilter.sanitized() }
+    val activeFilterCount = remember(safeFilter) { countActiveDanmakuFilters(safeFilter) }
     var focusedFields by remember { mutableStateOf(emptySet<String>()) }
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
 
@@ -187,7 +257,7 @@ fun PlayerSettingsSheet(
         }
     }
 
-    LaunchedEffect(activeTab) {
+    LaunchedEffect(localTab) {
         if (focusedFields.isNotEmpty()) {
             focusedFields = emptySet()
             currentOnTextEditingChange(false)
@@ -201,353 +271,501 @@ fun PlayerSettingsSheet(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.42f))
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    onClick = onDismiss,
-                ),
-        )
-        val sheetShape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(396.dp)
+    val isDark = EditorColors.isDark
+    val palette = currentSidebarPalette()
+
+    CompositionLocalProvider(
+        LocalAppColors provides if (isDark) DarkAppColors else LightAppColors,
+        LocalContentColor provides palette.textPrimary,
+    ) {
+        Row(
+            modifier = modifier
+                .width(368.dp)
                 .fillMaxHeight()
-                .clip(sheetShape)
-                .background(EditorColors.OverlaySurface)
-                .border(0.8.dp, EditorColors.Divider, sheetShape)
+                .background(palette.sidebarBg)
                 .pointerInput(Unit) { detectTapGestures { /* 阻止穿透而不合并内部语义 */ } }
-                .padding(18.dp),
+                .testTag("player-adjust-sidebar"),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "播放设置",
-                    fontFamily = DesktopFontFamily,
-                    color = EditorColors.TextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "关闭",
-                    fontFamily = DesktopFontFamily,
-                    color = EditorColors.Accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable { onDismiss() }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 顶部分栏切换：弹幕样式与过滤 | 画面与操作
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(EditorColors.Track)
-                    .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PlayerSettingsTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) EditorColors.AccentSoft else Color.Transparent)
-                            .border(
-                                width = if (selected) 0.7.dp else 0.dp,
-                                color = if (selected) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { activeTab = tab }
-                            .testTag("player-settings-tab-${tab.name}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = tab.label,
-                            fontFamily = DesktopFontFamily,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) EditorColors.Accent else EditorColors.TextSecondary,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(palette.cardBorder),
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState),
+                    .fillMaxHeight()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                when (activeTab) {
-                    PlayerSettingsTab.DANMAKU -> {
-                        PlayerDanmakuSettingsBody(
-                            danmakuOn = danmakuOn,
-                            style = safeStyle,
-                            filter = safeFilter,
-                            filteredCount = filteredDanmakuCount,
-                            rawCount = rawDanmakuCount,
-                            onDanmakuOn = onDanmakuOn,
-                            onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
-                            onFilterChange = { onDanmakuFilterChange(it.sanitized()) },
-                            onStartChatAdjust = onStartChatAdjust?.let { start ->
-                                {
-                                    onDismiss()
-                                    start()
-                                }
-                            },
-                            onFieldFocusChange = ::setFieldFocused,
-                        )
-                        SectionHeaderWithAction(title = "事件叠层", actionLabel = null, onAction = {})
-                        PlayerOverlayToggleRow(
-                            title = if (safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) "礼物/上舰内联展示" else "礼物/上舰横幅",
-                            description = when {
-                                !hasGiftBanners -> "这一场没有可显示的礼物或大航海事件"
-                                safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM -> "在右侧聊天流中内联显示礼物与大航海事件"
-                                else -> "右下角显示礼物与大航海事件"
-                            },
-                            checked = giftBannersOn,
-                            enabled = hasGiftBanners,
-                            onCheckedChange = onGiftBannersOn,
-                        )
-                        PlayerOverlayToggleRow(
-                            title = "醒目留言 SC",
-                            description = if (hasSuperChat) "左下角显示醒目留言卡片" else "这一场没有抓到醒目留言（SC）",
-                            checked = superChatOn,
-                            enabled = hasSuperChat,
-                            onCheckedChange = onSuperChatOn,
-                        )
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (allowSubtitleTools) "弹幕与字幕" else "弹幕调整",
+                        fontFamily = DesktopFontFamily,
+                        color = palette.textPrimary,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "收起",
+                        fontFamily = DesktopFontFamily,
+                        color = palette.accent,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onDismiss() }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("player-sidebar-close"),
+                    )
+                }
 
-                    PlayerSettingsTab.PLAYBACK -> {
-                        Text(
-                            text = "快捷键：空格 播放/暂停 · ←→ 步进 · ↑↓ 音量 · [ ] 书签 · B 打点 · A A-B · I 属性 · F 全屏 · M 静音 · 长按画面极速",
-                            fontFamily = DesktopFontFamily,
-                            color = EditorColors.TextSecondary,
-                            fontSize = 10.sp,
-                        )
-
-                        SectionTitle("画面")
-                        OptionRow(
-                            title = "填充方式",
-                            items = PlaybackResizeMode.entries.map { it.label },
-                            selectedIndex = resizeMode.ordinal,
-                            onPick = { onResizeMode(PlaybackResizeMode.entries[it]) },
-                        )
-                        OptionRow(
-                            title = "旋转",
-                            items = PlaybackRotation.entries.map { it.label },
-                            selectedIndex = rotation.ordinal,
-                            onPick = { onRotation(PlaybackRotation.entries[it]) },
-                        )
-                        OptionRow(
-                            title = "镜像",
-                            items = PlaybackMirrorMode.entries.map { it.label },
-                            selectedIndex = mirror.ordinal,
-                            onPick = { onMirror(PlaybackMirrorMode.entries[it]) },
-                        )
-                        OptionRow(
-                            title = "缩放",
-                            items = PlaybackZoomLevel.entries.map { it.label },
-                            selectedIndex = zoom.ordinal,
-                            onPick = { onZoom(PlaybackZoomLevel.entries[it]) },
-                        )
-
-                        SectionTitle("护眼")
-                        OptionRow(
-                            title = "暗光",
-                            items = PlaybackNightFilter.entries.map { it.label },
-                            selectedIndex = night.ordinal,
-                            onPick = { onNight(PlaybackNightFilter.entries[it]) },
-                        )
-                        OptionRow(
-                            title = "暖光",
-                            items = PlaybackWarmFilter.entries.map { it.label },
-                            selectedIndex = warm.ordinal,
-                            onPick = { onWarm(PlaybackWarmFilter.entries[it]) },
-                        )
-
-                        SectionTitle("操作")
-                        PlayerCustomDurationOptionRow(
-                            title = "快进/快退步长",
-                            presetLabels = PlaybackNudgeStep.entries.map { it.buttonText },
-                            selectedPresetIndex = if (customNudgeSeconds != null) -1 else nudgeStep.ordinal,
-                            customActiveValue = customNudgeSeconds?.let(::sanitizeCustomNudgeSeconds),
-                            customChipText = customNudgeSeconds?.let { "自定义 (${sanitizeCustomNudgeSeconds(it)}s)" } ?: "自定义",
-                            defaultDraftValue = customNudgeSeconds?.let(::sanitizeCustomNudgeSeconds) ?: 15,
-                            minValue = MIN_CUSTOM_NUDGE_SECONDS,
-                            maxValue = MAX_CUSTOM_NUDGE_SECONDS,
-                            step = 1,
-                            shiftStep = 5,
-                            unitSuffix = "秒",
-                            confirmLabel = "应用",
-                            rangeHint = "自定义步长范围 $MIN_CUSTOM_NUDGE_SECONDS~$MAX_CUSTOM_NUDGE_SECONDS 秒（↑↓ 微调，Enter 应用）",
-                            chipTagPrefix = "player-nudge",
-                            parseValue = ::parseCustomNudgeSeconds,
-                            onPickPreset = { onNudgeStep(PlaybackNudgeStep.entries[it]) },
-                            onConfirmCustom = onCustomNudgeSeconds,
-                            onInputFocusChange = { focused -> setFieldFocused("player-nudge", focused) },
-                        )
-                        OptionRow(
-                            title = "按住倍速（长按画面）",
-                            items = PlaybackBoostSpeed.entries.map { it.label },
-                            selectedIndex = boostSpeed.ordinal,
-                            onPick = { onBoostSpeed(PlaybackBoostSpeed.entries[it]) },
-                        )
-                        OptionRow(
-                            title = "时间显示",
-                            items = PlaybackTimeDisplayMode.entries.map { it.label },
-                            selectedIndex = timeDisplay.ordinal,
-                            onPick = { onTimeDisplay(PlaybackTimeDisplayMode.entries[it]) },
-                        )
-                        PlayerCustomDurationOptionRow(
-                            title = "睡眠定时",
-                            presetLabels = PlaybackSleepTimer.entries.map { it.label },
-                            selectedPresetIndex = if (customSleepMinutes != null) -1 else sleepTimer.ordinal,
-                            customActiveValue = customSleepMinutes?.let(::sanitizeCustomSleepMinutes),
-                            customChipText = customSleepMinutes?.let { "自定义 (${sanitizeCustomSleepMinutes(it)}分)" } ?: "自定义",
-                            defaultDraftValue = customSleepMinutes?.let(::sanitizeCustomSleepMinutes) ?: 45,
-                            minValue = MIN_CUSTOM_SLEEP_MINUTES,
-                            maxValue = MAX_CUSTOM_SLEEP_MINUTES,
-                            step = 1,
-                            shiftStep = 10,
-                            unitSuffix = "分",
-                            confirmLabel = "开始",
-                            rangeHint = "自定义定时范围 $MIN_CUSTOM_SLEEP_MINUTES~$MAX_CUSTOM_SLEEP_MINUTES 分钟（↑↓ 微调，Enter 开始）",
-                            chipTagPrefix = "player-sleep",
-                            parseValue = ::parseCustomSleepMinutes,
-                            onPickPreset = { onSleepTimer(PlaybackSleepTimer.entries[it]) },
-                            onConfirmCustom = onCustomSleepMinutes,
-                            onInputFocusChange = { focused -> setFieldFocused("player-sleep", focused) },
-                        )
-
-                        if (onOpenSubtitleStyle != null || onOpenMediaInfo != null) {
-                            SectionTitle("工具")
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                onOpenSubtitleStyle?.let { openStyle ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(EditorColors.Raised)
-                                            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable {
-                                                onDismiss()
-                                                openStyle()
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text("字幕视觉样式", color = EditorColors.TextPrimary, fontSize = 11.sp)
-                                    }
-                                }
-                                onOpenMediaInfo?.let { openInfo ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(EditorColors.Raised)
-                                            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-                                            .pointerHoverIcon(PointerIcon.Hand)
-                                            .clickable {
-                                                onDismiss()
-                                                openInfo()
-                                            }
-                                            .padding(vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text("视频属性信息", color = EditorColors.TextPrimary, fontSize = 11.sp)
-                                    }
-                                }
-                            }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.tabTrackBg)
+                        .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    availableTabs.forEach { tab ->
+                        val selected = localTab == tab
+                        val tabText = if (tab == PlayerSettingsTab.FILTER && activeFilterCount > 0) {
+                            "${tab.label}·$activeFilterCount"
+                        } else {
+                            tab.label
                         }
-
-                        if (abRepeatActive) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(StatusColors.QueuedBg)
-                                    .border(0.6.dp, StatusColors.Queued.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable { onClearAbRepeat() }
-                                    .padding(vertical = 9.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("清除 A-B 循环区间", color = StatusColors.Queued, fontSize = 12.sp)
-                            }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (selected) palette.chipSelectedBg else Color.Transparent)
+                                .border(
+                                    width = if (selected) 0.8.dp else 0.dp,
+                                    color = if (selected) palette.chipSelectedBorder else Color.Transparent,
+                                    shape = RoundedCornerShape(7.dp),
+                                )
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    localTab = tab
+                                    onActiveTabChange(tab)
+                                }
+                                .testTag("player-settings-tab-${tab.name}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tabText,
+                                style = TabularNumberStyle.copy(fontFamily = DesktopFontFamily),
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) palette.accent else palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(20.dp))
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val activeScroll = when (localTab) {
+                    PlayerSettingsTab.DANMAKU -> scrollState
+                    PlayerSettingsTab.FILTER -> filterScrollState
+                    PlayerSettingsTab.SUBTITLE -> subtitleScrollState
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(activeScroll),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    when (localTab) {
+                        PlayerSettingsTab.DANMAKU -> {
+                            PlayerDanmakuStyleBody(
+                                danmakuOn = danmakuOn,
+                                style = safeStyle,
+                                filteredCount = filteredDanmakuCount,
+                                rawCount = rawDanmakuCount,
+                                giftBannersOn = giftBannersOn,
+                                onGiftBannersOn = onGiftBannersOn,
+                                hasGiftBanners = hasGiftBanners,
+                                superChatOn = superChatOn,
+                                onSuperChatOn = onSuperChatOn,
+                                hasSuperChat = hasSuperChat,
+                                onDanmakuOn = onDanmakuOn,
+                                onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
+                                onStartChatAdjust = onStartChatAdjust,
+                            )
+                        }
+
+                        PlayerSettingsTab.FILTER -> {
+                            PlayerDanmakuFilterBody(
+                                filter = safeFilter,
+                                activeFilterCount = activeFilterCount,
+                                filteredCount = filteredDanmakuCount,
+                                rawCount = rawDanmakuCount,
+                                onFilterChange = { onDanmakuFilterChange(it.sanitized()) },
+                                onFieldFocusChange = ::setFieldFocused,
+                            )
+                        }
+
+                        PlayerSettingsTab.SUBTITLE -> {
+                            PlayerSubtitleSettingsBody(
+                                subtitleEnabled = subtitleEnabled,
+                                onSubtitleEnabled = onSubtitleEnabled,
+                                style = subtitleStyle,
+                                onStyleChange = onSubtitleStyleChange,
+                                onSave = onSaveSubtitleStyle,
+                                onResetDraft = onResetSubtitleDraft,
+                                dirty = subtitleDirty,
+                                onOpenSubtitleManager = onOpenSubtitleManager,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlayerDanmakuSettingsBody(
-    danmakuOn: Boolean,
-    style: DanmakuStyleConfig,
-    filter: DanmakuFilterConfig,
-    filteredCount: Int,
-    rawCount: Int,
-    onDanmakuOn: (Boolean) -> Unit,
-    onStyleChange: (DanmakuStyleConfig) -> Unit,
-    onFilterChange: (DanmakuFilterConfig) -> Unit,
-    onStartChatAdjust: (() -> Unit)? = null,
-    onFieldFocusChange: (fieldKey: String, focused: Boolean) -> Unit,
+private fun SidebarSectionCard(
+    title: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    // 顶部状态概览条：实时显示过滤命中数与 1:1 同步说明
+    val palette = currentSidebarPalette()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardBg)
+            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontFamily = DesktopFontFamily,
+                color = palette.sectionTitle,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (actionLabel != null && onAction != null) {
+                Text(
+                    text = actionLabel,
+                    fontFamily = DesktopFontFamily,
+                    color = palette.accent,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(onClick = onAction)
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun PlayerSubtitleSettingsBody(
+    subtitleEnabled: Boolean,
+    onSubtitleEnabled: (Boolean) -> Unit,
+    style: SubtitleStyleConfig,
+    onStyleChange: (SubtitleStyleConfig) -> Unit,
+    onSave: (() -> Unit)?,
+    onResetDraft: (() -> Unit)?,
+    dirty: Boolean,
+    onOpenSubtitleManager: (() -> Unit)?,
+) {
+    val clean = style.sanitized()
+    val palette = currentSidebarPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(EditorColors.Panel)
-            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(palette.cardBg)
+            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "预览与烧录 1:1 同步",
+                text = "显示字幕",
                 fontFamily = DesktopFontFamily,
-                fontSize = 11.5.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = EditorColors.TextPrimary,
+                color = palette.textPrimary,
             )
             Text(
-                text = if (rawCount > 0) "当前展示 $filteredCount / $rawCount 条（含密度条）" else "修改立即保存并同步至切片烧录",
+                text = "可直接拖动左侧画面中的字幕框",
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.textSecondary,
+            )
+        }
+        SheetSwitch(
+            checked = subtitleEnabled,
+            onCheckedChange = onSubtitleEnabled,
+            modifier = Modifier.testTag("player-subtitle-master-switch"),
+        )
+    }
+
+    if (dirty && (onSave != null || onResetDraft != null)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.chipSelectedBg)
+                .border(0.8.dp, palette.chipSelectedBorder, RoundedCornerShape(9.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "样式已修改",
+                fontFamily = DesktopFontFamily,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.accent,
+                modifier = Modifier.weight(1f),
+            )
+            if (onResetDraft != null) {
+                DesktopSecondaryButton(
+                    onClick = onResetDraft,
+                    modifier = Modifier.height(32.dp).testTag("player-subtitle-revert-btn"),
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Text("还原", fontSize = 12.5.sp)
+                }
+            }
+            if (onSave != null) {
+                DesktopPrimaryButton(
+                    onClick = onSave,
+                    modifier = Modifier.height(32.dp).testTag("player-subtitle-save-btn"),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Text("保存", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    SidebarSectionCard(title = "位置与对齐") {
+        SubtitlePositionFields(
+            style = clean,
+            onChange = onStyleChange,
+            useEditorPalette = true,
+        )
+    }
+
+    SidebarSectionCard(title = "字体与外观") {
+        SubtitleAppearanceFields(
+            style = clean,
+            onChange = onStyleChange,
+            useEditorPalette = true,
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        DesktopSecondaryButton(
+            onClick = { onStyleChange(SubtitleStyleConfig()) },
+            modifier = Modifier.weight(1f).height(32.dp).testTag("player-subtitle-reset-default"),
+            contentPadding = PaddingValues(horizontal = 8.dp),
+        ) {
+            Text("恢复默认", fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (onOpenSubtitleManager != null) {
+            DesktopSecondaryButton(
+                onClick = onOpenSubtitleManager,
+                modifier = Modifier.weight(1f).height(32.dp).testTag("player-subtitle-open-dialog"),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("管理 / 识别字幕", fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * 兼容旧单测与独立调用的包装入口：现已移除「画面与操作」标签，仅承载弹幕与字幕调整。
+ */
+@Composable
+fun PlayerSettingsSheet(
+    @Suppress("UNUSED_PARAMETER") resizeMode: PlaybackResizeMode = PlaybackResizeMode.FIT,
+    @Suppress("UNUSED_PARAMETER") rotation: PlaybackRotation = PlaybackRotation.ROTATION_0,
+    @Suppress("UNUSED_PARAMETER") mirror: PlaybackMirrorMode = PlaybackMirrorMode.NORMAL,
+    @Suppress("UNUSED_PARAMETER") zoom: PlaybackZoomLevel = PlaybackZoomLevel.ZOOM_100,
+    @Suppress("UNUSED_PARAMETER") night: PlaybackNightFilter = PlaybackNightFilter.OFF,
+    @Suppress("UNUSED_PARAMETER") warm: PlaybackWarmFilter = PlaybackWarmFilter.OFF,
+    danmakuOn: Boolean,
+    danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
+    danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
+    @Suppress("UNUSED_PARAMETER") timeDisplay: PlaybackTimeDisplayMode = PlaybackTimeDisplayMode.TOTAL,
+    @Suppress("UNUSED_PARAMETER") nudgeStep: PlaybackNudgeStep = PlaybackNudgeStep.DEFAULT,
+    @Suppress("UNUSED_PARAMETER") sleepTimer: PlaybackSleepTimer = PlaybackSleepTimer.OFF,
+    @Suppress("UNUSED_PARAMETER") abRepeatActive: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") onResizeMode: (PlaybackResizeMode) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onRotation: (PlaybackRotation) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onMirror: (PlaybackMirrorMode) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onZoom: (PlaybackZoomLevel) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onNight: (PlaybackNightFilter) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onWarm: (PlaybackWarmFilter) -> Unit = {},
+    onDanmakuOn: (Boolean) -> Unit = {},
+    onDanmakuStyleChange: (DanmakuStyleConfig) -> Unit = {},
+    onDanmakuFilterChange: (DanmakuFilterConfig) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onTimeDisplay: (PlaybackTimeDisplayMode) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onNudgeStep: (PlaybackNudgeStep) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onSleepTimer: (PlaybackSleepTimer) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onClearAbRepeat: () -> Unit = {},
+    onDismiss: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") boostSpeed: PlaybackBoostSpeed = PlaybackBoostSpeed.BOOST_2X,
+    @Suppress("UNUSED_PARAMETER") onBoostSpeed: (PlaybackBoostSpeed) -> Unit = {},
+    allowSubtitleTools: Boolean = false,
+    subtitleEnabled: Boolean = false,
+    onSubtitleEnabled: (Boolean) -> Unit = {},
+    subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    onSubtitleStyleChange: (SubtitleStyleConfig) -> Unit = {},
+    onSaveSubtitleStyle: (() -> Unit)? = null,
+    onResetSubtitleDraft: (() -> Unit)? = null,
+    subtitleDirty: Boolean = false,
+    onOpenSubtitleStyle: (() -> Unit)? = null,
+    onStartChatAdjust: (() -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onOpenMediaInfo: (() -> Unit)? = null,
+    initialTab: PlayerSettingsTab = PlayerSettingsTab.DANMAKU,
+    onActiveTabChange: (PlayerSettingsTab) -> Unit = {},
+    filteredDanmakuCount: Int = 0,
+    rawDanmakuCount: Int = 0,
+    scrollState: ScrollState = rememberScrollState(),
+    filterScrollState: ScrollState = rememberScrollState(),
+    giftBannersOn: Boolean = true,
+    onGiftBannersOn: (Boolean) -> Unit = {},
+    hasGiftBanners: Boolean = false,
+    superChatOn: Boolean = true,
+    onSuperChatOn: (Boolean) -> Unit = {},
+    hasSuperChat: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") customNudgeSeconds: Int? = null,
+    @Suppress("UNUSED_PARAMETER") onCustomNudgeSeconds: (Int) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") customSleepMinutes: Int? = null,
+    @Suppress("UNUSED_PARAMETER") onCustomSleepMinutes: (Int) -> Unit = {},
+    onTextEditingChange: (Boolean) -> Unit = {},
+) {
+    val enableSubtitles = allowSubtitleTools || onOpenSubtitleStyle != null
+    Box(modifier = Modifier.fillMaxSize()) {
+        PlayerAdjustSidebar(
+            danmakuOn = danmakuOn,
+            danmakuStyle = danmakuStyle,
+            danmakuFilter = danmakuFilter,
+            onDanmakuOn = onDanmakuOn,
+            onDanmakuStyleChange = onDanmakuStyleChange,
+            onDanmakuFilterChange = onDanmakuFilterChange,
+            onStartChatAdjust = onStartChatAdjust,
+            giftBannersOn = giftBannersOn,
+            onGiftBannersOn = onGiftBannersOn,
+            hasGiftBanners = hasGiftBanners,
+            superChatOn = superChatOn,
+            onSuperChatOn = onSuperChatOn,
+            hasSuperChat = hasSuperChat,
+            filteredDanmakuCount = filteredDanmakuCount,
+            rawDanmakuCount = rawDanmakuCount,
+            allowSubtitleTools = enableSubtitles,
+            subtitleEnabled = subtitleEnabled,
+            onSubtitleEnabled = onSubtitleEnabled,
+            subtitleStyle = subtitleStyle,
+            onSubtitleStyleChange = onSubtitleStyleChange,
+            onSaveSubtitleStyle = onSaveSubtitleStyle ?: onOpenSubtitleStyle,
+            onResetSubtitleDraft = onResetSubtitleDraft,
+            subtitleDirty = subtitleDirty,
+            activeTab = initialTab,
+            onActiveTabChange = onActiveTabChange,
+            onDismiss = onDismiss,
+            onTextEditingChange = onTextEditingChange,
+            scrollState = scrollState,
+            filterScrollState = filterScrollState,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlayerDanmakuStyleBody(
+    danmakuOn: Boolean,
+    style: DanmakuStyleConfig,
+    filteredCount: Int,
+    rawCount: Int,
+    giftBannersOn: Boolean,
+    onGiftBannersOn: (Boolean) -> Unit,
+    hasGiftBanners: Boolean,
+    superChatOn: Boolean,
+    onSuperChatOn: (Boolean) -> Unit,
+    hasSuperChat: Boolean,
+    onDanmakuOn: (Boolean) -> Unit,
+    onStyleChange: (DanmakuStyleConfig) -> Unit,
+    onStartChatAdjust: (() -> Unit)? = null,
+) {
+    val cleanStyle = style.sanitized()
+    val isChatMode = cleanStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+    val palette = currentSidebarPalette()
+
+    // 顶部总控条
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardBg)
+            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "显示弹幕",
+                fontFamily = DesktopFontFamily,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = if (rawCount > 0) "当前 $filteredCount / $rawCount 条 · 修改同步导出" else "修改实时生效并同步导出",
                 style = TabularNumberStyle,
-                fontSize = 10.sp,
-                color = EditorColors.TextSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.textSecondary,
             )
         }
         SheetSwitch(
@@ -557,705 +775,837 @@ private fun PlayerDanmakuSettingsBody(
         )
     }
 
-    // ==================== 弹幕样式 ====================
-    val cleanStyle = style.sanitized()
-    val isChatMode = cleanStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
-    SectionHeaderWithAction(
-        title = "弹幕样式",
-        actionLabel = if (style != DanmakuStyleConfig()) "恢复默认" else null,
+    // ==================== 卡片 1：外观与字号 ====================
+    SidebarSectionCard(
+        title = "外观与字号",
+        actionLabel = if (cleanStyle != DanmakuStyleConfig()) "恢复默认" else null,
         onAction = { onStyleChange(DanmakuStyleConfig()) },
-    )
-
-    // 弹幕形式（传统滚动 / 右侧聊天流）
-    SheetSliderHeader(
-        title = "弹幕形式",
-        readout = if (isChatMode) "右侧聊天流" else "传统滚动",
-    )
-    Spacer(Modifier.height(5.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        SheetChip(
-            label = "传统滚动",
-            selected = !isChatMode,
-            onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.SCROLLING)) },
-            modifier = Modifier.weight(1f).testTag("player-danmaku-mode-scrolling"),
-        )
-        SheetChip(
-            label = "右侧聊天流",
-            selected = isChatMode,
-            onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)) },
-            modifier = Modifier.weight(1f).testTag("player-danmaku-mode-chat_stream"),
-        )
-    }
-    if (isChatMode) {
-        Spacer(Modifier.height(5.dp))
-        Text(
-            text = "礼物/上舰融入右侧聊天流，SC 保留左下角；外部 .ass 字幕仍为传统滚动",
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 10.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        SheetSliderHeader(
-            title = "列宽占比",
-            readout = "${(cleanStyle.chatWidthRatio * 100f).roundToInt()}%",
-        )
-        SheetSlider(
-            value = cleanStyle.chatWidthRatio,
-            valueRange = DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO..DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
-            onValueChange = { raw ->
-                val snapped = ((raw * 50f).roundToInt() / 50f)
-                    .coerceIn(DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO, DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO)
-                onStyleChange(cleanStyle.copy(chatWidthRatio = snapped))
-            },
-            modifier = Modifier.testTag("player-danmaku-chat-width-slider"),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(0.18f to "18%", 0.24f to "24%", 0.36f to "36%", 0.48f to "48%").forEach { (ratio, label) ->
-                SheetChip(
-                    label = label,
-                    selected = abs(cleanStyle.chatWidthRatio - ratio) < 0.015f,
-                    onClick = { onStyleChange(cleanStyle.copy(chatWidthRatio = ratio)) },
-                    modifier = Modifier.testTag("player-danmaku-chat-width-$label"),
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
+            SheetChip(
+                label = "传统滚动",
+                selected = !isChatMode,
+                onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.SCROLLING)) },
+                modifier = Modifier.weight(1f).testTag("player-danmaku-mode-scrolling"),
+            )
+            SheetChip(
+                label = "右侧聊天流",
+                selected = isChatMode,
+                onClick = { onStyleChange(cleanStyle.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)) },
+                modifier = Modifier.weight(1f).testTag("player-danmaku-mode-chat_stream"),
+            )
+        }
+
+        if (isChatMode) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                DanmakuChatStyle.entries.forEach { option ->
+                    SheetChip(
+                        label = option.label,
+                        selected = cleanStyle.chatStyle == option,
+                        onClick = { onStyleChange(cleanStyle.copy(chatStyle = option)) },
+                        modifier = Modifier.weight(1f).testTag("player-danmaku-chat-style-${option.id}"),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                DanmakuChatLayoutMode.entries.forEach { layout ->
+                    SheetChip(
+                        label = layout.label,
+                        selected = cleanStyle.chatLayout == layout,
+                        onClick = { onStyleChange(cleanStyle.copy(chatLayout = layout)) },
+                        modifier = Modifier.weight(1f).testTag("player-danmaku-chat-layout-${layout.id}"),
+                    )
+                }
+            }
+            if (cleanStyle.chatStyle != DanmakuChatStyle.MINIMAL) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SheetSliderHeader(
+                        title = if (cleanStyle.chatStyle == DanmakuChatStyle.PANEL) "面板深浅" else "气泡深浅",
+                        readout = "${(cleanStyle.chatBgOpacity * 100f).roundToInt()}%",
+                    )
+                    SheetSlider(
+                        value = cleanStyle.chatBgOpacity,
+                        valueRange = DanmakuStyleConfig.MIN_CHAT_BG_OPACITY..DanmakuStyleConfig.MAX_CHAT_BG_OPACITY,
+                        onValueChange = { raw ->
+                            val snapped = ((raw * 20f).roundToInt() / 20f)
+                                .coerceIn(DanmakuStyleConfig.MIN_CHAT_BG_OPACITY, DanmakuStyleConfig.MAX_CHAT_BG_OPACITY)
+                            onStyleChange(cleanStyle.copy(chatBgOpacity = snapped))
+                        },
+                        modifier = Modifier.testTag("player-danmaku-chat-bg-opacity-slider"),
+                    )
+                }
+            }
+        }
+
+        // 字号缩放
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val fontPct = (cleanStyle.fontScale * 100f).roundToInt()
+            SheetSliderHeader(
+                title = "字号缩放",
+                readout = "$fontPct% (${formatDanmakuScaleFactor(cleanStyle.fontScale)})",
+            )
+            SheetSlider(
+                value = cleanStyle.fontScale,
+                valueRange = DanmakuStyleConfig.MIN_FONT_SCALE..DanmakuStyleConfig.MAX_FONT_SCALE,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
+                    onStyleChange(cleanStyle.copy(fontScale = stepped))
+                },
+                modifier = Modifier.testTag("player-danmaku-font-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DANMAKU_FONT_SCALE_PRESETS.forEach { (value, label) ->
+                    SheetChip(
+                        label = label,
+                        selected = abs(cleanStyle.fontScale - value) < 0.025f,
+                        onClick = { onStyleChange(cleanStyle.copy(fontScale = value)) },
+                        modifier = Modifier.testTag("player-danmaku-font-preset-$label"),
+                    )
+                }
+            }
+        }
+
+        // 整体不透明度
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val opacityPct = (cleanStyle.opacity * 100f).roundToInt()
+            SheetSliderHeader(title = "整体不透明度", readout = "$opacityPct%")
+            SheetSlider(
+                value = cleanStyle.opacity,
+                valueRange = DanmakuStyleConfig.MIN_OPACITY..DanmakuStyleConfig.MAX_OPACITY,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_OPACITY, DanmakuStyleConfig.MAX_OPACITY)
+                    onStyleChange(cleanStyle.copy(opacity = stepped))
+                },
+                modifier = Modifier.testTag("player-danmaku-opacity-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DANMAKU_OPACITY_PRESETS.forEach { (value, label) ->
+                    SheetChip(
+                        label = label,
+                        selected = abs(cleanStyle.opacity - value) < 0.025f,
+                        onClick = { onStyleChange(cleanStyle.copy(opacity = value)) },
+                        modifier = Modifier.testTag("player-danmaku-opacity-preset-$label"),
+                    )
+                }
+            }
+        }
+
+        // 聊天流精细排版（平铺折叠区，避免卡片套卡片）
+        if (isChatMode) {
+            var advancedChatExpanded by remember { mutableStateOf(false) }
+            HorizontalDivider(color = palette.cardBorder, thickness = 0.8.dp)
+            val fineSummary = "圆角 ${cleanStyle.chatCornerRadius.roundToInt()} · 间距 ${formatDanmakuScaleFactor(cleanStyle.chatLineSpacing)} · ${cleanStyle.chatMaxLines}行 · ${cleanStyle.chatMaxItems}条"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable { advancedChatExpanded = !advancedChatExpanded }
+                    .padding(vertical = 3.dp)
+                    .testTag("player-danmaku-chat-fine-toggle"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "更多排版微调",
+                        fontFamily = DesktopFontFamily,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = fineSummary,
+                        style = TabularNumberStyle,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+                Text(
+                    text = if (advancedChatExpanded) "收起" else "展开",
+                    fontFamily = DesktopFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.accent,
+                )
+            }
+            if (advancedChatExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    if (cleanStyle.chatStyle != DanmakuChatStyle.MINIMAL) {
+                        SheetSliderHeader(title = "圆角大小", readout = "${cleanStyle.chatCornerRadius.roundToInt()}")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0f to "直角", 6f to "微圆", 10f to "柔和", 16f to "胶囊").forEach { (r, label) ->
+                                SheetChip(
+                                    label = label,
+                                    selected = abs(cleanStyle.chatCornerRadius - r) < 1.5f,
+                                    onClick = { onStyleChange(cleanStyle.copy(chatCornerRadius = r)) },
+                                    modifier = Modifier.testTag("player-danmaku-chat-corner-${r.roundToInt()}"),
+                                )
+                            }
+                        }
+                    }
+                    SheetSliderHeader(title = "消息间距", readout = formatDanmakuScaleFactor(cleanStyle.chatLineSpacing))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(0.65f to "紧凑", 1.0f to "标准", 1.35f to "宽松").forEach { (sp, label) ->
+                            SheetChip(
+                                label = label,
+                                selected = abs(cleanStyle.chatLineSpacing - sp) < 0.10f,
+                                onClick = { onStyleChange(cleanStyle.copy(chatLineSpacing = sp)) },
+                            )
+                        }
+                    }
+                    SheetSliderHeader(title = "单条最多行数", readout = "${cleanStyle.chatMaxLines} 行")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(1, 2, 3, 4, 5).forEach { lines ->
+                            SheetChip(
+                                label = "${lines}行",
+                                selected = cleanStyle.chatMaxLines == lines,
+                                onClick = { onStyleChange(cleanStyle.copy(chatMaxLines = lines)) },
+                            )
+                        }
+                    }
+                    SheetSliderHeader(title = "同屏条数上限", readout = "${cleanStyle.chatMaxItems} 条")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(12, 18, 24, 36, 48).forEach { count ->
+                            SheetChip(
+                                label = "${count}条",
+                                selected = cleanStyle.chatMaxItems == count,
+                                onClick = { onStyleChange(cleanStyle.copy(chatMaxItems = count)) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ==================== 卡片 2：显示内容（统一开关，零重复）====================
+    SidebarSectionCard(title = "显示内容") {
+        val scActive = cleanStyle.showSuperChat && (!hasSuperChat || superChatOn)
+        val toggleSc: () -> Unit = {
+            val next = !scActive
+            onSuperChatOn(next)
+            onStyleChange(cleanStyle.copy(showSuperChat = next))
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SheetChip(
+                label = if (isChatMode) "普通弹幕" else "滚动弹幕",
+                selected = cleanStyle.showNormal,
+                onClick = { onStyleChange(cleanStyle.copy(showNormal = !cleanStyle.showNormal)) },
+                modifier = Modifier.testTag("player-danmaku-show-normal"),
+            )
+            if (isChatMode) {
+                SheetChip(
+                    label = "头像",
+                    selected = cleanStyle.chatShowAvatar,
+                    onClick = { onStyleChange(cleanStyle.copy(chatShowAvatar = !cleanStyle.chatShowAvatar)) },
+                    modifier = Modifier.testTag("player-danmaku-chat-show-avatar"),
+                )
+                SheetChip(
+                    label = "昵称",
+                    selected = cleanStyle.chatShowUser,
+                    onClick = { onStyleChange(cleanStyle.copy(chatShowUser = !cleanStyle.chatShowUser)) },
+                    modifier = Modifier.testTag("player-danmaku-chat-show-user"),
+                )
+                SheetChip(
+                    label = "勋章",
+                    selected = cleanStyle.chatShowMedal,
+                    onClick = { onStyleChange(cleanStyle.copy(chatShowMedal = !cleanStyle.chatShowMedal)) },
+                    modifier = Modifier.testTag("player-danmaku-chat-show-medal"),
+                )
+                val chatGiftsActive = cleanStyle.chatShowGifts && (!hasGiftBanners || giftBannersOn)
+                SheetChip(
+                    label = "礼物",
+                    selected = chatGiftsActive,
+                    onClick = {
+                        val next = !chatGiftsActive
+                        onGiftBannersOn(next)
+                        onStyleChange(cleanStyle.copy(chatShowGifts = next))
+                    },
+                    modifier = Modifier.testTag("player-danmaku-chat-show-gifts"),
+                )
+                SheetChip(
+                    label = "醒目留言 SC",
+                    selected = scActive,
+                    onClick = toggleSc,
+                    modifier = Modifier.testTag("player-danmaku-show-sc"),
+                )
+                SheetChip(
+                    label = "顶渐隐",
+                    selected = cleanStyle.chatFadeTop,
+                    onClick = { onStyleChange(cleanStyle.copy(chatFadeTop = !cleanStyle.chatFadeTop)) },
+                    modifier = Modifier.testTag("player-danmaku-chat-fade-top"),
+                )
+            } else {
+                SheetChip(
+                    label = "礼物 / 上舰横幅",
+                    selected = giftBannersOn,
+                    onClick = { onGiftBannersOn(!giftBannersOn) },
+                    modifier = Modifier.testTag("player-danmaku-show-gifts"),
+                )
+                SheetChip(
+                    label = "醒目留言 SC",
+                    selected = scActive,
+                    onClick = toggleSc,
+                    modifier = Modifier.testTag("player-danmaku-show-sc"),
+                )
+            }
+        }
+    }
+
+    // ==================== 卡片 3：位置与区域 ====================
+    SidebarSectionCard(title = "位置与区域") {
+        if (isChatMode) {
             if (onStartChatAdjust != null) {
-                SheetChip(
-                    label = "画面内拖拽调位置与大小",
-                    selected = true,
-                    onClick = onStartChatAdjust,
-                    modifier = Modifier.weight(1f).testTag("player-danmaku-chat-adjust-btn"),
-                )
-            }
-            if (cleanStyle.hasCustomChatPosition) {
-                SheetChip(
-                    label = "恢复默认位置",
-                    selected = false,
-                    onClick = { onStyleChange(cleanStyle.resetChatLayout()) },
-                    modifier = Modifier.testTag("player-danmaku-chat-reset-pos"),
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        SheetToggleRow(
-            title = "显示彩色昵称",
-            subtitle = "发送者颜色固定；匿名、* 与 (xN) 自动隐藏",
-            checked = cleanStyle.chatShowUser,
-            onCheckedChange = { onStyleChange(cleanStyle.copy(chatShowUser = it)) },
-            switchTag = "player-danmaku-chat-show-user",
-        )
-        SheetToggleRow(
-            title = "顶部渐隐",
-            subtitle = "最上方消息随高度平滑淡出",
-            checked = cleanStyle.chatFadeTop,
-            onCheckedChange = { onStyleChange(cleanStyle.copy(chatFadeTop = it)) },
-            switchTag = "player-danmaku-chat-fade-top",
-        )
-    }
-    Spacer(Modifier.height(10.dp))
-
-    // 字号大小 slider + presets
-    val fontPct = (style.fontScale * 100f).roundToInt()
-    SheetSliderHeader(
-        title = "字号缩放",
-        readout = "$fontPct% (${formatDanmakuScaleFactor(style.fontScale)})",
-    )
-    SheetSlider(
-        value = style.fontScale,
-        valueRange = DanmakuStyleConfig.MIN_FONT_SCALE..DanmakuStyleConfig.MAX_FONT_SCALE,
-        onValueChange = { raw ->
-            val stepped = ((raw * 20f).roundToInt() / 20f)
-                .coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
-            onStyleChange(style.copy(fontScale = stepped))
-        },
-        modifier = Modifier.testTag("player-danmaku-font-slider"),
-    )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DANMAKU_FONT_SCALE_PRESETS.forEach { (value, label) ->
-            SheetChip(
-                label = label,
-                selected = abs(style.fontScale - value) < 0.025f,
-                onClick = { onStyleChange(style.copy(fontScale = value)) },
-                modifier = Modifier.testTag("player-danmaku-font-preset-$label"),
-            )
-        }
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 不透明度 slider + presets
-    val opacityPct = (style.opacity * 100f).roundToInt()
-    SheetSliderHeader(
-        title = "不透明度",
-        readout = "$opacityPct%",
-    )
-    SheetSlider(
-        value = style.opacity,
-        valueRange = DanmakuStyleConfig.MIN_OPACITY..DanmakuStyleConfig.MAX_OPACITY,
-        onValueChange = { raw ->
-            val stepped = ((raw * 20f).roundToInt() / 20f)
-                .coerceIn(DanmakuStyleConfig.MIN_OPACITY, DanmakuStyleConfig.MAX_OPACITY)
-            onStyleChange(style.copy(opacity = stepped))
-        },
-        modifier = Modifier.testTag("player-danmaku-opacity-slider"),
-    )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DANMAKU_OPACITY_PRESETS.forEach { (value, label) ->
-            SheetChip(
-                label = label,
-                selected = abs(style.opacity - value) < 0.025f,
-                onClick = { onStyleChange(style.copy(opacity = value)) },
-                modifier = Modifier.testTag("player-danmaku-opacity-preset-$label"),
-            )
-        }
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 显示区域 / 聊天流高度 presets
-    SheetSliderHeader(
-        title = if (isChatMode) "聊天流高度" else "显示区域",
-        readout = formatDanmakuAreaReadout(style.areaRatio),
-    )
-    Spacer(Modifier.height(5.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DANMAKU_AREA_PRESETS.forEach { (ratio, label) ->
-            SheetChip(
-                label = label,
-                selected = abs(style.areaRatio - ratio) < 0.025f,
-                onClick = { onStyleChange(style.copy(areaRatio = ratio)) },
-                modifier = Modifier.testTag("player-danmaku-area-$label"),
-            )
-        }
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 滚动速度 / 上推节奏 slider + presets
-    val travelSec = String.format(Locale.ROOT, "%.1fs", DanmakuLayout.travelMillisFor(style.speedFactor) / 1000.0)
-    val staySec = String.format(
-        Locale.ROOT,
-        "%.0fs",
-        (DanmakuChatLayout.BASE_WINDOW_MILLIS / cleanStyle.speedFactor.toDouble()).coerceIn(8_000.0, 45_000.0) / 1000.0,
-    )
-    SheetSliderHeader(
-        title = if (isChatMode) "上推节奏" else "滚动速度",
-        readout = if (isChatMode) {
-            "${formatDanmakuScaleFactor(cleanStyle.speedFactor)} · 停留 $staySec"
-        } else {
-            "${formatDanmakuScaleFactor(style.speedFactor)} · 滚屏 $travelSec"
-        },
-    )
-    SheetSlider(
-        value = style.speedFactor,
-        valueRange = DanmakuStyleConfig.MIN_SPEED_FACTOR..DanmakuStyleConfig.MAX_SPEED_FACTOR,
-        onValueChange = { raw ->
-            val stepped = ((raw * 20f).roundToInt() / 20f)
-                .coerceIn(DanmakuStyleConfig.MIN_SPEED_FACTOR, DanmakuStyleConfig.MAX_SPEED_FACTOR)
-            onStyleChange(style.copy(speedFactor = stepped))
-        },
-        modifier = Modifier.testTag("player-danmaku-speed-slider"),
-    )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DANMAKU_SPEED_PRESETS.forEach { (speed, label) ->
-            SheetChip(
-                label = label,
-                selected = abs(style.speedFactor - speed) < 0.025f,
-                onClick = { onStyleChange(style.copy(speedFactor = speed)) },
-                modifier = Modifier.testTag("player-danmaku-speed-preset-$label"),
-            )
-        }
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 弹幕时间偏移（负数提前、正数延后）
-    SheetSliderHeader(
-        title = "弹幕时间偏移",
-        readout = formatDanmakuOffsetLabel(style.offsetMillis),
-    )
-    SheetSlider(
-        value = style.offsetMillis.toFloat().coerceIn(-30_000f, 30_000f),
-        valueRange = -30_000f..30_000f,
-        onValueChange = { raw ->
-            val snapped = ((raw / 500f).roundToInt() * 500L)
-                .coerceIn(DanmakuStyleConfig.MIN_OFFSET_MILLIS, DanmakuStyleConfig.MAX_OFFSET_MILLIS)
-            onStyleChange(style.copy(offsetMillis = snapped))
-        },
-        modifier = Modifier.testTag("player-danmaku-offset-slider"),
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "← 弹幕提前（往前）",
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 10.sp,
-        )
-        Text(
-            text = "弹幕延后（往后）→",
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 10.sp,
-        )
-    }
-    Spacer(Modifier.height(5.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        listOf(
-            -5_000L to "-5s",
-            -1_000L to "-1s",
-            -500L to "-0.5s",
-            0L to "归零",
-            500L to "+0.5s",
-            1_000L to "+1s",
-            5_000L to "+5s",
-        ).forEach { (delta, label) ->
-            val isReset = delta == 0L
-            SheetChip(
-                label = label,
-                selected = isReset && style.offsetMillis == 0L,
-                onClick = {
-                    val next = if (isReset) 0L else {
-                        (style.offsetMillis + delta).coerceIn(
-                            DanmakuStyleConfig.MIN_OFFSET_MILLIS,
-                            DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SheetChip(
+                        label = "拖拽画面调位置与大小",
+                        selected = true,
+                        onClick = onStartChatAdjust,
+                        modifier = Modifier.weight(1f).testTag("player-danmaku-chat-adjust-btn"),
+                    )
+                    if (cleanStyle.hasCustomChatPosition) {
+                        SheetChip(
+                            label = "复位",
+                            selected = false,
+                            onClick = { onStyleChange(cleanStyle.resetChatLayout()) },
+                            modifier = Modifier.testTag("player-danmaku-chat-reset-pos"),
                         )
                     }
-                    onStyleChange(style.copy(offsetMillis = next))
-                },
-                modifier = Modifier.testTag("player-danmaku-offset-$label"),
-            )
-        }
-    }
-
-    Spacer(Modifier.height(8.dp))
-
-    SheetToggleRow(
-        title = if (isChatMode) "显示常规聊天与礼物弹幕" else "显示常规滚动弹幕",
-        subtitle = if (isChatMode) "控制画面右侧聊天流中的聊天、礼物与上舰消息" else "控制画面上方的横向滚动弹幕",
-        checked = style.showNormal,
-        onCheckedChange = { onStyleChange(style.copy(showNormal = it)) },
-        switchTag = "player-danmaku-show-normal",
-    )
-    SheetToggleRow(
-        title = "显示醒目留言（SC）",
-        subtitle = "控制画面左下角的 SC 悬浮卡片",
-        checked = style.showSuperChat,
-        onCheckedChange = { onStyleChange(style.copy(showSuperChat = it)) },
-        switchTag = "player-danmaku-show-sc",
-    )
-
-    // ==================== 弹幕过滤 ====================
-    val activeFilterCount = remember(filter) { countActiveDanmakuFilters(filter) }
-    SectionHeaderWithAction(
-        title = if (activeFilterCount > 0) "弹幕过滤（已启用 $activeFilterCount 项）" else "弹幕过滤",
-        actionLabel = if (filter != DanmakuFilterConfig()) "重置过滤" else null,
-        onAction = { onFilterChange(DanmakuFilterConfig()) },
-    )
-
-    // 弹幕类型过滤
-    Text(
-        text = "允许显示类型",
-        fontFamily = DesktopFontFamily,
-        color = EditorColors.TextSecondary,
-        fontSize = 11.sp,
-    )
-    Spacer(Modifier.height(5.dp))
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        SheetChip(
-            label = "聊天",
-            selected = filter.allowChat,
-            onClick = { onFilterChange(filter.copy(allowChat = !filter.allowChat)) },
-        )
-        SheetChip(
-            label = "礼物",
-            selected = filter.allowGift,
-            onClick = { onFilterChange(filter.copy(allowGift = !filter.allowGift)) },
-        )
-        SheetChip(
-            label = "SC",
-            selected = filter.allowSuperChat,
-            onClick = { onFilterChange(filter.copy(allowSuperChat = !filter.allowSuperChat)) },
-        )
-        SheetChip(
-            label = "舰长",
-            selected = filter.allowMember,
-            onClick = { onFilterChange(filter.copy(allowMember = !filter.allowMember)) },
-        )
-        SheetChip(
-            label = "其他",
-            selected = filter.allowOther,
-            onClick = { onFilterChange(filter.copy(allowOther = !filter.allowOther)) },
-        )
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 关键词屏蔽
-    var keywordsDraft by remember { mutableStateOf(filter.blockedKeywords.joinToString(", ")) }
-    LaunchedEffect(filter.blockedKeywords) {
-        if (DanmakuFilter.parseKeywords(keywordsDraft) != filter.blockedKeywords) {
-            keywordsDraft = filter.blockedKeywords.joinToString(", ")
-        }
-    }
-    SheetTextField(
-        label = "关键词屏蔽（逗号或换行分隔）",
-        badge = if (filter.blockedKeywords.isNotEmpty()) "${filter.blockedKeywords.size} 项" else null,
-        value = keywordsDraft,
-        placeholder = "例如：剧透, 广告, 刷屏词",
-        onValueChange = { raw ->
-            keywordsDraft = raw
-            onFilterChange(filter.copy(blockedKeywords = DanmakuFilter.parseKeywords(raw)))
-        },
-        minLines = 2,
-        fieldTag = "player-danmaku-keyword-input",
-        onFocusChanged = { onFieldFocusChange("danmaku-keywords", it) },
-    )
-
-    Spacer(Modifier.height(8.dp))
-
-    // 正则屏蔽 + 实时合法性 / ReDoS 校验
-    var regexDraft by remember { mutableStateOf(filter.blockedRegexes.joinToString("\n")) }
-    LaunchedEffect(filter.blockedRegexes) {
-        if (DanmakuFilter.parseRegexes(regexDraft) != filter.blockedRegexes) {
-            regexDraft = filter.blockedRegexes.joinToString("\n")
-        }
-    }
-    val parsedRegexes = remember(regexDraft) { DanmakuFilter.parseRegexes(regexDraft) }
-    val invalidRegexes = remember(parsedRegexes) { DanmakuFilter.findInvalidRegexes(parsedRegexes) }
-    SheetTextField(
-        label = "正则屏蔽（每行一条，支持 {m,n}）",
-        badge = when {
-            invalidRegexes.isNotEmpty() -> "${invalidRegexes.size} 条无效"
-            parsedRegexes.isNotEmpty() -> "${parsedRegexes.size} 条生效"
-            else -> null
-        },
-        isError = invalidRegexes.isNotEmpty(),
-        value = regexDraft,
-        placeholder = "例如：^打卡\\d+$\n免费领.*福利",
-        onValueChange = { raw ->
-            regexDraft = raw
-            onFilterChange(filter.copy(blockedRegexes = DanmakuFilter.parseRegexes(raw)))
-        },
-        minLines = 2,
-        fieldTag = "player-danmaku-regex-input",
-        onFocusChanged = { onFieldFocusChange("danmaku-regex", it) },
-    )
-    if (invalidRegexes.isNotEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(EditorColors.Danger.copy(alpha = 0.14f))
-                .border(0.6.dp, EditorColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
-                .padding(horizontal = 8.dp, vertical = 5.dp)
-                .testTag("player-danmaku-regex-error"),
-        ) {
-            Text(
-                text = "正则语法无效或存在 ReDoS 风险（已安全忽略）：${invalidRegexes.joinToString("、")}",
-                fontFamily = DesktopFontFamily,
-                fontSize = 10.sp,
-                color = EditorColors.Danger,
-            )
-        }
-    }
-
-    Spacer(Modifier.height(8.dp))
-
-    // 屏蔽用户 / UID
-    var usersDraft by remember { mutableStateOf(filter.blockedUsers.joinToString(", ")) }
-    LaunchedEffect(filter.blockedUsers) {
-        if (DanmakuFilter.parseUsers(usersDraft) != filter.blockedUsers) {
-            usersDraft = filter.blockedUsers.joinToString(", ")
-        }
-    }
-    SheetTextField(
-        label = "屏蔽用户 / UID（逗号或换行分隔）",
-        badge = if (filter.blockedUsers.isNotEmpty()) "${filter.blockedUsers.size} 个" else null,
-        value = usersDraft,
-        placeholder = "例如：刷屏小号, 123456, uid:998877",
-        onValueChange = { raw ->
-            usersDraft = raw
-            onFilterChange(filter.copy(blockedUsers = DanmakuFilter.parseUsers(raw)))
-        },
-        minLines = 1,
-        fieldTag = "player-danmaku-user-input",
-        onFocusChanged = { onFieldFocusChange("danmaku-users", it) },
-    )
-
-    Spacer(Modifier.height(8.dp))
-
-    // 重复弹幕合并 + 窗口秒数
-    SheetToggleRow(
-        title = "重复弹幕合并折叠 (xN)",
-        subtitle = "同步全局「弹幕刷屏去重」，合并时间窗内相同弹幕",
-        checked = filter.collapseDuplicates,
-        onCheckedChange = { onFilterChange(filter.copy(collapseDuplicates = it)) },
-        switchTag = "player-danmaku-collapse-switch",
-    )
-    if (filter.collapseDuplicates) {
-        val windowSec = String.format(Locale.ROOT, "%.1f 秒", filter.duplicateWindowMillis / 1000.0)
-        SheetSliderHeader(
-            title = "重复合并时间窗",
-            readout = windowSec,
-        )
-        SheetSlider(
-            value = filter.duplicateWindowMillis.toFloat(),
-            valueRange = DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS.toFloat()..DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS.toFloat(),
-            onValueChange = { raw ->
-                val snapped = (((raw / 500f).roundToInt()) * 500L)
-                    .coerceIn(DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS, DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS)
-                onFilterChange(filter.copy(duplicateWindowMillis = snapped))
-            },
-            modifier = Modifier.testTag("player-danmaku-dup-window-slider"),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.forEach { ms ->
-                val label = "${ms / 1000L}s"
-                SheetChip(
-                    label = label,
-                    selected = filter.duplicateWindowMillis == ms,
-                    onClick = { onFilterChange(filter.copy(duplicateWindowMillis = ms)) },
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                SheetSliderHeader(
+                    title = "列宽占比",
+                    readout = "${(cleanStyle.chatWidthRatio * 100f).roundToInt()}%",
+                )
+                SheetSlider(
+                    value = cleanStyle.chatWidthRatio,
+                    valueRange = DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO..DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
+                    onValueChange = { raw ->
+                        val snapped = ((raw * 50f).roundToInt() / 50f)
+                            .coerceIn(DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO, DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO)
+                        onStyleChange(cleanStyle.copy(chatWidthRatio = snapped))
+                    },
+                    modifier = Modifier.testTag("player-danmaku-chat-width-slider"),
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
-    }
 
-    // 屏蔽纯表情 / 纯符号
-    SheetToggleRow(
-        title = "屏蔽纯表情弹幕",
-        subtitle = "过滤仅含表情包、[表情] 或纯 Emoji 的弹幕",
-        checked = filter.filterEmoteOnly,
-        onCheckedChange = { onFilterChange(filter.copy(filterEmoteOnly = it)) },
-        switchTag = "player-danmaku-emote-only-switch",
-    )
-    SheetToggleRow(
-        title = "屏蔽纯符号弹幕",
-        subtitle = "过滤 ??? / ... 等纯标点（保留 666 / www）",
-        checked = filter.filterSymbolOnly,
-        onCheckedChange = { onFilterChange(filter.copy(filterSymbolOnly = it)) },
-        switchTag = "player-danmaku-symbol-only-switch",
-    )
-
-    Spacer(Modifier.height(6.dp))
-
-    // 最小 / 最大字数限制
-    var minLenDraft by remember { mutableStateOf(if (filter.minTextLength > 0) filter.minTextLength.toString() else "") }
-    var maxLenDraft by remember { mutableStateOf(if (filter.maxTextLength > 0) filter.maxTextLength.toString() else "") }
-    LaunchedEffect(filter.minTextLength) {
-        val parsed = minLenDraft.toIntOrNull() ?: 0
-        if (parsed != filter.minTextLength) {
-            minLenDraft = if (filter.minTextLength > 0) filter.minTextLength.toString() else ""
-        }
-    }
-    LaunchedEffect(filter.maxTextLength) {
-        val parsed = maxLenDraft.toIntOrNull() ?: 0
-        if (parsed != filter.maxTextLength) {
-            maxLenDraft = if (filter.maxTextLength > 0) filter.maxTextLength.toString() else ""
-        }
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SheetTextField(
-            label = "最小字数（0 不限）",
-            value = minLenDraft,
-            placeholder = "不限",
-            onValueChange = { raw ->
-                val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
-                minLenDraft = digits
-                val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
-                onFilterChange(filter.copy(minTextLength = value))
-            },
-            minLines = 1,
-            numeric = true,
-            fieldTag = "player-danmaku-min-length",
-            onFocusChanged = { onFieldFocusChange("danmaku-min-len", it) },
-            modifier = Modifier.weight(1f),
-        )
-        SheetTextField(
-            label = "最大字数（0 不限）",
-            value = maxLenDraft,
-            placeholder = "不限",
-            onValueChange = { raw ->
-                val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
-                maxLenDraft = digits
-                val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
-                onFilterChange(filter.copy(maxTextLength = value))
-            },
-            minLines = 1,
-            numeric = true,
-            fieldTag = "player-danmaku-max-length",
-            onFocusChanged = { onFieldFocusChange("danmaku-max-len", it) },
-            modifier = Modifier.weight(1f),
-        )
-    }
-
-    Spacer(Modifier.height(10.dp))
-
-    // 每秒密度上限（SC 豁免）
-    SheetSliderHeader(
-        title = "每秒密度上限",
-        readout = if (filter.maxPerSecond <= 0) "不限" else "${filter.maxPerSecond} 条/秒",
-    )
-    Text(
-        text = "限制高能刷屏遮挡画面 · 醒目留言（SC）豁免限流",
-        fontFamily = DesktopFontFamily,
-        fontSize = 10.sp,
-        color = EditorColors.TextSecondary,
-    )
-    SheetSlider(
-        value = filter.maxPerSecond.coerceAtMost(100).toFloat(),
-        valueRange = 0f..100f,
-        onValueChange = { raw ->
-            onFilterChange(filter.copy(maxPerSecond = raw.roundToInt().coerceIn(0, 100)))
-        },
-        modifier = Modifier.testTag("player-danmaku-rate-slider"),
-    )
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        DANMAKU_MAX_PER_SECOND_PRESETS.forEach { limit ->
-            val label = if (limit == 0) "不限" else "${limit}条/秒"
-            SheetChip(
-                label = label,
-                selected = filter.maxPerSecond == limit,
-                onClick = { onFilterChange(filter.copy(maxPerSecond = limit)) },
-                modifier = Modifier.testTag("player-danmaku-rate-$limit"),
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            SheetSliderHeader(
+                title = if (isChatMode) "区域高度" else "显示区域",
+                readout = formatDanmakuAreaReadout(cleanStyle.areaRatio),
             )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DANMAKU_AREA_PRESETS.forEach { (ratio, label) ->
+                    SheetChip(
+                        label = label,
+                        selected = abs(cleanStyle.areaRatio - ratio) < 0.025f,
+                        onClick = { onStyleChange(cleanStyle.copy(areaRatio = ratio)) },
+                        modifier = Modifier.testTag("player-danmaku-area-$label"),
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== 卡片 4：动效与同步 ====================
+    SidebarSectionCard(title = "动效与同步") {
+        if (isChatMode) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                SheetSliderHeader(title = "出场动效", readout = cleanStyle.effectiveChatEnterAnim.label)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    DanmakuChatEnterAnim.entries.forEach { anim ->
+                        SheetChip(
+                            label = anim.label,
+                            selected = cleanStyle.effectiveChatEnterAnim == anim,
+                            onClick = { onStyleChange(cleanStyle.withChatEnterAnim(anim)) },
+                            modifier = Modifier.testTag("player-danmaku-chat-anim-${anim.id}"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // 滚动速度 / 上推节奏
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val travelSec = String.format(Locale.ROOT, "%.1fs", DanmakuLayout.travelMillisFor(cleanStyle.speedFactor) / 1000.0)
+            val staySec = String.format(
+                Locale.ROOT,
+                "%.0fs",
+                (DanmakuChatLayout.BASE_WINDOW_MILLIS / cleanStyle.speedFactor.toDouble()).coerceIn(8_000.0, 45_000.0) / 1000.0,
+            )
+            SheetSliderHeader(
+                title = if (isChatMode) "上推节奏" else "滚动速度",
+                readout = if (isChatMode) {
+                    "${formatDanmakuScaleFactor(cleanStyle.speedFactor)} · 停留 $staySec"
+                } else {
+                    "${formatDanmakuScaleFactor(cleanStyle.speedFactor)} · 滚屏 $travelSec"
+                },
+            )
+            SheetSlider(
+                value = cleanStyle.speedFactor,
+                valueRange = DanmakuStyleConfig.MIN_SPEED_FACTOR..DanmakuStyleConfig.MAX_SPEED_FACTOR,
+                onValueChange = { raw ->
+                    val stepped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_SPEED_FACTOR, DanmakuStyleConfig.MAX_SPEED_FACTOR)
+                    onStyleChange(cleanStyle.copy(speedFactor = stepped))
+                },
+                modifier = Modifier.testTag("player-danmaku-speed-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DANMAKU_SPEED_PRESETS.forEach { (speed, label) ->
+                    SheetChip(
+                        label = label,
+                        selected = abs(cleanStyle.speedFactor - speed) < 0.025f,
+                        onClick = { onStyleChange(cleanStyle.copy(speedFactor = speed)) },
+                        modifier = Modifier.testTag("player-danmaku-speed-preset-$label"),
+                    )
+                }
+            }
+        }
+
+        // 弹幕时间偏移
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            SheetSliderHeader(
+                title = "时间同步偏移",
+                readout = formatDanmakuOffsetLabel(cleanStyle.offsetMillis),
+            )
+            SheetSlider(
+                value = cleanStyle.offsetMillis.toFloat().coerceIn(-30_000f, 30_000f),
+                valueRange = -30_000f..30_000f,
+                onValueChange = { raw ->
+                    val snapped = ((raw / 500f).roundToInt() * 500L)
+                        .coerceIn(DanmakuStyleConfig.MIN_OFFSET_MILLIS, DanmakuStyleConfig.MAX_OFFSET_MILLIS)
+                    onStyleChange(cleanStyle.copy(offsetMillis = snapped))
+                },
+                modifier = Modifier.testTag("player-danmaku-offset-slider"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "← 弹幕提前",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+                Text(
+                    text = "弹幕延后 →",
+                    fontFamily = DesktopFontFamily,
+                    color = palette.textSecondary,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                listOf(
+                    -5_000L to "-5s",
+                    -1_000L to "-1s",
+                    -500L to "-0.5s",
+                    0L to "归零",
+                    500L to "+0.5s",
+                    1_000L to "+1s",
+                    5_000L to "+5s",
+                ).forEach { (delta, label) ->
+                    val isReset = delta == 0L
+                    SheetChip(
+                        label = label,
+                        selected = isReset && cleanStyle.offsetMillis == 0L,
+                        onClick = {
+                            val next = if (isReset) 0L else {
+                                (cleanStyle.offsetMillis + delta).coerceIn(
+                                    DanmakuStyleConfig.MIN_OFFSET_MILLIS,
+                                    DanmakuStyleConfig.MAX_OFFSET_MILLIS,
+                                )
+                            }
+                            onStyleChange(cleanStyle.copy(offsetMillis = next))
+                        },
+                        modifier = Modifier.testTag("player-danmaku-offset-$label"),
+                    )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlayerOverlayToggleRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+private fun PlayerDanmakuFilterBody(
+    filter: DanmakuFilterConfig,
+    activeFilterCount: Int,
+    filteredCount: Int,
+    rawCount: Int,
+    onFilterChange: (DanmakuFilterConfig) -> Unit,
+    onFieldFocusChange: (fieldKey: String, focused: Boolean) -> Unit,
 ) {
+    val palette = currentSidebarPalette()
+    // 顶部过滤状态概览条
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardBg)
+            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title,
-                color = if (enabled) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Text(
-                text = description,
-                color = AppleColors.LabelSecondary.copy(alpha = if (enabled) 0.78f else 0.62f),
-                fontSize = 10.sp,
-            )
-        }
-        androidx.compose.material3.Switch(
-            checked = checked && enabled,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-        )
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Spacer(modifier = Modifier.height(14.dp))
-    HorizontalDivider(color = EditorColors.Divider)
-    Spacer(modifier = Modifier.height(9.dp))
-    Text(
-        text = text,
-        fontFamily = DesktopFontFamily,
-        color = EditorColors.TextSecondary,
-        fontSize = 10.5.sp,
-        fontWeight = FontWeight.Bold,
-    )
-    Spacer(modifier = Modifier.height(6.dp))
-}
-
-@Composable
-private fun SectionHeaderWithAction(
-    title: String,
-    actionLabel: String?,
-    onAction: () -> Unit,
-) {
-    Spacer(modifier = Modifier.height(12.dp))
-    HorizontalDivider(color = EditorColors.Divider)
-    Spacer(modifier = Modifier.height(8.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (actionLabel != null) {
-            Text(
-                text = actionLabel,
+                text = if (activeFilterCount > 0) "已启用 $activeFilterCount 项屏蔽规则" else "弹幕屏蔽与防刷屏",
                 fontFamily = DesktopFontFamily,
-                color = EditorColors.Accent,
-                fontSize = 10.5.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = if (rawCount > 0) "过滤后保留 $filteredCount / $rawCount 条" else "规则同步应用于播放与导出",
+                style = TabularNumberStyle,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.textSecondary,
+            )
+        }
+        if (filter != DanmakuFilterConfig()) {
+            Text(
+                text = "重置过滤",
+                fontFamily = DesktopFontFamily,
+                color = palette.accent,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(onClick = onAction)
-                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                    .clickable { onFilterChange(DanmakuFilterConfig()) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .testTag("player-danmaku-filter-reset"),
             )
         }
     }
-    Spacer(modifier = Modifier.height(6.dp))
+
+    // ==================== 卡片 1：刷屏与限流 ====================
+    SidebarSectionCard(title = "刷屏与限流") {
+        SheetToggleRow(
+            title = "重复弹幕合并 (xN)",
+            subtitle = "合并时间窗内刷屏的相同弹幕",
+            checked = filter.collapseDuplicates,
+            onCheckedChange = { onFilterChange(filter.copy(collapseDuplicates = it)) },
+            switchTag = "player-danmaku-collapse-switch",
+        )
+        if (filter.collapseDuplicates) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                val windowSec = String.format(Locale.ROOT, "%.1f 秒", filter.duplicateWindowMillis / 1000.0)
+                SheetSliderHeader(title = "合并时间窗", readout = windowSec)
+                SheetSlider(
+                    value = filter.duplicateWindowMillis.toFloat(),
+                    valueRange = DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS.toFloat()..DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = (((raw / 500f).roundToInt()) * 500L)
+                            .coerceIn(DanmakuFilterConfig.MIN_DUPLICATE_WINDOW_MILLIS, DanmakuFilterConfig.MAX_DUPLICATE_WINDOW_MILLIS)
+                        onFilterChange(filter.copy(duplicateWindowMillis = snapped))
+                    },
+                    modifier = Modifier.testTag("player-danmaku-dup-window-slider"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    DANMAKU_DUPLICATE_WINDOW_PRESETS_MS.forEach { ms ->
+                        SheetChip(
+                            label = "${ms / 1000L}s",
+                            selected = filter.duplicateWindowMillis == ms,
+                            onClick = { onFilterChange(filter.copy(duplicateWindowMillis = ms)) },
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = "快速屏蔽",
+                fontFamily = DesktopFontFamily,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                SheetChip(
+                    label = "屏蔽纯表情",
+                    selected = filter.filterEmoteOnly,
+                    onClick = { onFilterChange(filter.copy(filterEmoteOnly = !filter.filterEmoteOnly)) },
+                    modifier = Modifier.testTag("player-danmaku-emote-only-switch"),
+                )
+                SheetChip(
+                    label = "屏蔽纯符号",
+                    selected = filter.filterSymbolOnly,
+                    onClick = { onFilterChange(filter.copy(filterSymbolOnly = !filter.filterSymbolOnly)) },
+                    modifier = Modifier.testTag("player-danmaku-symbol-only-switch"),
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            SheetSliderHeader(
+                title = "每秒密度上限",
+                readout = if (filter.maxPerSecond <= 0) "不限" else "${filter.maxPerSecond} 条/秒",
+            )
+            Text(
+                text = "限制高能刷屏遮挡画面 · 醒目留言（SC）豁免限流",
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = palette.textSecondary,
+            )
+            SheetSlider(
+                value = filter.maxPerSecond.coerceAtMost(100).toFloat(),
+                valueRange = 0f..100f,
+                onValueChange = { raw ->
+                    onFilterChange(filter.copy(maxPerSecond = raw.roundToInt().coerceIn(0, 100)))
+                },
+                modifier = Modifier.testTag("player-danmaku-rate-slider"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                DANMAKU_MAX_PER_SECOND_PRESETS.forEach { limit ->
+                    val label = if (limit == 0) "不限" else "${limit}条/秒"
+                    SheetChip(
+                        label = label,
+                        selected = filter.maxPerSecond == limit,
+                        onClick = { onFilterChange(filter.copy(maxPerSecond = limit)) },
+                        modifier = Modifier.testTag("player-danmaku-rate-$limit"),
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== 卡片 2：允许类型 ====================
+    SidebarSectionCard(title = "允许显示类型") {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            SheetChip(
+                label = "聊天",
+                selected = filter.allowChat,
+                onClick = { onFilterChange(filter.copy(allowChat = !filter.allowChat)) },
+            )
+            SheetChip(
+                label = "礼物",
+                selected = filter.allowGift,
+                onClick = { onFilterChange(filter.copy(allowGift = !filter.allowGift)) },
+            )
+            SheetChip(
+                label = "SC",
+                selected = filter.allowSuperChat,
+                onClick = { onFilterChange(filter.copy(allowSuperChat = !filter.allowSuperChat)) },
+            )
+            SheetChip(
+                label = "舰长",
+                selected = filter.allowMember,
+                onClick = { onFilterChange(filter.copy(allowMember = !filter.allowMember)) },
+            )
+            SheetChip(
+                label = "其他",
+                selected = filter.allowOther,
+                onClick = { onFilterChange(filter.copy(allowOther = !filter.allowOther)) },
+            )
+        }
+    }
+
+    // ==================== 卡片 3：精准屏蔽 ====================
+    SidebarSectionCard(title = "精准屏蔽") {
+        var keywordsDraft by remember { mutableStateOf(filter.blockedKeywords.joinToString(", ")) }
+        LaunchedEffect(filter.blockedKeywords) {
+            if (DanmakuFilter.parseKeywords(keywordsDraft) != filter.blockedKeywords) {
+                keywordsDraft = filter.blockedKeywords.joinToString(", ")
+            }
+        }
+        SheetTextField(
+            label = "关键词屏蔽（逗号或换行分隔）",
+            badge = if (filter.blockedKeywords.isNotEmpty()) "${filter.blockedKeywords.size} 项" else null,
+            value = keywordsDraft,
+            placeholder = "例如：剧透, 广告, 刷屏词",
+            onValueChange = { raw ->
+                keywordsDraft = raw
+                onFilterChange(filter.copy(blockedKeywords = DanmakuFilter.parseKeywords(raw)))
+            },
+            minLines = 2,
+            fieldTag = "player-danmaku-keyword-input",
+            onFocusChanged = { onFieldFocusChange("danmaku-keywords", it) },
+        )
+
+        var usersDraft by remember { mutableStateOf(filter.blockedUsers.joinToString(", ")) }
+        LaunchedEffect(filter.blockedUsers) {
+            if (DanmakuFilter.parseUsers(usersDraft) != filter.blockedUsers) {
+                usersDraft = filter.blockedUsers.joinToString(", ")
+            }
+        }
+        SheetTextField(
+            label = "屏蔽用户 / UID（逗号或换行分隔）",
+            badge = if (filter.blockedUsers.isNotEmpty()) "${filter.blockedUsers.size} 个" else null,
+            value = usersDraft,
+            placeholder = "例如：刷屏小号, 123456, uid:998877",
+            onValueChange = { raw ->
+                usersDraft = raw
+                onFilterChange(filter.copy(blockedUsers = DanmakuFilter.parseUsers(raw)))
+            },
+            minLines = 1,
+            fieldTag = "player-danmaku-user-input",
+            onFocusChanged = { onFieldFocusChange("danmaku-users", it) },
+        )
+
+        var regexDraft by remember { mutableStateOf(filter.blockedRegexes.joinToString("\n")) }
+        LaunchedEffect(filter.blockedRegexes) {
+            if (DanmakuFilter.parseRegexes(regexDraft) != filter.blockedRegexes) {
+                regexDraft = filter.blockedRegexes.joinToString("\n")
+            }
+        }
+        val parsedRegexes = remember(regexDraft) { DanmakuFilter.parseRegexes(regexDraft) }
+        val invalidRegexes = remember(parsedRegexes) { DanmakuFilter.findInvalidRegexes(parsedRegexes) }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SheetTextField(
+                label = "正则屏蔽（每行一条，支持 {m,n}）",
+                badge = when {
+                    invalidRegexes.isNotEmpty() -> "${invalidRegexes.size} 条无效"
+                    parsedRegexes.isNotEmpty() -> "${parsedRegexes.size} 条生效"
+                    else -> null
+                },
+                isError = invalidRegexes.isNotEmpty(),
+                value = regexDraft,
+                placeholder = "例如：^打卡\\d+$\n免费领.*福利",
+                onValueChange = { raw ->
+                    regexDraft = raw
+                    onFilterChange(filter.copy(blockedRegexes = DanmakuFilter.parseRegexes(raw)))
+                },
+                minLines = 2,
+                fieldTag = "player-danmaku-regex-input",
+                onFocusChanged = { onFieldFocusChange("danmaku-regex", it) },
+            )
+            if (invalidRegexes.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(palette.danger.copy(alpha = 0.14f))
+                        .border(0.8.dp, palette.danger.copy(alpha = 0.50f), RoundedCornerShape(7.dp))
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("player-danmaku-regex-error"),
+                ) {
+                    Text(
+                        text = "正则语法无效或存在 ReDoS 风险（已安全忽略）：${invalidRegexes.joinToString("、")}",
+                        fontFamily = DesktopFontFamily,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = palette.danger,
+                    )
+                }
+            }
+        }
+
+        var minLenDraft by remember { mutableStateOf(if (filter.minTextLength > 0) filter.minTextLength.toString() else "") }
+        var maxLenDraft by remember { mutableStateOf(if (filter.maxTextLength > 0) filter.maxTextLength.toString() else "") }
+        LaunchedEffect(filter.minTextLength) {
+            val parsed = minLenDraft.toIntOrNull() ?: 0
+            if (parsed != filter.minTextLength) {
+                minLenDraft = if (filter.minTextLength > 0) filter.minTextLength.toString() else ""
+            }
+        }
+        LaunchedEffect(filter.maxTextLength) {
+            val parsed = maxLenDraft.toIntOrNull() ?: 0
+            if (parsed != filter.maxTextLength) {
+                maxLenDraft = if (filter.maxTextLength > 0) filter.maxTextLength.toString() else ""
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SheetTextField(
+                label = "最小字数（0 不限）",
+                value = minLenDraft,
+                placeholder = "不限",
+                onValueChange = { raw ->
+                    val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
+                    minLenDraft = digits
+                    val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
+                    onFilterChange(filter.copy(minTextLength = value))
+                },
+                minLines = 1,
+                numeric = true,
+                fieldTag = "player-danmaku-min-length",
+                onFocusChanged = { onFieldFocusChange("danmaku-min-len", it) },
+                modifier = Modifier.weight(1f),
+            )
+            SheetTextField(
+                label = "最大字数（0 不限）",
+                value = maxLenDraft,
+                placeholder = "不限",
+                onValueChange = { raw ->
+                    val digits = sanitizeSheetAsciiDigits(raw, maxLength = 3)
+                    maxLenDraft = digits
+                    val value = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
+                    onFilterChange(filter.copy(maxTextLength = value))
+                },
+                minLines = 1,
+                numeric = true,
+                fieldTag = "player-danmaku-max-length",
+                onFocusChanged = { onFieldFocusChange("danmaku-max-len", it) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
 private fun SheetSliderHeader(title: String, readout: String) {
+    val palette = currentSidebarPalette()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1264,15 +1614,17 @@ private fun SheetSliderHeader(title: String, readout: String) {
         Text(
             text = title,
             fontFamily = DesktopFontFamily,
-            color = EditorColors.TextPrimary,
-            fontSize = 11.5.sp,
+            color = palette.textPrimary,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
         )
         Text(
             text = readout,
             style = TabularNumberStyle,
-            color = EditorColors.Accent,
-            fontSize = 11.sp,
+            color = palette.accent,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -1285,14 +1637,15 @@ private fun SheetSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = currentSidebarPalette()
     Slider(
         value = value.coerceIn(valueRange.start, valueRange.endInclusive),
         onValueChange = onValueChange,
         valueRange = valueRange,
         colors = SliderDefaults.colors(
-            thumbColor = EditorColors.Accent,
-            activeTrackColor = EditorColors.Accent,
-            inactiveTrackColor = EditorColors.Raised,
+            thumbColor = palette.accent,
+            activeTrackColor = palette.accent,
+            inactiveTrackColor = palette.sliderInactive,
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -1307,28 +1660,33 @@ private fun SheetChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val palette = currentSidebarPalette()
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
-            .height(25.dp)
+            .heightIn(min = 30.dp)
             .clip(shape)
-            .background(if (selected) EditorColors.AccentSoft else EditorColors.Raised)
+            .background(if (selected) palette.chipSelectedBg else palette.chipBg)
             .border(
-                width = 0.6.dp,
-                color = if (selected) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider,
+                width = 0.8.dp,
+                color = if (selected) palette.chipSelectedBorder else palette.chipBorder,
                 shape = shape,
             )
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp),
+            .padding(horizontal = 9.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = TabularNumberStyle,
-            fontSize = 10.5.sp,
-            color = if (selected) EditorColors.Accent else EditorColors.TextPrimary,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            color = if (selected) palette.accent else palette.chipText,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1341,6 +1699,7 @@ private fun SheetToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     switchTag: String? = null,
 ) {
+    val palette = currentSidebarPalette()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1348,19 +1707,21 @@ private fun SheetToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 fontFamily = DesktopFontFamily,
-                color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                color = palette.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
                 text = subtitle,
                 fontFamily = DesktopFontFamily,
-                color = EditorColors.TextSecondary,
-                fontSize = 10.sp,
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
             )
         }
         SheetSwitch(
@@ -1377,15 +1738,16 @@ private fun SheetSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = currentSidebarPalette()
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
         colors = SwitchDefaults.colors(
-            checkedThumbColor = EditorColors.OnAccent,
-            checkedTrackColor = EditorColors.Accent,
-            uncheckedThumbColor = EditorColors.TextSecondary,
-            uncheckedTrackColor = EditorColors.Raised,
-            uncheckedBorderColor = EditorColors.Divider,
+            checkedThumbColor = palette.onAccent,
+            checkedTrackColor = palette.accent,
+            uncheckedThumbColor = palette.textSecondary,
+            uncheckedTrackColor = palette.sliderInactive,
+            uncheckedBorderColor = palette.chipBorder,
         ),
         modifier = modifier,
     )
@@ -1419,11 +1781,12 @@ private fun SheetTextField(
     fieldTag: String? = null,
     onFocusChanged: (Boolean) -> Unit = {},
 ) {
+    val palette = currentSidebarPalette()
     val currentOnFocusChanged by rememberUpdatedState(onFocusChanged)
     DisposableEffect(fieldTag ?: label) {
         onDispose { currentOnFocusChanged(false) }
     }
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1432,16 +1795,23 @@ private fun SheetTextField(
             Text(
                 text = label,
                 fontFamily = DesktopFontFamily,
-                fontSize = 10.5.sp,
-                color = if (isError) EditorColors.Danger else EditorColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (isError) palette.danger else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (badge != null) {
                 Text(
                     text = badge,
                     style = TabularNumberStyle,
-                    fontSize = 10.sp,
-                    color = if (isError) EditorColors.Danger else EditorColors.Accent,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = if (isError) palette.danger else palette.accent,
                     fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 6.dp),
                 )
             }
         }
@@ -1454,330 +1824,38 @@ private fun SheetTextField(
             minLines = minLines,
             maxLines = if (minLines <= 1) 1 else 4,
             textStyle = baseStyle.copy(
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = EditorColors.TextPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = palette.textPrimary,
             ),
-            cursorBrush = SolidColor(if (isError) EditorColors.Danger else EditorColors.Accent),
+            cursorBrush = SolidColor(if (isError) palette.danger else palette.accent),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (minLines <= 1) 30.dp else 48.dp)
+                .heightIn(min = if (minLines <= 1) 34.dp else 54.dp)
                 .clip(shape)
-                .background(EditorColors.InputBackground)
+                .background(palette.inputBg)
                 .border(
-                    width = 0.8.dp,
-                    color = if (isError) EditorColors.Danger else EditorColors.Divider,
+                    width = 0.9.dp,
+                    color = if (isError) palette.danger else palette.inputBorder,
                     shape = shape,
                 )
-                .padding(horizontal = 9.dp, vertical = 6.dp)
-                .onFocusChanged { currentOnFocusChanged(it.isFocused) }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .onFocusChanged { currentOnFocusChanged(it.isFocused || it.hasFocus) }
                 .let { if (fieldTag != null) it.testTag(fieldTag) else it },
             decorationBox = { inner ->
-                Box(contentAlignment = Alignment.TopStart) {
+                Box(contentAlignment = if (minLines <= 1) Alignment.CenterStart else Alignment.TopStart) {
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
                             fontFamily = DesktopFontFamily,
-                            fontSize = 11.sp,
-                            color = EditorColors.TextSecondary.copy(alpha = 0.55f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = palette.placeholder,
                         )
                     }
                     inner()
                 }
             },
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun OptionRow(
-    title: String,
-    items: List<String>,
-    selectedIndex: Int,
-    onPick: (Int) -> Unit,
-) {
-    Column(modifier = Modifier.padding(vertical = 5.dp)) {
-        Text(
-            text = title,
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
-        )
-        Spacer(modifier = Modifier.height(5.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            items.forEachIndexed { index, label ->
-                SheetChip(
-                    label = label,
-                    selected = index == selectedIndex,
-                    onClick = { onPick(index) },
-                )
-            }
-        }
-    }
-}
-
-/**
- * 播放器设置抽屉内联自定义时长选项行（严禁弹 Dialog，防止丢快捷键焦点）：
- * 预设芯片行末附带「自定义」芯片，点击在行内展开 1 行紧凑步进与直输控制。
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PlayerCustomDurationOptionRow(
-    title: String,
-    presetLabels: List<String>,
-    selectedPresetIndex: Int,
-    customActiveValue: Int?,
-    customChipText: String,
-    defaultDraftValue: Int,
-    minValue: Int,
-    maxValue: Int,
-    step: Int,
-    shiftStep: Int,
-    unitSuffix: String,
-    confirmLabel: String,
-    rangeHint: String,
-    chipTagPrefix: String,
-    parseValue: (String) -> Int?,
-    onPickPreset: (Int) -> Unit,
-    onConfirmCustom: (Int) -> Unit,
-    onInputFocusChange: (Boolean) -> Unit = {},
-) {
-    var expanded by remember { mutableStateOf(false) }
-    var draftField by remember(customActiveValue) {
-        val text = (customActiveValue ?: defaultDraftValue).toString()
-        mutableStateOf(TextFieldValue(text, TextRange(text.length)))
-    }
-    val focusRequester = remember { FocusRequester() }
-    val currentOnInputFocusChange by rememberUpdatedState(onInputFocusChange)
-    val parsedDraft = parseValue(draftField.text)
-    val canConfirm = parsedDraft != null
-
-    LaunchedEffect(expanded) {
-        if (expanded) {
-            val initialText = (customActiveValue ?: defaultDraftValue).toString()
-            draftField = TextFieldValue(initialText, TextRange(0, initialText.length))
-            runCatching { focusRequester.requestFocus() }
-        } else {
-            currentOnInputFocusChange(false)
-        }
-    }
-
-    DisposableEffect(chipTagPrefix) {
-        onDispose { currentOnInputFocusChange(false) }
-    }
-
-    fun stepDraft(delta: Int) {
-        val current = parseValue(draftField.text) ?: customActiveValue ?: defaultDraftValue
-        val next = (current + delta).coerceIn(minValue, maxValue)
-        val nextText = next.toString()
-        draftField = TextFieldValue(nextText, TextRange(nextText.length))
-    }
-
-    fun commitDraft() {
-        val parsed = parseValue(draftField.text) ?: return
-        val nextText = parsed.toString()
-        draftField = TextFieldValue(nextText, TextRange(nextText.length))
-        onConfirmCustom(parsed)
-        currentOnInputFocusChange(false)
-        expanded = false
-    }
-
-    Column(modifier = Modifier.padding(vertical = 5.dp)) {
-        Text(
-            text = title,
-            fontFamily = DesktopFontFamily,
-            color = EditorColors.TextSecondary,
-            fontSize = 11.sp,
-        )
-        Spacer(modifier = Modifier.height(5.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            presetLabels.forEachIndexed { index, label ->
-                SheetChip(
-                    label = label,
-                    selected = index == selectedPresetIndex,
-                    onClick = {
-                        expanded = false
-                        onPickPreset(index)
-                    },
-                    modifier = Modifier.testTag("$chipTagPrefix-preset-$index"),
-                )
-            }
-            SheetChip(
-                label = customChipText,
-                selected = customActiveValue != null || expanded,
-                onClick = { expanded = !expanded },
-                modifier = Modifier.testTag("$chipTagPrefix-custom-chip"),
-            )
-        }
-
-        if (expanded) {
-            DisposableEffect(Unit) {
-                onDispose { currentOnInputFocusChange(false) }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            val panelShape = RoundedCornerShape(10.dp)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(panelShape)
-                    .background(EditorColors.Panel)
-                    .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.42f), panelShape)
-                    .padding(horizontal = 8.dp, vertical = 7.dp)
-                    .testTag("$chipTagPrefix-custom-row"),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    InlineStepperButton(
-                        label = "−",
-                        onClick = { stepDraft(-step) },
-                        modifier = Modifier.testTag("$chipTagPrefix-custom-minus"),
-                    )
-                    val inputShape = RoundedCornerShape(7.dp)
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(26.dp)
-                            .clip(inputShape)
-                            .background(EditorColors.InputBackground)
-                            .border(0.8.dp, EditorColors.Divider, inputShape)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        BasicTextField(
-                            value = draftField,
-                            onValueChange = { next ->
-                                val digits = sanitizeSheetAsciiDigits(next.text, maxLength = 3)
-                                val start = next.selection.start.coerceIn(0, digits.length)
-                                val end = next.selection.end.coerceIn(0, digits.length)
-                                draftField = next.copy(text = digits, selection = TextRange(start, end))
-                            },
-                            singleLine = true,
-                            textStyle = TabularNumberStyle.copy(
-                                fontFamily = DesktopFontFamily,
-                                fontSize = 11.5.sp,
-                                color = EditorColors.TextPrimary,
-                                textAlign = TextAlign.End,
-                            ),
-                            cursorBrush = SolidColor(EditorColors.Accent),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Number,
-                                imeAction = ImeAction.Done,
-                            ),
-                            keyboardActions = KeyboardActions(onDone = { commitDraft() }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(focusRequester)
-                                .onFocusChanged { currentOnInputFocusChange(it.isFocused) }
-                                .testTag("$chipTagPrefix-custom-input")
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    when (event.key) {
-                                        Key.Enter, Key.NumPadEnter -> {
-                                            commitDraft()
-                                            true
-                                        }
-                                        Key.Escape -> {
-                                            currentOnInputFocusChange(false)
-                                            expanded = false
-                                            true
-                                        }
-                                        Key.DirectionUp -> {
-                                            stepDraft(if (event.isShiftPressed) shiftStep else step)
-                                            true
-                                        }
-                                        Key.DirectionDown -> {
-                                            stepDraft(-(if (event.isShiftPressed) shiftStep else step))
-                                            true
-                                        }
-                                        else -> false
-                                    }
-                                },
-                        )
-                        Text(
-                            text = unitSuffix,
-                            fontFamily = DesktopFontFamily,
-                            fontSize = 10.5.sp,
-                            color = EditorColors.TextSecondary,
-                        )
-                    }
-                    InlineStepperButton(
-                        label = "+",
-                        onClick = { stepDraft(step) },
-                        modifier = Modifier.testTag("$chipTagPrefix-custom-plus"),
-                    )
-                    val applyShape = RoundedCornerShape(7.dp)
-                    Box(
-                        modifier = Modifier
-                            .height(26.dp)
-                            .clip(applyShape)
-                            .background(if (canConfirm) EditorColors.Accent else EditorColors.Raised)
-                            .then(
-                                if (canConfirm) Modifier
-                                else Modifier.border(0.7.dp, EditorColors.Divider, applyShape),
-                            )
-                            .pointerHoverIcon(if (canConfirm) PointerIcon.Hand else PointerIcon.Default)
-                            .clickable(enabled = canConfirm, onClick = ::commitDraft)
-                            .padding(horizontal = 10.dp)
-                            .testTag("$chipTagPrefix-custom-confirm"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = confirmLabel,
-                            fontFamily = DesktopFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (canConfirm) EditorColors.OnAccent else EditorColors.TextSecondary.copy(alpha = 0.55f),
-                        )
-                    }
-                }
-                Text(
-                    text = rangeHint,
-                    fontFamily = DesktopFontFamily,
-                    fontSize = 10.sp,
-                    color = EditorColors.TextSecondary,
-                    style = TabularNumberStyle,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun InlineStepperButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(7.dp)
-    Box(
-        modifier = modifier
-            .width(26.dp)
-            .height(26.dp)
-            .clip(shape)
-            .background(EditorColors.Raised)
-            .border(0.7.dp, EditorColors.Divider, shape)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = TabularNumberStyle,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = EditorColors.TextPrimary,
         )
     }
 }

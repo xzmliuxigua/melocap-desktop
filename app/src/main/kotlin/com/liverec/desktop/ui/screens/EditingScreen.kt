@@ -812,7 +812,7 @@ internal fun EditingProjectCard(
                         }
                         Text(
                             text = es.updatedAtLabel(Format.formatShortDate(entry.updatedAtMillis)),
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = AppleColors.LabelTertiary,
                             style = TabularNumberStyle,
                             maxLines = 1,
@@ -916,7 +916,7 @@ private fun ProjectCardCover(
                     )
                     Text(
                         text = es.hoverOpenEditor,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White,
                         maxLines = 1,
@@ -960,7 +960,7 @@ private fun ProjectCardCover(
                         previewLoading -> es.previewLoading
                         else -> es.previewUnavailable
                     },
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = AppleColors.LabelTertiary,
                 )
             }
@@ -998,7 +998,7 @@ private fun ProjectCardCover(
             ) {
                 Text(
                     text = es.segmentCountBadge(entry.project.segments.size),
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = badgeInk,
                     style = TabularNumberStyle,
@@ -1069,7 +1069,7 @@ private fun ProjectStatusBadge(
                     )
                     Text(
                         text = pctText,
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = onPrimaryInk,
                         style = TabularNumberStyle,
@@ -1099,7 +1099,7 @@ private fun ProjectStatusBadge(
                     )
                     Text(
                         text = es.statusExportCompleted,
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -1125,7 +1125,7 @@ private fun ProjectStatusBadge(
                     )
                     Text(
                         text = es.statusExportFailed,
-                        fontSize = 10.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,

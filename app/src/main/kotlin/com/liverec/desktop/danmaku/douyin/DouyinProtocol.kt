@@ -11,7 +11,12 @@ internal class DouyinHeader(val key: String, val value: String)
 
 internal class DouyinMessage(val method: String, val payload: ByteArray)
 
-internal class DouyinChat(val uid: Long, val nick: String, val content: String)
+internal class DouyinChat(
+    val uid: Long,
+    val nick: String,
+    val content: String,
+    val faceUrl: String? = null,
+)
 
 internal class DouyinFrame(
     val headers: List<DouyinHeader>,
@@ -80,6 +85,7 @@ internal object DouyinProtocol {
                 user = chat.nick,
                 uid = chat.uid,
                 kind = DanmakuKind.CHAT,
+                userFaceUrl = chat.faceUrl,
             )
         }
 
@@ -90,8 +96,11 @@ internal object DouyinProtocol {
         val user = cm.bytes(2)?.let(::parseMessage)
         val uid = user?.num(1) ?: 0L
         val nick = user?.str(3).orEmpty()
+        // User field 9: avatarThumb (Image) -> field 1: repeated string urlList
+        val faceUrl = user?.bytes(9)?.let(::parseMessage)?.str(1)
+            ?.let(com.liverec.desktop.danmaku.EmoteImages::normalizeChatAvatarUrl)
 
-        return DouyinChat(uid = uid, nick = nick, content = content)
+        return DouyinChat(uid = uid, nick = nick, content = content, faceUrl = faceUrl)
     }
 
     fun gunzipIfNeeded(payload: ByteArray): ByteArray? {

@@ -1,9 +1,14 @@
 package com.liverec.desktop.danmaku
 
+import com.liverec.desktop.data.DanmakuChatEnterAnim
+import com.liverec.desktop.data.DanmakuChatLayoutMode
+import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.round
 import kotlin.math.roundToLong
 
@@ -31,16 +36,52 @@ data class DanmakuChatMetrics(
     val panelHeight: Float,
     val messageFontSizePx: Float,
     val userFontSizePx: Float,
+    val medalFontSizePx: Float,
     val outlineWidthPx: Float,
     val itemGapPx: Float,
     val lineGapPx: Float,
     val fadeHeightPx: Float,
     val windowMillis: Long,
     val enterAnimMillis: Long,
+    val enterAnimStyle: DanmakuChatEnterAnim = DanmakuChatEnterAnim.SLIDE_UP,
     val fillAlpha: Float,
     val outlineAlpha: Float,
     val showUser: Boolean,
+    val chatStyle: DanmakuChatStyle = DanmakuChatStyle.BUBBLE,
+    val chatLayout: DanmakuChatLayoutMode = DanmakuChatLayoutMode.STACKED,
+    val bgOpacity: Float = DanmakuStyleConfig.DEFAULT_CHAT_BG_OPACITY,
+    val cornerRadiusPx: Float = 10f,
+    val panelPadPx: Float = 0f,
+    val bubblePadXPx: Float = 9f,
+    val bubblePadYPx: Float = 5.5f,
+    val avatarSizePx: Float = 26f,
+    val avatarGapPx: Float = 7f,
+    val showAvatar: Boolean = true,
+    val showMedal: Boolean = true,
+    val showGifts: Boolean = true,
+    val maxLines: Int = DanmakuStyleConfig.DEFAULT_CHAT_MAX_LINES,
+    val maxItems: Int = DanmakuStyleConfig.DEFAULT_CHAT_MAX_ITEMS,
+    val useStrongOutline: Boolean = false,
 )
+
+internal data class ChatAvatarSpec(
+    val faceUrl: String?,
+    val uid: Long = 0L,
+    val glyph: String,
+    val bgTopArgb: Int,
+    val bgBottomArgb: Int,
+    val ringArgb: Int,
+)
+
+internal data class ChatMedalDisplay(
+    val name: String,
+    val level: Int,
+    val bgArgb: Int,
+    val borderArgb: Int,
+    val textArgb: Int,
+) {
+    val label: String get() = if (level > 0) "$name $level" else name
+}
 
 internal sealed interface ChatBodyRun {
     val width: Float
@@ -61,6 +102,23 @@ internal data class ChatBodyLine(
     val width: Float,
     val height: Float,
 )
+
+data class ChatEnterTransform(
+    val alpha: Float = 1f,
+    val offsetXPx: Float = 0f,
+    val offsetYPx: Float = 0f,
+    val scale: Float = 1f,
+) {
+    val isIdentity: Boolean
+        get() = alpha >= 0.999f &&
+            abs(offsetXPx) < 0.05f &&
+            abs(offsetYPx) < 0.05f &&
+            abs(scale - 1f) < 0.001f
+
+    companion object {
+        val IDENTITY = ChatEnterTransform()
+    }
+}
 
 internal data class ChatGiftDisplay(
     val accentArgb: Int,
@@ -83,16 +141,18 @@ object DanmakuChatLayout {
     private val COLLAPSED_SUFFIX_REGEX = Regex("""\s+\(x\d+\)$""")
     private val ANONYMOUS_MASK_REGEX = Regex("""^[*·•?？\s]+$""")
 
-    /** 深底白色描边风格下高对比柔和昵称亮色调色板（ARGB）。 */
-    private val USER_COLOR_PALETTE = intArrayOf(
-        0xFF7FE87A.toInt(),
-        0xFFFF8FA3.toInt(),
-        0xFFFFD166.toInt(),
-        0xFF6BD4FF.toInt(),
-        0xFFC5A3FF.toInt(),
-        0xFFFFB36B.toInt(),
-        0xFF6FFFE9.toInt(),
-        0xFFF7A1C4.toInt(),
+    /** 极简克制的统一银灰昵称色（ARGB），与纯白正文形成自然主次而不引入杂乱彩色。 */
+    private const val UNIFIED_USER_COLOR_ARGB = 0xFFC4CCD8.toInt()
+
+    /** 礼物与大航海卡片统一使用的唯一克制暖金点缀与深暖炭底色。 */
+    private const val GIFT_ACCENT_GOLD_ARGB = 0xFFE2B765.toInt()
+    private const val GIFT_CONTAINER_DARK_ARGB = 0xFF1B1812.toInt()
+
+    /** 低饱和中性石墨/深灰默认首字头像底色（去除高饱和彩虹渐变）。 */
+    private val AVATAR_NEUTRAL_PALETTE = intArrayOf(
+        0xFF2D333E.toInt(),
+        0xFF343A46.toInt(),
+        0xFF2A313B.toInt(),
     )
 
     fun metricsFor(
@@ -146,12 +206,43 @@ object DanmakuChatLayout {
         val actualHeight = (panelBottom - panelTop).coerceAtLeast(1f)
 
         val messageFontSizePx = (DanmakuLayout.fontSizeFor(safeH, clean.fontScale) * 0.78f).coerceIn(10f, 52f)
-        val userFontSizePx = (messageFontSizePx * 0.78f).coerceIn(8.5f, 40f)
+        val userFontSizePx = (messageFontSizePx * 0.80f).coerceIn(8.5f, 40f)
+        val medalFontSizePx = (userFontSizePx * 0.78f).coerceIn(7.5f, 28f)
         val outlineWidthPx = (messageFontSizePx * 0.11f).coerceIn(1.1f, 4.5f)
-        val itemGapPx = (messageFontSizePx * 0.52f).coerceAtLeast(4f)
-        val lineGapPx = (messageFontSizePx * 0.12f).coerceAtLeast(1f)
+        val baseGapFactor = when (clean.chatStyle) {
+            DanmakuChatStyle.BUBBLE -> 0.38f
+            DanmakuChatStyle.PANEL -> 0.32f
+            DanmakuChatStyle.MINIMAL -> 0.44f
+        }
+        val itemGapPx = (messageFontSizePx * baseGapFactor * clean.chatLineSpacing).coerceAtLeast(3f)
+        val lineGapPx = (messageFontSizePx * 0.14f).coerceAtLeast(1.5f)
         val fadeHeightPx = if (clean.chatFadeTop) (actualHeight * TOP_FADE_RATIO).coerceAtLeast(0f) else 0f
         val windowMillis = windowMillisFor(clean.speedFactor)
+        val enterAnimStyle = clean.effectiveChatEnterAnim
+        val enterAnimMillis = enterAnimMillisFor(enterAnimStyle)
+        val scaleFactor = (messageFontSizePx / 18f).coerceIn(0.62f, 2.2f)
+        val cornerRadiusPx = (clean.chatCornerRadius * scaleFactor).coerceIn(0f, 36f)
+        val panelPadPx = if (clean.chatStyle == DanmakuChatStyle.PANEL) {
+            (messageFontSizePx * 0.48f).coerceIn(6f, 20f)
+        } else {
+            0f
+        }
+        val bubblePadXPx = when (clean.chatStyle) {
+            DanmakuChatStyle.BUBBLE -> (messageFontSizePx * 0.50f).coerceIn(6.5f, 18f)
+            DanmakuChatStyle.PANEL -> (messageFontSizePx * 0.30f).coerceIn(4f, 12f)
+            DanmakuChatStyle.MINIMAL -> 0f
+        }
+        val bubblePadYPx = when (clean.chatStyle) {
+            DanmakuChatStyle.BUBBLE -> (messageFontSizePx * 0.30f).coerceIn(4f, 12f)
+            DanmakuChatStyle.PANEL -> (messageFontSizePx * 0.20f).coerceIn(3f, 9f)
+            DanmakuChatStyle.MINIMAL -> 0f
+        }
+        val avatarSizePx = when (clean.chatLayout) {
+            DanmakuChatLayoutMode.STACKED -> (messageFontSizePx * 1.42f).coerceIn(16f, 48f)
+            DanmakuChatLayoutMode.COMPACT -> (messageFontSizePx * 1.16f).coerceIn(14f, 40f)
+        }
+        val avatarGapPx = (messageFontSizePx * 0.38f).coerceIn(5f, 14f)
+        val useStrongOutline = clean.chatStyle == DanmakuChatStyle.MINIMAL || clean.chatBgOpacity < 0.20f
 
         return DanmakuChatMetrics(
             panelLeft = panelLeft,
@@ -162,15 +253,32 @@ object DanmakuChatLayout {
             panelHeight = actualHeight,
             messageFontSizePx = messageFontSizePx,
             userFontSizePx = userFontSizePx,
+            medalFontSizePx = medalFontSizePx,
             outlineWidthPx = outlineWidthPx,
             itemGapPx = itemGapPx,
             lineGapPx = lineGapPx,
             fadeHeightPx = fadeHeightPx,
             windowMillis = windowMillis,
-            enterAnimMillis = ENTER_ANIM_MILLIS,
+            enterAnimMillis = enterAnimMillis,
+            enterAnimStyle = enterAnimStyle,
             fillAlpha = clean.opacity,
             outlineAlpha = clean.opacity * DanmakuLayout.OUTLINE_ALPHA_FACTOR,
             showUser = clean.chatShowUser,
+            chatStyle = clean.chatStyle,
+            chatLayout = clean.chatLayout,
+            bgOpacity = clean.chatBgOpacity,
+            cornerRadiusPx = cornerRadiusPx,
+            panelPadPx = panelPadPx,
+            bubblePadXPx = bubblePadXPx,
+            bubblePadYPx = bubblePadYPx,
+            avatarSizePx = avatarSizePx,
+            avatarGapPx = avatarGapPx,
+            showAvatar = clean.chatShowAvatar,
+            showMedal = clean.chatShowMedal,
+            showGifts = clean.chatShowGifts,
+            maxLines = clean.chatMaxLines,
+            maxItems = clean.chatMaxItems,
+            useStrongOutline = useStrongOutline,
         )
     }
 
@@ -184,17 +292,20 @@ object DanmakuChatLayout {
      * 筛选可进入右侧聊天流的弹幕条目：
      * - 醒目留言（SUPER_CHAT）由左下角独立卡片栈承载，不混入聊天流；
      * - 普通聊天（CHAT / OTHER）受 [includeNormal] 控制；
-     * - 礼物与大航海按 [includeGifts] 内联融入聊天流，避免与右下独立横幅重影。
+     * - [showChatGifts] 为 `false` 时隐藏全部平台的礼物与大航海卡片（含非 B 站礼物及免费银瓜子礼物）；
+     * - [showChatGifts] 为 `true` 时，礼物与大航海按 [includeGifts] 内联融入聊天流，避免与右下独立横幅重影。
      */
     fun isChatStreamItem(
         item: DanmakuItem,
         includeNormal: Boolean,
         includeGifts: Boolean,
         sessionPlatform: PlatformId? = null,
+        showChatGifts: Boolean = true,
     ): Boolean {
         if (item.kind == DanmakuKind.SUPER_CHAT) return false
         if (item.text.isBlank() && item.gift == null) return false
         if (isGiftOrMemberEvent(item, sessionPlatform)) {
+            if (!showChatGifts) return false
             return includeGifts || (includeNormal && !item.isGiftBannerEvent(sessionPlatform))
         }
         return includeNormal
@@ -205,9 +316,10 @@ object DanmakuChatLayout {
         includeNormal: Boolean,
         includeGifts: Boolean,
         sessionPlatform: PlatformId? = null,
+        showChatGifts: Boolean = true,
     ): List<DanmakuItem> {
-        if (items.isEmpty() || (!includeNormal && !includeGifts)) return emptyList()
-        val filtered = items.filter { isChatStreamItem(it, includeNormal, includeGifts, sessionPlatform) }
+        if (items.isEmpty() || (!includeNormal && !(includeGifts && showChatGifts))) return emptyList()
+        val filtered = items.filter { isChatStreamItem(it, includeNormal, includeGifts, sessionPlatform, showChatGifts) }
         if (filtered.size <= 1) return filtered
         for (i in 1 until filtered.size) {
             if (filtered[i].atMillis < filtered[i - 1].atMillis) {
@@ -250,33 +362,154 @@ object DanmakuChatLayout {
         return trimmed
     }
 
-    /** 为发送者计算确定性亮色（同一 uid / 用户名颜色稳定不闪烁）。 */
-    fun userColorArgbFor(item: DanmakuItem): Int {
-        val seed = if (item.uid > 0L) {
-            (item.uid xor (item.uid ushr 32)).toInt()
+    /** 返回克制统一的柔和银灰昵称色（保持纯白正文主导，避免多色杂乱）。 */
+    fun userColorArgbFor(@Suppress("UNUSED_PARAMETER") item: DanmakuItem): Int = UNIFIED_USER_COLOR_ARGB
+
+    private fun seedForUser(item: DanmakuItem): Int =
+        if (item.uid > 0L) (item.uid xor (item.uid ushr 32)).toInt()
+        else item.user.trim().hashCode()
+
+    /**
+     * 解析聊天流条目圆形头像参数（真实 URL 优先，缺失时生成低饱和中性石墨首字头像）。
+     * 折叠去重汇总条（如 `666 (x15)`）及无有效身份的匿名条自动返回 `null`。
+     */
+    internal fun resolveChatAvatar(
+        item: DanmakuItem,
+        isGift: Boolean = false,
+        giftAccentArgb: Int? = null,
+    ): ChatAvatarSpec? {
+        if (COLLAPSED_SUFFIX_REGEX.containsMatchIn(item.text)) return null
+        val userName = resolveChatUserDisplay(item)
+        val normalizedFace = item.userFaceUrl?.let(EmoteImages::normalizeChatAvatarUrl)
+        if (userName == null && normalizedFace == null && !isGift) return null
+
+        val glyph = extractAvatarGlyph(userName) ?: if (isGift) "礼" else "友"
+        val tone = if (isGift) {
+            0xFF332B1E.toInt()
         } else {
-            item.user.trim().hashCode()
+            AVATAR_NEUTRAL_PALETTE[(seedForUser(item) and 0x7FFFFFFF) % AVATAR_NEUTRAL_PALETTE.size]
         }
-        val idx = (seed and 0x7FFFFFFF) % USER_COLOR_PALETTE.size
-        return USER_COLOR_PALETTE[idx]
+        val ring = when {
+            isGift && giftAccentArgb != null -> (giftAccentArgb and 0x00FFFFFF) or 0x8C000000.toInt()
+            else -> 0x2EFFFFFF
+        }
+        return ChatAvatarSpec(
+            faceUrl = normalizedFace,
+            uid = item.uid.coerceAtLeast(0L),
+            glyph = glyph,
+            bgTopArgb = tone,
+            bgBottomArgb = tone,
+            ringArgb = ring,
+        )
     }
 
-    /** 将礼物/大航海条目格式化为聊天流高亮条所需配色与简洁双行文案。 */
+    private fun extractAvatarGlyph(userName: String?): String? {
+        if (userName.isNullOrBlank()) return null
+        var i = 0
+        while (i < userName.length) {
+            val cp = userName.codePointAt(i)
+            if (Character.isLetterOrDigit(cp)) {
+                val ch = String(Character.toChars(cp))
+                return if (cp in 'a'.code..'z'.code) ch.uppercase() else ch
+            }
+            i += Character.charCount(cp)
+        }
+        val firstCp = userName.codePointAt(0)
+        return String(Character.toChars(firstCp))
+    }
+
+    /** 解析粉丝勋章展示胶囊（统一中性半透明微胶囊，20 级以上微提暖白光泽，不堆砌杂色）。 */
+    internal fun resolveMedalDisplay(item: DanmakuItem): ChatMedalDisplay? {
+        if (COLLAPSED_SUFFIX_REGEX.containsMatchIn(item.text)) return null
+        val raw = item.medalName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val shortName = if (raw.length > 6) raw.take(6) else raw
+        val lv = item.medalLevel.coerceIn(0, 99)
+        return if (lv >= 20) {
+            ChatMedalDisplay(shortName, lv, 0x2BE2B765.toInt(), 0x4DE2B765.toInt(), 0xFFECD59E.toInt())
+        } else {
+            ChatMedalDisplay(shortName, lv, 0x24FFFFFF, 0x33FFFFFF, 0xFFDCE3EE.toInt())
+        }
+    }
+
+    /** 根据出场动效类型返回对应的动画时长（毫秒）。 */
+    fun enterAnimMillisFor(animStyle: DanmakuChatEnterAnim): Long = when (animStyle) {
+        DanmakuChatEnterAnim.NONE -> 0L
+        DanmakuChatEnterAnim.SLIDE_UP -> 240L
+        DanmakuChatEnterAnim.SLIDE_RIGHT -> 260L
+        DanmakuChatEnterAnim.FADE -> 260L
+        DanmakuChatEnterAnim.POP -> 260L
+        DanmakuChatEnterAnim.SPRING_UP -> 300L
+    }
+
+    /** 计算新消息进场时的淡入透明度 `[0f, 1f]`（保留给现有单测/外部调用）。 */
+    fun computeEnterAlpha(
+        itemAtMillis: Long,
+        nowMillis: Long,
+        enterAnimMillis: Long,
+        animStyle: DanmakuChatEnterAnim = DanmakuChatEnterAnim.SLIDE_UP,
+    ): Float = computeEnterTransform(
+        itemAtMillis = itemAtMillis,
+        nowMillis = nowMillis,
+        enterAnimMillis = enterAnimMillis,
+        animStyle = animStyle,
+    ).alpha
+
+    /** 计算单条新消息的出场变换（透明度、水平/垂直位移、缩放），供 Compose 与 Skia 逐帧 1:1 复现。 */
+    fun computeEnterTransform(
+        itemAtMillis: Long,
+        nowMillis: Long,
+        enterAnimMillis: Long,
+        animStyle: DanmakuChatEnterAnim = DanmakuChatEnterAnim.SLIDE_UP,
+        columnWidthPx: Float = 320f,
+        itemHeightPx: Float = 40f,
+    ): ChatEnterTransform {
+        if (animStyle == DanmakuChatEnterAnim.NONE || enterAnimMillis <= 0L) return ChatEnterTransform.IDENTITY
+        val age = nowMillis - itemAtMillis
+        if (age < 0L || age >= enterAnimMillis) return ChatEnterTransform.IDENTITY
+        val p = (age.toFloat() / enterAnimMillis.toFloat()).coerceIn(0f, 1f)
+        val inv = 1f - p
+        val quadOut = 1f - inv * inv
+        val cubicOut = 1f - inv * inv * inv
+        val c1 = 1.45f
+        val c3 = c1 + 1f
+        val backOut = 1f + c3 * (-inv) * (-inv) * (-inv) + c1 * (-inv) * (-inv)
+
+        return when (animStyle) {
+            DanmakuChatEnterAnim.NONE -> ChatEnterTransform.IDENTITY
+            DanmakuChatEnterAnim.SLIDE_UP -> ChatEnterTransform(
+                alpha = (0.14f + 0.86f * quadOut).coerceIn(0f, 1f),
+                offsetYPx = (1f - cubicOut) * (itemHeightPx * 0.22f).coerceIn(4f, 14f),
+            )
+            DanmakuChatEnterAnim.SLIDE_RIGHT -> ChatEnterTransform(
+                alpha = (0.10f + 0.90f * quadOut).coerceIn(0f, 1f),
+                offsetXPx = (1f - cubicOut) * (columnWidthPx * 0.18f).coerceIn(18f, 60f),
+            )
+            DanmakuChatEnterAnim.FADE -> ChatEnterTransform(
+                alpha = cubicOut.coerceIn(0f, 1f),
+            )
+            DanmakuChatEnterAnim.POP -> ChatEnterTransform(
+                alpha = (0.12f + 0.88f * quadOut).coerceIn(0f, 1f),
+                scale = (0.88f + 0.12f * backOut).coerceIn(0.86f, 1.04f),
+            )
+            DanmakuChatEnterAnim.SPRING_UP -> ChatEnterTransform(
+                alpha = (0.10f + 0.90f * quadOut).coerceIn(0f, 1f),
+                offsetYPx = (1f - backOut) * (itemHeightPx * 0.42f).coerceIn(10f, 26f),
+                scale = (0.96f + 0.04f * cubicOut).coerceIn(0.95f, 1f),
+            )
+        }
+    }
+
+    /** 将礼物/大航海条目格式化为聊天流克制暖金高亮条所需配色与简洁双行文案（无花哨 Emoji）。 */
     internal fun resolveGiftDisplay(item: DanmakuItem): ChatGiftDisplay {
         val meta = item.gift
         val guardLevel = meta?.guardLevel?.takeIf { it in 1..3 }
             ?: if (item.kind == DanmakuKind.MEMBER) item.medalLevel.coerceIn(0, 3) else 0
         val isSilver = meta?.coinType.equals("silver", ignoreCase = true)
         val priceYuan = if (isSilver) 0.0 else item.effectivePriceYuan()
-        val tierColors = GiftBannerLogic.tierColorsFor(priceYuan, guardLevel, isSilver)
 
         val userPart = resolveChatUserDisplay(item) ?: "观众"
         val guardText = GiftBannerLogic.guardLabel(guardLevel)
-        val userLine = buildString {
-            append(if (guardText != null) "⚓ " else "🎁 ")
-            append(userPart)
-            if (guardText != null) append(" · ").append(guardText)
-        }
+        val userLine = if (guardText != null) "$userPart · $guardText" else userPart
 
         val rawName = meta?.giftName?.trim()?.takeIf { it.isNotEmpty() }
         val count = meta?.count?.takeIf { it > 1 }
@@ -292,8 +525,8 @@ object DanmakuChatLayout {
         val bodyLine = if (yuanText.isNotEmpty() && !isSilver) "$actionText ($yuanText)" else actionText
 
         return ChatGiftDisplay(
-            accentArgb = tierColors.accentBgArgb,
-            bgArgb = tierColors.containerBgArgb,
+            accentArgb = GIFT_ACCENT_GOLD_ARGB,
+            bgArgb = GIFT_CONTAINER_DARK_ARGB,
             userLine = userLine,
             bodyLine = bodyLine,
         )
@@ -305,13 +538,33 @@ object DanmakuChatLayout {
         nowMillis: Long,
         enterAnimMillis: Long,
         newestSlotHeightPx: Float,
+        animStyle: DanmakuChatEnterAnim = DanmakuChatEnterAnim.SLIDE_UP,
     ): Float {
-        if (newestItemAtMillis == null || enterAnimMillis <= 0L || newestSlotHeightPx <= 0f) return 0f
+        if (
+            newestItemAtMillis == null ||
+            enterAnimMillis <= 0L ||
+            newestSlotHeightPx <= 0f ||
+            animStyle == DanmakuChatEnterAnim.NONE ||
+            animStyle == DanmakuChatEnterAnim.FADE
+        ) {
+            return 0f
+        }
         val age = nowMillis - newestItemAtMillis
         if (age < 0L || age >= enterAnimMillis) return 0f
-        val progress = (age.toFloat() / enterAnimMillis.toFloat()).coerceIn(0f, 1f)
-        val eased = 1f - (1f - progress) * (1f - progress) * (1f - progress)
-        return ((1f - eased) * newestSlotHeightPx).coerceAtLeast(0f)
+        val p = (age.toFloat() / enterAnimMillis.toFloat()).coerceIn(0f, 1f)
+        val inv = 1f - p
+        return when (animStyle) {
+            DanmakuChatEnterAnim.SPRING_UP -> {
+                val spring = (1.0 - exp(-6.2 * p) * cos(8.5 * p)).toFloat()
+                val endVal = (1.0 - exp(-6.2) * cos(8.5)).toFloat()
+                val normalized = (spring / endVal).coerceIn(0f, 1.08f)
+                (1f - normalized) * newestSlotHeightPx
+            }
+            else -> {
+                val eased = 1f - inv * inv * inv
+                ((1f - eased) * newestSlotHeightPx).coerceAtLeast(0f)
+            }
+        }
     }
 
     /** 计算条目在顶部渐隐区内的透明系数 `[0f, 1f]`。 */
@@ -342,8 +595,11 @@ object DanmakuChatLayout {
         emoteImagesAvailable: (String) -> Pair<Float, Float>?,
         measureTextWidth: (String) -> Float,
         maxLines: Int = MAX_BODY_LINES,
+        firstLineOffsetPx: Float = 0f,
     ): List<ChatBodyLine> {
         val safeWidth = maxWidthPx.coerceAtLeast(fontSizePx)
+        val firstLineMaxW = (safeWidth - firstLineOffsetPx.coerceAtLeast(0f)).coerceAtLeast(fontSizePx)
+        val lineLimit = maxLines.coerceAtLeast(1)
         val split = splitSegments(
             text = text,
             emotes = emotes,
@@ -355,7 +611,7 @@ object DanmakuChatLayout {
                     textSizePx = fontSizePx,
                     isStandalone = isStandalone,
                     viewWidthPx = safeWidth,
-                    laneCount = MAX_BODY_LINES,
+                    laneCount = lineLimit,
                     laneHeightPx = lineHeightPx,
                 ) ?: return@splitSegments null
                 val targetW = computed.width.coerceAtMost(safeWidth * 0.52f)
@@ -365,10 +621,12 @@ object DanmakuChatLayout {
             measure = measureTextWidth,
         )
 
-        val lines = ArrayList<ChatBodyLine>(maxLines)
+        val lines = ArrayList<ChatBodyLine>(lineLimit)
         var currentRuns = ArrayList<ChatBodyRun>(4)
         var curW = 0f
         var curH = lineHeightPx
+
+        fun activeLineWidth(): Float = if (lines.isEmpty()) firstLineMaxW else safeWidth
 
         fun flushLine() {
             if (currentRuns.isEmpty()) return
@@ -381,8 +639,9 @@ object DanmakuChatLayout {
         fun appendTextChunk(raw: String) {
             if (raw.isEmpty()) return
             var idx = 0
-            while (idx < raw.length && lines.size < maxLines) {
-                val remain = (safeWidth - curW).coerceAtLeast(0f)
+            while (idx < raw.length && lines.size < lineLimit) {
+                val limitW = activeLineWidth()
+                val remain = (limitW - curW).coerceAtLeast(0f)
                 val full = raw.substring(idx)
                 val fullW = measureTextWidth(full)
                 if (fullW <= remain + 0.5f) {
@@ -390,7 +649,7 @@ object DanmakuChatLayout {
                     curW += fullW
                     break
                 }
-                if (curW > 0f && lines.size + 1 < maxLines && fullW <= safeWidth + 0.5f) {
+                if (curW > 0f && lines.size + 1 < lineLimit && fullW <= safeWidth + 0.5f) {
                     flushLine()
                     continue
                 }
@@ -414,11 +673,12 @@ object DanmakuChatLayout {
                     continue
                 }
                 val slice = raw.substring(idx, end)
-                val isLastAllowedLine = lines.size == maxLines - 1 && end < raw.length
+                val isLastAllowedLine = lines.size == lineLimit - 1 && end < raw.length
                 if (isLastAllowedLine) {
                     val ell = "$slice…"
-                    currentRuns += ChatBodyRun.Text(ell, measureTextWidth(ell))
-                    curW += measureTextWidth(ell)
+                    val ellW = measureTextWidth(ell)
+                    currentRuns += ChatBodyRun.Text(ell, ellW)
+                    curW += ellW
                     flushLine()
                     return
                 }
@@ -432,13 +692,14 @@ object DanmakuChatLayout {
         }
 
         for (seg in split.segments) {
-            if (lines.size >= maxLines) break
+            if (lines.size >= lineLimit) break
             when (seg) {
                 is Segment.Text -> appendTextChunk(seg.text)
                 is Segment.Emote -> {
+                    val limitW = activeLineWidth()
                     val eW = seg.width.coerceAtMost(safeWidth)
-                    if (curW > 0f && curW + eW > safeWidth) {
-                        if (lines.size >= maxLines - 1) break
+                    if (curW > 0f && curW + eW > limitW) {
+                        if (lines.size >= lineLimit - 1) break
                         flushLine()
                     }
                     currentRuns += ChatBodyRun.Emote(seg.token, seg.url, seg.fallbackText, eW, seg.height)

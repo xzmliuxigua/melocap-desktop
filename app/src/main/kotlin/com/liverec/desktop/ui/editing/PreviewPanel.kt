@@ -228,6 +228,7 @@ fun PreviewPanel(
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     danmakuEmoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
+    danmakuAvatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     canvasWidth: Int = 1920,
     canvasHeight: Int = 1080,
     onDanmakuStyleChange: ((DanmakuStyleConfig) -> Unit)? = null,
@@ -276,6 +277,7 @@ fun PreviewPanel(
             danmakuItems = danmakuItems,
             danmakuStyle = danmakuStyle,
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
+            danmakuAvatarBitmaps = danmakuAvatarBitmaps,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
@@ -313,6 +315,7 @@ fun PreviewPanel(
     danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
     danmakuFilter: DanmakuFilterConfig = DanmakuFilterConfig(),
     danmakuEmoteBitmaps: Map<String, ImageBitmap> = emptyMap(),
+    danmakuAvatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     canvasWidth: Int = 1920,
     canvasHeight: Int = 1080,
     onDanmakuStyleChange: ((DanmakuStyleConfig) -> Unit)? = null,
@@ -361,6 +364,7 @@ fun PreviewPanel(
             danmakuItems = danmakuItems,
             danmakuStyle = danmakuStyle,
             danmakuEmoteBitmaps = danmakuEmoteBitmaps,
+            danmakuAvatarBitmaps = danmakuAvatarBitmaps,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
             shuttleSpeed = shuttleSpeed,
@@ -389,6 +393,7 @@ private fun PreviewVideoViewport(
     danmakuItems: List<DanmakuItem>,
     danmakuStyle: DanmakuStyleConfig,
     danmakuEmoteBitmaps: Map<String, ImageBitmap>,
+    danmakuAvatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     canvasWidth: Int,
     canvasHeight: Int,
     shuttleSpeed: Float = 0f,
@@ -469,6 +474,7 @@ private fun PreviewVideoViewport(
                 contentWidth = contentSize.width,
                 contentHeight = contentSize.height,
                 emoteBitmaps = danmakuEmoteBitmaps,
+                avatarBitmaps = danmakuAvatarBitmaps,
                 showSampleWhenEmpty = activeChatAdjusting,
                 modifier = Modifier.testTag("preview_danmaku_overlay"),
             )
@@ -573,13 +579,14 @@ private fun PreviewDanmakuOverlay(
     contentWidth: Int,
     contentHeight: Int,
     emoteBitmaps: Map<String, ImageBitmap>,
+    avatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     showSampleWhenEmpty: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
     val isChatStream = safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
-    val hasChatGifts = remember(items, isChatStream) {
-        isChatStream && items.any { DanmakuChatLayout.isGiftOrMemberEvent(it) }
+    val hasChatGifts = remember(items, isChatStream, safeStyle.chatShowGifts) {
+        isChatStream && safeStyle.chatShowGifts && items.any { DanmakuChatLayout.isGiftOrMemberEvent(it) }
     }
     if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts && !showSampleWhenEmpty) return
 
@@ -612,6 +619,7 @@ private fun PreviewDanmakuOverlay(
                 viewportRect = androidx.compose.ui.geometry.Rect(rect.left, rect.top, rect.right, rect.bottom),
                 style = safeStyle,
                 emoteBitmaps = emoteBitmaps,
+                avatarBitmaps = avatarBitmaps,
                 includeGifts = true,
                 showSampleWhenEmpty = showSampleWhenEmpty,
             )

@@ -723,7 +723,7 @@ internal fun PlatformPassCard(
                                 Text(
                                     text = streamer.roomId,
                                     style = TabularNumberStyle,
-                                    fontSize = 11.sp,
+                                    fontSize = 11.5.sp,
                                     color = AppleColors.LabelSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -809,7 +809,7 @@ internal fun PlatformPassCard(
                                                     if (idx > 0) {
                                                         Text(
                                                             "·",
-                                                            fontSize = 11.sp,
+                                                            fontSize = 11.5.sp,
                                                             lineHeight = 14.sp,
                                                             style = TabularNumberStyle,
                                                             color = if (isDark) AppleColors.LabelTertiary else Color(0xFF4F5566),
@@ -823,7 +823,7 @@ internal fun PlatformPassCard(
                                         if (diagnosis.isNotEmpty()) {
                                             Text(
                                                 text = diagnosis,
-                                                fontSize = 11.sp,
+                                                fontSize = 11.5.sp,
                                                 lineHeight = 14.sp,
                                                 style = TabularNumberStyle,
                                                 color = if (isDark) AppleColors.LabelSecondary else Color(0xFF4F5566),
@@ -1032,7 +1032,7 @@ private fun ReplayPassStatus(
                         text = hotkeyLabel,
                         style = TabularNumberStyle,
                         color = AppleColors.LabelSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -1133,7 +1133,7 @@ private fun LightPassStatusBadge(
                 Text(
                     text = detail,
                     color = Color(0xFF4F5566),
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     style = numberStyle,
                 )
             }

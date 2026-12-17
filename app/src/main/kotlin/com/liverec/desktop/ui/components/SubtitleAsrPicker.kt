@@ -358,7 +358,7 @@ internal fun SubtitleAsrPicker(
                         Text(
                             text = "语种：${selectedPreset.supportedLangs.joinToString("/")} · 架构：${selectedPreset.architecture.name}" +
                                 if (selectedPreset.sizeMb > 0) " · 约 ${selectedPreset.sizeMb}MB" else "",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                             style = TabularNumberStyle,
                         )
@@ -440,7 +440,7 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text(if (isImporting) "正在解压导入…" else "导入压缩包 (.zip/.tar.gz)", fontSize = 11.5.sp)
+                        Text(if (isImporting) "正在解压导入…" else "导入压缩包 (.zip/.tar.gz)", fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         enabled = !isImporting,
@@ -471,7 +471,7 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text("导入离线引擎 (.exe)", fontSize = 11.5.sp)
+                        Text("导入离线引擎 (.exe)", fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         enabled = !isImporting,
@@ -538,31 +538,31 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text("导入模型文件/目录", fontSize = 11.5.sp)
+                        Text("导入模型文件/目录", fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = { DesktopUtils.openDirectory(rootDir, createIfMissing = true) },
                     ) {
-                        Text("打开组件目录", fontSize = 11.5.sp)
+                        Text("打开组件目录", fontSize = 12.sp)
                     }
                     if (selectedPreset.domesticDownloadUrl.isNotBlank()) {
                         DesktopSecondaryButton(
                             onClick = { DesktopUtils.openUrl(selectedPreset.domesticDownloadUrl) },
                         ) {
-                            Text("魔搭下载", fontSize = 11.5.sp)
+                            Text("魔搭下载", fontSize = 12.sp)
                         }
                     }
                     if (selectedPreset.mirrorUrl.isNotBlank()) {
                         DesktopSecondaryButton(
                             onClick = { DesktopUtils.openUrl(selectedPreset.mirrorUrl) },
                         ) {
-                            Text("HF 镜像", fontSize = 11.5.sp)
+                            Text("HF 镜像", fontSize = 12.sp)
                         }
                     }
                     DesktopSecondaryButton(
                         onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) },
                     ) {
-                        Text("夸克全量包", fontSize = 11.5.sp)
+                        Text("夸克全量包", fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = {
@@ -571,7 +571,7 @@ internal fun SubtitleAsrPicker(
                             localBanner = SubtitleBannerTone.INFO to "已复制提取码 ${LocalAsrModelCatalog.BACKUP_BAIDU_PWD} 并打开网盘"
                         },
                     ) {
-                        Text("百度盘(码:${LocalAsrModelCatalog.BACKUP_BAIDU_PWD})", fontSize = 11.5.sp)
+                        Text("百度盘(码:${LocalAsrModelCatalog.BACKUP_BAIDU_PWD})", fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = {
@@ -579,7 +579,7 @@ internal fun SubtitleAsrPicker(
                             localBanner = SubtitleBannerTone.INFO to "已重新扫描本地 models/asr 目录"
                         },
                     ) {
-                        Text("刷新检测", fontSize = 11.5.sp)
+                        Text("刷新检测", fontSize = 12.sp)
                     }
                 }
 
@@ -710,7 +710,7 @@ internal fun SubtitleAsrPicker(
                         }
                         Text(
                             text = selectedSpec.highlight,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AppleColors.Accent,
                         )
@@ -725,12 +725,12 @@ internal fun SubtitleAsrPicker(
                 )
                 Text(
                     text = "适用场景：${selectedSpec.suitableScenarios}",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 )
                 Text(
                     text = "资费成本：${selectedSpec.costDesc}",
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 )
 
@@ -883,7 +883,7 @@ internal fun SubtitleAsrPicker(
                                     selectedSpec.guideSteps.forEachIndexed { idx, step ->
                                         Text(
                                             text = "${idx + 1}. $step",
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             lineHeight = 17.sp,
                                             color = AppleColors.LabelSecondary,
                                         )
@@ -943,7 +943,7 @@ internal fun SubtitleAsrPicker(
             )
             Text(
                 text = "越小分句越碎实时性越强；越大句子更完整，避免半截断句（范围 0.10 ~ 1.50 秒，点右上角数值可直输）",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
 
@@ -992,7 +992,7 @@ internal fun SubtitleAsrPicker(
             )
             Text(
                 text = "主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰（范围 1 ~ 15 秒，点右上角数值可直输）。",
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
         }
@@ -1104,7 +1104,7 @@ private fun VadEditableReadout(
             )
             Text(
                 text = suffix,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
         }

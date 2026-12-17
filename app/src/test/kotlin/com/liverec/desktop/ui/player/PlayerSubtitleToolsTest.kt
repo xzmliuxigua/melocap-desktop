@@ -127,51 +127,31 @@ class PlayerSubtitleToolsTest {
     }
 
     @Test
-    fun `PlayerSettingsSheet 禁用字幕样式回调时隐藏字幕视觉样式按钮`() {
+    fun `PlayerSettingsSheet 禁用字幕工具时隐藏字幕调整标签且不含画面与操作`() {
         for (allowStyle in listOf(false, true)) {
             var openedStyle = false
             SwingUtilities.invokeAndWait {
                 TypographyScene(IntSize(540, 720), 1f) {
                     LiveRecDesktopTheme(isDark = true) {
                         PlayerSettingsSheet(
-                            resizeMode = PlaybackResizeMode.FIT,
-                            rotation = PlaybackRotation.ROTATION_0,
-                            mirror = PlaybackMirrorMode.NORMAL,
-                            zoom = PlaybackZoomLevel.ZOOM_100,
-                            night = PlaybackNightFilter.OFF,
-                            warm = PlaybackWarmFilter.OFF,
                             danmakuOn = false,
-                            timeDisplay = PlaybackTimeDisplayMode.TOTAL,
-                            nudgeStep = PlaybackNudgeStep.DEFAULT,
-                            sleepTimer = PlaybackSleepTimer.OFF,
-                            abRepeatActive = false,
-                            onResizeMode = {},
-                            onRotation = {},
-                            onMirror = {},
-                            onZoom = {},
-                            onNight = {},
-                            onWarm = {},
-                            onDanmakuOn = {},
-                            onTimeDisplay = {},
-                            onNudgeStep = {},
-                            onSleepTimer = {},
-                            onClearAbRepeat = {},
                             onDismiss = {},
-                            boostSpeed = PlaybackBoostSpeed.BOOST_2X,
-                            onOpenSubtitleStyle = if (allowStyle) ({ openedStyle = true }) else null,
-                            onOpenMediaInfo = {},
-                            initialTab = PlayerSettingsTab.PLAYBACK,
+                            allowSubtitleTools = allowStyle,
+                            subtitleDirty = allowStyle,
+                            onSaveSubtitleStyle = if (allowStyle) ({ openedStyle = true }) else null,
+                            initialTab = PlayerSettingsTab.DANMAKU,
                         )
                     }
                 }.use { scene ->
                     scene.render()
                     val texts = collectTexts(scene)
-                    assertTrue(texts.contains("视频属性信息"))
+                    assertFalse("不得保留已删除的画面与操作标签", texts.contains("画面与操作"))
                     if (allowStyle) {
-                        assertTrue(texts.contains("字幕视觉样式"))
-                        scene.click("字幕视觉样式")
+                        assertTrue(texts.contains("字幕调整"))
+                        scene.click("字幕调整")
+                        scene.click("保存")
                     } else {
-                        assertFalse(texts.contains("字幕视觉样式"))
+                        assertFalse(texts.contains("字幕调整"))
                     }
                 }
             }
