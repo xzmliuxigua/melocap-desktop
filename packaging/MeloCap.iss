@@ -17,6 +17,7 @@ AppVerName=西瓜录制 MeloCap {#AppVersion}
 AppPublisher=MeloCap
 DefaultDirName={autopf}\MeloCap
 DefaultGroupName=西瓜录制 MeloCap
+DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
