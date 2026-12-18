@@ -47,6 +47,9 @@ import com.liverec.desktop.translate.ModelCheck
 import com.liverec.desktop.translate.ModelListFilter
 import com.liverec.desktop.translate.ModelPresets
 import com.liverec.desktop.translate.SubtitleTranslator
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -67,12 +70,13 @@ internal fun SubtitleModelPicker(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val providerName = EngineCatalog.translationDisplayName(providerId)
+    val language = LocalAppLanguage.current
+    val providerName = tr(EngineCatalog.translationDisplayName(providerId))
 
     var searchQuery by rememberSaveable(providerId) { mutableStateOf("") }
     var modelCheck by remember(providerId) { mutableStateOf<ModelCheck?>(null) }
     var isChecking by remember(providerId) { mutableStateOf(false) }
-    var lastCheckTime by rememberSaveable(providerId) { mutableStateOf("尚未检查") }
+    var lastCheckTime by rememberSaveable(providerId) { mutableStateOf("") }
     var checkNotice by remember(providerId) { mutableStateOf<Pair<SubtitleBannerTone, String>?>(null) }
     var showDiscovered by rememberSaveable(providerId) { mutableStateOf(false) }
     var customToggle by rememberSaveable(providerId) { mutableStateOf(false) }
@@ -95,15 +99,15 @@ internal fun SubtitleModelPicker(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubtitleSubPageHeader(
-            title = "选择模型 ($providerName)",
-            subtitle = "上次可用性检查：$lastCheckTime",
+            title = tr("选择模型 ({0})", providerName),
+            subtitle = tr("上次可用性检查：{0}", lastCheckTime.ifBlank { tr("尚未检查") }),
             onBack = onBack,
             trailing = {
                 DesktopSecondaryButton(
                     onClick = {
                         scope.launch {
                             isChecking = true
-                            checkNotice = SubtitleBannerTone.INFO to "正在并发探测预设模型并拉取 /v1/models …"
+                            checkNotice = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "正在并发探测预设模型并拉取 /v1/models …")
                             val res = withContext(Dispatchers.IO) {
                                 SubtitleTranslator.checkModels(
                                     providerId = providerId,
@@ -116,11 +120,17 @@ internal fun SubtitleModelPicker(
                             val availableCount = res.probes.values.count { it.availability == ModelAvailability.AVAILABLE }
                             lastCheckTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
                             checkNotice = if (res.probes.isEmpty() && res.discovered.isEmpty()) {
-                                SubtitleBannerTone.ERROR to "未能完成探测：请确认已填入有效 API Key 或合法接口地址"
+                                SubtitleBannerTone.ERROR to I18nCatalog.tr(language, "未能完成探测：请确认已填入有效 API Key 或合法接口地址")
                             } else {
                                 val chatDiscovered = res.discovered.count { ModelListFilter.isChatModel(it) }
                                 if (chatDiscovered > 0) showDiscovered = true
-                                SubtitleBannerTone.SUCCESS to "探测完成：$availableCount/${presets.size} 个预设可用 · /models 返回 $chatDiscovered 个对话模型"
+                                SubtitleBannerTone.SUCCESS to I18nCatalog.format(
+                                    language,
+                                    "探测完成：{0}/{1} 个预设可用 · /models 返回 {2} 个对话模型",
+                                    availableCount,
+                                    presets.size,
+                                    chatDiscovered,
+                                )
                             }
                             isChecking = false
                         }
@@ -134,11 +144,11 @@ internal fun SubtitleModelPicker(
                             strokeWidth = 2.dp,
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("检查中…", fontSize = 12.sp)
+                        Text(tr("检查中…"), fontSize = 12.sp)
                     } else {
                         Icon(Icons.Default.Refresh, null, Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("检查可用性", fontSize = 12.sp)
+                        Text(tr("检查可用性"), fontSize = 12.sp)
                     }
                 }
             },
@@ -151,15 +161,15 @@ internal fun SubtitleModelPicker(
         AppSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = "搜索模型 ID 或名称…",
+            placeholder = tr("搜索模型 ID 或名称…"),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        SubtitleSectionLabel("推荐预设模型 (${filteredPresets.size}) · 已自动过滤非对话模型")
+        SubtitleSectionLabel(tr("推荐预设模型 ({0}) · 已自动过滤非对话模型", filteredPresets.size))
         SubtitleDetailCard {
             if (filteredPresets.isEmpty()) {
                 Text(
-                    text = "无匹配预设，请在下方展开 /v1/models 或填写自定义模型 ID",
+                    text = tr("无匹配预设，请在下方展开 /v1/models 或填写自定义模型 ID"),
                     fontSize = 12.sp,
                     color = AppleColors.LabelSecondary,
                 )
@@ -173,7 +183,7 @@ internal fun SubtitleModelPicker(
                         ModelAvailability.RATE_LIMITED, ModelAvailability.NO_BALANCE -> StatusColors.Queued
                         else -> AppleColors.LabelSecondary
                     }
-                    val statusText = probe?.availability?.label ?: if (idx == 0) "默认推荐" else "预设"
+                    val statusText = probe?.availability?.label?.let { tr(it) } ?: if (idx == 0) tr("默认推荐") else tr("预设")
 
                     Row(
                         modifier = Modifier
@@ -198,7 +208,7 @@ internal fun SubtitleModelPicker(
                                     color = AppleColors.LabelPrimary,
                                 )
                                 if (isCurrent) {
-                                    SubtitlePillBadge(text = "当前", tint = AppleColors.Accent)
+                                    SubtitlePillBadge(text = tr("当前"), tint = AppleColors.Accent)
                                 }
                             }
                             probe?.detail?.takeIf { it.isNotBlank() }?.let { detail ->
@@ -230,7 +240,7 @@ internal fun SubtitleModelPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "服务商返回模型 (/v1/models · ${discoveredChatModels.size})",
+                    text = tr("服务商返回模型 (/v1/models · {0})", discoveredChatModels.size),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.LabelPrimary,
@@ -246,7 +256,7 @@ internal fun SubtitleModelPicker(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (discoveredChatModels.isEmpty()) {
                         Text(
-                            text = "暂无列表。点击右上角「检查可用性」后会向服务商拉取实时可用对话模型。",
+                            text = tr("暂无列表。点击右上角「检查可用性」后会向服务商拉取实时可用对话模型。"),
                             fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                         )
@@ -273,7 +283,7 @@ internal fun SubtitleModelPicker(
                                 if (id == currentModel) {
                                     Icon(Icons.Default.Check, null, tint = AppleColors.Accent, modifier = Modifier.size(16.dp))
                                 } else {
-                                    Text("选择", fontSize = 11.5.sp, color = AppleColors.LabelSecondary)
+                                    Text(tr("选择"), fontSize = 11.5.sp, color = AppleColors.LabelSecondary)
                                 }
                             }
                             if (idx < discoveredChatModels.lastIndex) {
@@ -296,13 +306,13 @@ internal fun SubtitleModelPicker(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "手动输入自定义模型 ID",
+                        text = tr("手动输入自定义模型 ID"),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
                     )
                     Text(
-                        text = "适合服务商刚上线的新模型或私有微调模型名称",
+                        text = tr("适合服务商刚上线的新模型或私有微调模型名称"),
                         fontSize = 11.5.sp,
                         color = AppleColors.LabelSecondary,
                     )
@@ -318,7 +328,7 @@ internal fun SubtitleModelPicker(
                     onValueChange = { customModelText = it },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = "例如 deepseek-chat / qwen2.5:14b",
+                    placeholder = tr("例如 deepseek-chat / qwen2.5:14b"),
                 )
                 DesktopPrimaryButton(
                     onClick = {
@@ -328,7 +338,7 @@ internal fun SubtitleModelPicker(
                     enabled = customModelText.isNotBlank(),
                     modifier = Modifier.height(34.dp),
                 ) {
-                    Text("使用此模型", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("使用此模型"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

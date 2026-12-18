@@ -40,6 +40,7 @@ import com.liverec.desktop.danmaku.GiftBannerEntry
 import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.PlaybackResizeMode
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
@@ -129,13 +130,13 @@ private fun GiftBannerCard(
         label = "giftBannerExit",
     )
     val badge = when (entry.guardLevel) {
-        1 -> "总"
-        2 -> "提"
-        3 -> "舰"
-        else -> "礼"
+        1 -> tr("总")
+        2 -> tr("提")
+        3 -> tr("舰")
+        else -> tr("礼")
     }
     val sourceLabel = entry.blindBoxName?.takeIf { it.isNotBlank() }
-        ?: GiftBannerLogic.guardLabel(entry.guardLevel)
+        ?: GiftBannerLogic.guardLabel(entry.guardLevel)?.let { tr(it) }
 
     Row(
         modifier = modifier
@@ -176,7 +177,7 @@ private fun GiftBannerCard(
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = entry.user.ifBlank { "观众" },
+                    text = entry.user.ifBlank { tr("观众") },
                     fontFamily = DesktopFontFamily,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -211,7 +212,8 @@ private fun GiftBannerCard(
             )
         }
 
-        val amount = GiftBannerLogic.formatYuan(entry.priceYuan, entry.isSilver, entry.guardLevel)
+        val rawAmount = GiftBannerLogic.formatYuan(entry.priceYuan, entry.isSilver, entry.guardLevel)
+        val amount = if (rawAmount == "免费") tr("免费") else rawAmount
         if (amount.isNotEmpty()) {
             Text(
                 text = amount,

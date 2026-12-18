@@ -94,6 +94,10 @@ import com.liverec.desktop.sniffer.CapturedResource
 import com.liverec.desktop.sniffer.LoadedSnifferImage
 import com.liverec.desktop.sniffer.SnifferImageRepository
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -232,31 +236,32 @@ fun SnifferImageLightboxDialog(
         }
     }
 
+    val language = LocalAppLanguage.current
     val isDownloading = current.dedupKey in downloadingDedupKeys
     val feedback = remember(actionFeedback) { actionFeedback ?: SnifferPreviewActionFeedback() }
     fun copyUrl() {
         onCopyUrl(current)
-        if (actionFeedback == null) feedback.show(current.dedupKey, "已复制")
+        if (actionFeedback == null) feedback.show(current.dedupKey, I18nCatalog.tr(language, "已复制"))
     }
     fun downloadImage() {
         onDownload(current)
-        if (actionFeedback == null) feedback.show(current.dedupKey, "已加入下载队列")
+        if (actionFeedback == null) feedback.show(current.dedupKey, I18nCatalog.tr(language, "已加入下载队列"))
     }
 
-    val metaLine = remember(loadedImage, current, localFile) {
+    val metaLine = remember(loadedImage, current, localFile, language) {
         val loaded = loadedImage
         if (loaded != null) {
             buildList {
                 add("${loaded.originalWidth} × ${loaded.originalHeight}")
                 if (loaded.formatLabel.isNotBlank()) add(loaded.formatLabel)
                 if (loaded.byteSize > 0L) add(Format.formatBytes(loaded.byteSize))
-                if (localFile != null) add("本地已保存")
+                if (localFile != null) add(I18nCatalog.tr(language, "本地已保存"))
             }.joinToString(" · ")
         } else {
             buildList {
-                if (current.formatBadge.isNotBlank()) add(current.formatBadge)
+                if (current.formatBadge.isNotBlank()) add(localizeSnifferBadge(language, current.formatBadge))
                 if (current.contentLength > 0L) add(Format.formatBytes(current.contentLength))
-                if (localFile != null) add("本地已保存")
+                if (localFile != null) add(I18nCatalog.tr(language, "本地已保存"))
             }.joinToString(" · ")
         }
     }
@@ -378,7 +383,7 @@ fun SnifferImageLightboxDialog(
 
                     LightboxIconButton(
                         icon = Icons.Default.Close,
-                        tooltip = "关闭预览（Esc）",
+                        tooltip = tr("关闭预览（Esc）"),
                         onClick = onDismissRequest,
                     )
                 }
@@ -570,7 +575,7 @@ fun SnifferImageLightboxDialog(
                                             modifier = Modifier.size(15.dp),
                                         )
                                         Text(
-                                            text = "正在加载高清原图…",
+                                            text = tr("正在加载高清原图…"),
                                             fontFamily = DesktopFontFamily,
                                             fontSize = 12.sp,
                                             color = Color.White.copy(alpha = 0.90f),
@@ -588,7 +593,7 @@ fun SnifferImageLightboxDialog(
                                         modifier = Modifier.size(30.dp),
                                     )
                                     Text(
-                                        text = "正在加载高清原图…",
+                                        text = tr("正在加载高清原图…"),
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 12.5.sp,
                                         color = Color.White.copy(alpha = 0.88f),
@@ -613,14 +618,14 @@ fun SnifferImageLightboxDialog(
                                         modifier = Modifier.size(34.dp),
                                     )
                                     Text(
-                                        text = "原图加载失败",
+                                        text = tr("原图加载失败"),
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color.White,
                                     )
                                     Text(
-                                        text = loadError.orEmpty(),
+                                        text = localizeSnifferDynamicMessage(language, loadError.orEmpty()),
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 12.sp,
                                         lineHeight = 18.sp,
@@ -634,13 +639,13 @@ fun SnifferImageLightboxDialog(
                                     ) {
                                         LightboxDockButton(
                                             icon = Icons.Default.Refresh,
-                                            label = "重试",
+                                            label = tr("重试"),
                                             accent = true,
                                             onClick = { reloadNonce++ },
                                         )
                                         LightboxDockButton(
                                             icon = Icons.Default.Download,
-                                            label = if (isDownloading) "队列中" else "下载原图",
+                                            label = if (isDownloading) tr("队列中") else tr("下载原图"),
                                             enabled = !isDownloading,
                                             onClick = { downloadImage() },
                                         )
@@ -653,7 +658,7 @@ fun SnifferImageLightboxDialog(
                     if (images.size > 1) {
                         LightboxNavArrow(
                             icon = Icons.Default.ChevronLeft,
-                            tooltip = "上一张（←）",
+                            tooltip = tr("上一张（←）"),
                             enabled = safeIndex > 0,
                             onClick = { if (safeIndex > 0) currentIndex = safeIndex - 1 },
                             modifier = Modifier
@@ -662,7 +667,7 @@ fun SnifferImageLightboxDialog(
                         )
                         LightboxNavArrow(
                             icon = Icons.Default.ChevronRight,
-                            tooltip = "下一张（→）",
+                            tooltip = tr("下一张（→）"),
                             enabled = safeIndex < images.lastIndex,
                             onClick = { if (safeIndex < images.lastIndex) currentIndex = safeIndex + 1 },
                             modifier = Modifier
@@ -693,13 +698,13 @@ fun SnifferImageLightboxDialog(
                         if (images.size > 1) {
                             LightboxIconButton(
                                 icon = Icons.Default.ChevronLeft,
-                                tooltip = "上一张（←）",
+                                tooltip = tr("上一张（←）"),
                                 enabled = safeIndex > 0,
                                 onClick = { if (safeIndex > 0) currentIndex = safeIndex - 1 },
                             )
                             LightboxIconButton(
                                 icon = Icons.Default.ChevronRight,
-                                tooltip = "下一张（→）",
+                                tooltip = tr("下一张（→）"),
                                 enabled = safeIndex < images.lastIndex,
                                 onClick = { if (safeIndex < images.lastIndex) currentIndex = safeIndex + 1 },
                             )
@@ -708,7 +713,7 @@ fun SnifferImageLightboxDialog(
 
                         LightboxIconButton(
                             icon = Icons.Default.ZoomOut,
-                            tooltip = "缩小（-）",
+                            tooltip = tr("缩小（-）"),
                             enabled = displayBitmap != null && effectiveScale > effectiveMinZoom + 0.001f,
                             onClick = { zoomBy(1f / 1.25f) },
                         )
@@ -723,14 +728,14 @@ fun SnifferImageLightboxDialog(
                         )
                         LightboxIconButton(
                             icon = Icons.Default.ZoomIn,
-                            tooltip = "放大（+）",
+                            tooltip = tr("放大（+）"),
                             enabled = displayBitmap != null && effectiveScale < 5.99f,
                             onClick = { zoomBy(1.25f) },
                         )
                         LightboxDockButton(
                             icon = Icons.Default.FitScreen,
-                            label = if (zoomMode == LightboxZoomMode.FIT) "1:1 原比例" else "适应窗口",
-                            tooltip = "切换适应窗口 / 1:1 原比例（快捷键 0 / 双击画面）",
+                            label = if (zoomMode == LightboxZoomMode.FIT) tr("1:1 原比例") else tr("适应窗口"),
+                            tooltip = tr("切换适应窗口 / 1:1 原比例（快捷键 0 / 双击画面）"),
                             enabled = displayBitmap != null,
                             onClick = { toggleFitAndActual() },
                         )
@@ -739,7 +744,7 @@ fun SnifferImageLightboxDialog(
 
                         LightboxDockButton(
                             icon = Icons.Default.ContentCopy,
-                            label = "复制直链",
+                            label = tr("复制直链"),
                             onClick = { copyUrl() },
                         )
 
@@ -761,7 +766,7 @@ fun SnifferImageLightboxDialog(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = "已保存",
+                                    text = tr("已保存"),
                                     fontFamily = DesktopFontFamily,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
@@ -771,7 +776,7 @@ fun SnifferImageLightboxDialog(
                         } else {
                             LightboxDockButton(
                                 icon = Icons.Default.Download,
-                                label = if (isDownloading) "队列中" else "下载原图",
+                                label = if (isDownloading) tr("队列中") else tr("下载原图"),
                                 enabled = !isDownloading,
                                 accent = true,
                                 onClick = { downloadImage() },
@@ -785,12 +790,16 @@ fun SnifferImageLightboxDialog(
     }
 }
 
-private fun formatLightboxError(rawMessage: String?): String {
+private fun formatLightboxError(rawMessage: String?, language: AppLanguage = AppLanguage.ZH_CN): String {
     val msg = rawMessage?.trim().orEmpty()
     if (msg.contains("401") || msg.contains("403")) {
-        return "图片访问被拒绝（401/403），登录态可能已过期或存在防盗链，可点「弹窗登录并重抓」后再试"
+        return I18nCatalog.tr(language, "图片访问被拒绝（401/403），登录态可能已过期或存在防盗链，可点「弹窗登录并重抓」后再试")
     }
-    return msg.ifBlank { "原图加载失败，可点「重试」或先下载到本地查看" }
+    return if (msg.isBlank()) {
+        I18nCatalog.tr(language, "原图加载失败，可点「重试」或先下载到本地查看")
+    } else {
+        localizeSnifferDynamicMessage(language, msg)
+    }
 }
 
 @Composable

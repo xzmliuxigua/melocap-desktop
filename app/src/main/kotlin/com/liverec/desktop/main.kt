@@ -30,6 +30,8 @@ import com.liverec.desktop.ui.ShowcaseWorkspace
 import com.liverec.desktop.ui.TrayMenuEntry
 import com.liverec.desktop.ui.alert.LiveAlertPopupManager
 import com.liverec.desktop.ui.components.UpdateDialog
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
@@ -64,6 +66,7 @@ private data class TraySnapshot(
     val hotkeyStatus: HotkeyStatus,
     val isMonitoring: Boolean,
     val isDark: Boolean,
+    val language: AppLanguage,
 )
 private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
@@ -331,17 +334,28 @@ fun main(args: Array<String>) {
         })
         val activateMainWindow = remember { { latestActivateMainWindow() } }
 
-        // 应用顶层只订阅主题模式，避免录制/回放高频状态发射触发根部重组。
+        // 应用顶层只订阅主题模式与界面语言，避免录制/回放高频状态发射触发根部重组。
         val themeMode by remember {
             MonitorHost.config.map { it.themeMode }.distinctUntilChanged()
         }.collectAsState(initial = MonitorHost.config.value.themeMode)
+        val appLanguageCode by remember {
+            MonitorHost.config.map { it.appLanguage }.distinctUntilChanged()
+        }.collectAsState(initial = MonitorHost.config.value.appLanguage)
+        val currentLanguage = remember(appLanguageCode) { AppLanguage.fromCode(appLanguageCode) }
+        val localizedWindowTitle = remember(currentLanguage, compareUi) {
+            when {
+                compareUi -> I18nCatalog.tr(currentLanguage, "西瓜录制 MeloCap · 新版对比")
+                ShowcaseWorkspace.enabled -> I18nCatalog.tr(currentLanguage, "MeloCap · UI 体验预览")
+                else -> I18nCatalog.tr(currentLanguage, "西瓜录制 - MeloCap")
+            }
+        }
 
         val appIconPainter = remember { createAppIconPainter() }
         // 托盘提前创建：开播通知回调（下面的 LaunchedEffect）要用它发气泡。
         val awtTray = remember {
             AwtTray(
                 AwtTray.watermelonMultiResolutionIcon(),
-                windowTitle,
+                localizedWindowTitle,
                 onActivate = activateMainWindow,
             )
         }
@@ -387,12 +401,14 @@ fun main(args: Array<String>) {
         // 挂载开播桌面气泡通知
         LaunchedEffect(Unit) {
             MonitorHost.onLiveDetected = { streamer ->
-                if (MonitorHost.store.config.value.desktopNotificationOnLive) {
-                    val title = "【开播通知】${streamer.displayName.ifBlank { streamer.roomId }}"
+                val cfg = MonitorHost.store.config.value
+                if (cfg.desktopNotificationOnLive) {
+                    val lang = AppLanguage.fromCode(cfg.appLanguage)
+                    val title = I18nCatalog.format(lang, "【开播通知】{0}", streamer.displayName.ifBlank { streamer.roomId })
                     val desc = when (streamer.liveMode) {
-                        LiveTriggerMode.FULL_RECORD -> "已触发自动开录流…"
-                        LiveTriggerMode.INSTANT_REPLAY -> "已开启即时回放缓冲…"
-                        LiveTriggerMode.WATCH_ONLY -> "开播中，未设置自动录制"
+                        LiveTriggerMode.FULL_RECORD -> I18nCatalog.tr(lang, "已触发自动开录流…")
+                        LiveTriggerMode.INSTANT_REPLAY -> I18nCatalog.tr(lang, "已开启即时回放缓冲…")
+                        LiveTriggerMode.WATCH_ONLY -> I18nCatalog.tr(lang, "开播中，未设置自动录制")
                     }
                     awtTray.notify(title, desc)
                 }
@@ -411,8 +427,13 @@ fun main(args: Array<String>) {
                 LiveAlertPopupManager.showAlertOnAllScreens(streamer)
 
                 // 2. Windows 系统托盘气泡通知
-                if (MonitorHost.store.config.value.desktopNotificationOnLive) {
-                    awtTray.notify("【开播提醒】${streamer.label}", "正在直播中！当前设为仅检测提醒，未自动录制")
+                val cfg = MonitorHost.store.config.value
+                if (cfg.desktopNotificationOnLive) {
+                    val lang = AppLanguage.fromCode(cfg.appLanguage)
+                    awtTray.notify(
+                        I18nCatalog.format(lang, "【开播提醒】{0}", streamer.label),
+                        I18nCatalog.tr(lang, "正在直播中！当前设为仅检测提醒，未自动录制"),
+                    )
                 }
             }
         }
@@ -443,8 +464,8 @@ fun main(args: Array<String>) {
                     targetCapturing = targetCapturing,
                 )
             }.distinctUntilChanged()
-            val isDarkFlow = MonitorHost.config
-                .map { it.themeMode != "light" }
+            val themeAndLangFlow = MonitorHost.config
+                .map { (it.themeMode != "light") to AppLanguage.fromCode(it.appLanguage) }
                 .distinctUntilChanged()
 
             combine(
@@ -452,17 +473,19 @@ fun main(args: Array<String>) {
                 replaySummaryFlow,
                 hotkeyManager.status,
                 MonitorHost.running,
-                isDarkFlow,
-            ) { recordingCount, replay, hotkeyStatus, isMonitoring, isDark ->
+                themeAndLangFlow,
+            ) { recordingCount, replay, hotkeyStatus, isMonitoring, (isDark, lang) ->
                 TraySnapshot(
                     recordingCount = recordingCount,
                     replay = replay,
                     hotkeyStatus = hotkeyStatus,
                     isMonitoring = isMonitoring,
                     isDark = isDark,
+                    language = lang,
                 )
             }.distinctUntilChanged().collect { snapshot ->
                 if (isExiting || shutdownExecuted.get()) return@collect
+                val lang = snapshot.language
                 val recordingCount = snapshot.recordingCount
                 val replayTargets = snapshot.replay.targets
                 val replayCount = replayTargets.size
@@ -470,11 +493,11 @@ fun main(args: Array<String>) {
                 val isForwardCapture = snapshot.replay.isForwardCapture
                 val targetCapturing = snapshot.replay.targetCapturing
                 val trayStatusText = when {
-                    recordingCount > 0 && replayCount > 0 -> "录制 $recordingCount 路 · 回放 $replayCount 路"
-                    recordingCount > 0 -> "正在录制 · $recordingCount 路"
-                    replayCount > 0 -> "回放缓冲 · $replayCount 路"
-                    isMonitoring -> "自动调度中 · 待机"
-                    else -> "调度已暂停"
+                    recordingCount > 0 && replayCount > 0 -> I18nCatalog.format(lang, "录制 {0} 路 · 回放 {1} 路", recordingCount, replayCount)
+                    recordingCount > 0 -> I18nCatalog.format(lang, "正在录制 · {0} 路", recordingCount)
+                    replayCount > 0 -> I18nCatalog.format(lang, "回放缓冲 · {0} 路", replayCount)
+                    isMonitoring -> I18nCatalog.tr(lang, "自动调度中 · 待机")
+                    else -> I18nCatalog.tr(lang, "调度已暂停")
                 }
                 val trayStatusColor = when {
                     recordingCount > 0 -> java.awt.Color(StatusColors.Recording.toArgb(), true)
@@ -484,21 +507,21 @@ fun main(args: Array<String>) {
                 }
                 val hotkeyLabel = (snapshot.hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
                 awtTray.update(
-                    tooltip = "西瓜录制 MeloCap · $trayStatusText",
+                    tooltip = I18nCatalog.format(lang, "西瓜录制 MeloCap · {0}", trayStatusText),
                     statusText = trayStatusText,
                     statusColor = trayStatusColor,
                     isDark = snapshot.isDark,
                     items = buildList {
-                        add(TrayMenuEntry.Action("显示主窗口", onClick = activateMainWindow))
-                        add(TrayMenuEntry.Action(if (isMonitoring) "暂停监控" else "启动监控") {
+                        add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "显示主窗口"), onClick = activateMainWindow))
+                        add(TrayMenuEntry.Action(if (isMonitoring) I18nCatalog.tr(lang, "暂停监控") else I18nCatalog.tr(lang, "启动监控")) {
                             if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
                         })
                         if (replayCount > 0) {
                             add(TrayMenuEntry.Separator)
                             val actionTitle = when {
-                                targetCapturing -> "前瞻抓拍中..."
-                                isForwardCapture -> "前瞻抓拍即时回放"
-                                else -> "保存即时回放"
+                                targetCapturing -> I18nCatalog.tr(lang, "前瞻抓拍中...")
+                                isForwardCapture -> I18nCatalog.tr(lang, "前瞻抓拍即时回放")
+                                else -> I18nCatalog.tr(lang, "保存即时回放")
                             }
                             val saveLabel = hotkeyLabel?.let { "$actionTitle ($it)" } ?: actionTitle
                             add(TrayMenuEntry.Action(saveLabel) {
@@ -506,17 +529,17 @@ fun main(args: Array<String>) {
                             })
                             if (replayCount >= 2) {
                                 replayTargets.forEach { (key, label) ->
-                                    add(TrayMenuEntry.Action("保存回放：$label") {
+                                    add(TrayMenuEntry.Action(I18nCatalog.format(lang, "保存回放：{0}", label)) {
                                         ReplayController.saveReplay(key, viaHotkey = false)
                                     })
                                 }
-                                add(TrayMenuEntry.Action("保存全部回放") {
+                                add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "保存全部回放")) {
                                     ReplayController.saveAllReplays(viaHotkey = false)
                                 })
                             }
                         }
                         add(TrayMenuEntry.Separator)
-                        add(TrayMenuEntry.Action("退出程序", danger = true, onClick = requestExit))
+                        add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "退出程序"), danger = true, onClick = requestExit))
                     },
                 )
             }
@@ -524,33 +547,36 @@ fun main(args: Array<String>) {
 
         LaunchedEffect(awtTray, windowState) {
             ReplayController.saveEvents.collect { event ->
+                val lang = AppLanguage.fromCode(MonitorHost.store.config.value.appLanguage)
                 when (event) {
                     is ReplaySaveEvent.Saved -> {
                         if (isOpen && !windowState.isMinimized && !event.viaHotkey) return@collect
                         val rawReason = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }
                         val reason = rawReason?.let { " · $it" }.orEmpty()
+                        val duration = Format.formatDuration(event.durationMillis, lang)
+                        val bytes = Format.formatBytes(event.sizeBytes)
                         if (event.autoTriggered) {
                             awtTray.notify(
-                                "弹幕激增 · 已自动保存回放",
-                                "${event.label} · ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$reason",
+                                I18nCatalog.tr(lang, "弹幕激增 · 已自动保存回放"),
+                                "${event.label} · $duration · $bytes$reason",
                             )
                         } else if (rawReason != null && rawReason.startsWith("前瞻抓拍")) {
                             val detail = rawReason.removePrefix("前瞻抓拍").trimStart(' ', '·')
                                 .takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                             awtTray.notify(
-                                "前瞻抓拍已完成",
-                                "${event.label} · ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$detail",
+                                I18nCatalog.tr(lang, "前瞻抓拍已完成"),
+                                "${event.label} · $duration · $bytes$detail",
                             )
                         } else {
                             awtTray.notify(
-                                "即时回放已保存",
-                                "${event.label} · 最近 ${Format.formatDuration(event.durationMillis)} · ${Format.formatBytes(event.sizeBytes)}$reason",
+                                I18nCatalog.tr(lang, "即时回放已保存"),
+                                I18nCatalog.format(lang, "{0} · 最近 {1} · {2}{3}", event.label, duration, bytes, reason),
                             )
                         }
                     }
                     is ReplaySaveEvent.Failed -> {
                         if (!event.viaHotkey) return@collect
-                        awtTray.notify("即时回放保存失败", event.reason)
+                        awtTray.notify(I18nCatalog.tr(lang, "即时回放保存失败"), event.reason)
                     }
                 }
             }
@@ -587,7 +613,7 @@ fun main(args: Array<String>) {
             onCloseRequest = closeWindowAction,
             state = windowState,
             undecorated = true,
-            title = windowTitle,
+            title = localizedWindowTitle,
             icon = appIconPainter,
         ) {
             DisposableEffect(window) {
@@ -653,6 +679,7 @@ fun main(args: Array<String>) {
                 StartupUpdateDialog(
                     updateInfo = pendingUpdateInfo,
                     themeMode = themeMode,
+                    language = currentLanguage,
                     onDismiss = { pendingUpdateInfo = null },
                 )
             }
@@ -661,10 +688,15 @@ fun main(args: Array<String>) {
 }
 
 @Composable
-internal fun StartupUpdateDialog(updateInfo: RemoteUpdateInfo?, themeMode: String, onDismiss: () -> Unit) {
+internal fun StartupUpdateDialog(
+    updateInfo: RemoteUpdateInfo?,
+    themeMode: String,
+    language: AppLanguage = AppLanguage.ZH_CN,
+    onDismiss: () -> Unit,
+) {
     if (updateInfo == null) return
     // The startup notice is a sibling of MainWindow, not inside its theme.
-    LiveRecDesktopTheme(isDark = themeMode != "light") {
+    LiveRecDesktopTheme(isDark = themeMode != "light", language = language) {
         UpdateDialog(updateInfo, onDismiss)
     }
 }

@@ -4,6 +4,8 @@ import com.liverec.desktop.core.AppIdentity
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.data.SubtitleAlign
 import com.liverec.desktop.data.SubtitleStyleConfig
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -22,15 +24,25 @@ internal fun stepPosY(current: Int, delta: Int): Int = (current + delta).coerceI
 
 internal fun stepFontSize(current: Int, delta: Int): Int = (current + delta).coerceIn(12, 28)
 
-internal fun formatStyleSummary(style: SubtitleStyleConfig): String {
+internal fun formatStyleSummary(style: SubtitleStyleConfig): String =
+    formatStyleSummary(style, AppLanguage.ZH_CN)
+
+internal fun formatStyleSummary(style: SubtitleStyleConfig, language: AppLanguage): String {
     val clean = style.sanitized()
     val alignText = when {
-        clean.posXPercent != null -> "自定义 ${clean.posXPercent.roundToInt()}%"
-        clean.alignMode == SubtitleAlign.CENTER -> "居中"
-        clean.alignMode == SubtitleAlign.LEFT -> "靠左"
-        else -> "靠右"
+        clean.posXPercent != null -> I18nCatalog.format(language, "自定义 {0}%", clean.posXPercent.roundToInt())
+        clean.alignMode == SubtitleAlign.CENTER -> I18nCatalog.tr(language, "居中")
+        clean.alignMode == SubtitleAlign.LEFT -> I18nCatalog.tr(language, "靠左")
+        else -> I18nCatalog.tr(language, "靠右")
     }
-    return "Y轴 ${clean.posYPercent}% · $alignText · ${clean.fontSizeSp}sp · 底色${clean.bgOpacityPercent}%"
+    return I18nCatalog.format(
+        language,
+        "Y轴 {0}% · {1} · {2}sp · 底色{3}%",
+        clean.posYPercent,
+        alignText,
+        clean.fontSizeSp,
+        clean.bgOpacityPercent,
+    )
 }
 
 internal fun calculateSubtitleBoxY(videoHeight: Int, posYPercent: Int, boxHeight: Float): Float {

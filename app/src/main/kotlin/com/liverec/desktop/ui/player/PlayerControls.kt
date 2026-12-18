@@ -122,6 +122,8 @@ import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -746,7 +748,7 @@ private fun SeekBarHoverBubble(
     }
     val autoPeakBadge = when (bm?.source) {
         MarkerSource.LIVE, MarkerSource.PLAYBACK, null -> null
-        MarkerSource.AUTO_PEAK -> "高能峰值"
+        MarkerSource.AUTO_PEAK -> tr("高能峰值")
     }
     // 同容器轻量绝对定位层：仅更新 placement 阶段的 offset，彻底消灭 Popup 按 anchorX 逐像素重建。
     Box(
@@ -856,7 +858,7 @@ fun PlayerBookmarkMenuContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "标签与书签 (${bookmarks.size})",
+                text = tr("标签与书签 ({0})", bookmarks.size),
                 fontFamily = DesktopFontFamily,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -864,7 +866,7 @@ fun PlayerBookmarkMenuContent(
                 color = EditorColors.TextPrimary,
             )
             Text(
-                text = "快捷键 B",
+                text = tr("快捷键 B"),
                 fontFamily = DesktopFontFamily,
                 fontSize = 11.5.sp,
                 color = EditorColors.TextSecondary,
@@ -890,7 +892,7 @@ fun PlayerBookmarkMenuContent(
         ) {
             Icon(Icons.Default.BookmarkAdd, contentDescription = null, tint = EditorColors.Accent, modifier = Modifier.size(15.dp))
             Text(
-                text = "在此处打点 (${formatPlayerClock(positionMillis)})",
+                text = tr("在此处打点 ({0})", formatPlayerClock(positionMillis)),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
@@ -900,7 +902,7 @@ fun PlayerBookmarkMenuContent(
 
         if (bookmarks.isEmpty()) {
             Text(
-                text = "还没有打点标签（按 B 随时标记当前时刻）",
+                text = tr("还没有打点标签（按 B 随时标记当前时刻）"),
                 fontFamily = DesktopFontFamily,
                 fontSize = 11.5.sp,
                 color = EditorColors.TextSecondary,
@@ -915,19 +917,19 @@ fun PlayerBookmarkMenuContent(
             ) {
                 BookmarkQuickActionPill(
                     icon = Icons.Default.SkipPrevious,
-                    label = "上一个 [",
+                    label = tr("上一个 ["),
                     onClick = { onJumpPrevious(); onCloseMenu() },
                     modifier = Modifier.weight(1f),
                 )
                 BookmarkQuickActionPill(
                     icon = Icons.Default.SkipNext,
-                    label = "下一个 ]",
+                    label = tr("下一个 ]"),
                     onClick = { onJumpNext(); onCloseMenu() },
                     modifier = Modifier.weight(1f),
                 )
                 BookmarkQuickActionPill(
                     icon = Icons.Default.ContentCopy,
-                    label = "导出章节",
+                    label = tr("导出章节"),
                     accent = true,
                     onClick = { onExportChapters(); onCloseMenu() },
                     modifier = Modifier.weight(1f),
@@ -1018,9 +1020,9 @@ private fun PlayerBookmarkRow(
         MarkerSource.AUTO_PEAK -> StatusColors.Queued
     }
     val sourceLabel = when (bookmark.source) {
-        MarkerSource.LIVE -> "直播"
-        MarkerSource.PLAYBACK -> "书签"
-        MarkerSource.AUTO_PEAK -> "高能峰值"
+        MarkerSource.LIVE -> tr("直播")
+        MarkerSource.PLAYBACK -> tr("书签")
+        MarkerSource.AUTO_PEAK -> tr("高能峰值")
     }
     val shape = RoundedCornerShape(8.dp)
 
@@ -1100,7 +1102,7 @@ private fun PlayerBookmarkRow(
             PlayerIconButton(
                 icon = Icons.Default.Check,
                 onClick = { commit() },
-                contentDescription = "保存标签名",
+                contentDescription = tr("保存标签名"),
                 modifier = Modifier.size(24.dp),
             )
             PlayerIconButton(
@@ -1109,7 +1111,7 @@ private fun PlayerBookmarkRow(
                     draft = bookmark.label
                     editing = false
                 },
-                contentDescription = "取消编辑",
+                contentDescription = tr("取消编辑"),
                 modifier = Modifier.size(24.dp),
             )
         } else {
@@ -1128,13 +1130,13 @@ private fun PlayerBookmarkRow(
                     draft = bookmark.label
                     editing = true
                 },
-                contentDescription = "重命名标签",
+                contentDescription = tr("重命名标签"),
                 modifier = Modifier.size(24.dp),
             )
             PlayerIconButton(
                 icon = Icons.Default.Close,
                 onClick = onRemove,
-                contentDescription = "删除书签",
+                contentDescription = tr("删除书签"),
                 modifier = Modifier.size(24.dp),
             )
 /*
@@ -1295,7 +1297,7 @@ fun PlayerBookmarkTriggerButton(
             onClick = onClick,
             modifier = modifier.testTag("player-bookmark-button"),
             active = menuExpanded,
-            contentDescription = "标签与书签（按 B 快速打点）",
+            contentDescription = tr("标签与书签（按 B 快速打点）"),
         )
         return
     }
@@ -1308,7 +1310,7 @@ fun PlayerBookmarkTriggerButton(
         label = "player_bookmark_trigger_bg",
     )
     val shape = RoundedCornerShape(8.dp)
-    val description = "标签与书签（共 $count 个，按 B 快速打点）"
+    val description = tr("标签与书签（共 {0} 个，按 B 快速打点）", count)
     AppTooltip(text = description) {
         Row(
             modifier = modifier
@@ -1379,21 +1381,22 @@ fun PlayerDanmakuQuickControls(
     chatAdjusting: Boolean = false,
     onAdjustChatLayout: (() -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
     val activeFilterCount = remember(filter) { countActiveDanmakuFilters(filter) }
     val cleanStyle = remember(style) { style.sanitized() }
-    val styleBrief = remember(cleanStyle) { formatDanmakuStyleBrief(cleanStyle) }
+    val styleBrief = remember(cleanStyle, language) { formatDanmakuStyleBrief(cleanStyle, language) }
     val toggleTooltip = buildString {
-        append(if (enabled) "关闭弹幕" else "开启弹幕")
+        append(if (enabled) tr("关闭弹幕") else tr("开启弹幕"))
         append(" · ")
         append(styleBrief)
         if (rawCount > 0) {
-            append(" · 显示 $filteredCount/$rawCount 条")
+            append(tr(" · 显示 {0}/{1} 条", filteredCount, rawCount))
         }
     }
-    val settingsTooltip = buildString {
-        append("弹幕样式与过滤（$styleBrief")
-        if (activeFilterCount > 0) append(" · 已启用 $activeFilterCount 项过滤")
-        append("）")
+    val settingsTooltip = if (activeFilterCount > 0) {
+        tr("弹幕样式与过滤（{0} · 已启用 {1} 项过滤）", styleBrief, activeFilterCount)
+    } else {
+        tr("弹幕样式与过滤（{0}）", styleBrief)
     }
 
     Row(
@@ -1429,10 +1432,10 @@ fun PlayerDanmakuQuickControls(
         }
         if (cleanStyle.displayMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM && onAdjustChatLayout != null) {
             PlayerPillButton(
-                text = if (chatAdjusting) "完成调位" else "调位置",
+                text = if (chatAdjusting) tr("完成调位") else tr("调位置"),
                 onClick = onAdjustChatLayout,
                 active = chatAdjusting,
-                tooltip = "直接在画面中拖拽调整聊天流位置与大小",
+                tooltip = tr("直接在画面中拖拽调整聊天流位置与大小"),
                 modifier = Modifier.testTag("player-danmaku-chat-adjust-quick"),
             )
         }

@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui
 
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -30,12 +32,12 @@ object Format {
         }
     }
 
-    fun formatDuration(millis: Long): String {
+    fun formatDuration(millis: Long, language: AppLanguage = AppLanguage.ZH_CN): String {
         val seconds = (millis / 1000).coerceAtLeast(0L)
         return when {
-            seconds >= 3600 -> "%d 小时 %d 分".format(Locale.ROOT, seconds / 3600, (seconds % 3600) / 60)
-            seconds >= 60 -> "%d 分 %d 秒".format(Locale.ROOT, seconds / 60, seconds % 60)
-            else -> "$seconds 秒"
+            seconds >= 3600 -> I18nCatalog.format(language, "{0} 小时 {1} 分", seconds / 3600, (seconds % 3600) / 60)
+            seconds >= 60 -> I18nCatalog.format(language, "{0} 分 {1} 秒", seconds / 60, seconds % 60)
+            else -> I18nCatalog.format(language, "{0} 秒", seconds)
         }
     }
 

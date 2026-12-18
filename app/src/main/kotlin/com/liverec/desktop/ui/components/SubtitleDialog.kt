@@ -15,6 +15,9 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.translate.*
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.*
@@ -26,6 +29,7 @@ import javax.swing.filechooser.FileNameExtensionFilter
 @Composable
 fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, onChanged: () -> Unit = {}) {
     val config by MonitorHost.config.collectAsState()
+    val language = LocalAppLanguage.current
     val videoFile = remember(files, sessionDir) { standaloneSubtitleTarget(sessionDir, files) }
     val targetSession = sessionDir.takeIf { videoFile == null }
     val dir = videoFile?.absoluteFile?.parentFile ?: targetSession
@@ -42,7 +46,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
             BuiltInSubtitleState(
                 status = if (config.subtitleModuleEnabled) BuiltInSubtitleStatus.RUNTIME_MISSING else BuiltInSubtitleStatus.DISABLED,
                 engineMode = config.subtitleEngineMode,
-                message = "检测字幕组件中…",
+                message = I18nCatalog.tr(language, "检测字幕组件中…"),
                 storage = SubtitleStorageUsage(BuiltInSubtitleRuntime.root(), 0L, 0L, 0L, emptyList(), emptyList()),
             ),
         )
@@ -70,7 +74,12 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
     var launching by remember { mutableStateOf(false) }
     LaunchedEffect(state, taskKey) {
         busy = state?.busy == true
-        if (state != null && message in setOf("准备中…", "已加入字幕队列", "正在取消")) {
+        val transientMsgs = setOf(
+            I18nCatalog.tr(language, "准备中…"),
+            I18nCatalog.tr(language, "已加入字幕队列"),
+            I18nCatalog.tr(language, "正在取消"),
+        )
+        if (state != null && message in transientMsgs) {
             message = ""
         }
     }
@@ -84,7 +93,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = "语音字幕",
+        title = tr("语音字幕"),
         subtitle = videoFile?.name ?: targetSession?.name,
         width = 480.dp,
         confirmButton = {
@@ -93,36 +102,36 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 onClick = {
                     scope.launch {
                         launching = true
-                        message = "准备中…"
+                        message = I18nCatalog.tr(language, "准备中…")
                         try {
                             val started = if (videoFile != null) {
                                 SubtitleService.generateForFile(videoFile, config)
                             } else {
                                 SubtitleService.generate(checkNotNull(targetSession), files, config)
                             }
-                            message = if (started) "" else "未能入队：文件正在使用或字幕队列已满"
+                            message = if (started) "" else I18nCatalog.tr(language, "未能入队：文件正在使用或字幕队列已满")
                             busy = SubtitleService.isBusyKey(taskKey!!)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            message = e.message ?: "启动失败"
+                            message = e.message ?: I18nCatalog.tr(language, "启动失败")
                         } finally {
                             launching = false
                         }
                     }
                 },
             ) {
-                Text(if (count > 0) "重新生成" else "生成字幕")
+                Text(if (count > 0) tr("重新生成") else tr("生成字幕"))
             }
         },
         dismissButton = {
-            DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") }
+            DesktopSecondaryButton(onClick = onDismiss) { Text(tr("关闭")) }
         },
         extraFooterStart = {
             DesktopSecondaryButton(
                 enabled = dir != null && !busy && !launching,
                 onClick = {
-                    val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter("SRT 字幕", "srt") }
+                    val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "SRT 字幕"), "srt") }
                     if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                         val file = chooser.selectedFile
                         scope.launch {
@@ -135,25 +144,25 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                                     )
                                 }
                                 count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
-                                message = "已导入 $count 句"
+                                message = I18nCatalog.format(language, "已导入 {0} 句", count)
                                 onChanged()
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                message = e.message ?: "导入失败"
+                                message = e.message ?: I18nCatalog.tr(language, "导入失败")
                             }
                         }
                     }
                 },
             ) {
-                Text("导入 SRT")
+                Text(tr("导入 SRT"))
             }
             if (busy && taskKey != null) {
                 DesktopGhostButton(
                     danger = true,
-                    onClick = { SubtitleService.cancelKey(taskKey); message = "正在取消" },
+                    onClick = { SubtitleService.cancelKey(taskKey); message = I18nCatalog.tr(language, "正在取消") },
                 ) {
-                    Text("取消任务")
+                    Text(tr("取消任务"))
                 }
             }
         },
@@ -164,7 +173,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "已有 $count 句字幕",
+                    text = tr("已有 {0} 句字幕", count),
                     style = TabularNumberStyle,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -190,7 +199,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
-                    text = if (inspecting) "内置字幕引擎：检测字幕组件中…" else "内置字幕引擎：${engineState.message}",
+                    text = if (inspecting) tr("内置字幕引擎：检测字幕组件中…") else tr("内置字幕引擎：{0}", localizeBuiltInSubtitleMessage(language, engineState.message)),
                     fontSize = 12.sp,
                     color = when {
                         inspecting -> AppleColors.LabelSecondary
@@ -209,9 +218,9 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                                 enabled = !busy && !launching && !importingRuntime,
                                 onClick = {
                                     val chooser = JFileChooser().apply {
-                                        dialogTitle = "选择离线识别引擎 (.exe) 或引擎目录"
+                                        dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe) 或引擎目录")
                                         fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                                        fileFilter = FileNameExtensionFilter("离线引擎 (.exe) 或引擎目录", "exe")
+                                        fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "离线引擎 (.exe) 或引擎目录"), "exe")
                                     }
                                     if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                         val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
@@ -222,11 +231,11 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                                                     BuiltInSubtitleRuntime.importRuntime(chosen)
                                                 }
                                                 inspectTick++
-                                                message = "已导入离线引擎：${imported.name}"
+                                                message = I18nCatalog.format(language, "已导入离线引擎：{0}", imported.name)
                                             } catch (e: CancellationException) {
                                                 throw e
                                             } catch (e: Exception) {
-                                                message = "导入失败：${e.message ?: "未知错误"}"
+                                                message = I18nCatalog.format(language, "导入失败：{0}", e.message ?: I18nCatalog.tr(language, "未知错误"))
                                             } finally {
                                                 importingRuntime = false
                                             }
@@ -234,7 +243,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                                     }
                                 },
                             ) {
-                                Text(if (importingRuntime) "正在导入…" else "导入离线引擎 (.exe/目录)")
+                                Text(if (importingRuntime) tr("正在导入…") else tr("导入离线引擎 (.exe/目录)"))
                             }
                             DesktopSecondaryButton(
                                 onClick = {
@@ -246,14 +255,14 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                                     }
                                 },
                             ) {
-                                Text("打开引擎目录")
+                                Text(tr("打开引擎目录"))
                             }
                         }
                         DesktopSecondaryButton(
                             enabled = !inspecting && !importingRuntime,
                             onClick = { inspectTick++ },
                         ) {
-                            Text("重新检测")
+                            Text(tr("重新检测"))
                         }
                     }
                 }
@@ -263,12 +272,12 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 Text(
                     text = if (translateActive) {
                         when {
-                            config.subtitleAllowNetwork -> "翻译已开启：识别完成后将调用设置的翻译引擎生成双语。"
-                            isLocalTranslator -> "翻译已开启（本机/局域网模型）：未允许公网联网，仍将调用本地服务生成双语。"
-                            else -> "当前已开启双语但未允许联网，将仅保留原文。"
+                            config.subtitleAllowNetwork -> tr("翻译已开启：识别完成后将调用设置的翻译引擎生成双语。")
+                            isLocalTranslator -> tr("翻译已开启（本机/局域网模型）：未允许公网联网，仍将调用本地服务生成双语。")
+                            else -> tr("当前已开启双语但未允许联网，将仅保留原文。")
                         }
                     } else {
-                        "当前只识别原文。"
+                        tr("当前只识别原文。")
                     },
                     fontSize = 11.5.sp,
                     color = AppleColors.LabelSecondary,
@@ -281,7 +290,10 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                     "完成" -> AppleColors.SuccessText
                     else -> AppleColors.Accent
                 }
-                val statusText = listOf(it.phase, it.message)
+                val statusText = listOf(
+                    localizeBuiltInSubtitleMessage(language, it.phase),
+                    localizeBuiltInSubtitleMessage(language, it.message),
+                )
                     .filter { part -> part.isNotBlank() }
                     .joinToString(" · ")
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -297,11 +309,12 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 }
             }
             if (message.isNotBlank()) {
-                val msgColor = if (message.contains("失败")) AppleColors.DangerText else AppleColors.LabelSecondary
+                val failWord = I18nCatalog.tr(language, "失败")
+                val msgColor = if (message.contains("失败") || message.contains(failWord, ignoreCase = true)) AppleColors.DangerText else AppleColors.LabelSecondary
                 Text(message, fontSize = 12.sp, color = msgColor)
             }
             Text(
-                text = "如需导入/更换模型或彻底卸载字幕组件释放空间，请前往「设置 → 语音字幕」。",
+                text = tr("如需导入/更换模型或彻底卸载字幕组件释放空间，请前往「设置 → 语音字幕」。"),
                 fontSize = 11.5.sp,
                 color = AppleColors.LabelTertiary,
             )

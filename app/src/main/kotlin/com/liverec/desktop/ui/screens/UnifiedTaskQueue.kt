@@ -5,12 +5,20 @@ import com.liverec.desktop.editing.ExportPhase
 import com.liverec.desktop.postprocess.ConvertPhase
 import com.liverec.desktop.postprocess.ConvertTask
 import com.liverec.desktop.translate.SubtitleTaskState
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import java.io.File
 
 enum class UnifiedTaskKind(val label: String) {
     CONVERT("转码"),
     EXPORT("剪辑导出"),
-    SUBTITLE("语音字幕"),
+    SUBTITLE("语音字幕");
+
+    fun localizedLabel(language: AppLanguage = AppLanguage.ZH_CN): String = when (this) {
+        CONVERT -> I18nCatalog.tr(language, "转码")
+        EXPORT -> I18nCatalog.tr(language, "剪辑导出")
+        SUBTITLE -> I18nCatalog.tr(language, "语音字幕")
+    }
 }
 
 data class UnifiedTaskItem(
@@ -69,6 +77,7 @@ internal fun mapSubtitleUiState(state: SubtitleTaskState): ConversionUiState = w
 internal fun mapExtraUnifiedTasks(
     exportJobs: List<ExportJob>,
     subtitleJobs: Map<String, SubtitleTaskState>,
+    language: AppLanguage = AppLanguage.ZH_CN,
 ): List<UnifiedTaskItem> {
     val exportItems = exportJobs.map { job ->
         val uiState = when (job.phase) {
@@ -80,8 +89,8 @@ internal fun mapExtraUnifiedTasks(
         UnifiedTaskItem(
             id = job.id,
             kind = UnifiedTaskKind.EXPORT,
-            title = job.projectName.ifBlank { "剪辑成片" },
-            subtitle = job.subtitle?.takeIf { it.isNotBlank() } ?: "项目 ID：${job.projectId}",
+            title = job.projectName.ifBlank { I18nCatalog.tr(language, "剪辑成片") },
+            subtitle = job.subtitle?.takeIf { it.isNotBlank() } ?: I18nCatalog.format(language, "项目 ID：{0}", job.projectId),
             folder = job.output?.parentFile,
             outputFile = job.output,
             state = uiState,
@@ -98,16 +107,17 @@ internal fun mapExtraUnifiedTasks(
             key.endsWith(".flv", ignoreCase = true) ||
             key.endsWith(".mkv", ignoreCase = true)
         val folder = if (target.isFile || isSingleVideoKey) target.parentFile else target
+        val localizedPhase = I18nCatalog.tr(language, s.phase)
         val msg = buildString {
-            append(s.phase)
+            append(localizedPhase)
             if (s.message.isNotBlank()) append(" · ").append(s.message)
-            if (s.count > 0 && !s.busy) append("（${s.count} 句）")
+            if (s.count > 0 && !s.busy) append(I18nCatalog.format(language, "（{0} 句）", s.count))
         }
         UnifiedTaskItem(
             id = key,
             kind = UnifiedTaskKind.SUBTITLE,
             title = target.name.ifBlank { key },
-            subtitle = "位置：${target.absolutePath}",
+            subtitle = I18nCatalog.format(language, "位置：{0}", target.absolutePath),
             folder = folder,
             outputFile = null,
             state = mapSubtitleUiState(s),

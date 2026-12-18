@@ -59,6 +59,10 @@ import com.liverec.desktop.player.PlaybackZoomLevel
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.player.formatSpeedLabel
 import com.liverec.desktop.translate.loadCuesFor
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -108,16 +112,16 @@ internal data class PlaybackMediaInfo(
     val subtitleEnabled: Boolean = false,
 )
 
-internal fun formatResolutionAndRatio(width: Int, height: Int): String {
-    if (width <= 0 || height <= 0) return "解析中…"
+internal fun formatResolutionAndRatio(width: Int, height: Int, language: AppLanguage = AppLanguage.ZH_CN): String {
+    if (width <= 0 || height <= 0) return I18nCatalog.tr(language, "解析中…")
     val ratio = width.toFloat() / height.toFloat()
     val desc = when {
-        abs(ratio - 16f / 9f) < 0.05f -> "16:9 横屏"
-        abs(ratio - 9f / 16f) < 0.05f -> "9:16 竖屏"
+        abs(ratio - 16f / 9f) < 0.05f -> I18nCatalog.tr(language, "16:9 横屏")
+        abs(ratio - 9f / 16f) < 0.05f -> I18nCatalog.tr(language, "9:16 竖屏")
         abs(ratio - 4f / 3f) < 0.05f -> "4:3"
         abs(ratio - 3f / 4f) < 0.05f -> "3:4"
-        abs(ratio - 1f) < 0.05f -> "1:1 正方形"
-        abs(ratio - 21f / 9f) < 0.08f -> "21:9 超宽屏"
+        abs(ratio - 1f) < 0.05f -> I18nCatalog.tr(language, "1:1 正方形")
+        abs(ratio - 21f / 9f) < 0.08f -> I18nCatalog.tr(language, "21:9 超宽屏")
         else -> String.format(Locale.ROOT, "%.2f:1", ratio)
     }
     return "$width × $height ($desc)"
@@ -130,11 +134,15 @@ internal fun formatProgressStats(currentMs: Long, totalMs: Long): String {
     return "${formatPlayerClock(safeCurrent)} / ${formatPlayerClock(safeTotal)} ($percent%)"
 }
 
-internal fun formatSegmentStats(currentSegmentIndex: Int, totalSegments: Int): String =
-    if (totalSegments > 1) "第 ${currentSegmentIndex + 1}/$totalSegments 段" else "单文件"
+internal fun formatSegmentStats(currentSegmentIndex: Int, totalSegments: Int, language: AppLanguage = AppLanguage.ZH_CN): String =
+    if (totalSegments > 1) {
+        I18nCatalog.format(language, "第 {0}/{1} 段", currentSegmentIndex + 1, totalSegments)
+    } else {
+        I18nCatalog.tr(language, "单文件")
+    }
 
-internal fun formatVolumeStats(volume: Float, muted: Boolean = false): String =
-    if (muted || volume <= 0.001f) "静音"
+internal fun formatVolumeStats(volume: Float, muted: Boolean = false, language: AppLanguage = AppLanguage.ZH_CN): String =
+    if (muted || volume <= 0.001f) I18nCatalog.tr(language, "静音")
     else "${(volume * 100).toInt().coerceIn(0, 100)}%"
 
 internal fun formatDanmakuStats(
@@ -142,10 +150,14 @@ internal fun formatDanmakuStats(
     enabled: Boolean,
     opacity: DanmakuOpacity = DanmakuOpacity.OPACITY_100,
     area: DanmakuArea = DanmakuArea.FULL,
+    language: AppLanguage = AppLanguage.ZH_CN,
 ): String {
-    if (total <= 0) return "无弹幕"
-    return if (enabled) "开启 ($total 条 · ${opacity.label} · ${area.label})"
-    else "关闭 ($total 条)"
+    if (total <= 0) return I18nCatalog.tr(language, "无弹幕")
+    return if (enabled) {
+        I18nCatalog.format(language, "开启 ({0} 条 · {1} · {2})", total, opacity.label, I18nCatalog.tr(language, area.label))
+    } else {
+        I18nCatalog.format(language, "关闭 ({0} 条)", total)
+    }
 }
 
 internal fun formatBitrateStats(bps: Int): String = when {
@@ -155,8 +167,8 @@ internal fun formatBitrateStats(bps: Int): String = when {
     else -> "$bps bps"
 }
 
-internal fun formatAudioTrackStats(codec: String, sampleRate: Int, channels: Int): String {
-    if (codec.isBlank() && sampleRate <= 0 && channels <= 0) return "无音轨 / 未检出"
+internal fun formatAudioTrackStats(codec: String, sampleRate: Int, channels: Int, language: AppLanguage = AppLanguage.ZH_CN): String {
+    if (codec.isBlank() && sampleRate <= 0 && channels <= 0) return I18nCatalog.tr(language, "无音轨 / 未检出")
     val rateText = when {
         sampleRate <= 0 -> null
         sampleRate % 1000 == 0 -> "${sampleRate / 1000} kHz"
@@ -164,13 +176,13 @@ internal fun formatAudioTrackStats(codec: String, sampleRate: Int, channels: Int
     }
     val chText = when (channels) {
         0 -> null
-        1 -> "单声道"
-        2 -> "立体声"
-        else -> "$channels 声道"
+        1 -> I18nCatalog.tr(language, "单声道")
+        2 -> I18nCatalog.tr(language, "立体声")
+        else -> I18nCatalog.format(language, "{0} 声道", channels)
     }
     return listOfNotNull(codec.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT), rateText, chText)
         .joinToString(" · ")
-        .ifBlank { "未知" }
+        .ifBlank { I18nCatalog.tr(language, "未知") }
 }
 
 private fun formatFileBytes(bytes: Long): String = when {
@@ -188,6 +200,7 @@ internal fun MediaInfoDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val language = LocalAppLanguage.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -222,14 +235,14 @@ internal fun MediaInfoDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "视频与播放属性",
+                        text = tr("视频与播放属性"),
                         fontFamily = DesktopFontFamily,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White.copy(alpha = 0.75f))
+                        Icon(Icons.Default.Close, contentDescription = tr("关闭"), tint = Color.White.copy(alpha = 0.75f))
                     }
                 }
                 if (info.title.isNotBlank()) {
@@ -245,7 +258,7 @@ internal fun MediaInfoDialog(
                 HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
                 Spacer(Modifier.height(2.dp))
 
-                InfoRow("分辨率与比例", formatResolutionAndRatio(info.width, info.height))
+                InfoRow(tr("分辨率与比例"), formatResolutionAndRatio(info.width, info.height, language))
                 val videoTrack = buildString {
                     if (info.videoCodec.isNotBlank()) append(info.videoCodec.uppercase(Locale.ROOT))
                     if (info.fps > 0.0) {
@@ -261,33 +274,36 @@ internal fun MediaInfoDialog(
                         append(br)
                     }
                 }
-                if (videoTrack.isNotEmpty()) InfoRow("视频编码", videoTrack)
-                InfoRow("音频轨道", formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels))
+                if (videoTrack.isNotEmpty()) InfoRow(tr("视频编码"), videoTrack)
+                InfoRow(tr("音频轨道"), formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels, language))
                 val sz = formatFileBytes(info.fileSizeBytes)
-                if (sz.isNotEmpty()) InfoRow("当前段体积", sz)
-                InfoRow("时长与进度", formatProgressStats(info.currentPositionMs, info.durationMs))
+                if (sz.isNotEmpty()) InfoRow(tr("当前段体积"), sz)
+                InfoRow(tr("时长与进度"), formatProgressStats(info.currentPositionMs, info.durationMs))
 
                 val screenDisplay = buildString {
-                    append(info.resizeMode.label)
-                    if (info.mirrorMode == PlaybackMirrorMode.MIRRORED) append(" · 水平镜像")
-                    if (info.rotation.isActive) append(" · 旋转 ${info.rotation.label}")
-                    if (info.zoomLevel.isActive) append(" · 缩放 ${info.zoomLevel.label}")
+                    append(tr(info.resizeMode.label))
+                    if (info.mirrorMode == PlaybackMirrorMode.MIRRORED) append(" · ").append(tr("水平镜像"))
+                    if (info.rotation.isActive) append(" · ").append(tr("旋转 {0}", info.rotation.label))
+                    if (info.zoomLevel.isActive) append(" · ").append(tr("缩放 {0}", info.zoomLevel.label))
                 }
-                InfoRow("倍速与画面", "${formatSpeedLabel(info.speed)} · $screenDisplay")
-                InfoRow("长按加速档", info.boostSpeed.label)
-                InfoRow("循环模式", info.repeatMode.label)
-                val activeSleepLabel = info.sleepTimerLabel?.takeIf { it.isNotBlank() }
-                    ?: info.sleepTimer.takeIf { it.isActive }?.label
-                if (activeSleepLabel != null) InfoRow("睡眠定时", activeSleepLabel)
-                if (info.nightFilter.isActive) InfoRow("夜间护眼", info.nightFilter.description)
-                if (info.warmFilter.isActive) InfoRow("暖光护眼", info.warmFilter.description)
-                InfoRow("时间显示", info.timeDisplayMode.label)
-                if (info.bookmarkCount > 0) InfoRow("标签与书签", "${info.bookmarkCount} 个")
-                InfoRow("音量输出", formatVolumeStats(info.volume, info.muted))
-                InfoRow("文件分段", formatSegmentStats(info.currentSegmentIndex, info.totalSegments))
-                InfoRow("弹幕状态", formatDanmakuStats(info.danmakuTotal, info.danmakuEnabled, info.danmakuOpacity, info.danmakuArea))
+                InfoRow(tr("倍速与画面"), "${formatSpeedLabel(info.speed)} · $screenDisplay")
+                InfoRow(tr("长按加速档"), info.boostSpeed.label)
+                InfoRow(tr("循环模式"), tr(info.repeatMode.label))
+                val activeSleepLabel = info.sleepTimerLabel?.takeIf { it.isNotBlank() }?.let { I18nCatalog.tr(language, it) }
+                    ?: info.sleepTimer.takeIf { it.isActive }?.let { I18nCatalog.tr(language, it.label) }
+                if (activeSleepLabel != null) InfoRow(tr("睡眠定时"), activeSleepLabel)
+                if (info.nightFilter.isActive) InfoRow(tr("夜间护眼"), tr(info.nightFilter.description))
+                if (info.warmFilter.isActive) InfoRow(tr("暖光护眼"), tr(info.warmFilter.description))
+                InfoRow(tr("时间显示"), tr(info.timeDisplayMode.label))
+                if (info.bookmarkCount > 0) InfoRow(tr("标签与书签"), tr("{0} 个", info.bookmarkCount))
+                InfoRow(tr("音量输出"), formatVolumeStats(info.volume, info.muted, language))
+                InfoRow(tr("文件分段"), formatSegmentStats(info.currentSegmentIndex, info.totalSegments, language))
+                InfoRow(tr("弹幕状态"), formatDanmakuStats(info.danmakuTotal, info.danmakuEnabled, info.danmakuOpacity, info.danmakuArea, language))
                 if (info.subtitleTotal > 0) {
-                    InfoRow("字幕状态", if (info.subtitleEnabled) "开启 (${info.subtitleTotal} 句)" else "隐藏 (${info.subtitleTotal} 句)")
+                    InfoRow(
+                        tr("字幕状态"),
+                        if (info.subtitleEnabled) tr("开启 ({0} 句)", info.subtitleTotal) else tr("隐藏 ({0} 句)", info.subtitleTotal),
+                    )
                 }
             }
         }
@@ -336,6 +352,7 @@ internal fun VideoPropertiesDialog(
     ffmpegPath: String,
     onDismiss: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val snapshot by produceState<VideoPropertiesSnapshot?>(
         initialValue = null,
         key1 = files.map { it.absolutePath },
@@ -382,12 +399,12 @@ internal fun VideoPropertiesDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = "视频属性",
+        title = tr("视频属性"),
         subtitle = title.takeIf { it.isNotBlank() },
         width = 480.dp,
         showCloseButton = false,
         confirmButton = {
-            DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") }
+            DesktopSecondaryButton(onClick = onDismiss) { Text(tr("关闭")) }
         },
     ) {
         val snap = snapshot
@@ -399,7 +416,7 @@ internal fun VideoPropertiesDialog(
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
-                Text("正在读取媒体信息…", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                Text(tr("正在读取媒体信息…"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
             }
         } else {
             val info = snap.primaryInfo
@@ -407,7 +424,7 @@ internal fun VideoPropertiesDialog(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PropertyRow("分辨率与比例", formatResolutionAndRatio(info.width, info.height))
+                PropertyRow(tr("分辨率与比例"), formatResolutionAndRatio(info.width, info.height, language))
                 val videoTrack = buildString {
                     if (info.videoCodec.isNotBlank()) append(info.videoCodec.uppercase(Locale.ROOT))
                     if (info.fps > 0.0) {
@@ -423,27 +440,27 @@ internal fun VideoPropertiesDialog(
                         append(br)
                     }
                 }
-                if (videoTrack.isNotEmpty()) PropertyRow("视频编码", videoTrack)
+                if (videoTrack.isNotEmpty()) PropertyRow(tr("视频编码"), videoTrack)
                 PropertyRow(
-                    "音频轨道",
+                    tr("音频轨道"),
                     listOfNotNull(
-                        formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels),
+                        formatAudioTrackStats(info.audioCodec, info.audioSampleRate, info.audioChannels, language),
                         formatBitrateStats(info.audioBitrate).takeIf { it.isNotEmpty() },
                     ).joinToString(" · "),
                 )
-                PropertyRow("总时长", if (snap.totalDurationMs > 0L) formatPlayerClock(snap.totalDurationMs) else "未知")
-                if (info.frameCount > 0L) PropertyRow("采样总帧数", "${info.frameCount} 帧")
-                PropertyRow("总体积", formatFileBytes(snap.totalSizeBytes).ifEmpty { "0 B" })
-                PropertyRow("分段数", if (snap.segmentCount > 1) "${snap.segmentCount} 段" else "单文件")
-                PropertyRow("语音字幕", if (snap.subtitleCount > 0) "${snap.subtitleCount} 句" else "无字幕")
+                PropertyRow(tr("总时长"), if (snap.totalDurationMs > 0L) formatPlayerClock(snap.totalDurationMs) else tr("未知"))
+                if (info.frameCount > 0L) PropertyRow(tr("采样总帧数"), tr("{0} 帧", info.frameCount))
+                PropertyRow(tr("总体积"), formatFileBytes(snap.totalSizeBytes).ifEmpty { "0 B" })
+                PropertyRow(tr("分段数"), if (snap.segmentCount > 1) tr("{0} 段", snap.segmentCount) else tr("单文件"))
+                PropertyRow(tr("语音字幕"), if (snap.subtitleCount > 0) tr("{0} 句", snap.subtitleCount) else tr("无字幕"))
                 if (sessionDir != null) {
-                    PropertyRow("弹幕记录", if (snap.danmakuCount > 0) "${snap.danmakuCount} 条" else "无弹幕")
-                    PropertyRow("打点标签", if (snap.markerCount > 0) "${snap.markerCount} 个" else "无标签")
+                    PropertyRow(tr("弹幕记录"), if (snap.danmakuCount > 0) tr("{0} 条", snap.danmakuCount) else tr("无弹幕"))
+                    PropertyRow(tr("打点标签"), if (snap.markerCount > 0) tr("{0} 个", snap.markerCount) else tr("无标签"))
                 }
                 if (snap.primaryPath.isNotBlank()) {
                     HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
                     Text(
-                        text = "路径：${snap.primaryPath}",
+                        text = tr("路径：{0}", snap.primaryPath),
                         fontSize = 11.sp,
                         color = AppleColors.LabelTertiary,
                     )

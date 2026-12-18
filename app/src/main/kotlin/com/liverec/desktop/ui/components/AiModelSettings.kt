@@ -12,6 +12,9 @@ import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import kotlinx.coroutines.launch
 import com.liverec.desktop.analysis.AiClient
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 
 @Composable
 fun AiModelSettings() {
@@ -20,41 +23,42 @@ fun AiModelSettings() {
         return
     }
     val config by MonitorHost.config.collectAsState()
+    val language = LocalAppLanguage.current
     var editing by remember { mutableStateOf<AiProfile?>(null) }
     var status by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("AI 爆点", style = MaterialTheme.typography.titleMedium)
-        Text("分析模型综合弹幕、字幕和画面；图像模型负责识别抽帧。", style = MaterialTheme.typography.bodySmall)
+        Text(tr("AI 爆点"), style = MaterialTheme.typography.titleMedium)
+        Text(tr("分析模型综合弹幕、字幕和画面；图像模型负责识别抽帧。"), style = MaterialTheme.typography.bodySmall)
         val ids = listOf("") + config.aiProfiles.map { it.id }
-        Text("分析模型")
+        Text(tr("分析模型"))
         DesktopDropdown(ids, config.activeAiProfileId,
-            { id -> config.aiProfiles.find { it.id == id }?.displayName ?: "未选择" },
+            { id -> config.aiProfiles.find { it.id == id }?.displayName ?: I18nCatalog.tr(language, "未选择") },
             { id -> MonitorHost.store.updateConfig { it.copy(activeAiProfileId = id) } }, Modifier.fillMaxWidth())
-        Text("图像模型（需支持图片输入）")
+        Text(tr("图像模型（需支持图片输入）"))
         DesktopDropdown(ids, config.visionAiProfileId,
-            { id -> config.aiProfiles.find { it.id == id }?.displayName ?: "不使用画面" },
+            { id -> config.aiProfiles.find { it.id == id }?.displayName ?: I18nCatalog.tr(language, "不使用画面") },
             { id -> MonitorHost.store.updateConfig { it.copy(visionAiProfileId = id) } }, Modifier.fillMaxWidth())
-        Text("画面抽样数量")
-        DesktopDropdown(listOf(4, 8, 12, 24), config.aiFrameCount, { "$it 张" },
+        Text(tr("画面抽样数量"))
+        DesktopDropdown(listOf(4, 8, 12, 24), config.aiFrameCount, { I18nCatalog.format(language, "{0} 张", it) },
             { n -> MonitorHost.store.updateConfig { it.copy(aiFrameCount = n) } }, Modifier.width(140.dp))
-        Text("点击分析才发送摘要和抽帧到所选接口。缺少字幕时会明确标注，可在分析窗口导入 SRT。", style = MaterialTheme.typography.bodySmall)
+        Text(tr("点击分析才发送摘要和抽帧到所选接口。缺少字幕时会明确标注，可在分析窗口导入 SRT。"), style = MaterialTheme.typography.bodySmall)
         config.aiProfiles.forEach { profile ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(profile.displayName + " · " + profile.model, Modifier.weight(1f))
-                TextButton(onClick = { editing = profile }) { Text("编辑") }
+                TextButton(onClick = { editing = profile }) { Text(tr("编辑")) }
                 TextButton(onClick = {
                     scope.launch {
-                        status = "测试中"
+                        status = I18nCatalog.tr(language, "测试中")
                         status = when (val result = AiClient.testConnection(profile)) {
-                            is AiClient.TestResult.Ok -> "连接成功 ${result.latencyMillis} ms"
+                            is AiClient.TestResult.Ok -> I18nCatalog.format(language, "连接成功 {0} ms", result.latencyMillis)
                             is AiClient.TestResult.Failed -> result.message
                         }
                     }
-                }) { Text("测试") }
+                }) { Text(tr("测试")) }
             }
         }
-        DesktopSecondaryButton(onClick = { editing = AiProfile(name = "新模型") }) { Text("添加模型") }
+        DesktopSecondaryButton(onClick = { editing = AiProfile(name = I18nCatalog.tr(language, "新模型")) }) { Text(tr("添加模型")) }
         if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
     }
     editing?.let { original ->
@@ -62,7 +66,7 @@ fun AiModelSettings() {
         var key by remember(original.id) { mutableStateOf("") }
         DesktopModalDialog(
             onDismissRequest = { editing = null },
-            title = "模型配置",
+            title = tr("模型配置"),
             width = 480.dp,
             confirmButton = {
                 DesktopPrimaryButton(
@@ -75,39 +79,39 @@ fun AiModelSettings() {
                         editing = null
                     },
                 ) {
-                    Text("保存")
+                    Text(tr("保存"))
                 }
             },
             dismissButton = {
-                DesktopSecondaryButton(onClick = { editing = null }) { Text("取消") }
+                DesktopSecondaryButton(onClick = { editing = null }) { Text(tr("取消")) }
             },
         ) {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                DesktopTextField(draft.name, { draft = draft.copy(name = it) }, label = "名称", singleLine = true)
-                DesktopDropdown(AiProtocol.entries, draft.protocol, { it.label }, { protocol ->
+                DesktopTextField(draft.name, { draft = draft.copy(name = it) }, label = tr("名称"), singleLine = true)
+                DesktopDropdown(AiProtocol.entries, draft.protocol, { I18nCatalog.tr(language, it.label) }, { protocol ->
                     draft = draft.copy(protocol = protocol, baseUrl = protocol.defaultBaseUrl, model = protocol.defaultModel)
                 }, Modifier.fillMaxWidth())
-                DesktopTextField(draft.baseUrl, { draft = draft.copy(baseUrl = it) }, label = "接口地址", singleLine = true)
-                DesktopTextField(draft.model, { draft = draft.copy(model = it) }, label = "模型名称", singleLine = true)
+                DesktopTextField(draft.baseUrl, { draft = draft.copy(baseUrl = it) }, label = tr("接口地址"), singleLine = true)
+                DesktopTextField(draft.model, { draft = draft.copy(model = it) }, label = tr("模型名称"), singleLine = true)
                 DesktopTextField(
                     value = key,
                     onValueChange = { key = it },
-                    label = "API Key（留空保留已有值）",
+                    label = tr("API Key（留空保留已有值）"),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DesktopSwitch(draft.localNoKey, { draft = draft.copy(localNoKey = it) })
-                    Text("无需密钥的本地接口")
+                    Text(tr("无需密钥的本地接口"))
                 }
                 if (draft.protocol == AiProtocol.CUSTOM) {
                     DesktopTextField(
                         value = draft.customHeaders,
                         onValueChange = { draft = draft.copy(customHeaders = it) },
-                        label = "请求头（密钥用 {key}）",
+                        label = tr("请求头（密钥用 {key}）"),
                     )
                 }
             }

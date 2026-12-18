@@ -51,6 +51,7 @@ import com.liverec.desktop.translate.ModelPresets
 import com.liverec.desktop.translate.SubtitleGlossary
 import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.subtitleTranslationEnabled
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 
 /**
@@ -70,16 +71,16 @@ internal fun SubtitleCoreConfigHub(
 
     val recognizeOnly = !subtitleTranslationEnabled(config)
     val canonicalProvider = if (recognizeOnly) "NONE" else ModelPresets.canonicalTranslationId(sub.translationProvider)
-    val providerName = EngineCatalog.translationDisplayName(canonicalProvider)
+    val providerName = tr(EngineCatalog.translationDisplayName(canonicalProvider))
     val providerColor = Color(EngineCatalog.translationBrandColor(canonicalProvider))
     val activeKey = SubtitleKeys.getTranslationKeyFor(canonicalProvider, sub.translationProvider)
     val activeSlot = EngineCatalog.resolveTranslationSlot(sub, canonicalProvider)
     val transSummary = when {
-        recognizeOnly || canonicalProvider == "NONE" -> "已开启仅识别模式，不调用翻译引擎 · 点击调整"
-        EngineCatalog.isKeylessTranslation(canonicalProvider) -> "${providerName}免密通道已就绪 · 点击切换/配置"
+        recognizeOnly || canonicalProvider == "NONE" -> tr("已开启仅识别模式，不调用翻译引擎 · 点击调整")
+        EngineCatalog.isKeylessTranslation(canonicalProvider) -> tr("{0}免密通道已就绪 · 点击切换/配置", providerName)
         activeKey.isNotBlank() || EngineCatalog.isOpenSourceTranslation(canonicalProvider) ->
-            "${activeSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(canonicalProvider) }} · 点击切换/配置"
-        else -> "尚未填写 Key · 点击挑选引擎或切换免密通道"
+            tr("{0} · 点击切换/配置", activeSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(canonicalProvider) })
+        else -> tr("尚未填写 Key · 点击挑选引擎或切换免密通道")
     }
 
     val isLocalAsr = sub.asrEngine == AsrEngine.SENSEVOICE_LOCAL
@@ -90,11 +91,11 @@ internal fun SubtitleCoreConfigHub(
         )
     }
     val cloudAsrSpec = remember(sub.asrEngine) { EngineCatalog.findCloudAsr(sub.asrEngine) }
-    val asrPillLabel = if (isLocalAsr) localPreset.shortName else (cloudAsrSpec?.shortName ?: sub.asrEngine.displayName)
+    val asrPillLabel = tr(if (isLocalAsr) localPreset.shortName else (cloudAsrSpec?.shortName ?: sub.asrEngine.displayName))
     val asrSummary = if (isLocalAsr) {
-        "本地离线模型 (${localPreset.architecture.name}) · 零流量 · VAD ${sub.vadMaxSpeechSec}s 切分"
+        tr("本地离线模型 ({0}) · 零流量 · VAD {1}s 切分", localPreset.architecture.name, sub.vadMaxSpeechSec)
     } else {
-        "${sub.asrModel.ifBlank { cloudAsrSpec?.defaultModel.orEmpty() }} · 云端 API · VAD ${sub.vadMaxSpeechSec}s"
+        tr("{0} · 云端 API · VAD {1}s", sub.asrModel.ifBlank { cloudAsrSpec?.defaultModel.orEmpty() }, sub.vadMaxSpeechSec)
     }
     val enabledTermsCount = terms.count { it.enabled }
 
@@ -103,23 +104,23 @@ internal fun SubtitleCoreConfigHub(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubtitleSubPageHeader(
-            title = "核心引擎配置",
-            subtitle = "应用内自建语音识别与翻译 · 安装包不预装模型权重",
+            title = tr("核心引擎配置"),
+            subtitle = tr("应用内自建语音识别与翻译 · 安装包不预装模型权重"),
             onBack = onBack,
             trailing = {
-                SubtitlePillBadge(text = "应用内自建", tint = AppleColors.Accent)
+                SubtitlePillBadge(text = tr("应用内自建"), tint = AppleColors.Accent)
             },
         )
 
-        SubtitleSectionLabel("核心引擎")
+        SubtitleSectionLabel(tr("核心引擎"))
 
         SubtitleGroupedCard {
             // 1. 翻译大模型
             CoreHubNavigationRow(
                 icon = Icons.Outlined.Language,
                 iconTint = providerColor,
-                title = "翻译大模型",
-                pillText = if (recognizeOnly) "已跳过" else providerName,
+                title = tr("翻译大模型"),
+                pillText = if (recognizeOnly) tr("已跳过") else providerName,
                 pillColor = providerColor,
                 subtitle = transSummary,
                 onClick = onOpenEnginePicker,
@@ -130,10 +131,10 @@ internal fun SubtitleCoreConfigHub(
             CoreHubNavigationRow(
                 icon = Icons.Outlined.SwapHoriz,
                 iconTint = AppleColors.Accent,
-                title = "其他引擎",
-                pillText = "切换 / 配置",
+                title = tr("其他引擎"),
+                pillText = tr("切换 / 配置"),
                 pillColor = AppleColors.Accent,
-                subtitle = "免费通道、云端 API 与局域网模型",
+                subtitle = tr("免费通道、云端 API 与局域网模型"),
                 onClick = onOpenEnginePicker,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -142,7 +143,7 @@ internal fun SubtitleCoreConfigHub(
             CoreHubNavigationRow(
                 icon = Icons.Outlined.Mic,
                 iconTint = AppleColors.SystemGreen,
-                title = "语音识别 (ASR)",
+                title = tr("语音识别 (ASR)"),
                 pillText = asrPillLabel,
                 pillColor = AppleColors.SystemGreen,
                 subtitle = asrSummary,
@@ -154,10 +155,10 @@ internal fun SubtitleCoreConfigHub(
             CoreHubNavigationRow(
                 icon = Icons.Outlined.SwapHoriz,
                 iconTint = AppleColors.SystemGreen,
-                title = "其他语音识别引擎",
-                pillText = "切换 / 配置",
+                title = tr("其他语音识别引擎"),
+                pillText = tr("切换 / 配置"),
                 pillColor = AppleColors.SystemGreen,
-                subtitle = "本地离线模型、百炼、硅基流动与兼容接口",
+                subtitle = tr("本地离线模型、百炼、硅基流动与兼容接口"),
                 onClick = onOpenAsrPicker,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -166,10 +167,10 @@ internal fun SubtitleCoreConfigHub(
             CoreHubNavigationRow(
                 icon = Icons.AutoMirrored.Outlined.MenuBook,
                 iconTint = AppleColors.Accent,
-                title = "专业术语库",
-                pillText = "已生效 $enabledTermsCount 条",
+                title = tr("专业术语库"),
+                pillText = tr("已生效 {0} 条", enabledTermsCount),
                 pillColor = AppleColors.Accent,
-                subtitle = "共 ${terms.size} 条术语 · 专有名词 / 游戏黑话精准对齐",
+                subtitle = tr("共 {0} 条术语 · 专有名词 / 游戏黑话精准对齐", terms.size),
                 onClick = onOpenGlossary,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -193,14 +194,14 @@ internal fun SubtitleCoreConfigHub(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "音视频字幕仅识别不翻译",
+                        text = tr("音视频字幕仅识别不翻译"),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "开启后只跑 ASR 语音转文字，跳过翻译引擎直接输出原文时间轴",
+                        text = tr("开启后只跑 ASR 语音转文字，跳过翻译引擎直接输出原文时间轴"),
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = AppleColors.LabelSecondary,

@@ -346,9 +346,18 @@ internal fun MediaListItem(
         modifier
             .fillMaxWidth()
             .desktopPressScale(interaction, targetScale = 0.992f)
-            .clip(AppDimens.RadiusCard)
-            .background(bg)
-            .border(if (activeSelected) 1.1.dp else 0.8.dp, border, AppDimens.RadiusCard)
+            .luminous3dCard(
+                shape = AppDimens.RadiusCard,
+                accentColor = AppleColors.Accent,
+                selected = activeSelected,
+                maxTiltX = 2.2f,
+                maxTiltY = 2.6f,
+                liftDp = 2.dp,
+                scaleBoost = 0.006f,
+                showStarGlint = false,
+                idleBreathEnabled = false,
+                ambientSeed = title,
+            )
             .pointerHoverIcon(PointerIcon.Hand)
             .semantics {
                 contentDescription = "$title · $description"

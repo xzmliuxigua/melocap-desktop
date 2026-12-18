@@ -4,6 +4,8 @@ import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.MarkerSource
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -145,6 +147,18 @@ data class PlaybackNudgeStepSpec(
     val buttonText: String
         get() = effectiveCustomSeconds?.let { "${it}s" } ?: preset.buttonText
 
+    fun localizedMinusText(language: AppLanguage): String =
+        effectiveCustomSeconds?.let { I18nCatalog.format(language, "−{0} 秒", it) }
+            ?: I18nCatalog.tr(language, preset.minusText)
+
+    fun localizedPlusText(language: AppLanguage): String =
+        effectiveCustomSeconds?.let { I18nCatalog.format(language, "+{0} 秒", it) }
+            ?: I18nCatalog.tr(language, preset.plusText)
+
+    fun localizedButtonText(language: AppLanguage): String =
+        effectiveCustomSeconds?.let { "${it}s" }
+            ?: if (preset == PlaybackNudgeStep.STEP_FRAME) I18nCatalog.tr(language, "帧") else preset.buttonText
+
     companion object {
         val DEFAULT = PlaybackNudgeStepSpec(preset = PlaybackNudgeStep.DEFAULT, customSeconds = null)
 
@@ -278,18 +292,24 @@ val DANMAKU_DUPLICATE_WINDOW_PRESETS_MS: List<Long> = listOf(
 /** 每秒弹幕密度上限快捷档位（0 = 不限）。 */
 val DANMAKU_MAX_PER_SECOND_PRESETS: List<Int> = listOf(0, 5, 10, 20, 40, 80)
 
-fun formatDanmakuAreaLabel(areaRatio: Float): String = when {
+fun formatDanmakuAreaLabel(areaRatio: Float): String =
+    formatDanmakuAreaLabel(areaRatio, AppLanguage.ZH_CN)
+
+fun formatDanmakuAreaLabel(areaRatio: Float, language: AppLanguage): String = when {
     abs(areaRatio - 0.25f) < 0.02f -> "1/4"
-    abs(areaRatio - 0.50f) < 0.02f -> "半屏"
+    abs(areaRatio - 0.50f) < 0.02f -> I18nCatalog.tr(language, "半屏")
     abs(areaRatio - 0.75f) < 0.02f -> "3/4"
-    abs(areaRatio - 1.00f) < 0.02f -> "满屏"
+    abs(areaRatio - 1.00f) < 0.02f -> I18nCatalog.tr(language, "满屏")
     else -> "${(areaRatio * 100f).roundToInt()}%"
 }
 
 /** 区域读数文案：命中快捷档位时显示 `50% · 半屏`，非快捷档位时显示 `80%`（避免 `80% (80%)` 重复）。 */
-fun formatDanmakuAreaReadout(areaRatio: Float): String {
+fun formatDanmakuAreaReadout(areaRatio: Float): String =
+    formatDanmakuAreaReadout(areaRatio, AppLanguage.ZH_CN)
+
+fun formatDanmakuAreaReadout(areaRatio: Float, language: AppLanguage): String {
     val pct = "${(areaRatio * 100f).roundToInt()}%"
-    val label = formatDanmakuAreaLabel(areaRatio)
+    val label = formatDanmakuAreaLabel(areaRatio, language)
     return if (label == pct) pct else "$pct · $label"
 }
 
@@ -302,17 +322,34 @@ fun formatDanmakuScaleFactor(scale: Float): String {
     }
 }
 
-fun formatDanmakuStyleBrief(style: DanmakuStyleConfig): String {
+fun formatDanmakuStyleBrief(style: DanmakuStyleConfig): String =
+    formatDanmakuStyleBrief(style, AppLanguage.ZH_CN)
+
+fun formatDanmakuStyleBrief(style: DanmakuStyleConfig, language: AppLanguage): String {
     val clean = style.sanitized()
     val fontPct = (clean.fontScale * 100f).roundToInt()
     val opacityPct = (clean.opacity * 100f).roundToInt()
     if (clean.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
         val widthPct = (clean.chatWidthRatio * 100f).roundToInt()
-        return "右侧聊天流 · ${clean.chatStyle.label} · 宽度 $widthPct% · 字号 $fontPct% · 透明度 $opacityPct%"
+        return I18nCatalog.format(
+            language,
+            "右侧聊天流 · {0} · 宽度 {1}% · 字号 {2}% · 透明度 {3}%",
+            I18nCatalog.tr(language, clean.chatStyle.label),
+            widthPct,
+            fontPct,
+            opacityPct,
+        )
     }
-    val areaLabel = formatDanmakuAreaLabel(clean.areaRatio)
+    val areaLabel = formatDanmakuAreaLabel(clean.areaRatio, language)
     val speedLabel = formatDanmakuScaleFactor(clean.speedFactor)
-    return "字号 $fontPct% · 透明度 $opacityPct% · 区域 $areaLabel · 速度 $speedLabel"
+    return I18nCatalog.format(
+        language,
+        "字号 {0}% · 透明度 {1}% · 区域 {2} · 速度 {3}",
+        fontPct,
+        opacityPct,
+        areaLabel,
+        speedLabel,
+    )
 }
 
 /** 统计当前启用的自定义弹幕过滤项数量（用于快捷徽标与提示）。 */
@@ -465,9 +502,12 @@ fun checkAbRepeatLoopTarget(currentPositionMs: Long, state: PlaybackAbRepeat): L
 }
 
 /** A-B 按钮的标签。 */
-fun formatAbRepeatButtonLabel(state: PlaybackAbRepeat): String = when {
-    state.isActive -> "A-B 循环中"
-    state.isSettingEnd -> "待定终点 B"
+fun formatAbRepeatButtonLabel(state: PlaybackAbRepeat): String =
+    formatAbRepeatButtonLabel(state, AppLanguage.ZH_CN)
+
+fun formatAbRepeatButtonLabel(state: PlaybackAbRepeat, language: AppLanguage): String = when {
+    state.isActive -> I18nCatalog.tr(language, "A-B 循环中")
+    state.isSettingEnd -> I18nCatalog.tr(language, "待定终点 B")
     else -> "A-B"
 }
 

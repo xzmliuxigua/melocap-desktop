@@ -36,6 +36,9 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.EditorColors
 import java.awt.Cursor
 
@@ -58,7 +61,7 @@ fun VerticalSplitter(
         modifier = modifier
             .width(8.dp)
             .fillMaxHeight()
-            .keyboardResize("调整左右面板宽度", onDelta) { isFocused = it }
+            .keyboardResize(tr("调整左右面板宽度"), onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -121,7 +124,7 @@ fun HorizontalSplitter(
         modifier = modifier
             .fillMaxWidth()
             .height(8.dp)
-            .keyboardResize("调整时间线高度", onDelta) { isFocused = it }
+            .keyboardResize(tr("调整时间线高度"), onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)))
             .pointerInput(Unit) {
                 awaitPointerEventScope {
@@ -168,15 +171,19 @@ fun HorizontalSplitter(
 /** Page keys deliberately avoid the editor's existing arrow-key frame nudge shortcuts and Space playback. */
 @Composable
 private fun Modifier.keyboardResize(label: String, onDelta: (Float) -> Unit, onFocus: (Boolean) -> Unit): Modifier {
+    val language = LocalAppLanguage.current
     val step = with(LocalDensity.current) { 16.dp.toPx() }
     val currentOnDelta by rememberUpdatedState(onDelta)
+    val stateDesc = I18nCatalog.tr(language, "Page Up 向左或向上移动，Page Down 向右或向下移动，每次 16 dp")
+    val movePrevLabel = I18nCatalog.tr(language, "向左或向上移动分隔条")
+    val moveNextLabel = I18nCatalog.tr(language, "向右或向下移动分隔条")
     return this
         .semantics {
             contentDescription = label
-            stateDescription = "Page Up 向左或向上移动，Page Down 向右或向下移动，每次 16 dp"
+            stateDescription = stateDesc
             customActions = listOf(
-                CustomAccessibilityAction("向左或向上移动分隔条") { currentOnDelta(-step); true },
-                CustomAccessibilityAction("向右或向下移动分隔条") { currentOnDelta(step); true },
+                CustomAccessibilityAction(movePrevLabel) { currentOnDelta(-step); true },
+                CustomAccessibilityAction(moveNextLabel) { currentOnDelta(step); true },
             )
         }
         .onFocusChanged { onFocus(it.isFocused) }

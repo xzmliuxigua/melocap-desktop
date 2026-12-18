@@ -147,6 +147,10 @@ import com.liverec.desktop.translate.SubtitleCue
 import com.liverec.desktop.translate.SubtitleStorageUsage
 import com.liverec.desktop.translate.SubtitleTrack
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.CancellationException
@@ -224,6 +228,7 @@ fun PlayerScreen(
     onBack: () -> Unit,
 ) {
     val config by MonitorHost.config.collectAsState()
+    val language = LocalAppLanguage.current
     val playbackSourceAlreadyBurned = remember(files, sourceAlreadyBurned) {
         sourceAlreadyBurned || files.any { RecordingStorage.isBurnedVideo(it) }
     }
@@ -442,7 +447,7 @@ fun PlayerScreen(
             MonitorHost.store.updateConfig { it.copy(subtitleStyle = saved) }
         }
         draftSubtitleStyle = null
-        if (showToast) showHud("字幕样式与位置已保存", false)
+        if (showToast) showHud(I18nCatalog.tr(language, "字幕样式与位置已保存"), false)
     }
     fun openSidebarTab(tab: PlayerSettingsTab) {
         val resolvedTab = if (tab == PlayerSettingsTab.SUBTITLE && !allowSubtitleTools) {
@@ -482,7 +487,7 @@ fun PlayerScreen(
         initialValue = BuiltInSubtitleState(
             status = if (config.subtitleModuleEnabled) BuiltInSubtitleStatus.RUNTIME_MISSING else BuiltInSubtitleStatus.DISABLED,
             engineMode = config.subtitleEngineMode,
-            message = "检测内置字幕引擎中…",
+            message = I18nCatalog.tr(language, "检测内置字幕引擎中…"),
             storage = SubtitleStorageUsage(BuiltInSubtitleRuntime.root(), 0L, 0L, 0L, emptyList(), emptyList()),
         ),
         key1 = config,
@@ -501,9 +506,9 @@ fun PlayerScreen(
         val job = activeQuickClipJob ?: return@LaunchedEffect
         if (job.phase != ExportPhase.RUNNING) {
             val doneMsg = job.message?.takeIf { it.isNotBlank() } ?: when (job.phase) {
-                ExportPhase.COMPLETED -> "切片已导出至「导出作品」"
-                ExportPhase.CANCELLED -> "已取消切片导出"
-                else -> "切片导出失败"
+                ExportPhase.COMPLETED -> I18nCatalog.tr(language, "切片已导出至「导出作品」")
+                ExportPhase.CANCELLED -> I18nCatalog.tr(language, "已取消切片导出")
+                else -> I18nCatalog.tr(language, "切片导出失败")
             }
             showHud(doneMsg, false)
             activeQuickClipJobId = null
@@ -829,21 +834,21 @@ fun PlayerScreen(
                 }
                 activeController.pause()
                 sleepTimerSpec = PlaybackSleepTimerSpec.OFF
-                showHud("本段播完，睡眠定时已暂停", false)
+                showHud(I18nCatalog.tr(language, "本段播完，睡眠定时已暂停"), false)
             }
             else -> {
                 delay(sleepTimerSpec.durationMillis)
                 activeController.pause()
                 sleepTimerSpec = PlaybackSleepTimerSpec.OFF
-                showHud("睡眠定时到，已暂停", false)
+                showHud(I18nCatalog.tr(language, "睡眠定时到，已暂停"), false)
             }
         }
     }
 
     // ---- HUD 自动消失（无论来源均按时长自动淡出）----
-    LaunchedEffect(state.hud) {
+    LaunchedEffect(state.hud, language) {
         val h = state.hud ?: return@LaunchedEffect
-        showHud(h, false)
+        showHud(localizePlayerControllerText(language, h), false)
         controller?.consumeHud()
     }
     LaunchedEffect(hudText, hudNonce, hudPersistent) {
@@ -921,7 +926,7 @@ fun PlayerScreen(
                         PlayerIconButton(
                             icon = Icons.AutoMirrored.Filled.ArrowBack,
                             onClick = exitPlayer,
-                            contentDescription = "返回",
+                            contentDescription = tr("返回"),
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -933,11 +938,14 @@ fun PlayerScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            val segmentText = if (state.segmentCount > 1) {
+                                tr("第 {0}/{1} 段", state.segmentIndex + 1, state.segmentCount)
+                            } else null
                             val meta = buildString {
                                 subtitle?.let { append(it) }
-                                if (state.segmentCount > 1) {
+                                if (segmentText != null) {
                                     if (isNotEmpty()) append(" · ")
-                                    append("第 ${state.segmentIndex + 1}/${state.segmentCount} 段")
+                                    append(segmentText)
                                 }
                                 if (state.media.width > 0) {
                                     if (isNotEmpty()) append(" · ")
@@ -1014,7 +1022,7 @@ fun PlayerScreen(
                             icon = Icons.Default.Info,
                             onClick = { mediaInfoOpen = true },
                             active = mediaInfoOpen,
-                            contentDescription = "视频属性与诊断（I）",
+                            contentDescription = tr("视频属性与诊断（I）"),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         PlayerIconButton(
@@ -1032,7 +1040,7 @@ fun PlayerScreen(
                                 }
                             },
                             active = settingsOpen,
-                            contentDescription = "弹幕与字幕调整",
+                            contentDescription = tr("弹幕与字幕调整"),
                         )
                         if (!fullscreen && LocalWindowChromeActions.current != null) {
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1218,7 +1226,7 @@ fun PlayerScreen(
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        "当前播放已压制弹幕成片，已自动隐藏实时叠层防重影",
+                        tr("当前播放已压制弹幕成片，已自动隐藏实时叠层防重影"),
                         color = Color.White.copy(alpha = 0.90f),
                         fontSize = 12.sp,
                     )
@@ -1351,7 +1359,7 @@ fun PlayerScreen(
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "⏩ ${boostSpeed.label} 极速播放中",
+                        text = tr("⏩ {0} 极速播放中", boostSpeed.label),
                         color = EditorColors.Accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1372,7 +1380,7 @@ fun PlayerScreen(
                     ) {
                         androidx.compose.material3.Icon(
                             imageVector = if (state.phase == PlaybackPhase.ENDED) Icons.Default.Replay else Icons.Default.PlayArrow,
-                            contentDescription = "播放",
+                            contentDescription = tr("播放"),
                             tint = Color.White,
                             modifier = Modifier.size(34.dp),
                         )
@@ -1390,7 +1398,7 @@ fun PlayerScreen(
                             strokeWidth = 3.dp,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text("正在解码…", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        Text(tr("正在解码…"), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
                     }
                 }
             }
@@ -1403,10 +1411,10 @@ fun PlayerScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(horizontal = 24.dp),
                     ) {
-                        Text(err, color = StatusColors.Error, fontSize = 13.sp)
+                        Text(localizePlayerControllerText(language, err), color = StatusColors.Error, fontSize = 13.sp)
                         if (controller != null) {
                             PlayerPillButton(
-                                text = "重新加载",
+                                text = tr("重新加载"),
                                 onClick = {
                                     controller.open(startAtMillis, initialMarker)
                                     reloadNonce++
@@ -1485,17 +1493,17 @@ fun PlayerScreen(
                         PlayerIconButton(
                             icon = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             onClick = { controller?.togglePlay() },
-                            contentDescription = "播放/暂停",
+                            contentDescription = tr("播放/暂停"),
                         )
                         PlayerIconButton(
                             icon = Icons.Default.FastRewind,
                             onClick = { controller?.nudge(-nudgeStepSpec.millis) },
-                            contentDescription = nudgeStepSpec.minusText,
+                            contentDescription = nudgeStepSpec.localizedMinusText(language),
                         )
                         PlayerIconButton(
                             icon = Icons.Default.FastForward,
                             onClick = { controller?.nudge(nudgeStepSpec.millis) },
-                            contentDescription = nudgeStepSpec.plusText,
+                            contentDescription = nudgeStepSpec.localizedPlusText(language),
                         )
 
                         PlayerClockSlot(
@@ -1512,14 +1520,14 @@ fun PlayerScreen(
                             PlayerIconButton(
                                 icon = Icons.Default.BarChart,
                                 onClick = { densityOpen = !densityOpen },
-                                contentDescription = if (densityOpen) "收起弹幕密度与礼物高光" else "展开弹幕密度与礼物高光（已同步过滤）",
+                                contentDescription = if (densityOpen) tr("收起弹幕密度与礼物高光") else tr("展开弹幕密度与礼物高光（已同步过滤）"),
                                 active = densityOpen,
                             )
                         }
                         if (giftMarkers.isNotEmpty()) {
                             Box {
                                 PlayerPillButton(
-                                    text = "礼物高光 (${giftMarkers.size})",
+                                    text = tr("礼物高光 ({0})", giftMarkers.size),
                                     onClick = { giftHighlightsMenuOpen = true },
                                     active = giftHighlightsMenuOpen,
                                 )
@@ -1553,7 +1561,7 @@ fun PlayerScreen(
                                                 androidx.compose.material3.Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp), tint = EditorColors.Accent)
                                             },
                                             trailingIcon = {
-                                                Text("切高光", color = EditorColors.Accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                                Text(tr("切高光"), color = EditorColors.Accent, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                             },
                                             onClick = {
                                                 triggerPresetGiftClip(marker.clipStartMs, marker.clipEndMs, marker.atMillis)
@@ -1600,7 +1608,7 @@ fun PlayerScreen(
 
                         // A-B 循环
                         PlayerPillButton(
-                            text = formatAbRepeatButtonLabel(state.abRepeat),
+                            text = formatAbRepeatButtonLabel(state.abRepeat, language),
                             onClick = { controller?.markAbRepeatStep() },
                             active = state.abRepeat.isActive || state.abRepeat.isSettingEnd,
                         )
@@ -1630,9 +1638,9 @@ fun PlayerScreen(
                                         val chapters = formatBookmarkChapters(state.bookmarks)
                                         runCatching {
                                             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(chapters), null)
-                                            showHud("已复制 ${state.bookmarks.size} 个书签章节到剪贴板", false)
+                                            showHud(I18nCatalog.format(language, "已复制 {0} 个书签章节到剪贴板", state.bookmarks.size), false)
                                         }.onFailure {
-                                            showHud("复制剪贴板失败：${it.message}", false)
+                                            showHud(I18nCatalog.format(language, "复制剪贴板失败：{0}", it.message.orEmpty()), false)
                                         }
                                     },
                                     onSeek = { controller?.seekTo(it) },
@@ -1653,17 +1661,17 @@ fun PlayerScreen(
                                     PlaybackRepeatMode.ONE -> PlaybackRepeatMode.OFF
                                 }
                                 controller?.setRepeatMode(next)
-                                showHud("循环：${next.label}", false)
+                                showHud(I18nCatalog.format(language, "循环：{0}", I18nCatalog.tr(language, next.label)), false)
                             },
                             active = state.repeatMode != PlaybackRepeatMode.OFF,
-                            contentDescription = "循环模式",
+                            contentDescription = tr("循环模式"),
                         )
 
                         // 音量
                         PlayerIconButton(
                             icon = if (state.muted || state.volume <= 0f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                             onClick = { controller?.toggleMute() },
-                            contentDescription = "静音",
+                            contentDescription = tr("静音"),
                         )
 
                         // 切片模式
@@ -1671,17 +1679,17 @@ fun PlayerScreen(
                             icon = Icons.Default.ContentCut,
                             onClick = {
                                 isClipping = !isClipping
-                                showHud(if (isClipping) "已开启切片标记模式" else "已退出切片模式", false)
+                                showHud(I18nCatalog.tr(language, if (isClipping) "已开启切片标记模式" else "已退出切片模式"), false)
                             },
                             active = isClipping,
-                            contentDescription = if (isClipping) "退出切片模式" else "进入切片模式",
+                            contentDescription = if (isClipping) tr("退出切片模式") else tr("进入切片模式"),
                         )
 
                         // 全屏
                         PlayerIconButton(
                             icon = if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                             onClick = { applyFullscreen(!fullscreen) },
-                            contentDescription = "全屏",
+                            contentDescription = tr("全屏"),
                         )
                     }
                     }
@@ -1746,7 +1754,7 @@ fun PlayerScreen(
                     clipConfirm = false
                     val ffmpeg = resolvedFfmpegPath
                     if ((sessionDir == null && files.isEmpty()) || ffmpeg == null) {
-                        showHud("未找到可供截取的视频文件", false)
+                        showHud(I18nCatalog.tr(language, "未找到可供截取的视频文件"), false)
                     } else {
                         val rangesSnapshot = clipPicker.ranges.toList()
                         val burnNormalSnapshot = clipBurn && hasNormalDanmaku && !playbackSourceAlreadyBurned
@@ -1780,7 +1788,7 @@ fun PlayerScreen(
                             ),
                         )
                         activeQuickClipJobId = jobId
-                        showHud("已加入「转码队列」后台导出，退出播放器不中断", false)
+                        showHud(I18nCatalog.tr(language, "已加入「转码队列」后台导出，退出播放器不中断"), false)
                     }
                 },
             )
@@ -1801,13 +1809,13 @@ fun PlayerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "${activeQuickClipJob.message ?: "正在导出切片…"}  $pct%",
+                    text = "${activeQuickClipJob.message ?: tr("正在导出切片…")}  $pct%",
                     color = Color.White,
                     fontSize = 12.sp,
                     style = com.liverec.desktop.ui.theme.TabularNumberStyle,
                 )
                 Text(
-                    text = "查看队列",
+                    text = tr("查看队列"),
                     color = EditorColors.Accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -1820,7 +1828,7 @@ fun PlayerScreen(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
                 Text(
-                    text = "取消",
+                    text = tr("取消"),
                     color = StatusColors.Error,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -2427,11 +2435,11 @@ internal fun PlayerTopBarSubtitleActions(
     onToggleSubtitles: () -> Unit,
 ) {
     if (allowSubtitleTools) {
-        PlayerPillButton(text = "字幕", onClick = onOpenSubtitles, active = subtitleEnabled)
+        PlayerPillButton(text = tr("字幕"), onClick = onOpenSubtitles, active = subtitleEnabled)
         if (hasSubtitles || subtitleEnabled) {
             Spacer(modifier = Modifier.width(4.dp))
             PlayerPillButton(
-                text = "字幕样式",
+                text = tr("字幕样式"),
                 onClick = onAdjustSubtitleStyle,
                 active = subtitleAdjusting,
             )
@@ -2440,7 +2448,7 @@ internal fun PlayerTopBarSubtitleActions(
     if (hasSubtitles) {
         if (allowSubtitleTools) Spacer(modifier = Modifier.width(4.dp))
         PlayerPillButton(
-            text = if (subtitleEnabled) "隐藏字幕" else "显示字幕",
+            text = if (subtitleEnabled) tr("隐藏字幕") else tr("显示字幕"),
             onClick = onToggleSubtitles,
         )
     }
@@ -2449,8 +2457,63 @@ internal fun PlayerTopBarSubtitleActions(
 @Composable
 internal fun PlayerAiHighlightsAction(onClick: () -> Unit) {
     val availability = com.liverec.desktop.analysis.AiHighlightsAvailability
-    PlayerPillButton(text = availability.actionLabel,
+    PlayerPillButton(text = tr(availability.actionLabel),
         onClick = { if (availability.enabled) onClick() }, enabled = availability.enabled)
+}
+
+private val HUD_AB_START_REGEX = Regex("""^已标记起点 A (.+)（播到目标点再按一次定终点 B）$""")
+private val HUD_AB_END_BEFORE_START_REGEX = Regex("""^终点需在起点 (.+) 之后$""")
+private val HUD_AB_ENABLED_REGEX = Regex("""^AB 循环已开启：(.+) ~ (.+)$""")
+private val HUD_BOOKMARK_ADDED_REGEX = Regex("""^已加标签 (.+)（共 (\d+) 个）$""")
+private val HUD_BOOKMARK_UPDATED_REGEX = Regex("""^已更新标签「(.+)」$""")
+private val HUD_BOOKMARK_DELETED_REGEX = Regex("""^已删除标签「(.+)」$""")
+private val HUD_MARKER_LOCATED_LABELED_REGEX = Regex("""^已定位到标签「(.+)」\((.+)\)$""")
+private val HUD_MARKER_LOCATED_TIME_REGEX = Regex("""^已定位到标签时刻 \((.+)\)$""")
+private val HUD_MARKER_PERSIST_FAIL_REGEX = Regex("""^(新增|重命名|删除)标签失败：请检查录制目录和标签文件后重试$""")
+private val ERR_DECODE_STREAM_REGEX = Regex("""^无法解码媒体流：(.+)$""")
+private val ERR_PLAYER_INIT_REGEX = Regex("""^播放器初始化失败：(.+)$""")
+
+/** 将 PlaybackController / PlaybackModel 发出的中文提示与错误按当前界面语言本地化，保持内核与单测字符串契约不变。 */
+internal fun localizePlayerControllerText(language: AppLanguage, raw: String): String {
+    if (language == AppLanguage.ZH_CN) return raw
+    HUD_AB_START_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已标记起点 A {0}（播到目标点再按一次定终点 B）", m.groupValues[1])
+    }
+    HUD_AB_END_BEFORE_START_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "终点需在起点 {0} 之后", m.groupValues[1])
+    }
+    HUD_AB_ENABLED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "AB 循环已开启：{0} ~ {1}", m.groupValues[1], m.groupValues[2])
+    }
+    HUD_BOOKMARK_ADDED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已加标签 {0}（共 {1} 个）", m.groupValues[1], m.groupValues[2])
+    }
+    HUD_BOOKMARK_UPDATED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已更新标签「{0}」", m.groupValues[1])
+    }
+    HUD_BOOKMARK_DELETED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已删除标签「{0}」", m.groupValues[1])
+    }
+    HUD_MARKER_LOCATED_LABELED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已定位到标签「{0}」({1})", m.groupValues[1], m.groupValues[2])
+    }
+    HUD_MARKER_LOCATED_TIME_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已定位到标签时刻 ({0})", m.groupValues[1])
+    }
+    HUD_MARKER_PERSIST_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "{0}标签失败：请检查录制目录和标签文件后重试",
+            I18nCatalog.tr(language, m.groupValues[1]),
+        )
+    }
+    ERR_DECODE_STREAM_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "无法解码媒体流：{0}", m.groupValues[1])
+    }
+    ERR_PLAYER_INIT_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "播放器初始化失败：{0}", m.groupValues[1])
+    }
+    return I18nCatalog.tr(language, raw)
 }
 
 /** 分段表提供原始起点；播放与切片按实际探测时长累计媒体起点。 */

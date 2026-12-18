@@ -113,6 +113,10 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.SubtitleStyleEditorFields
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.theme.AppDimens
@@ -414,7 +418,7 @@ fun InspectorPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "属性",
+                    text = tr("属性"),
                     color = EditorColors.TextPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -422,7 +426,7 @@ fun InspectorPanel(
                 if (onCollapse != null) {
                     val collapseInteraction = remember { MutableInteractionSource() }
                     val collapseHovered by collapseInteraction.collectIsHoveredAsState()
-                    AppTooltip("折叠属性检视栏（扩大预览与时间线空间）") {
+                    AppTooltip(tr("折叠属性检视栏（扩大预览与时间线空间）")) {
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
@@ -441,7 +445,7 @@ fun InspectorPanel(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.LastPage,
-                                contentDescription = "折叠属性检视栏",
+                                contentDescription = tr("折叠属性检视栏"),
                                 tint = if (collapseHovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
                                 modifier = Modifier.size(14.dp),
                             )
@@ -467,8 +471,13 @@ fun InspectorPanel(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     InspectorTab.entries.forEach { tab ->
+                        val tabLabel = when (tab) {
+                            InspectorTab.CLIP -> tr("片段")
+                            InspectorTab.OVERLAY -> tr("字幕弹幕")
+                            InspectorTab.EXPORT -> tr("导出")
+                        }
                         InspectorTabPill(
-                            label = tab.label,
+                            label = tabLabel,
                             selected = currentTab == tab,
                             onClick = {
                                 currentTab = tab
@@ -660,22 +669,22 @@ private fun OverlayInspectorTab(
 ) {
     InspectorCardGroup {
         InfoRow(
-            "时间线字幕",
+            tr("时间线字幕"),
             when {
-                subtitlesStale -> "${subtitleCues.size} 条（已失效，待重识）"
-                subtitleCues.isEmpty() -> "暂无字幕"
-                else -> "${subtitleCues.size} 条"
+                subtitlesStale -> tr("{0} 条（已失效，待重识）", subtitleCues.size)
+                subtitleCues.isEmpty() -> tr("暂无字幕")
+                else -> tr("{0} 条", subtitleCues.size)
             },
         )
         InspectorHairline()
-        InfoRow("样式状态", if (subtitleStyleDirty) "待保存修改" else "已同步全局")
+        InfoRow(tr("样式状态"), if (subtitleStyleDirty) tr("待保存修改") else tr("已同步全局"))
     }
 
     Text(
         text = if (showSubtitlesPreview) {
-            "支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。"
+            tr("支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。")
         } else {
-            "当前预览已关闭「字幕」叠加层，可在顶栏开启「字幕」查看实时样式效果。"
+            tr("当前预览已关闭「字幕」叠加层，可在顶栏开启「字幕」查看实时样式效果。")
         },
         color = if (showSubtitlesPreview) EditorColors.TextSecondary else EditorColors.Warning,
         fontSize = 12.sp,
@@ -692,23 +701,23 @@ private fun OverlayInspectorTab(
         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AppTooltip("恢复字幕默认样式") {
+        AppTooltip(tr("恢复字幕默认样式")) {
             DesktopSecondaryButton(
                 onClick = onResetSubtitleStyle,
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.weight(1f).height(32.dp),
             ) {
-                Text("恢复默认", fontSize = 12.sp, maxLines = 1)
+                Text(tr("恢复默认"), fontSize = 12.sp, maxLines = 1)
             }
         }
-        AppTooltip("将字幕样式保存到全局配置") {
+        AppTooltip(tr("将字幕样式保存到全局配置")) {
             DesktopPrimaryButton(
                 onClick = onSaveSubtitleStyle,
                 enabled = subtitleStyleDirty,
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.weight(1f).height(32.dp),
             ) {
-                Text(if (subtitleStyleDirty) "保存样式" else "已保存", fontSize = 12.sp, maxLines = 1)
+                Text(if (subtitleStyleDirty) tr("保存样式") else tr("已保存"), fontSize = 12.sp, maxLines = 1)
             }
         }
     }
@@ -723,9 +732,9 @@ private fun OverlayInspectorTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text("弹幕样式与过滤", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(tr("弹幕样式与过滤"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        text = "字号 ${(cleanDanmakuStyle.fontScale * 100f).roundToInt()}% · 过滤 $filterCount 项",
+                        text = tr("字号 {0}% · 过滤 {1} 项", (cleanDanmakuStyle.fontScale * 100f).roundToInt(), filterCount),
                         color = EditorColors.TextSecondary,
                         fontSize = 12.sp,
                         style = TabularNumberStyle,
@@ -734,12 +743,12 @@ private fun OverlayInspectorTab(
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (cleanDanmakuStyle.displayMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM && onStartChatAdjust != null) {
                         InspectorChip(
-                            label = if (chatAdjusting) "完成调位" else "调位置",
+                            label = if (chatAdjusting) tr("完成调位") else tr("调位置"),
                             selected = chatAdjusting,
                             onClick = onStartChatAdjust,
                         )
                     }
-                    InspectorChip(label = "调整", selected = false, onClick = onOpenDanmakuSettings)
+                    InspectorChip(label = tr("调整"), selected = false, onClick = onOpenDanmakuSettings)
                 }
             }
             InspectorHairline()
@@ -750,14 +759,14 @@ private fun OverlayInspectorTab(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text("导出压制设置", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(tr("导出压制设置"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    text = if (burnDanmaku) "已开启弹幕烧录（在导出页管理）" else "字幕导出模式与弹幕烧录统一在导出页配置",
+                    text = if (burnDanmaku) tr("已开启弹幕烧录（在导出页管理）") else tr("字幕导出模式与弹幕烧录统一在导出页配置"),
                     color = EditorColors.TextSecondary,
                     fontSize = 12.sp,
                 )
             }
-            InspectorChip(label = "去导出页", selected = false, onClick = onGoToExportTab)
+            InspectorChip(label = tr("去导出页"), selected = false, onClick = onGoToExportTab)
         }
     }
 }
@@ -780,6 +789,7 @@ private fun ExportInspectorTab(
     onOpenDanmakuSettings: (() -> Unit)?,
     onGoToOverlayTab: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val hasValidExportRange = exportMarkedRangeOnly && exportMarkInMs != null &&
         exportMarkOutMs != null && exportMarkOutMs > exportMarkInMs
     val currentMode = exportOptions.subtitleMode?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
@@ -787,24 +797,24 @@ private fun ExportInspectorTab(
     val normalizedGlobalHw = globalHardwareAcceleration?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
     val effectiveHw = currentHw ?: normalizedGlobalHw ?: "auto"
     val gpuEnabled = effectiveHw != "none"
-    val globalHwLabel = hardwareAccelerationLabel(normalizedGlobalHw)
+    val globalHwLabel = hardwareAccelerationLabel(language, normalizedGlobalHw)
     val gpuSubtitle = when {
         currentHw == null && normalizedGlobalHw == "none" ->
-            "跟随系统设置 (CPU x264)，未启用 GPU 加速"
+            tr("跟随系统设置 (CPU x264)，未启用 GPU 加速")
         currentHw == null && normalizedGlobalHw != null ->
-            "跟随系统设置 ($globalHwLabel)，不可用时自动回退 CPU x264"
+            tr("跟随系统设置 ({0})，不可用时自动回退 CPU x264", globalHwLabel)
         currentHw == null ->
-            "跟随系统设置 (默认自动探测)，不可用时自动回退 CPU x264"
+            tr("跟随系统设置 (默认自动探测)，不可用时自动回退 CPU x264")
         gpuEnabled ->
-            "硬件编码不可用时自动回退 CPU x264"
+            tr("硬件编码不可用时自动回退 CPU x264")
         else ->
-            "已切为仅 CPU (x264) 软件编码"
+            tr("已切为仅 CPU (x264) 软件编码")
     }
 
     if (hasValidExportRange) {
         InspectorCardGroup {
             Text(
-                text = "仅导出标记区间 ${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}（原草稿保持完整）",
+                text = tr("仅导出标记区间 {0} – {1}（原草稿保持完整）", exportRangeTimecode(exportMarkInMs!!), exportRangeTimecode(exportMarkOutMs!!)),
                 color = EditorColors.Accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -815,7 +825,7 @@ private fun ExportInspectorTab(
                 contentPadding = PaddingValues(horizontal = 10.dp),
                 modifier = Modifier.fillMaxWidth().height(30.dp),
             ) {
-                Text("清除区间，改为导出整条时间轴", fontSize = 12.sp, maxLines = 1)
+                Text(tr("清除区间，改为导出整条时间轴"), fontSize = 12.sp, maxLines = 1)
             }
         }
     }
@@ -828,20 +838,20 @@ private fun ExportInspectorTab(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "字幕导出模式",
+                text = tr("字幕导出模式"),
                 color = EditorColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
-            InspectorChip(label = "字幕样式", selected = false, onClick = onGoToOverlayTab)
+            InspectorChip(label = tr("字幕样式"), selected = false, onClick = onGoToOverlayTab)
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            SUBTITLE_EXPORT_MODES.forEach { (modeKey, modeLabel) ->
+            SUBTITLE_EXPORT_MODES.forEach { (modeKey, _) ->
                 InspectorOptionChip(
-                    label = modeLabel,
+                    label = localizeSubtitleExportMode(language, modeKey),
                     selected = currentMode == modeKey,
                     onClick = { onExportOptionsChange(exportOptions.copy(subtitleMode = modeKey)) },
                 )
@@ -849,15 +859,15 @@ private fun ExportInspectorTab(
         }
         Text(
             text = when {
-                subtitlesStale -> "时间线已手动调整，现有字幕已失效；导出将自动跳过字幕，请先在「剪口播」重新识别"
-                currentMode == "none" -> "不导出字幕轨道，也不生成外挂 SRT"
-                currentMode == "soft" -> "内嵌可开关软字幕轨道，并附带同名 .srt"
+                subtitlesStale -> tr("时间线已手动调整，现有字幕已失效；导出将自动跳过字幕，请先在「剪口播」重新识别")
+                currentMode == "none" -> tr("不导出字幕轨道，也不生成外挂 SRT")
+                currentMode == "soft" -> tr("内嵌可开关软字幕轨道，并附带同名 .srt")
                 currentMode == "burn" -> if (subtitleCues.isEmpty()) {
-                    "硬压制模式：当前时间线暂无字幕，导出时将自动跳过"
+                    tr("硬压制模式：当前时间线暂无字幕，导出时将自动跳过")
                 } else {
-                    "按当前字幕样式硬压制到视频画面（共 ${subtitleCues.size} 条）"
+                    tr("按当前字幕样式硬压制到视频画面（共 {0} 条）", subtitleCues.size)
                 }
-                else -> "跟随系统设置中的「剪辑成片字幕」偏好"
+                else -> tr("跟随系统设置中的「剪辑成片字幕」偏好")
             },
             color = if (subtitlesStale) EditorColors.Warning else EditorColors.TextSecondary,
             fontSize = 12.sp,
@@ -868,8 +878,8 @@ private fun ExportInspectorTab(
     // 2. 高能弹幕压制
     InspectorCardGroup {
         InspectorSwitchRow(
-            title = "烧录高能弹幕",
-            subtitle = "将时间轴投影的弹幕压制进成片画面",
+            title = tr("烧录高能弹幕"),
+            subtitle = tr("将时间轴投影的弹幕压制进成片画面"),
             checked = exportOptions.burnDanmaku,
             onCheckedChange = { onExportOptionsChange(exportOptions.copy(burnDanmaku = it)) },
         )
@@ -878,7 +888,7 @@ private fun ExportInspectorTab(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                InspectorChip(label = "调整弹幕样式与过滤", selected = false, onClick = onOpenDanmakuSettings)
+                InspectorChip(label = tr("调整弹幕样式与过滤"), selected = false, onClick = onOpenDanmakuSettings)
             }
         }
         AnimatedVisibility(
@@ -889,20 +899,20 @@ private fun ExportInspectorTab(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InspectorHairline()
                 InspectorSwitchRow(
-                    title = "包含普通弹幕",
+                    title = tr("包含普通弹幕"),
                     subtitle = null,
                     checked = exportOptions.includeNormalDanmaku,
                     onCheckedChange = { onExportOptionsChange(exportOptions.copy(includeNormalDanmaku = it)) },
                 )
                 InspectorSwitchRow(
-                    title = "包含醒目留言 (SC)",
+                    title = tr("包含醒目留言 (SC)"),
                     subtitle = null,
                     checked = exportOptions.includeSuperChat,
                     onCheckedChange = { onExportOptionsChange(exportOptions.copy(includeSuperChat = it)) },
                 )
                 InspectorSwitchRow(
-                    title = "压制礼物横幅",
-                    subtitle = "显示符合条件的 B站礼物与大航海横幅（SC 仍由上方开关控制）",
+                    title = tr("压制礼物横幅"),
+                    subtitle = tr("显示符合条件的 B站礼物与大航海横幅（SC 仍由上方开关控制）"),
                     checked = exportOptions.burnGiftBanners,
                     onCheckedChange = { onExportOptionsChange(exportOptions.copy(burnGiftBanners = it)) },
                 )
@@ -913,7 +923,7 @@ private fun ExportInspectorTab(
     // 3. GPU 加速开关与通道选择
     InspectorCardGroup {
         InspectorSwitchRow(
-            title = "GPU 硬件加速",
+            title = tr("GPU 硬件加速"),
             subtitle = gpuSubtitle,
             checked = gpuEnabled,
             onCheckedChange = { enabled ->
@@ -930,7 +940,7 @@ private fun ExportInspectorTab(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 InspectorHairline()
                 Text(
-                    text = "编码后端",
+                    text = tr("编码后端"),
                     color = EditorColors.TextSecondary,
                     fontSize = 12.sp,
                 )
@@ -939,8 +949,13 @@ private fun ExportInspectorTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     GPU_EXPORT_CHANNELS.forEach { (hwKey, hwLabel) ->
+                        val chipLabel = when (hwKey) {
+                            null -> tr("跟随全局")
+                            "auto" -> tr("自动探测")
+                            else -> hwLabel
+                        }
                         InspectorOptionChip(
-                            label = hwLabel,
+                            label = chipLabel,
                             selected = currentHw == hwKey,
                             onClick = { onExportOptionsChange(exportOptions.copy(hardwareAcceleration = hwKey)) },
                         )
@@ -951,50 +966,51 @@ private fun ExportInspectorTab(
     }
 
     // 4. 导出摘要
-    val modeSummary = SUBTITLE_EXPORT_MODES.firstOrNull { it.first == currentMode }?.second ?: "跟随全局"
+    val modeSummary = localizeSubtitleExportMode(language, currentMode)
     val selectedDanmakuTypes = buildList {
-        if (exportOptions.includeNormalDanmaku) add("普通弹幕")
+        if (exportOptions.includeNormalDanmaku) add(tr("普通弹幕"))
         if (exportOptions.includeSuperChat) add("SC")
-        if (exportOptions.burnGiftBanners) add("礼物横幅")
+        if (exportOptions.burnGiftBanners) add(tr("礼物横幅"))
     }
     val hasSelectedDanmakuType = selectedDanmakuTypes.isNotEmpty()
     val danmakuSummary = when {
-        !exportOptions.burnDanmaku -> "关闭"
+        !exportOptions.burnDanmaku -> tr("关闭")
         hasSelectedDanmakuType -> selectedDanmakuTypes.joinToString(" + ")
-        else -> "未选类型"
+        else -> tr("未选类型")
     }
-    val exportBlockingReason = clipExportBlockingReason(exportOptions)
+    val exportBlockingReason = clipExportBlockingReason(exportOptions, language)
     val exportEnabled = canExport && exportBlockingReason == null
     val hwSummary = when (currentHw) {
         "none" -> "CPU (x264)"
-        null -> if (normalizedGlobalHw != null) "跟随全局 ($globalHwLabel)" else "跟随全局"
+        null -> if (normalizedGlobalHw != null) tr("跟随全局 ({0})", globalHwLabel) else tr("跟随全局")
+        "auto" -> tr("自动探测")
         else -> GPU_EXPORT_CHANNELS.firstOrNull { it.first == currentHw }?.second ?: currentHw.uppercase(Locale.ROOT)
     }
 
     InspectorCardGroup {
-        InfoRow("成片片段", "${segments.size} 段")
+        InfoRow(tr("成片片段"), tr("{0} 段", segments.size))
         InspectorHairline()
         InfoRow(
-            "成片总时长",
+            tr("成片总时长"),
             timecode(if (hasValidExportRange) exportMarkOutMs!! - exportMarkInMs!! else totalDurationMs(segments)),
         )
         InspectorHairline()
-        InfoRow("字幕方案", modeSummary)
+        InfoRow(tr("字幕方案"), modeSummary)
         InspectorHairline()
-        InfoRow("弹幕压制", danmakuSummary)
+        InfoRow(tr("弹幕压制"), danmakuSummary)
         if (exportOptions.burnDanmaku && !hasSelectedDanmakuType) {
             Text(
-                text = "请至少选择普通弹幕、SC 或礼物横幅中的一项。",
+                text = tr("请至少选择普通弹幕、SC 或礼物横幅中的一项。"),
                 color = EditorColors.Danger,
                 fontSize = 12.sp,
             )
         }
         if (hasValidExportRange) {
             InspectorHairline()
-            InfoRow("导出范围", "${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}")
+            InfoRow(tr("导出范围"), "${exportRangeTimecode(exportMarkInMs!!)} – ${exportRangeTimecode(exportMarkOutMs!!)}")
         }
         InspectorHairline()
-        InfoRow("编码通道", hwSummary)
+        InfoRow(tr("编码通道"), hwSummary)
     }
 
     DesktopPrimaryButton(
@@ -1005,19 +1021,26 @@ private fun ExportInspectorTab(
     ) {
         Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(6.dp))
-        Text("导出成片", fontSize = 12.sp, maxLines = 1)
+        Text(tr("导出成片"), fontSize = 12.sp, maxLines = 1)
     }
 }
 
 private fun exportRangeTimecode(millis: Long): String =
     TimelineMetrics.formatRulerLabel(millis)
 
-private fun hardwareAccelerationLabel(hw: String?): String = when (hw) {
+private fun localizeSubtitleExportMode(language: AppLanguage, modeKey: String?): String = when (modeKey) {
+    "none" -> I18nCatalog.tr(language, "不导出")
+    "soft" -> I18nCatalog.tr(language, "软字幕")
+    "burn" -> I18nCatalog.tr(language, "硬压制")
+    else -> I18nCatalog.tr(language, "跟随全局")
+}
+
+private fun hardwareAccelerationLabel(language: AppLanguage, hw: String?): String = when (hw) {
     "none" -> "CPU x264"
     "nvenc" -> "NVENC"
     "qsv" -> "QSV"
     "amf" -> "AMF"
-    "auto", null -> "自动探测"
+    "auto", null -> I18nCatalog.tr(language, "自动探测")
     else -> hw.uppercase(Locale.ROOT)
 }
 
@@ -1110,14 +1133,14 @@ private fun InspectorSwitchRow(
 private fun EmptyState(segments: List<ClipSegment>) {
     val total = totalDurationMs(segments)
     InspectorCardGroup {
-        InfoRow("状态", "未选中片段")
+        InfoRow(tr("状态"), tr("未选中片段"))
         InspectorHairline()
-        InfoRow("段数", "${segments.size}")
+        InfoRow(tr("段数"), "${segments.size}")
         InspectorHairline()
-        InfoRow("总时长", timecode(total))
+        InfoRow(tr("总时长"), timecode(total))
     }
     Text(
-        text = "单击时间线上的片段即可查看与精调区间、音量、倍速等参数。",
+        text = tr("单击时间线上的片段即可查看与精调区间、音量、倍速等参数。"),
         color = EditorColors.TextSecondary,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -1141,7 +1164,7 @@ private fun BatchSelectionCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "已选 $selectedCount 段",
+                text = tr("已选 {0} 段", selectedCount),
                 color = EditorColors.Accent,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1149,7 +1172,7 @@ private fun BatchSelectionCard(
             )
             if (onClearMultiSelect != null) {
                 InspectorChip(
-                    label = "取消多选",
+                    label = tr("取消多选"),
                     selected = false,
                     onClick = onClearMultiSelect,
                 )
@@ -1161,15 +1184,15 @@ private fun BatchSelectionCard(
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (onBatchMute != null) {
-                InspectorChip(label = "批量静音 (M)", selected = false, onClick = onBatchMute)
+                InspectorChip(label = tr("批量静音 (M)"), selected = false, onClick = onBatchMute)
             }
             if (onBatchDisable != null) {
-                InspectorChip(label = "批量隐藏 (V)", selected = false, onClick = onBatchDisable)
+                InspectorChip(label = tr("批量隐藏 (V)"), selected = false, onClick = onBatchDisable)
             }
             if (onBatchDuplicate != null) {
-                InspectorChip(label = "批量复制 (Ctrl+D)", selected = false, onClick = onBatchDuplicate)
+                InspectorChip(label = tr("批量复制 (Ctrl+D)"), selected = false, onClick = onBatchDuplicate)
             }
-            InspectorChip(label = "批量删除 (Del)", selected = false, onClick = onBatchDelete)
+            InspectorChip(label = tr("批量删除 (Del)"), selected = false, onClick = onBatchDelete)
         }
     }
 }
@@ -1204,21 +1227,24 @@ private fun SegmentDetails(
 ) {
     // 1. 片段核心摘要置顶：无需滑到底部即可核对段位、时长与素材区间
     InspectorCardGroup {
-        InfoRow("片段 · 类型", "第 ${index + 1}/$totalCount 段 · ${if (segment is ClipSegment.Still) "图片" else "视频"}")
+        InfoRow(
+            tr("片段 · 类型"),
+            tr("第 {0}/{1} 段 · {2}", index + 1, totalCount, if (segment is ClipSegment.Still) tr("图片") else tr("视频")),
+        )
         InspectorHairline()
-        InfoRow("成片时长", String.format(Locale.ROOT, "%.2f 秒", segment.durationMillis / 1000.0))
+        InfoRow(tr("成片时长"), tr("{0} 秒", String.format(Locale.ROOT, "%.2f", segment.durationMillis / 1000.0)))
         InspectorHairline()
-        InfoRow("时间线起点", timecode(offsetMs))
+        InfoRow(tr("时间线起点"), timecode(offsetMs))
         if (segment is ClipSegment.Video) {
             InspectorHairline()
             InfoBlockRow(
-                label = "素材区间",
+                label = tr("素材区间"),
                 value = "${formatVideoTrimTimecode(segment.inMillis)} → ${formatVideoTrimTimecode(segment.outMillis)}",
             )
         }
         if (!materialLabel.isNullOrBlank()) {
             InspectorHairline()
-            InfoRow("素材", materialLabel)
+            InfoRow(tr("素材"), materialLabel)
         }
     }
 
@@ -1231,8 +1257,8 @@ private fun SegmentDetails(
             if (onSplit != null) {
                 InspectorMiniAction(
                     icon = Icons.Default.ContentCut,
-                    label = "分割",
-                    tooltip = "在播放头处分割 (S)",
+                    label = tr("分割"),
+                    tooltip = tr("在播放头处分割 (S)"),
                     enabled = canSplit,
                     onClick = onSplit,
                     modifier = Modifier.weight(1f),
@@ -1241,8 +1267,8 @@ private fun SegmentDetails(
             if (onMoveLeft != null) {
                 InspectorMiniAction(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    label = "前移",
-                    tooltip = "将当前片段向前移动一位",
+                    label = tr("前移"),
+                    tooltip = tr("将当前片段向前移动一位"),
                     enabled = index > 0,
                     onClick = onMoveLeft,
                     modifier = Modifier.weight(1f),
@@ -1251,8 +1277,8 @@ private fun SegmentDetails(
             if (onMoveRight != null) {
                 InspectorMiniAction(
                     icon = Icons.AutoMirrored.Filled.ArrowForward,
-                    label = "后移",
-                    tooltip = "将当前片段向后移动一位",
+                    label = tr("后移"),
+                    tooltip = tr("将当前片段向后移动一位"),
                     enabled = index < totalCount - 1,
                     onClick = onMoveRight,
                     modifier = Modifier.weight(1f),
@@ -1292,20 +1318,20 @@ private fun SegmentDetails(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("音量", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr("音量"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = if (shownMuted) "已静音" else "${(shownVol * 100f).roundToInt()}%",
+                                text = if (shownMuted) tr("已静音") else "${(shownVol * 100f).roundToInt()}%",
                                 color = if (shownMuted) EditorColors.Danger else EditorColors.Accent,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 style = TabularNumberStyle,
                             )
                             if (shownMuted || abs(shownVol - 1f) > 0.01f) {
-                                AppTooltip("重置为 100% 音量") {
+                                AppTooltip(tr("重置为 100% 音量")) {
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
@@ -1322,14 +1348,14 @@ private fun SegmentDetails(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Refresh,
-                                            contentDescription = "重置音量",
+                                            contentDescription = tr("重置音量"),
                                             tint = EditorColors.TextSecondary,
                                             modifier = Modifier.size(12.dp),
                                         )
                                     }
                                 }
                             }
-                            AppTooltip(if (shownMuted) "取消静音 (M)" else "静音当前片段 (M)") {
+                            AppTooltip(if (shownMuted) tr("取消静音 (M)") else tr("静音当前片段 (M)")) {
                                 Box(
                                     modifier = Modifier
                                         .size(24.dp)
@@ -1350,7 +1376,7 @@ private fun SegmentDetails(
                                 ) {
                                     Icon(
                                         imageVector = if (shownMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                        contentDescription = if (shownMuted) "取消静音" else "静音",
+                                        contentDescription = if (shownMuted) tr("取消静音") else tr("静音"),
                                         tint = if (shownMuted) EditorColors.Danger else EditorColors.TextPrimary,
                                         modifier = Modifier.size(14.dp),
                                     )
@@ -1399,7 +1425,7 @@ private fun SegmentDetails(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("倍速", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr("倍速"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             text = formatSpeedLabel(segment.speed),
                             color = EditorColors.Accent,
@@ -1465,9 +1491,9 @@ private fun SegmentDetails(
                                 tint = if (segment.reversed) EditorColors.Accent else EditorColors.TextSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text("视频倒放", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("视频倒放"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("画面与音频从末尾向开头倒序播放", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                        Text(tr("画面与音频从末尾向开头倒序播放"), color = EditorColors.TextSecondary, fontSize = 12.sp)
                     }
                     DesktopSwitch(
                         checked = segment.reversed,
@@ -1495,9 +1521,9 @@ private fun SegmentDetails(
                                 tint = if (segment.disabled) EditorColors.Danger else EditorColors.TextSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
-                            Text("隐藏片段 (V)", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("隐藏片段 (V)"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Text("预览跳过且成片导出时自动排除", color = EditorColors.TextSecondary, fontSize = 12.sp)
+                        Text(tr("预览跳过且成片导出时自动排除"), color = EditorColors.TextSecondary, fontSize = 12.sp)
                     }
                     DesktopSwitch(
                         checked = segment.disabled,
@@ -1515,9 +1541,9 @@ private fun SegmentDetails(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("片段字幕", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("片段字幕"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (selectedSegmentHasSubtitles) "已有字幕" else "未识别",
+                    text = if (selectedSegmentHasSubtitles) tr("已有字幕") else tr("未识别"),
                     color = if (selectedSegmentHasSubtitles) EditorColors.Accent else EditorColors.TextSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -1529,8 +1555,8 @@ private fun SegmentDetails(
             ) {
                 InspectorMiniAction(
                     icon = Icons.Default.Subtitles,
-                    label = if (subtitleRecognizing) "识别中…" else "识别当前片段",
-                    tooltip = "直连内置语音引擎识别第 ${index + 1} 段（${timecode(segment.durationMillis)}），保留其余段已有字幕",
+                    label = if (subtitleRecognizing) tr("识别中…") else tr("识别当前片段"),
+                    tooltip = tr("直连内置语音引擎识别第 {0} 段（{1}），保留其余段已有字幕", index + 1, timecode(segment.durationMillis)),
                     enabled = !subtitleRecognizing,
                     onClick = { onRecognizeSegmentSubtitles(segment.id, false) },
                     modifier = Modifier.weight(1f),
@@ -1538,8 +1564,8 @@ private fun SegmentDetails(
                 if (selectedSegmentHasSubtitles) {
                     InspectorMiniAction(
                         icon = Icons.Default.Refresh,
-                        label = "重识",
-                        tooltip = "忽略缓存，重新识别第 ${index + 1} 段字幕",
+                        label = tr("重识"),
+                        tooltip = tr("忽略缓存，重新识别第 {0} 段字幕", index + 1),
                         enabled = !subtitleRecognizing,
                         onClick = { onRecognizeSegmentSubtitles(segment.id, true) },
                         modifier = Modifier.width(64.dp),
@@ -1550,10 +1576,13 @@ private fun SegmentDetails(
     }
 }
 
-internal fun clipExportBlockingReason(options: ClipExportOptions): String? {
+internal fun clipExportBlockingReason(
+    options: ClipExportOptions,
+    language: AppLanguage = AppLanguage.ZH_CN,
+): String? {
     if (!options.burnDanmaku) return null
     val hasType = options.includeNormalDanmaku || options.includeSuperChat || options.burnGiftBanners
-    return if (hasType) null else "已开启弹幕压制，请先在导出页勾选普通弹幕、SC 或礼物横幅中的至少一项"
+    return if (hasType) null else I18nCatalog.tr(language, "已开启弹幕压制，请先在导出页勾选普通弹幕、SC 或礼物横幅中的至少一项")
 }
 
 @Composable
@@ -1577,7 +1606,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.weight(1f).height(30.dp),
                 ) {
-                    Text("跳到此段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("跳到此段"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DesktopGhostButton(
                     onClick = onDelete,
@@ -1585,7 +1614,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.weight(1f).height(30.dp),
                 ) {
-                    Text("删除这一段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("删除这一段"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         } else {
@@ -1598,7 +1627,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.fillMaxWidth().height(28.dp),
                 ) {
-                    Text("跳到此段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("跳到此段"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DesktopGhostButton(
                     onClick = onDelete,
@@ -1606,7 +1635,7 @@ private fun InspectorFooterActions(
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     modifier = Modifier.fillMaxWidth().height(28.dp),
                 ) {
-                    Text("删除这一段", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(tr("删除这一段"), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1686,7 +1715,7 @@ private fun StillDurationSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "显示时长（秒）",
+                text = tr("显示时长（秒）"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = EditorColors.TextPrimary,
@@ -1795,7 +1824,7 @@ private fun StillDurationSection(
             },
         )
         Text(
-            text = "范围 ${ClipProject.MIN_STILL_MILLIS / 1000} 秒 .. ${ClipProject.MAX_STILL_MILLIS / 1000 / 60} 分钟（支持小数秒）",
+            text = tr("范围 {0} 秒 .. {1} 分钟（支持小数秒）", ClipProject.MIN_STILL_MILLIS / 1000, ClipProject.MAX_STILL_MILLIS / 1000 / 60),
             color = EditorColors.TextSecondary,
             fontSize = 12.sp,
             style = TabularNumberStyle,
@@ -1831,11 +1860,11 @@ private fun VideoTrimSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("区间精调", color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Text(tr("区间精调"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             if (onVideoResetTrimById != null && canResetTrim) {
-                AppTooltip("恢复到该素材完整起止范围") {
+                AppTooltip(tr("恢复到该素材完整起止范围")) {
                     InspectorChip(
-                        label = "恢复全长",
+                        label = tr("恢复全长"),
                         selected = false,
                         onClick = { onVideoResetTrimById(segment.id) },
                     )
@@ -1847,7 +1876,7 @@ private fun VideoTrimSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("步长", color = EditorColors.TextSecondary, fontSize = 12.sp)
+            Text(tr("步长"), color = EditorColors.TextSecondary, fontSize = 12.sp)
             Spacer(Modifier.weight(1f))
             VIDEO_TRIM_STEP_CHOICES.forEach { (ms, label) ->
                 InspectorChip(
@@ -1860,7 +1889,7 @@ private fun VideoTrimSection(
         }
         InspectorHairline()
         VideoTrimEdgeRow(
-            label = "入点",
+            label = tr("入点"),
             segment = segment,
             edge = TrimEdge.LEFT,
             valueMillis = segment.inMillis,
@@ -1871,7 +1900,7 @@ private fun VideoTrimSection(
             onFocusChanged = { inFocused = it },
         )
         VideoTrimEdgeRow(
-            label = "出点",
+            label = tr("出点"),
             segment = segment,
             edge = TrimEdge.RIGHT,
             valueMillis = segment.outMillis,
@@ -1882,7 +1911,7 @@ private fun VideoTrimSection(
             onFocusChanged = { outFocused = it },
         )
         Text(
-            text = "可直输秒数（如 12.5）或时间码（如 01:30）",
+            text = tr("可直输秒数（如 12.5）或时间码（如 01:30）"),
             color = EditorColors.TextSecondary,
             fontSize = 12.sp,
             style = TabularNumberStyle,

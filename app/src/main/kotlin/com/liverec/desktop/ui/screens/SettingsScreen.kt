@@ -116,6 +116,11 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.replay.ReplayRamPool
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.BilibiliQrDialog
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.MonitorStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.StatusColors
@@ -173,6 +178,7 @@ fun SettingsScreen(
     onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     val config by (configFlow ?: MonitorHost.config).collectAsState()
     val credentialRevision by Credentials.revision.collectAsState()
 
@@ -215,19 +221,19 @@ fun SettingsScreen(
             val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
             val activeTab = selectedTab
             val tabDescription = when (activeTab) {
-                SettingsTab.RECORDING -> "录制调度、分段、并发与即时回放"
-                SettingsTab.DANMAKU -> "弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则"
-                SettingsTab.SUBTITLE -> "内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存"
-                SettingsTab.AI -> "AI 爆点分析 · 敬请期待"
-                SettingsTab.STORAGE -> "管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速"
-                SettingsTab.PLATFORMS -> "管理直播平台登录凭据与跨端数据备份同步"
-                SettingsTab.GENERAL -> "播放器联动、桌面系统托盘行为、界面主题与实时运行日志"
+                SettingsTab.RECORDING -> tr("录制调度、分段、并发与即时回放")
+                SettingsTab.DANMAKU -> tr("弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则")
+                SettingsTab.SUBTITLE -> tr("内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存")
+                SettingsTab.AI -> tr("AI 爆点分析 · 敬请期待")
+                SettingsTab.STORAGE -> tr("管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速")
+                SettingsTab.PLATFORMS -> tr("管理直播平台登录凭据与跨端数据备份同步")
+                SettingsTab.GENERAL -> tr("播放器联动、桌面系统托盘行为、界面主题与实时运行日志")
             }
 
             Column(Modifier.fillMaxSize()) {
                 DesktopTopBar(
-                    title = "系统设置",
-                    subtitle = "${activeTab.title} · $tabDescription",
+                    title = tr("系统设置"),
+                    subtitle = "${tr(activeTab.title)} · $tabDescription",
                 )
 
                 // 居中单行胶囊分类条（宽度收拢至 780dp，保证整洁平铺不换行）
@@ -312,7 +318,7 @@ fun SettingsScreen(
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
-                                                text = tab.title,
+                                                text = tr(tab.title),
                                                 fontSize = 12.sp,
                                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                                 color = ink,
@@ -384,11 +390,17 @@ fun SettingsScreen(
                                             }
                                             detectedEncoder = enc
                                             failureMessage = null
-                                            snackbarMessage = "检测完成：${enc.displayName} (${enc.codecName})"
+                                            snackbarMessage = I18nCatalog.format(language, "检测完成：{0} ({1})", enc.displayName, enc.codecName)
                                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                             throw cancelled
                                         } catch (error: Exception) {
-                                            showFailure("硬件检测失败：${error.message ?: "请检查 FFmpeg 路径后重试"}")
+                                            showFailure(
+                                                I18nCatalog.format(
+                                                    language,
+                                                    "硬件检测失败：{0}",
+                                                    error.message ?: I18nCatalog.tr(language, "请检查 FFmpeg 路径后重试"),
+                                                ),
+                                            )
                                         } finally { probingGpu = false }
                                     }
                                 },
@@ -423,9 +435,11 @@ fun SettingsScreen(
                                                 is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
                                                 is UpdateCheckResult.AlreadyLatest -> {
                                                     failureMessage = null
-                                                    snackbarMessage = "当前已是最新版本 (${AppVersion.NAME})"
+                                                    snackbarMessage = I18nCatalog.format(language, "当前已是最新版本 ({0})", AppVersion.NAME)
                                                 }
-                                                is UpdateCheckResult.Failed -> showFailure("检查更新失败：${result.reason}。请稍后重试。")
+                                                is UpdateCheckResult.Failed -> showFailure(
+                                                    I18nCatalog.format(language, "检查更新失败：{0}。请稍后重试。", result.reason),
+                                                )
                                             }
                                         } finally { isCheckingUpdate = false }
                                     }
@@ -451,16 +465,17 @@ fun SettingsScreen(
             onSuccess = { cookie ->
                 Credentials.set(PlatformId.BILIBILI, cookie)
                 showBilibiliQrDialog = false
-                snackbarMessage = "Bilibili 扫码登录成功！"
+                snackbarMessage = I18nCatalog.tr(language, "Bilibili 扫码登录成功！")
             },
         )
     }
 
     // 手工设置 Cookie 弹窗
     showManualCookieDialog?.let { platform ->
+        val platformName = tr(platform.displayName)
         DesktopModalDialog(
             onDismissRequest = { showManualCookieDialog = null },
-            title = "设置 ${platform.displayName} 凭据 / Cookie",
+            title = tr("设置 {0} 凭据 / Cookie", platformName),
             width = 480.dp,
             showCloseButton = false,
             confirmButton = {
@@ -473,19 +488,19 @@ fun SettingsScreen(
                             Credentials.clear(platform)
                         }
                         showManualCookieDialog = null
-                        snackbarMessage = "已保存 ${platform.displayName} 凭据"
+                        snackbarMessage = I18nCatalog.format(language, "已保存 {0} 凭据", I18nCatalog.tr(language, platform.displayName))
                     },
                 ) {
-                    Text("保存")
+                    Text(tr("保存"))
                 }
             },
             dismissButton = {
                 DesktopSecondaryButton(onClick = { showManualCookieDialog = null }) {
-                    Text("取消")
+                    Text(tr("取消"))
                 }
             },
         ) {
-            Text("请直接粘贴完整 Cookie 字符串：", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            Text(tr("请直接粘贴完整 Cookie 字符串："), fontSize = 12.sp, color = AppleColors.LabelSecondary)
             SettingsCredentialInput(manualCookieText, { manualCookieText = it })
         }
     }
@@ -520,13 +535,13 @@ internal fun SettingsCategoryPicker(selected: SettingsTab, onSelect: (SettingsTa
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
         OutlinedButton(onClick = { expanded = true }, shape = AppDimens.RadiusControl) {
-            Text("分类：${selected.title}", fontSize = 13.sp, lineHeight = 19.sp)
+            Text(tr("分类：{0}", tr(selected.title)), fontSize = 13.sp, lineHeight = 19.sp)
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             SettingsTab.entries.forEach { tab ->
-                DropdownMenuItem(text = { Text(tab.title) },
+                DropdownMenuItem(text = { Text(tr(tab.title)) },
                     leadingIcon = { Icon(tab.icon, null, Modifier.size(18.dp)) },
                     onClick = { expanded = false; onSelect(tab) })
             }
@@ -558,13 +573,13 @@ internal fun SettingsFeedbackPanel(feedback: FeedbackMessage, onDismiss: () -> U
         ) {
             DesktopStatusBadge(
                 DesktopStatusModel(
-                    if (feedback.tone == DesktopFeedbackTone.Error) "操作未完成" else "操作提示",
+                    if (feedback.tone == DesktopFeedbackTone.Error) tr("操作未完成") else tr("操作提示"),
                     tone,
                     feedback.tone.icon,
                 ),
             )
             TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                Text("关闭提示", fontSize = 12.sp)
+                Text(tr("关闭提示"), fontSize = 12.sp)
             }
         }
         Text(
@@ -582,8 +597,8 @@ internal fun SettingsCredentialInput(value: String, onValueChange: (String) -> U
     DesktopTextField(
         value = value,
         onValueChange = onValueChange,
-        label = "凭据 / Cookie（已遮蔽）",
-        placeholder = "请粘贴完整 Cookie 字符串",
+        label = tr("凭据 / Cookie（已遮蔽）"),
+        placeholder = tr("请粘贴完整 Cookie 字符串"),
         singleLine = false,
         minLines = 4,
         maxLines = 6,
@@ -598,13 +613,15 @@ private fun RecordingSettingsTab(
     config: MonitorConfig,
     streamersFlow: StateFlow<List<Streamer>>? = null,
 ) {
+    val language = LocalAppLanguage.current
+    val ms = LocalAppStrings.current.monitor
     val streamers by (streamersFlow ?: MonitorHost.streamers).collectAsState()
     val customSegmentCount = remember(streamers) {
         streamers.count { it.segmentMinutes != SEGMENT_INHERIT }
     }
     SettingsSection(
-        title = "监控调度与分段策略",
-        subtitle = "管理房间开播轮询间隔、自动录制切片时长与并发任务上限",
+        title = tr("监控调度与分段策略"),
+        subtitle = tr("管理房间开播轮询间隔、自动录制切片时长与并发任务上限"),
         icon = Icons.Default.Tune,
     ) {
         // 轮询周期
@@ -614,9 +631,9 @@ private fun RecordingSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("开播检测轮询间隔", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("开播检测轮询间隔"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "每个主播之间串行轮询的时间间隔，越短越快感知开播，过短可能触发风控",
+                    tr("每个主播之间串行轮询的时间间隔，越短越快感知开播，过短可能触发风控"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -631,9 +648,9 @@ private fun RecordingSettingsTab(
                 unit = DurationUnit.SECONDS,
                 step = 5,
                 largeStep = 30,
-                labelFor = { formatCompactSecondsLabel(it) },
+                labelFor = { formatLocalizedCompactSeconds(it, ms) },
                 hintFor = { sec ->
-                    if (sec < 20) "轮询间隔低于 20 秒可能增加平台限流或风控风险" else null
+                    if (sec < 20) I18nCatalog.tr(language, "轮询间隔低于 20 秒可能增加平台限流或风控风险") else null
                 },
                 onSelect = { sec ->
                     MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = sec) }
@@ -651,15 +668,15 @@ private fun RecordingSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("全局默认分段时长", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("全局默认分段时长"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "单场直播连续录制时，仅按设定时长在关键帧切出新分段（不限单段大小）；选「不切割」则整场录为单个文件",
+                    tr("单场直播连续录制时，仅按设定时长在关键帧切出新分段（不限单段大小）；选「不切割」则整场录为单个文件"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
                 if (customSegmentCount > 0) {
                     Text(
-                        text = "当前有 $customSegmentCount 位主播单独设置了分段时长，全局修改不会覆盖它们",
+                        text = tr("当前有 {0} 位主播单独设置了分段时长，全局修改不会覆盖它们", customSegmentCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.WarningText,
                     )
@@ -675,7 +692,7 @@ private fun RecordingSettingsTab(
                 step = 5,
                 largeStep = 30,
                 customSeedValue = MonitorConfig.DEFAULT_SEGMENT_MINUTES,
-                labelFor = { formatSegmentMinutesLabel(it) },
+                labelFor = { formatLocalizedSegmentMinutes(it, ms) },
                 onSelect = { min ->
                     MonitorHost.store.updateConfig { it.copy(segmentMinutes = min) }
                 },
@@ -692,9 +709,9 @@ private fun RecordingSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("同时录制路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("同时录制路数"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "超出额度时排队；无限制不设软件上限，实际受网络与磁盘能力限制",
+                    tr("超出额度时排队；无限制不设软件上限，实际受网络与磁盘能力限制"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -704,7 +721,10 @@ private fun RecordingSettingsTab(
             DesktopDropdown(
                 options = recChoices,
                 selected = config.maxConcurrentRecordings,
-                labelFor = { if (it == MonitorConfig.UNLIMITED_CONCURRENCY) "无限制" else "$it 路" },
+                labelFor = {
+                    if (it == MonitorConfig.UNLIMITED_CONCURRENCY) I18nCatalog.tr(language, "无限制")
+                    else I18nCatalog.format(language, "{0} 路", it)
+                },
                 onSelect = { n ->
                     MonitorHost.store.updateConfig { it.copy(maxConcurrentRecordings = n) }
                 },
@@ -721,9 +741,9 @@ private fun RecordingSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("同时转换路数", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("同时转换路数"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "限制同时执行的转换任务；无限制会同时启动多个 FFmpeg，受 CPU、显存和磁盘能力限制",
+                    tr("限制同时执行的转换任务；无限制会同时启动多个 FFmpeg，受 CPU、显存和磁盘能力限制"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -733,7 +753,10 @@ private fun RecordingSettingsTab(
             DesktopDropdown(
                 options = convChoices,
                 selected = config.maxConcurrentConversions,
-                labelFor = { if (it == MonitorConfig.UNLIMITED_CONCURRENCY) "无限制" else "$it 路" },
+                labelFor = {
+                    if (it == MonitorConfig.UNLIMITED_CONCURRENCY) I18nCatalog.tr(language, "无限制")
+                    else I18nCatalog.format(language, "{0} 路", it)
+                },
                 onSelect = { n ->
                     MonitorHost.store.updateConfig { it.copy(maxConcurrentConversions = n) }
                 },
@@ -753,6 +776,8 @@ private fun InstantReplaySettings(
     onOpenStorageTab: () -> Unit = {},
     onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
+    val ms = LocalAppStrings.current.monitor
     val applyConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = onUpdateConfig ?: { transform ->
         MonitorHost.store.updateConfig(transform)
     }
@@ -787,8 +812,8 @@ private fun InstantReplaySettings(
     ) {
         // ---- 分区 1：即时回放 · 基础缓冲 ----
         SettingsSection(
-            title = "即时回放 · 基础缓冲",
-            subtitle = "像行车记录仪一样循环暂存最近画面，需要时再保存成正式视频",
+            title = tr("即时回放 · 基础缓冲"),
+            subtitle = tr("像行车记录仪一样循环暂存最近画面，需要时再保存成正式视频"),
             icon = Icons.Default.Replay,
             trailing = {
                 ReplayGuideButton(
@@ -798,8 +823,8 @@ private fun InstantReplaySettings(
             },
         ) {
             ReplaySettingRow(
-                label = "回溯缓存时长",
-                description = "后台持续保留最近几分钟画面，手动保存或前瞻抓拍都会完整带走这段前置画面（单主播可单独覆盖）",
+                label = tr("回溯缓存时长"),
+                description = tr("后台持续保留最近几分钟画面，手动保存或前瞻抓拍都会完整带走这段前置画面（单主播可单独覆盖）"),
             ) {
                 DesktopDurationPicker(
                     selected = config.replayDurationSeconds,
@@ -809,7 +834,7 @@ private fun InstantReplaySettings(
                     unit = DurationUnit.SECONDS,
                     step = 10,
                     largeStep = 60,
-                    labelFor = { formatReplayDurationLabel(it) },
+                    labelFor = { formatLocalizedReplayDuration(it, ms) },
                     onSelect = { seconds ->
                         applyConfig { it.copy(replayDurationSeconds = seconds) }
                     },
@@ -820,18 +845,18 @@ private fun InstantReplaySettings(
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
             ReplaySettingRow(
-                label = "缓冲存储方式",
+                label = tr("缓冲存储方式"),
                 description = when (config.replayBufferStorageMode) {
                     ReplayBufferStorageMode.DISK ->
-                        "每约 5 秒写入临时目录循环覆盖，几乎不占内存，适合长时间多路挂机"
+                        tr("每约 5 秒写入临时目录循环覆盖，几乎不占内存，适合长时间多路挂机")
                     ReplayBufferStorageMode.RAM ->
-                        "挂机全程 0 写盘，按上方回溯缓存时长保留画面；已内置自动防爆内存保护（本机安全上限约 ${Format.formatBytes(safeRamCeiling)}）"
+                        tr("挂机全程 0 写盘，按上方回溯缓存时长保留画面；已内置自动防爆内存保护（本机安全上限约 {0}）", Format.formatBytes(safeRamCeiling))
                 },
             ) {
                 DesktopSegmentedControl(
                     options = ReplayBufferStorageMode.entries,
                     selected = config.replayBufferStorageMode,
-                    labelFor = { it.displayName },
+                    labelFor = { I18nCatalog.tr(language, it.displayName) },
                     onSelect = { mode ->
                         applyConfig { it.copy(replayBufferStorageMode = mode) }
                     },
@@ -850,9 +875,9 @@ private fun InstantReplaySettings(
                 Text(
                     text = when (config.replayBufferStorageMode) {
                         ReplayBufferStorageMode.DISK ->
-                            "临时缓存放在录制目录同级的 LiveRecReplayBuffer，退出即清空；已保存回放归档在「录播媒体库」。"
+                            tr("临时缓存放在录制目录同级的 LiveRecReplayBuffer，退出即清空；已保存回放归档在「录播媒体库」。")
                         ReplayBufferStorageMode.RAM ->
-                            "当前为纯内存零写盘模式：挂机不读写硬盘，退出即自动释放内存；仅保存回放时临时封装 MP4 并归档在「录播媒体库」。"
+                            tr("当前为纯内存零写盘模式：挂机不读写硬盘，退出即自动释放内存；仅保存回放时临时封装 MP4 并归档在「录播媒体库」。")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
@@ -862,23 +887,23 @@ private fun InstantReplaySettings(
                     onClick = onOpenStorageTab,
                     modifier = Modifier.testTag("settings-replay-goto-storage"),
                 ) {
-                    Text("前往清理设置")
+                    Text(tr("前往清理设置"))
                 }
             }
         }
 
         // ---- 分区 2：手动抓拍与全局热键 ----
         SettingsSection(
-            title = "手动抓拍与全局热键",
-            subtitle = "通过后台快捷键或右键菜单，一键回溯过去画面或前瞻续录反应",
+            title = tr("手动抓拍与全局热键"),
+            subtitle = tr("通过后台快捷键或右键菜单，一键回溯过去画面或前瞻续录反应"),
             icon = Icons.Default.Save,
         ) {
             ReplaySettingRow(
-                label = "Windows 全局快捷键",
+                label = tr("Windows 全局快捷键"),
                 description = if (config.replayHotkeyEnabled) {
-                    "软件不在前台时也能一键保存回放（已内置 2.5 秒防手抖）"
+                    tr("软件不在前台时也能一键保存回放（已内置 2.5 秒防手抖）")
                 } else {
-                    "已关闭（当前按键：$formattedHotkey）；开启后后台也能一键保存"
+                    tr("已关闭（当前按键：{0}）；开启后后台也能一键保存", formattedHotkey)
                 },
             ) {
                 DesktopSwitch(
@@ -896,13 +921,13 @@ private fun InstantReplaySettings(
             ) {
                 SettingsSubPanel {
                     ReplaySettingRow(
-                        label = "按下热键时",
-                        description = "即时回溯：立刻存刚过去的回溯缓存；前瞻抓拍：存下回溯缓存并继续往后录一段反应",
+                        label = tr("按下热键时"),
+                        description = tr("即时回溯：立刻存刚过去的回溯缓存；前瞻抓拍：存下回溯缓存并继续往后录一段反应"),
                     ) {
                         DesktopSegmentedControl(
                             options = ReplayHotkeyAction.entries,
                             selected = config.replayHotkeyAction,
-                            labelFor = { it.displayName },
+                            labelFor = { I18nCatalog.tr(language, it.displayName) },
                             onSelect = { action ->
                                 applyConfig { it.copy(replayHotkeyAction = action) }
                             },
@@ -920,8 +945,8 @@ private fun InstantReplaySettings(
                             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
                             ManualForwardPostDurationRow(
                                 config = config,
-                                label = "前瞻抓拍往后续录",
-                                description = "按下热键或右键「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久",
+                                label = tr("前瞻抓拍往后续录"),
+                                description = tr("按下热键或右键「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久"),
                                 onUpdateConfig = applyConfig,
                             )
                         }
@@ -940,8 +965,8 @@ private fun InstantReplaySettings(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
                 ManualForwardPostDurationRow(
                     config = config,
-                    label = "右键前瞻抓拍往后续录",
-                    description = "右键主播卡片点「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久",
+                    label = tr("右键前瞻抓拍往后续录"),
+                    description = tr("右键主播卡片点「前瞻抓拍」时，保留当前回溯缓冲后继续往后录多久"),
                     onUpdateConfig = applyConfig,
                 )
             }
@@ -949,13 +974,13 @@ private fun InstantReplaySettings(
 
         // ---- 分区 3：弹幕刷屏自动抓拍 ----
         SettingsSection(
-            title = "弹幕刷屏自动抓拍",
-            subtitle = "弹幕突然暴涨时自动存下前后完整片段；每个直播间可在主播设置中单独调灵敏度",
+            title = tr("弹幕刷屏自动抓拍"),
+            subtitle = tr("弹幕突然暴涨时自动存下前后完整片段；每个直播间可在主播设置中单独调灵敏度"),
             icon = Icons.Default.LocalFireDepartment,
         ) {
             ReplaySettingRow(
-                label = "弹幕刷屏自动抓拍",
-                description = "开启后人不在电脑前也能自动抓高能名场面，可随时为单个直播间单独开关",
+                label = tr("弹幕刷屏自动抓拍"),
+                description = tr("开启后人不在电脑前也能自动抓高能名场面，可随时为单个直播间单独开关"),
             ) {
                 DesktopSwitch(
                     checked = config.replayAutoSaveOnDanmakuSurge,
@@ -995,7 +1020,7 @@ private fun InstantReplaySettings(
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
-                                text = "全局默认已关闭，以下共享参数当前仅对 $forcedOnSurgeRoomCount 个单独开启自动抓拍的直播间生效",
+                                text = tr("全局默认已关闭，以下共享参数当前仅对 {0} 个单独开启自动抓拍的直播间生效", forcedOnSurgeRoomCount),
                                 style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                                 color = AppleColors.LabelPrimary,
                                 modifier = Modifier.weight(1f),
@@ -1024,8 +1049,8 @@ private fun InstantReplaySettings(
                         label = "replay_default_surge_tune_border",
                     )
                     ReplaySettingRow(
-                        label = "全局默认触发条件",
-                        description = "${formatReplaySurgeParamsSummary(effectiveParams)} · 未单独设置的直播间均沿用此条件，可在编辑主播时逐房间调整",
+                        label = tr("全局默认触发条件"),
+                        description = tr("{0} · 未单独设置的直播间均沿用此条件，可在编辑主播时逐房间调整", formatLocalizedReplaySurgeSummary(effectiveParams, ms)),
                     ) {
                         Row(
                             modifier = Modifier
@@ -1052,7 +1077,7 @@ private fun InstantReplaySettings(
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = if (showSurgeDefaultTune) "收起参数" else "调整默认参数",
+                                text = if (showSurgeDefaultTune) tr("收起参数") else tr("调整默认参数"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (showSurgeDefaultTune) AppleColors.Accent else AppleColors.LabelPrimary,
@@ -1090,9 +1115,9 @@ private fun InstantReplaySettings(
                             },
                             canReset = effectiveParams != standardDefaults,
                             tagPrefix = "settings-replay-surge",
-                            headerTitle = "全局默认灵敏度参数",
-                            headerSubtitle = "仅作用于未单独调整灵敏度的直播间；推荐直接在对应主播的设置弹窗里微调",
-                            resetLabel = "恢复默认",
+                            headerTitle = tr("全局默认灵敏度参数"),
+                            headerSubtitle = tr("仅作用于未单独调整灵敏度的直播间；推荐直接在对应主播的设置弹窗里微调"),
+                            resetLabel = tr("恢复默认"),
                             framed = false,
                         )
                     }
@@ -1100,8 +1125,8 @@ private fun InstantReplaySettings(
                     HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
                     ReplaySettingRow(
-                        label = "自动抓拍前后时长",
-                        description = "检测到刷屏瞬间时，往前截取铺垫、往后继续接住观众完整反应",
+                        label = tr("自动抓拍前后时长"),
+                        description = tr("检测到刷屏瞬间时，往前截取铺垫、往后继续接住观众完整反应"),
                     ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1112,7 +1137,7 @@ private fun InstantReplaySettings(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "前",
+                                    text = tr("前"),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = AppleColors.LabelSecondary,
@@ -1126,10 +1151,21 @@ private fun InstantReplaySettings(
                                     step = 5,
                                     largeStep = 30,
                                     customSeedValue = MonitorConfig.DEFAULT_REPLAY_SURGE_PRE_SECONDS,
-                                    labelFor = { formatReplaySurgePreLabel(it) },
+                                    labelFor = { seconds ->
+                                        val clean = sanitizeReplaySurgePreSeconds(seconds)
+                                        if (clean == MonitorConfig.REPLAY_SURGE_PRE_FOLLOW_WINDOW) {
+                                            I18nCatalog.tr(language, "跟随回溯时长")
+                                        } else {
+                                            formatLocalizedReplaySpanSeconds(clean, ms)
+                                        }
+                                    },
                                     hintFor = { sec ->
                                         if (sec > config.replayDurationSeconds) {
-                                            "超过全局回溯缓存（${formatReplayDurationLabel(config.replayDurationSeconds)}），实际不超过该房间缓存上限"
+                                            I18nCatalog.format(
+                                                language,
+                                                "超过全局回溯缓存（{0}），实际不超过该房间缓存上限",
+                                                formatLocalizedReplayDuration(config.replayDurationSeconds, ms),
+                                            )
                                         } else null
                                     },
                                     onSelect = { seconds ->
@@ -1143,7 +1179,7 @@ private fun InstantReplaySettings(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "后",
+                                    text = tr("后"),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = AppleColors.LabelSecondary,
@@ -1157,7 +1193,11 @@ private fun InstantReplaySettings(
                                     step = 5,
                                     largeStep = 15,
                                     customSeedValue = MonitorConfig.DEFAULT_REPLAY_SURGE_POST_SECONDS,
-                                    labelFor = { formatReplaySurgePostLabel(it) },
+                                    labelFor = { seconds ->
+                                        val clean = sanitizeReplaySurgePostSeconds(seconds)
+                                        if (clean == 0) I18nCatalog.tr(language, "不续录")
+                                        else formatLocalizedReplaySpanSeconds(clean, ms)
+                                    },
                                     onSelect = { seconds ->
                                         applyConfig {
                                             it.copy(
@@ -1189,9 +1229,21 @@ private fun InstantReplaySettings(
             }
             val onCount = flags.count { it }
             val totalCount = flags.size
-            "智能辅助 $onCount/$totalCount 项开启 · 防重复间隔 ${formatReplaySurgeCooldownLabel(config.replaySurgeCooldownSeconds)} · 连存接续${if (config.replayManualIncrementalSave) "已开启" else "已关闭"}"
+            val cooldownText = formatLocalizedCompactSeconds(
+                sanitizeReplaySurgeCooldownSeconds(config.replaySurgeCooldownSeconds),
+                ms,
+            )
+            if (config.replayManualIncrementalSave) {
+                tr("智能辅助 {0}/{1} 项开启 · 防重复间隔 {2} · 连存接续已开启", onCount, totalCount, cooldownText)
+            } else {
+                tr("智能辅助 {0}/{1} 项开启 · 防重复间隔 {2} · 连存接续已关闭", onCount, totalCount, cooldownText)
+            }
         } else {
-            "手动连存自动接续${if (config.replayManualIncrementalSave) "已开启" else "已关闭"}"
+            if (config.replayManualIncrementalSave) {
+                tr("手动连存自动接续已开启")
+            } else {
+                tr("手动连存自动接续已关闭")
+            }
         }
         val advancedToggleInteraction = remember { MutableInteractionSource() }
         val advancedToggleHovered by advancedToggleInteraction.collectIsHoveredAsState()
@@ -1204,6 +1256,7 @@ private fun InstantReplaySettings(
             animationSpec = tween(AppMotion.QuickDurationMs),
             label = "replay_advanced_pill_bg",
         )
+        val advancedStateDesc = if (showReplayAdvanced) tr("已展开") else tr("已收起")
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1216,7 +1269,7 @@ private fun InstantReplaySettings(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .semantics {
-                        stateDescription = if (showReplayAdvanced) "已展开" else "已收起"
+                        stateDescription = advancedStateDesc
                     }
                     .clickable(
                         interactionSource = advancedToggleInteraction,
@@ -1247,7 +1300,7 @@ private fun InstantReplaySettings(
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "即时回放高级微调",
+                        text = tr("即时回放高级微调"),
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
@@ -1272,7 +1325,7 @@ private fun InstantReplaySettings(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = if (showReplayAdvanced) "收起" else "展开",
+                        text = if (showReplayAdvanced) tr("收起") else tr("展开"),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = if (showReplayAdvanced) AppleColors.Accent else AppleColors.LabelPrimary,
@@ -1296,8 +1349,8 @@ private fun InstantReplaySettings(
 
                     if (showSharedSurgeSettings) {
                         ReplaySettingRow(
-                            label = "防刷屏误触发",
-                            description = "同一个人连发最多算 2 次、自动跳过抽奖口令，优先认准情绪词、SC 与大额礼物",
+                            label = tr("防刷屏误触发"),
+                            description = tr("同一个人连发最多算 2 次、自动跳过抽奖口令，优先认准情绪词、SC 与大额礼物"),
                         ) {
                             DesktopSwitch(
                                 checked = config.replaySurgeSmartScoring,
@@ -1311,8 +1364,8 @@ private fun InstantReplaySettings(
                         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
                         ReplaySettingRow(
-                            label = "高能防切头（画面波动补偿）",
-                            description = "观众打字慢几秒时，结合画面突然激烈变化的时刻往前多留几秒起手",
+                            label = tr("高能防切头（画面波动补偿）"),
+                            description = tr("观众打字慢几秒时，结合画面突然激烈变化的时刻往前多留几秒起手"),
                         ) {
                             DesktopSwitch(
                                 checked = config.replaySurgeBitrateLagCompensation,
@@ -1329,8 +1382,8 @@ private fun InstantReplaySettings(
                             exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
                         ) {
                             ReplayIndentedSubRow(
-                                label = "最大往前补偿",
-                                description = "画面剧烈变化时最多再往前多留几秒起手",
+                                label = tr("最大往前补偿"),
+                                description = tr("画面剧烈变化时最多再往前多留几秒起手"),
                             ) {
                                 DesktopDurationPicker(
                                     selected = config.replaySurgeBitrateLagMaxSeconds,
@@ -1340,7 +1393,7 @@ private fun InstantReplaySettings(
                                     unit = DurationUnit.SECONDS,
                                     step = 1,
                                     largeStep = 5,
-                                    labelFor = { formatCompactSecondsLabel(sanitizeReplaySurgeBitrateLagMaxSeconds(it)) },
+                                    labelFor = { formatLocalizedCompactSeconds(sanitizeReplaySurgeBitrateLagMaxSeconds(it), ms) },
                                     onSelect = { seconds ->
                                         applyConfig { it.copy(replaySurgeBitrateLagMaxSeconds = seconds) }
                                     },
@@ -1358,8 +1411,8 @@ private fun InstantReplaySettings(
                                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
                                 ReplaySettingRow(
-                                    label = "高潮未停自动顺延",
-                                    description = "往后录时如果弹幕还在狂刷，继续顺延录完，等弹幕安静再收尾",
+                                    label = tr("高潮未停自动顺延"),
+                                    description = tr("往后录时如果弹幕还在狂刷，继续顺延录完，等弹幕安静再收尾"),
                                 ) {
                                     DesktopSwitch(
                                         checked = config.replaySurgeSmartExtend,
@@ -1385,8 +1438,8 @@ private fun InstantReplaySettings(
                                                 .ifEmpty { listOf(config.replaySurgeMaxPostSeconds) }
                                         }
                                         ReplayIndentedSubRow(
-                                            label = "顺延最长封顶",
-                                            description = "弹幕一直没停时最多往后录多久就强制收尾，防止单段拖太长",
+                                            label = tr("顺延最长封顶"),
+                                            description = tr("弹幕一直没停时最多往后录多久就强制收尾，防止单段拖太长"),
                                         ) {
                                             DesktopDurationPicker(
                                                 selected = config.replaySurgeMaxPostSeconds,
@@ -1396,7 +1449,7 @@ private fun InstantReplaySettings(
                                                 unit = DurationUnit.SECONDS,
                                                 step = 5,
                                                 largeStep = 30,
-                                                labelFor = { formatReplaySurgeMaxPostLabel(it) },
+                                                labelFor = { formatLocalizedReplaySpanSeconds(sanitizeReplaySurgeMaxPostSeconds(it), ms) },
                                                 onSelect = { seconds ->
                                                     applyConfig { it.copy(replaySurgeMaxPostSeconds = seconds) }
                                                 },
@@ -1405,8 +1458,8 @@ private fun InstantReplaySettings(
                                         }
 
                                         ReplayIndentedSubRow(
-                                            label = "安静多久算结束",
-                                            description = "弹幕安静满设定秒数才收尾，调大可避免同一波高潮被拆成两段",
+                                            label = tr("安静多久算结束"),
+                                            description = tr("弹幕安静满设定秒数才收尾，调大可避免同一波高潮被拆成两段"),
                                         ) {
                                             DesktopDurationPicker(
                                                 selected = config.replaySurgeQuietTailSeconds,
@@ -1416,7 +1469,7 @@ private fun InstantReplaySettings(
                                                 unit = DurationUnit.SECONDS,
                                                 step = 1,
                                                 largeStep = 5,
-                                                labelFor = { formatReplaySurgeQuietTailLabel(it) },
+                                                labelFor = { ms.unitSeconds(sanitizeReplaySurgeQuietTailSeconds(it)) },
                                                 onSelect = { seconds ->
                                                     applyConfig { it.copy(replaySurgeQuietTailSeconds = seconds) }
                                                 },
@@ -1431,8 +1484,8 @@ private fun InstantReplaySettings(
                         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
                         ReplaySettingRow(
-                            label = "自动标出高能时间点",
-                            description = "自动回放存完后在进度条标出最炸的 1–3 个位置，回看时一键跳过去",
+                            label = tr("自动标出高能时间点"),
+                            description = tr("自动回放存完后在进度条标出最炸的 1–3 个位置，回看时一键跳过去"),
                         ) {
                             DesktopSwitch(
                                 checked = config.replaySurgeAutoBookmarks,
@@ -1446,8 +1499,8 @@ private fun InstantReplaySettings(
                         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
                         ReplaySettingRow(
-                            label = "防重复连存间隔",
-                            description = "一段自动回放封口后，这段时间内不再重复自动抓拍，避免同一笑点连存多份",
+                            label = tr("防重复连存间隔"),
+                            description = tr("一段自动回放封口后，这段时间内不再重复自动抓拍，避免同一笑点连存多份"),
                         ) {
                             DesktopDurationPicker(
                                 selected = config.replaySurgeCooldownSeconds,
@@ -1457,7 +1510,7 @@ private fun InstantReplaySettings(
                                 unit = DurationUnit.SECONDS,
                                 step = 5,
                                 largeStep = 30,
-                                labelFor = { formatReplaySurgeCooldownLabel(it) },
+                                labelFor = { formatLocalizedCompactSeconds(sanitizeReplaySurgeCooldownSeconds(it), ms) },
                                 onSelect = { seconds ->
                                     applyConfig { it.copy(replaySurgeCooldownSeconds = seconds) }
                                 },
@@ -1472,11 +1525,11 @@ private fun InstantReplaySettings(
                         config.replayManualIncrementalOverlapSeconds,
                     )
                     ReplaySettingRow(
-                        label = "手动连存自动接续",
+                        label = tr("手动连存自动接续"),
                         description = if (overlapSeconds <= 0) {
-                            "短时间连续手动保存时，自动从上次结尾无缝接着存，不重复存旧画面"
+                            tr("短时间连续手动保存时，自动从上次结尾无缝接着存，不重复存旧画面")
                         } else {
-                            "短时间连续手动保存时，自动从上次结尾前 ${overlapSeconds} 秒接着存，不重复存旧画面"
+                            tr("短时间连续手动保存时，自动从上次结尾前 {0} 秒接着存，不重复存旧画面", overlapSeconds)
                         },
                     ) {
                         DesktopSwitch(
@@ -1494,8 +1547,8 @@ private fun InstantReplaySettings(
                         exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
                     ) {
                         ReplayIndentedSubRow(
-                            label = "接续重叠时长",
-                            description = "连按保存时与上一段保留几秒衔接画面，设为 0 秒则无缝不重叠",
+                            label = tr("接续重叠时长"),
+                            description = tr("连按保存时与上一段保留几秒衔接画面，设为 0 秒则无缝不重叠"),
                         ) {
                             DesktopDurationPicker(
                                 selected = config.replayManualIncrementalOverlapSeconds,
@@ -1507,7 +1560,7 @@ private fun InstantReplaySettings(
                                 largeStep = 5,
                                 labelFor = { seconds ->
                                     val clean = sanitizeReplayManualIncrementalOverlapSeconds(seconds)
-                                    if (clean == 0) "不重叠" else "$clean 秒"
+                                    if (clean == 0) I18nCatalog.tr(language, "不重叠") else ms.unitSeconds(clean)
                                 },
                                 onSelect = { seconds ->
                                     applyConfig { it.copy(replayManualIncrementalOverlapSeconds = seconds) }
@@ -1574,7 +1627,7 @@ private fun ReplayGuideButton(
             modifier = Modifier.size(13.dp),
         )
         Text(
-            text = "使用说明",
+            text = tr("使用说明"),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = contentColor,
@@ -1609,19 +1662,19 @@ private fun InstantReplayGuideDialog(
     val scrollState = rememberScrollState()
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = "即时回放使用说明",
-        subtitle = "一分钟看懂原理、三种抓拍方式与推荐配置",
+        title = tr("即时回放使用说明"),
+        subtitle = tr("一分钟看懂原理、三种抓拍方式与推荐配置"),
         width = 580.dp,
         maxHeight = 620.dp,
         modifier = Modifier.testTag("settings-replay-guide-dialog"),
         extraFooterStart = {
             DesktopSecondaryButton(onClick = onOpenFullUsage) {
-                Text("查看完整使用方法")
+                Text(tr("查看完整使用方法"))
             }
         },
         confirmButton = {
             DesktopPrimaryButton(onClick = onDismiss) {
-                Text("我知道了")
+                Text(tr("我知道了"))
             }
         },
     ) {
@@ -1636,9 +1689,9 @@ private fun InstantReplayGuideDialog(
             ) {
                 // 1. 它是怎么工作的？
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReplayGuideSectionTitle("它是怎么工作的？")
+                    ReplayGuideSectionTitle(tr("它是怎么工作的？"))
                     Text(
-                        text = "像行车记录仪：给主播切到「即时回放」模式后，软件只在后台循环暂存最近几分钟，旧画面自动顶掉不占长期硬盘；遇到精彩瞬间才会正式存进「录播媒体库」。默认用磁盘临时目录循环缓存，内存充裕且想挂机完全不写硬盘可切到「纯内存（零写盘）」。",
+                        text = tr("像行车记录仪：给主播切到「即时回放」模式后，软件只在后台循环暂存最近几分钟，旧画面自动顶掉不占长期硬盘；遇到精彩瞬间才会正式存进「录播媒体库」。默认用磁盘临时目录循环缓存，内存充裕且想挂机完全不写硬盘可切到「纯内存（零写盘）」。"),
                         style = MaterialTheme.typography.bodySmall,
                         lineHeight = 19.sp,
                         color = AppleColors.LabelSecondary,
@@ -1649,18 +1702,18 @@ private fun InstantReplayGuideDialog(
 
                 // 2. 三种抓拍方式怎么选？
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReplayGuideSectionTitle("三种抓拍方式怎么选？")
+                    ReplayGuideSectionTitle(tr("三种抓拍方式怎么选？"))
                     ReplayGuideBullet(
-                        lead = "手动即时回溯",
-                        body = "刚发生名场面，点卡片按钮或按快捷键立刻存下刚过去的几分钟（短时间连按会自动从上次结尾按接续重叠时长衔接，默认 5 秒、可在高级微调中自定义 0～30 秒）。",
+                        lead = tr("手动即时回溯"),
+                        body = tr("刚发生名场面，点卡片按钮或按快捷键立刻存下刚过去的几分钟（短时间连按会自动从上次结尾按接续重叠时长衔接，默认 5 秒、可在高级微调中自定义 0～30 秒）。"),
                     )
                     ReplayGuideBullet(
-                        lead = "手动前瞻抓拍",
-                        body = "感觉马上要开团/整活，右键主播卡片或把热键切到前瞻模式按一下，自动留住当前回溯缓存里的前置铺垫并继续往后录完整反应。",
+                        lead = tr("手动前瞻抓拍"),
+                        body = tr("感觉马上要开团/整活，右键主播卡片或把热键切到前瞻模式按一下，自动留住当前回溯缓存里的前置铺垫并继续往后录完整反应。"),
                     )
                     ReplayGuideBullet(
-                        lead = "弹幕刷屏自动抓拍",
-                        body = "人不在电脑前也能抓，发现全场突然刷屏时自动录前后完整一段。",
+                        lead = tr("弹幕刷屏自动抓拍"),
+                        body = tr("人不在电脑前也能抓，发现全场突然刷屏时自动录前后完整一段。"),
                     )
                 }
 
@@ -1668,7 +1721,7 @@ private fun InstantReplayGuideDialog(
 
                 // 3. 自动抓拍时间线（以默认参数为例）
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReplayGuideSectionTitle("自动抓拍时间线（以默认参数为例）")
+                    ReplayGuideSectionTitle(tr("自动抓拍时间线（以默认参数为例）"))
                     val timelineShape = RoundedCornerShape(10.dp)
                     Column(
                         modifier = Modifier
@@ -1680,12 +1733,12 @@ private fun InstantReplayGuideDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val steps = listOf(
-                            "① 前留 30 秒铺垫" to "（画面剧变时自动再往前多留几秒，防止起手被切）",
-                            "② 突然刷屏触发" to "（自动过滤单人刷屏与抽奖口令，认准情绪词、SC 与大额礼物）",
-                            "③ 至少往后录 20 秒" to "（把主播与观众完整反应接住）",
-                            "④ 还在狂刷就自动顺延" to "（最多顺延到 60 秒封顶）",
-                            "⑤ 安静满 12 秒封口" to "（并自动在进度条标出 1～3 个橙黄高能书签）",
-                            "⑥ 冷却 1 分钟防重复" to "（避免同一波高能连存多份重叠视频）",
+                            tr("① 前留 30 秒铺垫") to tr("（画面剧变时自动再往前多留几秒，防止起手被切）"),
+                            tr("② 突然刷屏触发") to tr("（自动过滤单人刷屏与抽奖口令，认准情绪词、SC 与大额礼物）"),
+                            tr("③ 至少往后录 20 秒") to tr("（把主播与观众完整反应接住）"),
+                            tr("④ 还在狂刷就自动顺延") to tr("（最多顺延到 60 秒封顶）"),
+                            tr("⑤ 安静满 12 秒封口") to tr("（并自动在进度条标出 1～3 个橙黄高能书签）"),
+                            tr("⑥ 冷却 1 分钟防重复") to tr("（避免同一波高能连存多份重叠视频）"),
                         )
                         steps.forEach { (stepHead, stepDetail) ->
                             Text(
@@ -1708,22 +1761,22 @@ private fun InstantReplayGuideDialog(
 
                 // 4. 推荐怎么配？（直接抄作业）
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReplayGuideSectionTitle("推荐怎么配？（直接抄作业）")
+                    ReplayGuideSectionTitle(tr("推荐怎么配？（直接抄作业）"))
                     ReplayGuideBullet(
-                        lead = "大多数直播间",
-                        body = "全部保持默认就行；所有时间下拉点开都支持自定义输入精确到秒或分钟。",
+                        lead = tr("大多数直播间"),
+                        body = tr("全部保持默认就行；所有时间下拉点开都支持自定义输入精确到秒或分钟。"),
                     )
                     ReplayGuideBullet(
-                        lead = "冷清小房间",
-                        body = "在主播设置弹窗中给该房间单独开启灵敏度调整，适当降低「最少弹幕条数」。",
+                        lead = tr("冷清小房间"),
+                        body = tr("在主播设置弹窗中给该房间单独开启灵敏度调整，适当降低「最少弹幕条数」。"),
                     )
                     ReplayGuideBullet(
-                        lead = "热门大主播",
-                        body = "在主播设置弹窗中适当提高该房间的「最少弹幕条数」与「相对平时倍率」，避免持续刷屏反复误触发。",
+                        lead = tr("热门大主播"),
+                        body = tr("在主播设置弹窗中适当提高该房间的「最少弹幕条数」与「相对平时倍率」，避免持续刷屏反复误触发。"),
                     )
                     ReplayGuideBullet(
-                        lead = "怕占硬盘",
-                        body = "点「前往清理设置」打开回放独立配额（如 15 GB / 14 天）。",
+                        lead = tr("怕占硬盘"),
+                        body = tr("点「前往清理设置」打开回放独立配额（如 15 GB / 14 天）。"),
                     )
                 }
 
@@ -1731,20 +1784,20 @@ private fun InstantReplayGuideDialog(
 
                 // 5. 常见小疑问
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ReplayGuideSectionTitle("常见小疑问")
+                    ReplayGuideSectionTitle(tr("常见小疑问"))
                     ReplayGuideBullet(
-                        lead = "自动高能书签在哪？",
-                        body = "进「录播媒体库」播放该回放，进度条上的橙黄色小点就是，一点直达；重命名后会升级为你的手动书签并永久免删。",
+                        lead = tr("自动高能书签在哪？"),
+                        body = tr("进「录播媒体库」播放该回放，进度条上的橙黄色小点就是，一点直达；重命名后会升级为你的手动书签并永久免删。"),
                         separator = " ",
                     )
                     ReplayGuideBullet(
-                        lead = "开了自动清理会误删重要片段吗？",
-                        body = "打过手动书签（或重命名过自动书签）、已拉进剪辑草稿，或主播标了「永久保留」的回放会永久跳过、绝不自动删除。开启「空间满时优先留精彩片段」后，手动保存的回放会排在所有自动回放之后尽量靠后清理（超过保留天数或空间仍不够时仍会被清理，想永久留存请打个手动书签或设为永久保留）。",
+                        lead = tr("开了自动清理会误删重要片段吗？"),
+                        body = tr("打过手动书签（或重命名过自动书签）、已拉进剪辑草稿，或主播标了「永久保留」的回放会永久跳过、绝不自动删除。开启「空间满时优先留精彩片段」后，手动保存的回放会排在所有自动回放之后尽量靠后清理（超过保留天数或空间仍不够时仍会被清理，想永久留存请打个手动书签或设为永久保留）。"),
                         separator = " ",
                     )
                     ReplayGuideBullet(
-                        lead = "退出软件缓存会残留吗？",
-                        body = "不会，未保存的临时缓存在软件退出时会自动清空。",
+                        lead = tr("退出软件缓存会残留吗？"),
+                        body = tr("不会，未保存的临时缓存在软件退出时会自动清空。"),
                         separator = " ",
                     )
                 }
@@ -1771,8 +1824,9 @@ private fun ReplayGuideSectionTitle(title: String) {
 private fun ReplayGuideBullet(
     lead: String,
     body: String,
-    separator: String = "：",
+    separator: String? = null,
 ) {
+    val effectiveSep = separator ?: tr("：")
     Text(
         text = buildAnnotatedString {
             withStyle(SpanStyle(color = AppleColors.Accent, fontWeight = FontWeight.SemiBold)) {
@@ -1780,7 +1834,7 @@ private fun ReplayGuideBullet(
             }
             withStyle(SpanStyle(color = AppleColors.LabelPrimary, fontWeight = FontWeight.SemiBold)) {
                 append(lead)
-                append(separator)
+                append(effectiveSep)
             }
             withStyle(SpanStyle(color = AppleColors.LabelSecondary)) {
                 append(body)
@@ -1798,6 +1852,7 @@ private fun ManualForwardPostDurationRow(
     description: String,
     onUpdateConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = { MonitorHost.store.updateConfig(it) },
 ) {
+    val ms = LocalAppStrings.current.monitor
     ReplaySettingRow(
         label = label,
         description = description,
@@ -1810,7 +1865,7 @@ private fun ManualForwardPostDurationRow(
             unit = DurationUnit.SECONDS,
             step = 5,
             largeStep = 30,
-            labelFor = { formatReplayManualForwardPostLabel(it) },
+            labelFor = { formatLocalizedReplaySpanSeconds(sanitizeReplayManualForwardPostSeconds(it), ms) },
             onSelect = { seconds ->
                 onUpdateConfig { it.copy(replayManualForwardPostSeconds = seconds) }
             },
@@ -1901,7 +1956,7 @@ private fun ReplayHotkeyRecorder(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("全局保存快捷键", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+        Text(tr("全局保存快捷键"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1961,7 +2016,7 @@ private fun ReplayHotkeyRecorder(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = if (capturing) "等待按键…" else displayText,
+                    text = if (capturing) tr("等待按键…") else displayText,
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                     color = if (capturing) AppleColors.Accent else AppleColors.LabelPrimary,
                     maxLines = 1,
@@ -1973,19 +2028,19 @@ private fun ReplayHotkeyRecorder(
                 capturing = true
                 focusRequester.requestFocus()
             }) {
-                Text("重新录入")
+                Text(tr("重新录入"))
             }
             DesktopSecondaryButton(onClick = {
                 stopCapture()
                 onUpdateConfig { it.copy(replayHotkey = MonitorConfig.DEFAULT_REPLAY_HOTKEY) }
             }) {
-                Text("恢复默认 (${MonitorConfig.DEFAULT_REPLAY_HOTKEY})", style = LocalTextStyle.current.merge(TabularNumberStyle))
+                Text(tr("恢复默认 ({0})", MonitorConfig.DEFAULT_REPLAY_HOTKEY), style = LocalTextStyle.current.merge(TabularNumberStyle))
             }
         }
         if (capturing) {
             Text(
-                text = if (invalidInput) "此按键不可用，请尝试 Ctrl、Alt、Shift 或 Win 加字母。按 Esc 取消"
-                else "请直接按下组合键，按 Esc 取消",
+                text = if (invalidInput) tr("此按键不可用，请尝试 Ctrl、Alt、Shift 或 Win 加字母。按 Esc 取消")
+                else tr("请直接按下组合键，按 Esc 取消"),
                 style = MaterialTheme.typography.bodySmall,
                 color = if (invalidInput) AppleColors.DangerText else AppleColors.LabelSecondary,
             )
@@ -1995,13 +2050,14 @@ private fun ReplayHotkeyRecorder(
 
 @Composable
 private fun ReplayHotkeyStatusBadge(status: HotkeyStatus?) {
+    val language = LocalAppLanguage.current
     val (label, tone, detail) = when (status) {
-        is HotkeyStatus.Registered -> Triple("全局快捷键已生效 (${status.spec.displayText})", DesktopStatusTone.Good, null)
-        is HotkeyStatus.Conflict -> Triple("全局快捷键冲突", DesktopStatusTone.Warning, status.reason)
-        is HotkeyStatus.Invalid -> Triple("全局快捷键无效", DesktopStatusTone.Critical, status.reason)
-        HotkeyStatus.Disabled -> Triple("已关闭全局快捷键", DesktopStatusTone.Neutral, null)
-        is HotkeyStatus.Unsupported -> Triple("全局快捷键不可用", DesktopStatusTone.Neutral, status.reason)
-        null -> Triple("暂未获取全局快捷键状态", DesktopStatusTone.Neutral, null)
+        is HotkeyStatus.Registered -> Triple(tr("全局快捷键已生效 ({0})", status.spec.displayText), DesktopStatusTone.Good, null)
+        is HotkeyStatus.Conflict -> Triple(tr("全局快捷键冲突"), DesktopStatusTone.Warning, status.reason?.let { I18nCatalog.tr(language, it) })
+        is HotkeyStatus.Invalid -> Triple(tr("全局快捷键无效"), DesktopStatusTone.Critical, status.reason?.let { I18nCatalog.tr(language, it) })
+        HotkeyStatus.Disabled -> Triple(tr("已关闭全局快捷键"), DesktopStatusTone.Neutral, null)
+        is HotkeyStatus.Unsupported -> Triple(tr("全局快捷键不可用"), DesktopStatusTone.Neutral, status.reason?.let { I18nCatalog.tr(language, it) })
+        null -> Triple(tr("暂未获取全局快捷键状态"), DesktopStatusTone.Neutral, null)
     }
     DesktopStatusBadge(DesktopStatusModel(label = label, tone = tone, icon = tone.icon, detail = detail))
 }
@@ -2014,6 +2070,7 @@ internal fun DanmakuSettingsTab(
         MonitorHost.store.updateConfig(transform)
     },
 ) {
+    val language = LocalAppLanguage.current
     val safeStyle = remember(config.danmakuStyle) { config.danmakuStyle.sanitized() }
     val safeFilter = remember(config.danmakuFilter) { config.danmakuFilter.sanitized() }
     val updateStyle: (DanmakuStyleConfig) -> Unit = { next ->
@@ -2031,7 +2088,7 @@ internal fun DanmakuSettingsTab(
     }
 
     // ---- 卡片 1：弹幕录制与礼物 ----
-    SettingsSection(title = "弹幕录制与礼物", icon = Icons.Default.Forum) {
+    SettingsSection(title = tr("弹幕录制与礼物"), icon = Icons.Default.Forum) {
         // 默认弹幕抓取
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2039,9 +2096,9 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("默认抓取并保存同期弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("默认抓取并保存同期弹幕"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "随录像保存，结束后生成 ASS 与 XML 弹幕文件",
+                    tr("随录像保存，结束后生成 ASS 与 XML 弹幕文件"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -2069,9 +2126,9 @@ internal fun DanmakuSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("录制醒目留言 (SC / SuperChat)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(tr("录制醒目留言 (SC / SuperChat)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "抓取付费高亮置顶留言，导出 ASS 字幕时以橙珊瑚色醒目标注，并在 AI 分析中重点识别",
+                            tr("抓取付费高亮置顶留言，导出 ASS 字幕时以橙珊瑚色醒目标注，并在 AI 分析中重点识别"),
                             style = MaterialTheme.typography.bodySmall,
                             color = AppleColors.LabelSecondary,
                         )
@@ -2093,9 +2150,9 @@ internal fun DanmakuSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("录制送礼打赏信息", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(tr("录制送礼打赏信息"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "开启后记录 B 站礼物图标、连击合并、盲盒与大航海；舰长/提督/总督默认保留，不受小礼物门槛过滤",
+                            tr("开启后记录 B 站礼物图标、连击合并、盲盒与大航海；舰长/提督/总督默认保留，不受小礼物门槛过滤"),
                             style = MaterialTheme.typography.bodySmall,
                             color = AppleColors.LabelSecondary,
                         )
@@ -2121,9 +2178,9 @@ internal fun DanmakuSettingsTab(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("最低礼物价值门槛", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(tr("最低礼物价值门槛"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                 Text(
-                                    "设为 0 元保留全部免费银瓜子与付费礼物；其他档位过滤低于门槛的小礼物",
+                                    tr("设为 0 元保留全部免费银瓜子与付费礼物；其他档位过滤低于门槛的小礼物"),
                                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                                     color = AppleColors.LabelSecondary,
                                 )
@@ -2143,7 +2200,7 @@ internal fun DanmakuSettingsTab(
                                             onClick = {
                                                 onUpdateConfig { it.copy(minGiftPriceRmb = price) }
                                             },
-                                            label = if (price == 0) "0 元(全部)" else "≥${price} 元",
+                                            label = if (price == 0) tr("0 元(全部)") else tr("≥{0} 元", price),
                                         )
                                     }
                                 }
@@ -2156,14 +2213,14 @@ internal fun DanmakuSettingsTab(
     }
 
     // ---- 卡片 2：弹幕视觉样式（预览与烧录 1:1 同步） ----
-    SettingsSection(title = "弹幕视觉样式（预览与烧录 1:1 同步）", icon = Icons.Default.Tune) {
+    SettingsSection(title = tr("弹幕视觉样式（预览与烧录 1:1 同步）"), icon = Icons.Default.Tune) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "播放器实时预览、剪辑工作台与硬压制导出共用同一套比例公式，720p / 1080p / 4K 观感 1:1 一致",
+                text = tr("播放器实时预览、剪辑工作台与硬压制导出共用同一套比例公式，720p / 1080p / 4K 观感 1:1 一致"),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppleColors.LabelSecondary,
                 modifier = Modifier.weight(1f).padding(end = 12.dp),
@@ -2173,7 +2230,7 @@ internal fun DanmakuSettingsTab(
                     onClick = { updateStyle(DanmakuStyleConfig()) },
                     modifier = Modifier.testTag("settings-danmaku-style-reset"),
                 ) {
-                    Text("恢复默认样式")
+                    Text(tr("恢复默认样式"))
                 }
             }
         }
@@ -2188,12 +2245,12 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("弹幕显示形式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("弹幕显示形式"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = if (isChatMode) {
-                        "右侧悬浮聊天流（礼物/上舰融入右侧，SC 保留左下角；外部 .ass 字幕仍保持传统滚动）"
+                        tr("右侧悬浮聊天流（礼物/上舰融入右侧，SC 保留左下角；外部 .ass 字幕仍保持传统滚动）")
                     } else {
-                        "传统横向滚动弹幕（画幅上方轨道）"
+                        tr("传统横向滚动弹幕（画幅上方轨道）")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
@@ -2206,13 +2263,13 @@ internal fun DanmakuSettingsTab(
                 DesktopFilterPill(
                     selected = !isChatMode,
                     onClick = { updateStyle(safeStyle.copy(displayMode = DanmakuDisplayMode.SCROLLING)) },
-                    label = "传统滚动",
+                    label = tr("传统滚动"),
                     modifier = Modifier.testTag("settings-danmaku-mode-scrolling"),
                 )
                 DesktopFilterPill(
                     selected = isChatMode,
                     onClick = { updateStyle(safeStyle.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)) },
-                    label = "右侧聊天流",
+                    label = tr("右侧聊天流"),
                     modifier = Modifier.testTag("settings-danmaku-mode-chat_stream"),
                 )
             }
@@ -2256,9 +2313,9 @@ internal fun DanmakuSettingsTab(
                 val previewMetrics = DanmakuChatLayout.metricsFor(0f, 0f, 1600f, 900f, previewDraftStyle)
                 val xPct = ((previewMetrics.panelLeft / 1600f) * 100f).roundToInt().coerceIn(0, 100)
                 val yPct = ((previewMetrics.panelTop / 900f) * 100f).roundToInt().coerceIn(0, 100)
-                "自定义 X $xPct% · Y $yPct%"
+                tr("自定义 X {0}% · Y {1}%", xPct, yPct)
             } else {
-                "默认右下"
+                tr("默认右下")
             }
             val canResetChatLayout = previewDraftStyle.hasCustomChatPosition ||
                 abs(previewDraftStyle.chatWidthRatio - DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO) > 0.005f ||
@@ -2274,9 +2331,15 @@ internal fun DanmakuSettingsTab(
                         modifier = Modifier.weight(1f).padding(end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text("效果与位置预览", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(tr("效果与位置预览"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            text = "拖框挪位置、拽边角调大小（${previewDraftStyle.chatStyle.label} · 宽 $draftWidthPct% · 高 $draftHeightPct% · $posSummary）",
+                            text = tr(
+                                "拖框挪位置、拽边角调大小（{0} · 宽 {1}% · 高 {2}% · {3}）",
+                                tr(previewDraftStyle.chatStyle.label),
+                                draftWidthPct,
+                                draftHeightPct,
+                                posSummary,
+                            ),
                             style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                             color = AppleColors.LabelSecondary,
                         )
@@ -2285,13 +2348,13 @@ internal fun DanmakuSettingsTab(
                         DesktopFilterPill(
                             selected = !previewBrightScene,
                             onClick = { previewBrightScene = false },
-                            label = "暗景",
+                            label = tr("暗景"),
                             modifier = Modifier.testTag("settings-danmaku-chat-preview-dark"),
                         )
                         DesktopFilterPill(
                             selected = previewBrightScene,
                             onClick = { previewBrightScene = true },
-                            label = "亮景",
+                            label = tr("亮景"),
                             modifier = Modifier.testTag("settings-danmaku-chat-preview-light"),
                         )
                         DesktopSecondaryButton(
@@ -2303,7 +2366,7 @@ internal fun DanmakuSettingsTab(
                             enabled = canResetChatLayout,
                             modifier = Modifier.testTag("settings-danmaku-chat-reset-layout"),
                         ) {
-                            Text("复位位置")
+                            Text(tr("复位位置"))
                         }
                     }
                 }
@@ -2376,13 +2439,13 @@ internal fun DanmakuSettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("外观风格", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("外观风格"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     DanmakuChatStyle.entries.forEach { option ->
                         DesktopFilterPill(
                             selected = safeStyle.chatStyle == option,
                             onClick = { updateStyle(safeStyle.copy(chatStyle = option)) },
-                            label = option.label,
+                            label = tr(option.label),
                             modifier = Modifier.testTag("settings-danmaku-chat-style-${option.id}"),
                         )
                     }
@@ -2394,13 +2457,13 @@ internal fun DanmakuSettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("排版方式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("排版方式"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     DanmakuChatLayoutMode.entries.forEach { layout ->
                         DesktopFilterPill(
                             selected = safeStyle.chatLayout == layout,
                             onClick = { updateStyle(safeStyle.copy(chatLayout = layout)) },
-                            label = layout.label,
+                            label = tr(layout.label),
                             modifier = Modifier.testTag("settings-danmaku-chat-layout-${layout.id}"),
                         )
                     }
@@ -2414,7 +2477,7 @@ internal fun DanmakuSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "显示元素",
+                    text = tr("显示元素"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(end = 12.dp),
@@ -2423,31 +2486,31 @@ internal fun DanmakuSettingsTab(
                     DesktopFilterPill(
                         selected = safeStyle.chatShowAvatar,
                         onClick = { updateStyle(safeStyle.copy(chatShowAvatar = !safeStyle.chatShowAvatar)) },
-                        label = "头像",
+                        label = tr("头像"),
                         modifier = Modifier.testTag("settings-danmaku-chat-show-avatar"),
                     )
                     DesktopFilterPill(
                         selected = safeStyle.chatShowUser,
                         onClick = { updateStyle(safeStyle.copy(chatShowUser = !safeStyle.chatShowUser)) },
-                        label = "昵称",
+                        label = tr("昵称"),
                         modifier = Modifier.testTag("settings-danmaku-chat-show-user"),
                     )
                     DesktopFilterPill(
                         selected = safeStyle.chatShowMedal,
                         onClick = { updateStyle(safeStyle.copy(chatShowMedal = !safeStyle.chatShowMedal)) },
-                        label = "勋章",
+                        label = tr("勋章"),
                         modifier = Modifier.testTag("settings-danmaku-chat-show-medal"),
                     )
                     DesktopFilterPill(
                         selected = safeStyle.chatShowGifts,
                         onClick = { updateStyle(safeStyle.copy(chatShowGifts = !safeStyle.chatShowGifts)) },
-                        label = "礼物",
+                        label = tr("礼物"),
                         modifier = Modifier.testTag("settings-danmaku-chat-show-gifts"),
                     )
                     DesktopFilterPill(
                         selected = safeStyle.chatFadeTop,
                         onClick = { updateStyle(safeStyle.copy(chatFadeTop = !safeStyle.chatFadeTop)) },
-                        label = "顶渐隐",
+                        label = tr("顶渐隐"),
                         modifier = Modifier.testTag("settings-danmaku-chat-fade-top"),
                     )
                 }
@@ -2460,7 +2523,7 @@ internal fun DanmakuSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "出场动效",
+                    text = tr("出场动效"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(end = 12.dp),
@@ -2470,7 +2533,7 @@ internal fun DanmakuSettingsTab(
                         DesktopFilterPill(
                             selected = safeStyle.effectiveChatEnterAnim == anim,
                             onClick = { updateStyle(safeStyle.withChatEnterAnim(anim)) },
-                            label = anim.label,
+                            label = tr(anim.label),
                             modifier = Modifier.testTag("settings-danmaku-chat-anim-${anim.id}"),
                         )
                     }
@@ -2486,7 +2549,7 @@ internal fun DanmakuSettingsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (safeStyle.chatStyle == DanmakuChatStyle.PANEL) "面板深浅" else "气泡深浅",
+                            text = if (safeStyle.chatStyle == DanmakuChatStyle.PANEL) tr("面板深浅") else tr("气泡深浅"),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
@@ -2517,7 +2580,7 @@ internal fun DanmakuSettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("聊天流列宽占比", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(tr("聊天流列宽占比"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
                         text = "$widthPct%",
                         style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
@@ -2538,7 +2601,13 @@ internal fun DanmakuSettingsTab(
             }
 
             // 低频精细微调收纳至折叠区，默认保持界面简洁
-            val fineSummary = "圆角 ${safeStyle.chatCornerRadius.roundToInt()} · 间距 ${formatDanmakuScaleFactor(safeStyle.chatLineSpacing)} · ${safeStyle.chatMaxLines}行 · ${safeStyle.chatMaxItems}条"
+            val fineSummary = tr(
+                "圆角 {0} · 间距 {1} · {2}行 · {3}条",
+                safeStyle.chatCornerRadius.roundToInt(),
+                formatDanmakuScaleFactor(safeStyle.chatLineSpacing),
+                safeStyle.chatMaxLines,
+                safeStyle.chatMaxItems,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2557,7 +2626,7 @@ internal fun DanmakuSettingsTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("更多排版微调", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(tr("更多排版微调"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Text(
                         text = fineSummary,
                         style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
@@ -2565,7 +2634,7 @@ internal fun DanmakuSettingsTab(
                     )
                 }
                 Text(
-                    text = if (advancedChatExpanded) "收起" else "展开",
+                    text = if (advancedChatExpanded) tr("收起") else tr("展开"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = AppleColors.Accent,
@@ -2588,13 +2657,13 @@ internal fun DanmakuSettingsTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("圆角大小", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(tr("圆角大小"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(0f to "直角", 6f to "微圆", 10f to "柔和", 16f to "胶囊").forEach { (r, label) ->
                                     DesktopFilterPill(
                                         selected = abs(safeStyle.chatCornerRadius - r) < 1.5f,
                                         onClick = { updateStyle(safeStyle.copy(chatCornerRadius = r)) },
-                                        label = label,
+                                        label = tr(label),
                                         modifier = Modifier.testTag("settings-danmaku-chat-corner-${r.roundToInt()}"),
                                     )
                                 }
@@ -2606,13 +2675,13 @@ internal fun DanmakuSettingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("消息条间距", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(tr("消息条间距"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(0.65f to "紧凑", 1.0f to "标准", 1.35f to "宽松").forEach { (sp, label) ->
                                 DesktopFilterPill(
                                     selected = abs(safeStyle.chatLineSpacing - sp) < 0.10f,
                                     onClick = { updateStyle(safeStyle.copy(chatLineSpacing = sp)) },
-                                    label = label,
+                                    label = tr(label),
                                     modifier = Modifier.testTag("settings-danmaku-chat-spacing-$label"),
                                 )
                             }
@@ -2623,13 +2692,13 @@ internal fun DanmakuSettingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("单条行数上限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(tr("单条行数上限"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(1, 2, 3, 4, 5).forEach { lines ->
                                 DesktopFilterPill(
                                     selected = safeStyle.chatMaxLines == lines,
                                     onClick = { updateStyle(safeStyle.copy(chatMaxLines = lines)) },
-                                    label = "${lines} 行",
+                                    label = tr("{0} 行", lines),
                                     modifier = Modifier.testTag("settings-danmaku-chat-max-lines-$lines"),
                                 )
                             }
@@ -2640,13 +2709,13 @@ internal fun DanmakuSettingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("同屏条数上限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(tr("同屏条数上限"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(12, 18, 24, 36, 48).forEach { count ->
                                 DesktopFilterPill(
                                     selected = safeStyle.chatMaxItems == count,
                                     onClick = { updateStyle(safeStyle.copy(chatMaxItems = count)) },
-                                    label = "$count 条",
+                                    label = tr("{0} 条", count),
                                     modifier = Modifier.testTag("settings-danmaku-chat-max-items-$count"),
                                 )
                             }
@@ -2674,15 +2743,20 @@ internal fun DanmakuSettingsTab(
 
         val usage = avatarCacheUsage
         val legacyHint = if (usage != null && usage.legacyBytes > 0L) {
-            "（含旧 C 盘 ${Format.formatBytes(usage.legacyBytes)}）"
+            tr("（含旧 C 盘 {0}）", Format.formatBytes(usage.legacyBytes))
         } else {
             ""
         }
         val usageText = when {
             avatarCacheNotice != null -> avatarCacheNotice!!
-            usage == null -> "头像缓存存于录制盘同级 · 单类上限 64 MB 自动清理"
-            usage.totalFiles == 0 -> "头像缓存（录制盘同级）· 当前 0 KB · 单类上限 64 MB 自动清理"
-            else -> "头像缓存（录制盘同级）· ${usage.totalFiles} 张 / ${Format.formatBytes(usage.totalBytes)}$legacyHint · 单类上限 64 MB 自动清理"
+            usage == null -> tr("头像缓存存于录制盘同级 · 单类上限 64 MB 自动清理")
+            usage.totalFiles == 0 -> tr("头像缓存（录制盘同级）· 当前 0 KB · 单类上限 64 MB 自动清理")
+            else -> tr(
+                "头像缓存（录制盘同级）· {0} 张 / {1}{2} · 单类上限 64 MB 自动清理",
+                usage.totalFiles,
+                Format.formatBytes(usage.totalBytes),
+                legacyHint,
+            )
         }
         Row(
             modifier = Modifier
@@ -2710,13 +2784,17 @@ internal fun DanmakuSettingsTab(
                             avatarCacheUsage = withContext(Dispatchers.IO) { EmoteImages.inspectAvatarCacheUsage(effectiveRecRoot) }
                             avatarCacheNotice = when {
                                 report.remainingFiles > 0 ->
-                                    "已清理 ${report.deletedFiles} 张，另有 ${report.remainingFiles} 张正在占用未删除"
+                                    I18nCatalog.format(language, "已清理 {0} 张，另有 {1} 张正在占用未删除", report.deletedFiles, report.remainingFiles)
                                 report.deletedFiles > 0 ->
-                                    "已清理 ${report.deletedFiles} 张头像，释放 ${Format.formatBytes(report.deletedBytes)}"
-                                else -> "当前头像缓存已为空"
+                                    I18nCatalog.format(language, "已清理 {0} 张头像，释放 {1}", report.deletedFiles, Format.formatBytes(report.deletedBytes))
+                                else -> I18nCatalog.tr(language, "当前头像缓存已为空")
                             }
                         } catch (e: Exception) {
-                            avatarCacheNotice = "清理失败：${e.message ?: "请稍后重试"}"
+                            avatarCacheNotice = I18nCatalog.format(
+                                language,
+                                "清理失败：{0}",
+                                e.message ?: I18nCatalog.tr(language, "请稍后重试"),
+                            )
                         } finally {
                             avatarCacheCleaning = false
                         }
@@ -2725,7 +2803,7 @@ internal fun DanmakuSettingsTab(
                 enabled = !avatarCacheCleaning,
                 modifier = Modifier.testTag("settings-danmaku-chat-clear-avatar-cache"),
             ) {
-                Text(if (avatarCacheCleaning) "清理中…" else "清理缓存")
+                Text(if (avatarCacheCleaning) tr("清理中…") else tr("清理缓存"))
             }
         }
 
@@ -2739,7 +2817,7 @@ internal fun DanmakuSettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("字号大小", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("字号大小"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = "$fontPct% (${formatDanmakuScaleFactor(safeStyle.fontScale)})",
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
@@ -2782,7 +2860,7 @@ internal fun DanmakuSettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("弹幕不透明度", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("弹幕不透明度"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = "$opacityPct%",
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
@@ -2825,15 +2903,15 @@ internal fun DanmakuSettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (isChatMode) "聊天流垂直高度" else "弹幕显示区域",
+                    text = if (isChatMode) tr("聊天流垂直高度") else tr("弹幕显示区域"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
                     text = if (isChatMode) {
-                        "当前占右侧画面高度 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}"
+                        tr("当前占右侧画面高度 {0}", formatDanmakuAreaReadout(safeStyle.areaRatio, language))
                     } else {
-                        "当前占用画面上方 ${formatDanmakuAreaReadout(safeStyle.areaRatio)}"
+                        tr("当前占用画面上方 {0}", formatDanmakuAreaReadout(safeStyle.areaRatio, language))
                     },
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                     color = AppleColors.LabelSecondary,
@@ -2847,7 +2925,7 @@ internal fun DanmakuSettingsTab(
                     DesktopFilterPill(
                         selected = abs(safeStyle.areaRatio - ratio) < 0.025f,
                         onClick = { updateStyle(safeStyle.copy(areaRatio = ratio)) },
-                        label = label,
+                        label = tr(label),
                         modifier = Modifier.testTag("settings-danmaku-area-$label"),
                     )
                 }
@@ -2857,10 +2935,10 @@ internal fun DanmakuSettingsTab(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         // 滚动速度 / 上推节奏
-        val travelSec = String.format(Locale.ROOT, "%.1f 秒", DanmakuLayout.travelMillisFor(safeStyle.speedFactor) / 1000.0)
-        val chatStaySec = String.format(
+        val travelSecNum = String.format(Locale.ROOT, "%.1f", DanmakuLayout.travelMillisFor(safeStyle.speedFactor) / 1000.0)
+        val chatStaySecNum = String.format(
             Locale.ROOT,
-            "%.0f 秒",
+            "%.0f",
             (DanmakuChatLayout.BASE_WINDOW_MILLIS / safeStyle.speedFactor.toDouble()).coerceIn(8_000.0, 45_000.0) / 1000.0,
         )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2870,15 +2948,15 @@ internal fun DanmakuSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isChatMode) "聊天流上推节奏" else "弹幕滚动速度",
+                    text = if (isChatMode) tr("聊天流上推节奏") else tr("弹幕滚动速度"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
                     text = if (isChatMode) {
-                        "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 停留 $chatStaySec"
+                        tr("{0} · 停留 {1} 秒", formatDanmakuScaleFactor(safeStyle.speedFactor), chatStaySecNum)
                     } else {
-                        "${formatDanmakuScaleFactor(safeStyle.speedFactor)} · 滚屏 $travelSec"
+                        tr("{0} · 滚屏 {1} 秒", formatDanmakuScaleFactor(safeStyle.speedFactor), travelSecNum)
                     },
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                     fontWeight = FontWeight.SemiBold,
@@ -2920,15 +2998,15 @@ internal fun DanmakuSettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (isChatMode) "显示常规聊天与礼物弹幕" else "显示常规滚动弹幕",
+                    text = if (isChatMode) tr("显示常规聊天与礼物弹幕") else tr("显示常规滚动弹幕"),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
                     text = if (isChatMode) {
-                        "同步控制播放器预览与硬压制中的右侧聊天与礼物消息"
+                        tr("同步控制播放器预览与硬压制中的右侧聊天与礼物消息")
                     } else {
-                        "同步控制播放器预览与弹幕硬压制中的普通滚动弹幕轨"
+                        tr("同步控制播放器预览与弹幕硬压制中的普通滚动弹幕轨")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
@@ -2949,9 +3027,9 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("显示醒目留言（SC 悬浮卡）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("显示醒目留言（SC 悬浮卡）"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "同步控制左下角分层 SC 卡片在预览与压制画面中的显示",
+                    tr("同步控制左下角分层 SC 卡片在预览与压制画面中的显示"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -2967,7 +3045,7 @@ internal fun DanmakuSettingsTab(
     // ---- 卡片 3：弹幕过滤与密度限流 ----
     val activeFilterCount = remember(safeFilter) { countActiveDanmakuFilters(safeFilter) }
     SettingsSection(
-        title = if (activeFilterCount > 0) "弹幕过滤与密度限流（已启用 $activeFilterCount 项）" else "弹幕过滤与密度限流",
+        title = if (activeFilterCount > 0) tr("弹幕过滤与密度限流（已启用 {0} 项）", activeFilterCount) else tr("弹幕过滤与密度限流"),
         icon = Icons.Default.FilterList,
     ) {
         Row(
@@ -2976,7 +3054,7 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "过滤规则实时作用于播放器画面、高能弹幕密度条、剪辑预览及硬压制导出",
+                text = tr("过滤规则实时作用于播放器画面、高能弹幕密度条、剪辑预览及硬压制导出"),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppleColors.LabelSecondary,
                 modifier = Modifier.weight(1f).padding(end = 12.dp),
@@ -2986,7 +3064,7 @@ internal fun DanmakuSettingsTab(
                     onClick = { updateFilter(DanmakuFilterConfig()) },
                     modifier = Modifier.testTag("settings-danmaku-filter-reset"),
                 ) {
-                    Text("重置过滤规则")
+                    Text(tr("重置过滤规则"))
                 }
             }
         }
@@ -2995,7 +3073,7 @@ internal fun DanmakuSettingsTab(
 
         // 允许显示类型
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("允许显示的弹幕类型", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(tr("允许显示的弹幕类型"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3003,27 +3081,27 @@ internal fun DanmakuSettingsTab(
                 DesktopFilterPill(
                     selected = safeFilter.allowChat,
                     onClick = { updateFilter(safeFilter.copy(allowChat = !safeFilter.allowChat)) },
-                    label = "普通聊天",
+                    label = tr("普通聊天"),
                 )
                 DesktopFilterPill(
                     selected = safeFilter.allowGift,
                     onClick = { updateFilter(safeFilter.copy(allowGift = !safeFilter.allowGift)) },
-                    label = "送礼打赏",
+                    label = tr("送礼打赏"),
                 )
                 DesktopFilterPill(
                     selected = safeFilter.allowSuperChat,
                     onClick = { updateFilter(safeFilter.copy(allowSuperChat = !safeFilter.allowSuperChat)) },
-                    label = "醒目留言 SC",
+                    label = tr("醒目留言 SC"),
                 )
                 DesktopFilterPill(
                     selected = safeFilter.allowMember,
                     onClick = { updateFilter(safeFilter.copy(allowMember = !safeFilter.allowMember)) },
-                    label = "舰长/会员",
+                    label = tr("舰长/会员"),
                 )
                 DesktopFilterPill(
                     selected = safeFilter.allowOther,
                     onClick = { updateFilter(safeFilter.copy(allowOther = !safeFilter.allowOther)) },
-                    label = "其他类型",
+                    label = tr("其他类型"),
                 )
             }
         }
@@ -3043,10 +3121,10 @@ internal fun DanmakuSettingsTab(
                 keywordsDraft = raw
                 updateFilter(safeFilter.copy(blockedKeywords = DanmakuFilter.parseKeywords(raw)))
             },
-            label = "关键词屏蔽（中英文逗号或换行分隔，不区分大小写）",
-            placeholder = "例如：剧透, 广告, 刷屏词",
+            label = tr("关键词屏蔽（中英文逗号或换行分隔，不区分大小写）"),
+            placeholder = tr("例如：剧透, 广告, 刷屏词"),
             supportingText = if (safeFilter.blockedKeywords.isNotEmpty()) {
-                "当前已启用 ${safeFilter.blockedKeywords.size} 个屏蔽关键词"
+                tr("当前已启用 {0} 个屏蔽关键词", safeFilter.blockedKeywords.size)
             } else null,
             singleLine = false,
             minLines = 2,
@@ -3070,14 +3148,14 @@ internal fun DanmakuSettingsTab(
                 regexDraft = raw
                 updateFilter(safeFilter.copy(blockedRegexes = DanmakuFilter.parseRegexes(raw)))
             },
-            label = "正则表达式屏蔽（每行一条，支持 {m,n} 量词，自动拦截高危 ReDoS 正则）",
-            placeholder = "例如：^打卡\\d+$\n免费领.*福利",
+            label = tr("正则表达式屏蔽（每行一条，支持 {m,n} 量词，自动拦截高危 ReDoS 正则）"),
+            placeholder = tr("例如：^打卡\\d+$\n免费领.*福利"),
             isError = invalidRegexes.isNotEmpty(),
             supportingText = when {
                 invalidRegexes.isNotEmpty() ->
-                    "无效或存在 ReDoS 风险的正则（已安全忽略）：${invalidRegexes.joinToString("、")}"
+                    tr("无效或存在 ReDoS 风险的正则（已安全忽略）：{0}", invalidRegexes.joinToString(tr("、")))
                 parsedRegexes.isNotEmpty() ->
-                    "当前已生效 ${parsedRegexes.size} 条正则规则"
+                    tr("当前已生效 {0} 条正则规则", parsedRegexes.size)
                 else -> null
             },
             singleLine = false,
@@ -3088,7 +3166,7 @@ internal fun DanmakuSettingsTab(
         )
         if (invalidRegexes.isNotEmpty()) {
             Text(
-                text = "请修正以上 ${invalidRegexes.size} 条无效正则，其余合法规则仍正常生效。",
+                text = tr("请修正以上 {0} 条无效正则，其余合法规则仍正常生效。", invalidRegexes.size),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppleColors.DangerText,
                 modifier = Modifier.testTag("settings-danmaku-regex-error"),
@@ -3108,10 +3186,10 @@ internal fun DanmakuSettingsTab(
                 usersDraft = raw
                 updateFilter(safeFilter.copy(blockedUsers = DanmakuFilter.parseUsers(raw)))
             },
-            label = "屏蔽用户 / UID（逗号或换行分隔，支持用户名、纯数字 UID 或 uid:12345）",
-            placeholder = "例如：刷屏小号, 123456, uid:998877",
+            label = tr("屏蔽用户 / UID（逗号或换行分隔，支持用户名、纯数字 UID 或 uid:12345）"),
+            placeholder = tr("例如：刷屏小号, 123456, uid:998877"),
             supportingText = if (safeFilter.blockedUsers.isNotEmpty()) {
-                "当前已屏蔽 ${safeFilter.blockedUsers.size} 个用户或 UID"
+                tr("当前已屏蔽 {0} 个用户或 UID", safeFilter.blockedUsers.size)
             } else null,
             singleLine = true,
             fieldModifier = Modifier.testTag("settings-danmaku-user-input"),
@@ -3127,9 +3205,9 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("弹幕刷屏去重与折叠 (xN)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("弹幕刷屏去重与折叠 (xN)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "合并时间窗内连续重复的普通弹幕并标注 (xN)；礼物与 SC 单独保留",
+                    tr("合并时间窗内连续重复的普通弹幕并标注 (xN)；礼物与 SC 单独保留"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3149,13 +3227,13 @@ internal fun DanmakuSettingsTab(
             exit = fadeOut(tween(120)) + shrinkVertically(AppMotion.ExpandSpring),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val windowSec = String.format(Locale.ROOT, "%.1f 秒", safeFilter.duplicateWindowMillis / 1000.0)
+                val windowSec = tr("{0} 秒", String.format(Locale.ROOT, "%.1f", safeFilter.duplicateWindowMillis / 1000.0))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("重复弹幕合并时间窗", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(tr("重复弹幕合并时间窗"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     Text(
                         text = windowSec,
                         style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
@@ -3180,7 +3258,7 @@ internal fun DanmakuSettingsTab(
                         DesktopFilterPill(
                             selected = safeFilter.duplicateWindowMillis == ms,
                             onClick = { updateFilter(safeFilter.copy(duplicateWindowMillis = ms)) },
-                            label = "${ms / 1000L} 秒",
+                            label = tr("{0} 秒", ms / 1000L),
                         )
                     }
                 }
@@ -3196,9 +3274,9 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("屏蔽纯表情弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("屏蔽纯表情弹幕"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "过滤仅由平台表情包、[表情] 或纯 Unicode Emoji 组成且不含正文的弹幕",
+                    tr("过滤仅由平台表情包、[表情] 或纯 Unicode Emoji 组成且不含正文的弹幕"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3218,9 +3296,9 @@ internal fun DanmakuSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("屏蔽纯符号弹幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("屏蔽纯符号弹幕"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "过滤 ???、...、！！！ 等纯标点空白刷屏；保留 666、www、哈哈 等含字母数字或汉字的弹幕",
+                    tr("过滤 ???、...、！！！ 等纯标点空白刷屏；保留 666、www、哈哈 等含字母数字或汉字的弹幕"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3250,7 +3328,7 @@ internal fun DanmakuSettingsTab(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("字数范围限制（0 或留空表示不限）", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(tr("字数范围限制（0 或留空表示不限）"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3263,8 +3341,8 @@ internal fun DanmakuSettingsTab(
                         val v = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                         updateFilter(safeFilter.copy(minTextLength = v))
                     },
-                    label = "最小字数",
-                    placeholder = "不限 (0)",
+                    label = tr("最小字数"),
+                    placeholder = tr("不限 (0)"),
                     textStyle = TabularNumberStyle,
                     fieldModifier = Modifier.testTag("settings-danmaku-min-len"),
                     modifier = Modifier.weight(1f),
@@ -3277,8 +3355,8 @@ internal fun DanmakuSettingsTab(
                         val v = digits.toIntOrNull()?.coerceIn(0, DanmakuFilterConfig.MAX_TEXT_LENGTH_LIMIT) ?: 0
                         updateFilter(safeFilter.copy(maxTextLength = v))
                     },
-                    label = "最大字数",
-                    placeholder = "不限 (0)",
+                    label = tr("最大字数"),
+                    placeholder = tr("不限 (0)"),
                     textStyle = TabularNumberStyle,
                     fieldModifier = Modifier.testTag("settings-danmaku-max-len"),
                     modifier = Modifier.weight(1f),
@@ -3296,15 +3374,15 @@ internal fun DanmakuSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("每秒弹幕密度上限", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(tr("每秒弹幕密度上限"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        "限制高能时刻每秒普通弹幕最大条数以防画面被遮满；醒目留言（SC）豁免限流",
+                        tr("限制高能时刻每秒普通弹幕最大条数以防画面被遮满；醒目留言（SC）豁免限流"),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.LabelSecondary,
                     )
                 }
                 Text(
-                    text = if (safeFilter.maxPerSecond <= 0) "不限" else "${safeFilter.maxPerSecond} 条/秒",
+                    text = if (safeFilter.maxPerSecond <= 0) tr("不限") else tr("{0} 条/秒", safeFilter.maxPerSecond),
                     style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.Accent,
@@ -3323,7 +3401,7 @@ internal fun DanmakuSettingsTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DANMAKU_MAX_PER_SECOND_PRESETS.forEach { limit ->
-                    val label = if (limit == 0) "不限" else "${limit}条/秒"
+                    val label = if (limit == 0) tr("不限") else tr("{0}条/秒", limit)
                     DesktopFilterPill(
                         selected = safeFilter.maxPerSecond == limit,
                         onClick = { updateFilter(safeFilter.copy(maxPerSecond = limit)) },
@@ -3372,9 +3450,10 @@ private fun StorageSettingsTab(
     onConsumedScrollToReplayCleanup: () -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     var isCleaningNow by remember { mutableStateOf(false) }
 
-    SettingsSection(title = "文件存储与自动清理", icon = Icons.Default.Folder) {
+    SettingsSection(title = tr("文件存储与自动清理"), icon = Icons.Default.Folder) {
         // 录制落盘目录
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3382,7 +3461,7 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("录制文件存储根目录", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("录制文件存储根目录"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = config.recordingRootPath,
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
@@ -3395,7 +3474,7 @@ private fun StorageSettingsTab(
                     onClick = {
                         val chooser = JFileChooser().apply {
                             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                            dialogTitle = "选择录播保存目录"
+                            dialogTitle = I18nCatalog.tr(language, "选择录播保存目录")
                             val current = File(config.recordingRootPath)
                             if (current.exists()) currentDirectory = current
                         }
@@ -3407,19 +3486,19 @@ private fun StorageSettingsTab(
                                         RecordingStorage.setRootDirectory(selected)
                                     }
                                     MonitorHost.store.updateConfig { it.copy(recordingRootPath = selected.absolutePath) }
-                                    onSnackbar("已更改录制保存目录")
+                                    onSnackbar(I18nCatalog.tr(language, "已更改录制保存目录"))
                                 }
                             }
                         }
                     },
                 ) {
-                    Text("更改目录")
+                    Text(tr("更改目录"))
                 }
 
                 DesktopSecondaryButton(
                     onClick = { DesktopUtils.openDirectory(File(config.recordingRootPath)) },
                 ) {
-                    Text("打开")
+                    Text(tr("打开"))
                 }
             }
         }
@@ -3433,9 +3512,9 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("自动清理防爆盘机制", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("自动清理防爆盘机制"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "超出设定占用空间或保存时间上限时，自动从最旧的历史录播开始清理",
+                    tr("超出设定占用空间或保存时间上限时，自动从最旧的历史录播开始清理"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3462,7 +3541,7 @@ private fun StorageSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "录像最大占用空间上限",
+                        tr("录像最大占用空间上限"),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f).padding(end = 16.dp),
@@ -3470,7 +3549,7 @@ private fun StorageSettingsTab(
                     DesktopDropdown(
                         options = CleanupPolicy.SIZE_CHOICES,
                         selected = config.cleanup.maxTotalBytes,
-                        labelFor = { bytes -> if (bytes == 0L) "不限制" else Format.formatBytes(bytes) },
+                        labelFor = { bytes -> if (bytes == 0L) I18nCatalog.tr(language, "不限制") else Format.formatBytes(bytes) },
                         onSelect = { bytes ->
                             MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxTotalBytes = bytes)) }
                         },
@@ -3486,7 +3565,7 @@ private fun StorageSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "录像最长保留天数",
+                        tr("录像最长保留天数"),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f).padding(end = 16.dp),
@@ -3500,7 +3579,10 @@ private fun StorageSettingsTab(
                         step = 1,
                         largeStep = 7,
                         customSeedValue = 30,
-                        labelFor = { days -> if (days <= 0) "不限制" else "$days 天" },
+                        labelFor = { days ->
+                            if (days <= 0) I18nCatalog.tr(language, "不限制")
+                            else I18nCatalog.format(language, "{0} 天", days)
+                        },
                         onSelect = { days ->
                             MonitorHost.store.updateConfig { it.copy(cleanup = it.cleanup.copy(maxAgeDays = days)) }
                         },
@@ -3516,12 +3598,12 @@ private fun StorageSettingsTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("立即执行清理", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(tr("立即执行清理"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                         Text(
                             if (config.replayCleanup.effective) {
-                                "仅清理完整录播（即时回放由独立配额管理），自动跳过永久保留与受保护场次"
+                                tr("仅清理完整录播（即时回放由独立配额管理），自动跳过永久保留与受保护场次")
                             } else {
-                                "仅清理已结束且未受「永久保留」与切片保护的过期录播"
+                                tr("仅清理已结束且未受「永久保留」与切片保护的过期录播")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = AppleColors.LabelSecondary,
@@ -3535,16 +3617,36 @@ private fun StorageSettingsTab(
                                 try {
                                     val report = MonitorHost.runRecordingCleanupNow()
                                     if (report.failures.isNotEmpty()) {
-                                        onError("清理完成 ${report.deletedCount} 场，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。")
+                                        onError(
+                                            I18nCatalog.format(
+                                                language,
+                                                "清理完成 {0} 场，另有 {1} 项失败。请查看系统运行日志并检查文件权限。",
+                                                report.deletedCount,
+                                                report.failures.size,
+                                            ),
+                                        )
                                     } else if (report.deletedCount > 0) {
-                                        onSnackbar("清理完成：删除 ${report.deletedCount} 场，释放 ${Format.formatBytes(report.deletedBytes)}")
+                                        onSnackbar(
+                                            I18nCatalog.format(
+                                                language,
+                                                "清理完成：删除 {0} 场，释放 {1}",
+                                                report.deletedCount,
+                                                Format.formatBytes(report.deletedBytes),
+                                            ),
+                                        )
                                     } else {
-                                        onSnackbar("当前没有超出上限的旧录播")
+                                        onSnackbar(I18nCatalog.tr(language, "当前没有超出上限的旧录播"))
                                     }
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
-                                    onError("清理失败：${error.message ?: "请查看系统运行日志"}")
+                                    onError(
+                                        I18nCatalog.format(
+                                            language,
+                                            "清理失败：{0}",
+                                            error.message ?: I18nCatalog.tr(language, "请查看系统运行日志"),
+                                        ),
+                                    )
                                 } finally {
                                     isCleaningNow = false
                                 }
@@ -3554,9 +3656,9 @@ private fun StorageSettingsTab(
                         if (isCleaningNow) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("清理中…")
+                            Text(tr("清理中…"))
                         } else {
-                            Text("立即清理")
+                            Text(tr("立即清理"))
                         }
                     }
                 }
@@ -3573,7 +3675,7 @@ private fun StorageSettingsTab(
         onConsumedScrollToSelf = onConsumedScrollToReplayCleanup,
     )
 
-    SettingsSection(title = "FFmpeg 后处理与 GPU 硬件加速", icon = Icons.Default.LocalFireDepartment) {
+    SettingsSection(title = tr("FFmpeg 后处理与 GPU 硬件加速"), icon = Icons.Default.LocalFireDepartment) {
         // FFmpeg 路径
         val resolved by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
             value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
@@ -3586,9 +3688,9 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("FFmpeg 可执行文件路径", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("FFmpeg 可执行文件路径"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    text = "当前实际解析：$resolved",
+                    text = tr("当前实际解析：{0}", resolved),
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
                     color = AppleColors.LabelSecondary,
                 )
@@ -3602,11 +3704,11 @@ private fun StorageSettingsTab(
                 if (probingGpu) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("探测中…")
+                    Text(tr("探测中…"))
                 } else {
                     Icon(imageVector = Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("探测 GPU 编码器")
+                    Text(tr("探测 GPU 编码器"))
                 }
             }
         }
@@ -3619,7 +3721,7 @@ private fun StorageSettingsTab(
             DesktopTextField(
                 value = ffmpegDraft,
                 onValueChange = { ffmpegDraft = it },
-                label = "自定义 ffmpeg.exe 路径（留空或填 ffmpeg 自动探测）",
+                label = tr("自定义 ffmpeg.exe 路径（留空或填 ffmpeg 自动探测）"),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -3629,17 +3731,17 @@ private fun StorageSettingsTab(
                 onClick = {
                     val trimmed = ffmpegDraft.trim()
                     MonitorHost.store.updateConfig { it.copy(ffmpegPath = trimmed) }
-                    onSnackbar("已更新 FFmpeg 路径配置")
+                    onSnackbar(I18nCatalog.tr(language, "已更新 FFmpeg 路径配置"))
                 },
             ) {
-                Text("应用")
+                Text(tr("应用"))
             }
             DesktopSecondaryButton(
                 onClick = {
                     val chooser = JFileChooser().apply {
-                        dialogTitle = "选择 ffmpeg 可执行文件"
+                        dialogTitle = I18nCatalog.tr(language, "选择 ffmpeg 可执行文件")
                         fileSelectionMode = JFileChooser.FILES_ONLY
-                        fileFilter = javax.swing.filechooser.FileNameExtensionFilter("可执行文件 (*.exe)", "exe")
+                        fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "可执行文件 (*.exe)"), "exe")
                         val cur = File(ffmpegDraft)
                         if (cur.parentFile?.exists() == true) currentDirectory = cur.parentFile
                     }
@@ -3647,11 +3749,11 @@ private fun StorageSettingsTab(
                         val selected = chooser.selectedFile.absolutePath
                         ffmpegDraft = selected
                         MonitorHost.store.updateConfig { it.copy(ffmpegPath = selected) }
-                        onSnackbar("已更新 FFmpeg 路径：${chooser.selectedFile.name}")
+                        onSnackbar(I18nCatalog.format(language, "已更新 FFmpeg 路径：{0}", chooser.selectedFile.name))
                     }
                 },
             ) {
-                Text("浏览")
+                Text(tr("浏览"))
             }
             DesktopSecondaryButton(
                 onClick = {
@@ -3659,11 +3761,11 @@ private fun StorageSettingsTab(
                         val defaultPath = withContext(Dispatchers.IO) { MonitorConfig.defaultFfmpegPath() }
                         ffmpegDraft = defaultPath
                         MonitorHost.store.updateConfig { it.copy(ffmpegPath = defaultPath) }
-                        onSnackbar("已恢复默认 FFmpeg 路径")
+                        onSnackbar(I18nCatalog.tr(language, "已恢复默认 FFmpeg 路径"))
                     }
                 },
             ) {
-                Text("默认")
+                Text(tr("默认"))
             }
         }
 
@@ -3675,21 +3777,23 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("视频导出与弹幕压制硬件加速", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("视频导出与弹幕压制硬件加速"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "控制成片导出与弹幕硬压制使用的编码后端；硬件失败时自动回退 CPU",
+                    tr("控制成片导出与弹幕硬压制使用的编码后端；硬件失败时自动回退 CPU"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
             }
 
-            val hwOptions = remember {
+            val hwAutoLabel = tr("自动探测")
+            val hwCpuLabel = tr("仅 CPU (x264)")
+            val hwOptions = remember(hwAutoLabel, hwCpuLabel) {
                 listOf(
-                    "auto" to "自动探测",
+                    "auto" to hwAutoLabel,
                     "nvenc" to "NVIDIA NVENC",
                     "qsv" to "Intel QuickSync",
                     "amf" to "AMD AMF",
-                    "none" to "仅 CPU (x264)",
+                    "none" to hwCpuLabel,
                 )
             }
             DesktopDropdown(
@@ -3719,7 +3823,7 @@ private fun StorageSettingsTab(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(20.dp))
                         Text(
-                            text = "当前环境已就绪：检测到 ${enc.displayName}（编码器参数 ${enc.codecName}），已支持高速弹幕硬压制",
+                            text = tr("当前环境已就绪：检测到 {0}（编码器参数 {1}），已支持高速弹幕硬压制", enc.displayName, enc.codecName),
                             style = MaterialTheme.typography.bodyMedium,
                             color = AppleColors.Accent,
                         )
@@ -3737,9 +3841,9 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("录播结束自动转封装 MP4", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("录播结束自动转封装 MP4"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "单场直播结束后自动调用 FFmpeg 将全部 FLV 分段无损拼接为单个 MP4 文件",
+                    tr("单场直播结束后自动调用 FFmpeg 将全部 FLV 分段无损拼接为单个 MP4 文件"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3761,9 +3865,9 @@ private fun StorageSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("转封装完成后删除原始 FLV 分段", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("转封装完成后删除原始 FLV 分段"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "节省硬盘空间；若转封装失败则源文件将被保留不会误删",
+                    tr("节省硬盘空间；若转封装失败则源文件将被保留不会误删"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3788,6 +3892,7 @@ private fun ReplayCleanupSettingsSection(
     onConsumedScrollToSelf: () -> Unit = {},
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     var isCleaningReplayNow by remember { mutableStateOf(false) }
     var replayCleanupFeedback by remember { mutableStateOf<String?>(null) }
     var sectionTopPx by remember { mutableStateOf<Int?>(null) }
@@ -3822,7 +3927,7 @@ private fun ReplayCleanupSettingsSection(
     }
 
     SettingsSection(
-        title = "即时回放空间清理",
+        title = tr("即时回放空间清理"),
         icon = Icons.Default.DeleteSweep,
         modifier = Modifier
             .testTag("settings-replay-cleanup-section")
@@ -3831,8 +3936,8 @@ private fun ReplayCleanupSettingsSection(
             },
     ) {
         ReplaySettingRow(
-            label = "独立配额与自动清理",
-            description = "给即时回放单独定空间上限，每次回放存完自动轻量自查，不挤占完整录播空间",
+            label = tr("独立配额与自动清理"),
+            description = tr("给即时回放单独定空间上限，每次回放存完自动轻量自查，不挤占完整录播空间"),
         ) {
             DesktopSwitch(
                 checked = config.replayCleanup.enabled,
@@ -3852,13 +3957,20 @@ private fun ReplayCleanupSettingsSection(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
-                    label = "回放最多占多少空间",
-                    description = "超出后按策略自动腾空间；设为「不限制」则仅按保留天数清理",
+                    label = tr("回放最多占多少空间"),
+                    description = tr("超出后按策略自动腾空间；设为「不限制」则仅按保留天数清理"),
                 ) {
                     DesktopDropdown(
                         options = ReplayCleanupPolicy.MAX_BYTES_CHOICES,
                         selected = config.replayCleanup.maxTotalBytes,
-                        labelFor = { formatReplayCleanupMaxBytesLabel(it) },
+                        labelFor = { bytes ->
+                            val clean = bytes.coerceAtLeast(0L)
+                            when {
+                                clean == 0L -> I18nCatalog.tr(language, "不限制")
+                                clean % ReplayCleanupPolicy.GB == 0L -> "${clean / ReplayCleanupPolicy.GB} GB"
+                                else -> String.format(Locale.ROOT, "%.1f GB", clean.toDouble() / ReplayCleanupPolicy.GB)
+                            }
+                        },
                         onSelect = { bytes ->
                             MonitorHost.store.updateConfig {
                                 it.copy(replayCleanup = it.replayCleanup.copy(maxTotalBytes = bytes))
@@ -3871,8 +3983,8 @@ private fun ReplayCleanupSettingsSection(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
-                    label = "回放最多留几天",
-                    description = "早于设定天数的旧回放会自动清理；设为「不限制」则仅按空间上限清理",
+                    label = tr("回放最多留几天"),
+                    description = tr("早于设定天数的旧回放会自动清理；设为「不限制」则仅按空间上限清理"),
                 ) {
                     DesktopDurationPicker(
                         selected = config.replayCleanup.maxAgeDays,
@@ -3883,7 +3995,11 @@ private fun ReplayCleanupSettingsSection(
                         step = 1,
                         largeStep = 7,
                         customSeedValue = ReplayCleanupPolicy.DEFAULT_MAX_AGE_DAYS,
-                        labelFor = { formatReplayCleanupMaxAgeLabel(it) },
+                        labelFor = { days ->
+                            val clean = days.coerceIn(0, ReplayCleanupPolicy.MAX_AGE_DAYS)
+                            if (clean == 0) I18nCatalog.tr(language, "不限制")
+                            else I18nCatalog.format(language, "{0} 天", clean)
+                        },
                         onSelect = { days ->
                             MonitorHost.store.updateConfig {
                                 it.copy(replayCleanup = it.replayCleanup.copy(maxAgeDays = days))
@@ -3895,7 +4011,7 @@ private fun ReplayCleanupSettingsSection(
 
                 if (config.replayCleanup.enabled && !config.replayCleanup.effective) {
                     Text(
-                        "空间上限与保留天数均为「不限制」，独立回放清理暂未生效",
+                        tr("空间上限与保留天数均为「不限制」，独立回放清理暂未生效"),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.WarningText,
                     )
@@ -3904,8 +4020,8 @@ private fun ReplayCleanupSettingsSection(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
-                    label = "空间满时优先留精彩片段",
-                    description = "空间紧张时先删低热度自动回放、尽量靠后清理手动保存片段；带手动书签、剪辑草稿和永久保留的片段永久跳过",
+                    label = tr("空间满时优先留精彩片段"),
+                    description = tr("空间紧张时先删低热度自动回放、尽量靠后清理手动保存片段；带手动书签、剪辑草稿和永久保留的片段永久跳过"),
                 ) {
                     DesktopSwitch(
                         checked = config.replayCleanup.preferKeepHighValue,
@@ -3921,9 +4037,9 @@ private fun ReplayCleanupSettingsSection(
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
                 ReplaySettingRow(
-                    label = "立即清理旧回放",
+                    label = tr("立即清理旧回放"),
                     description = replayCleanupFeedback
-                        ?: "按上方独立配额立即检查并清理旧回放，自动跳过手动书签、剪辑草稿引用和永久保留片段",
+                        ?: tr("按上方独立配额立即检查并清理旧回放，自动跳过手动书签、剪辑草稿引用和永久保留片段"),
                 ) {
                     DesktopSecondaryButton(
                         enabled = !isCleaningReplayNow && config.replayCleanup.effective,
@@ -3933,18 +4049,32 @@ private fun ReplayCleanupSettingsSection(
                                 try {
                                     val report = MonitorHost.runReplayCleanupNow()
                                     if (report.failures.isNotEmpty()) {
-                                        val msg = "回放清理完成 ${report.deletedCount} 条，另有 ${report.failures.size} 项失败。请查看系统运行日志并检查文件权限。"
+                                        val msg = I18nCatalog.format(
+                                            language,
+                                            "回放清理完成 {0} 条，另有 {1} 项失败。请查看系统运行日志并检查文件权限。",
+                                            report.deletedCount,
+                                            report.failures.size,
+                                        )
                                         replayCleanupFeedback = msg
                                         onError(msg)
                                     } else if (report.deletedCount > 0) {
-                                        val msg = "已清理 ${report.deletedCount} 条回放，释放 ${Format.formatBytes(report.deletedBytes)}"
+                                        val msg = I18nCatalog.format(
+                                            language,
+                                            "已清理 {0} 条回放，释放 {1}",
+                                            report.deletedCount,
+                                            Format.formatBytes(report.deletedBytes),
+                                        )
                                         replayCleanupFeedback = msg
                                         onSnackbar(msg)
                                     } else {
                                         val msg = if (report.plan.protectedBytes > 0L && !report.plan.reachedTarget) {
-                                            "无可清理回放（其余 ${Format.formatBytes(report.plan.protectedBytes)} 受书签、草稿或永久保留保护）"
+                                            I18nCatalog.format(
+                                                language,
+                                                "无可清理回放（其余 {0} 受书签、草稿或永久保留保护）",
+                                                Format.formatBytes(report.plan.protectedBytes),
+                                            )
                                         } else {
-                                            "当前没有超出上限的旧回放"
+                                            I18nCatalog.tr(language, "当前没有超出上限的旧回放")
                                         }
                                         replayCleanupFeedback = msg
                                         onSnackbar(msg)
@@ -3952,7 +4082,11 @@ private fun ReplayCleanupSettingsSection(
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
-                                    val msg = "回放清理失败：${error.message ?: "请查看系统运行日志"}"
+                                    val msg = I18nCatalog.format(
+                                        language,
+                                        "回放清理失败：{0}",
+                                        error.message ?: I18nCatalog.tr(language, "请查看系统运行日志"),
+                                    )
                                     replayCleanupFeedback = msg
                                     onError(msg)
                                 } finally {
@@ -3965,9 +4099,9 @@ private fun ReplayCleanupSettingsSection(
                         if (isCleaningReplayNow) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("清理中…")
+                            Text(tr("清理中…"))
                         } else {
-                            Text("立即清理旧回放")
+                            Text(tr("立即清理旧回放"))
                         }
                     }
                 }
@@ -3985,9 +4119,10 @@ private fun PlatformsSettingsTab(
     onError: (String) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     var pendingImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
 
-    SettingsSection(title = "直播平台登录与凭据管理", icon = Icons.Default.VpnKey) {
+    SettingsSection(title = tr("直播平台登录与凭据管理"), icon = Icons.Default.VpnKey) {
         // Bilibili
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3996,16 +4131,16 @@ private fun PlatformsSettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("哔哩哔哩 (Bilibili)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(tr("哔哩哔哩 (Bilibili)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     val masked = Credentials.maskedFor(PlatformId.BILIBILI)
                     if (masked != null) {
-                        Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
+                        Text(tr("已配置 ({0})", masked), style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
                     } else {
-                        Text("未登录 (默认仅能录制常规画质)", style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+                        Text(tr("未登录 (默认仅能录制常规画质)"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
                     }
                 }
                 Text(
-                    "登录后解锁原画 4K/1080P60 高码率直播流解析及大会员专属画质",
+                    tr("登录后解锁原画 4K/1080P60 高码率直播流解析及大会员专属画质"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4018,7 +4153,7 @@ private fun PlatformsSettingsTab(
                 ) {
                     Icon(imageVector = Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("扫码登录")
+                    Text(tr("扫码登录"))
                 }
 
                 if (Credentials.has(PlatformId.BILIBILI)) {
@@ -4026,10 +4161,10 @@ private fun PlatformsSettingsTab(
                         danger = true,
                         onClick = {
                             Credentials.clear(PlatformId.BILIBILI)
-                            onSnackbar("已清除 Bilibili 登录凭据")
+                            onSnackbar(I18nCatalog.tr(language, "已清除 Bilibili 登录凭据"))
                         },
                     ) {
-                        Text("清除凭据")
+                        Text(tr("清除凭据"))
                     }
                 }
             }
@@ -4045,16 +4180,16 @@ private fun PlatformsSettingsTab(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("抖音 (Douyin)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(tr("抖音 (Douyin)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     val masked = Credentials.maskedFor(PlatformId.DOUYIN)
                     if (masked != null) {
-                        Text("已配置 ($masked)", style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
+                        Text(tr("已配置 ({0})", masked), style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
                     } else {
-                        Text("免登录可用", style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+                        Text(tr("免登录可用"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
                     }
                 }
                 Text(
-                    "抖音通常支持内置免登录直接拉流；如遇特定直播间要求登录可配置 Cookie",
+                    tr("抖音通常支持内置免登录直接拉流；如遇特定直播间要求登录可配置 Cookie"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4062,7 +4197,7 @@ private fun PlatformsSettingsTab(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopSecondaryButton(onClick = { onShowManualCookie(PlatformId.DOUYIN) }) {
-                    Text("设置 Cookie")
+                    Text(tr("设置 Cookie"))
                 }
 
                 if (Credentials.has(PlatformId.DOUYIN)) {
@@ -4070,23 +4205,23 @@ private fun PlatformsSettingsTab(
                         danger = true,
                         onClick = { Credentials.clear(PlatformId.DOUYIN) },
                     ) {
-                        Text("清除")
+                        Text(tr("清除"))
                     }
                 }
             }
         }
     }
 
-    SettingsSection(title = "移动端与跨设备数据互通 (备份与同步)", icon = Icons.Default.SwapHoriz) {
+    SettingsSection(title = tr("移动端与跨设备数据互通 (备份与同步)"), icon = Icons.Default.SwapHoriz) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("双端主播与监控配置互通", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("双端主播与监控配置互通"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "与西瓜录制手机版使用同一配置格式。支持导出或导入 JSON 配置，去重合并房间列表",
+                    tr("与西瓜录制手机版使用同一配置格式。支持导出或导入 JSON 配置，去重合并房间列表"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4102,9 +4237,9 @@ private fun PlatformsSettingsTab(
                         val defaultName = ConfigTransfer.suggestedFileName(now)
 
                         val chooser = JFileChooser().apply {
-                            dialogTitle = "保存配置文件到电脑"
+                            dialogTitle = I18nCatalog.tr(language, "保存配置文件到电脑")
                             selectedFile = File(RecordingStorage.root(), defaultName)
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("配置文件 (*.json)", "json")
+                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "配置文件 (*.json)"), "json")
                         }
                         if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
                             val chosen = chooser.selectedFile
@@ -4120,9 +4255,9 @@ private fun PlatformsSettingsTab(
                                     }
                                 }
                                 targetName.onSuccess {
-                                    onSnackbar("已导出 ${currentStreamers.size} 位主播配置到：$it")
+                                    onSnackbar(I18nCatalog.format(language, "已导出 {0} 位主播配置到：{1}", currentStreamers.size, it))
                                 }.onFailure {
-                                    onError("导出失败：${it.message}。请检查目标文件夹权限后重试。")
+                                    onError(I18nCatalog.format(language, "导出失败：{0}。请检查目标文件夹权限后重试。", it.message.orEmpty()))
                                 }
                             }
                         }
@@ -4130,15 +4265,15 @@ private fun PlatformsSettingsTab(
                 ) {
                     Icon(imageVector = Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("导出配置 (JSON)")
+                    Text(tr("导出配置 (JSON)"))
                 }
 
                 // 导入配置
                 DesktopPrimaryButton(
                     onClick = {
                         val chooser = JFileChooser().apply {
-                            dialogTitle = "选择要导入的配置文件 (*.json)"
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("配置文件 (*.json)", "json")
+                            dialogTitle = I18nCatalog.tr(language, "选择要导入的配置文件 (*.json)")
+                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "配置文件 (*.json)"), "json")
                         }
                         if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                             val file = chooser.selectedFile
@@ -4151,12 +4286,12 @@ private fun PlatformsSettingsTab(
                                         val outcome = ConfigTransfer.merge(currentStreamers, imported.streamers)
                                         pendingImport = imported to outcome
                                     } else {
-                                        onError("无法解析该配置文件，请选择西瓜录制导出的 JSON 配置后重试。")
+                                        onError(I18nCatalog.tr(language, "无法解析该配置文件，请选择西瓜录制导出的 JSON 配置后重试。"))
                                     }
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (e: Exception) {
-                                    onError("导入失败：${e.message}。请检查文件格式与访问权限。")
+                                    onError(I18nCatalog.format(language, "导入失败：{0}。请检查文件格式与访问权限。", e.message.orEmpty()))
                                 }
                             }
                         }
@@ -4165,7 +4300,7 @@ private fun PlatformsSettingsTab(
                 ) {
                     Icon(imageVector = Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("从文件导入")
+                    Text(tr("从文件导入"))
                 }
             }
         }
@@ -4184,7 +4319,14 @@ private fun PlatformsSettingsTab(
                     }
                 }
                 pendingImport = null
-                onSnackbar("导入成功！新增 ${mergedOutcome.added} 位主播，跳过 ${mergedOutcome.duplicates} 位已存在主播")
+                onSnackbar(
+                    I18nCatalog.format(
+                        language,
+                        "导入成功！新增 {0} 位主播，跳过 {1} 位已存在主播",
+                        mergedOutcome.added,
+                        mergedOutcome.duplicates,
+                    ),
+                )
             },
             onDismiss = { pendingImport = null },
         )
@@ -4200,29 +4342,29 @@ internal fun ConfigImportConfirmDialog(
 ) {
     DesktopConfirmDialog(
         onDismissRequest = onDismiss,
-        title = "确认导入配置？",
-        confirmText = "确认导入",
-        dismissText = "取消",
+        title = tr("确认导入配置？"),
+        confirmText = tr("确认导入"),
+        dismissText = tr("取消"),
         onConfirm = onConfirm,
     ) {
         Text(
-            text = buildString {
-                append("将新增 ${preview.added} 位主播，跳过 ${preview.duplicates} 位已存在主播")
-                if (preview.localCount > 0) append("（本机现有 ${preview.localCount} 位主播保留）")
-                append("。")
+            text = if (preview.localCount > 0) {
+                tr("将新增 {0} 位主播，跳过 {1} 位已存在主播（本机现有 {2} 位主播保留）。", preview.added, preview.duplicates, preview.localCount)
+            } else {
+                tr("将新增 {0} 位主播，跳过 {1} 位已存在主播。", preview.added, preview.duplicates)
             },
             style = MaterialTheme.typography.bodyMedium,
             color = AppleColors.LabelPrimary,
         )
         if (imported.unreadableCount > 0) {
             Text(
-                text = "注意：文件中有 ${imported.unreadableCount} 位主播属于当前桌面端暂不支持的平台或格式有误，将被自动跳过。",
+                text = tr("注意：文件中有 {0} 位主播属于当前桌面端暂不支持的平台或格式有误，将被自动跳过。", imported.unreadableCount),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppleColors.WarningText,
             )
         }
         Text(
-            text = "安全保护：本机录制/FFmpeg/翻译软件路径、登录凭据，以及「自动清理 / 转封装后删原文件」开关会保持本机原设置不变。",
+            text = tr("安全保护：本机录制/FFmpeg/翻译软件路径、登录凭据，以及「自动清理 / 转封装后删原文件」开关会保持本机原设置不变。"),
             style = MaterialTheme.typography.bodySmall,
             color = AppleColors.LabelSecondary,
         )
@@ -4237,17 +4379,18 @@ private fun GeneralSettingsTab(
     onCheckUpdate: () -> Unit,
     onSnackbar: (String) -> Unit,
 ) {
-    SettingsSection(title = "界面外观与主题风格", icon = Icons.Default.Palette) {
+    val language = LocalAppLanguage.current
+    SettingsSection(title = tr("界面外观与主题风格"), icon = Icons.Default.Palette) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("主题风格模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("主题风格模式"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    if (config.themeMode != "light") "当前为深色模式"
-                    else "当前为浅色模式",
+                    if (config.themeMode != "light") tr("当前为深色模式")
+                    else tr("当前为浅色模式"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4259,7 +4402,7 @@ private fun GeneralSettingsTab(
             DesktopSegmentedControl(
                 options = themeOptions,
                 selected = if (config.themeMode == "light") "light" else "dark",
-                labelFor = { if (it == "dark") "深色" else "浅色" },
+                labelFor = { if (it == "dark") I18nCatalog.tr(language, "深色") else I18nCatalog.tr(language, "浅色") },
                 iconFor = { if (it == "dark") Icons.Default.DarkMode else Icons.Default.LightMode },
                 onSelect = { mode ->
                     val rect = segBoundsInRoot
@@ -4284,7 +4427,7 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SettingsSection(title = "外部专业播放器与字幕挂载联动", icon = Icons.Default.PlayCircle) {
+    SettingsSection(title = tr("外部专业播放器与字幕挂载联动"), icon = Icons.Default.PlayCircle) {
         val detectedPlayers by produceState(initialValue = emptyList<DesktopUtils.KnownPlayer>()) {
             value = withContext(Dispatchers.IO) { DesktopUtils.detectInstalledPlayers() }
         }
@@ -4296,12 +4439,12 @@ private fun GeneralSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("默认视频播放器程序 (EXE)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("默认视频播放器程序 (EXE)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = when {
-                        config.customPlayerPath.isNotBlank() -> "自定义：${config.customPlayerPath}"
-                        detectedPlayers.isNotEmpty() -> "自动探测到：${detectedPlayers.first().name} (${detectedPlayers.first().exeFile.absolutePath})"
-                        else -> "未检测到 PotPlayer/VLC/mpv，将使用系统默认关联播放器打开"
+                        config.customPlayerPath.isNotBlank() -> tr("自定义：{0}", config.customPlayerPath)
+                        detectedPlayers.isNotEmpty() -> tr("自动探测到：{0} ({1})", detectedPlayers.first().name, detectedPlayers.first().exeFile.absolutePath)
+                        else -> tr("未检测到 PotPlayer/VLC/mpv，将使用系统默认关联播放器打开")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
@@ -4314,41 +4457,41 @@ private fun GeneralSettingsTab(
                         onClick = {
                             val p = detectedPlayers.first().exeFile.absolutePath
                             MonitorHost.store.updateConfig { it.copy(customPlayerPath = p) }
-                            onSnackbar("已设为 ${detectedPlayers.first().name}")
+                            onSnackbar(I18nCatalog.format(language, "已设为 {0}", detectedPlayers.first().name))
                         },
                     ) {
-                        Text("使用已探测")
+                        Text(tr("使用已探测"))
                     }
                 }
 
                 DesktopPrimaryButton(
                     onClick = {
                         val chooser = JFileChooser().apply {
-                            dialogTitle = "选择视频播放器可执行程序 (.exe)"
+                            dialogTitle = I18nCatalog.tr(language, "选择视频播放器可执行程序 (.exe)")
                             fileSelectionMode = JFileChooser.FILES_ONLY
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("可执行文件 (*.exe)", "exe")
+                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "可执行文件 (*.exe)"), "exe")
                         }
                         if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                             val selected = chooser.selectedFile.absolutePath
                             MonitorHost.store.updateConfig { it.copy(customPlayerPath = selected) }
-                            onSnackbar("已配置播放器：${chooser.selectedFile.name}")
+                            onSnackbar(I18nCatalog.format(language, "已配置播放器：{0}", chooser.selectedFile.name))
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                 ) {
                     Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("浏览选择")
+                    Text(tr("浏览选择"))
                 }
 
                 if (config.customPlayerPath.isNotBlank()) {
                     DesktopSecondaryButton(
                         onClick = {
                             MonitorHost.store.updateConfig { it.copy(customPlayerPath = "") }
-                            onSnackbar("已重置为自动探测")
+                            onSnackbar(I18nCatalog.tr(language, "已重置为自动探测"))
                         },
                     ) {
-                        Text("重置")
+                        Text(tr("重置"))
                     }
                 }
             }
@@ -4363,9 +4506,9 @@ private fun GeneralSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("播放录播时自动挂载 ASS 弹幕字幕", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("播放录播时自动挂载 ASS 弹幕字幕"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "启动 PotPlayer/VLC/mpv 时通过命令行注入同目录下的弹幕字幕文件，实现即时同屏弹幕回放",
+                    tr("启动 PotPlayer/VLC/mpv 时通过命令行注入同目录下的弹幕字幕文件，实现即时同屏弹幕回放"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4379,15 +4522,15 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SettingsSection(title = "桌面系统托盘与常驻行为", icon = Icons.Default.DesktopWindows) {
+    SettingsSection(title = tr("桌面系统托盘与常驻行为"), icon = Icons.Default.DesktopWindows) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("关闭主窗口时最小化至 Windows 系统托盘", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text("程序在后台持续挂机检测开播，双击托盘图标或右键菜单可唤醒主窗口", style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+                Text(tr("关闭主窗口时最小化至 Windows 系统托盘"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("程序在后台持续挂机检测开播，双击托盘图标或右键菜单可唤醒主窗口"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
             }
             DesktopSwitch(
                 checked = config.minimizeToTrayOnClose,
@@ -4405,8 +4548,8 @@ private fun GeneralSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("主播开播时发送系统气泡桌面通知", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text("后台检测到主播开播并自动开录时，通过 Windows 托盘弹出通知提醒", style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
+                Text(tr("主播开播时发送系统气泡桌面通知"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("后台检测到主播开播并自动开录时，通过 Windows 托盘弹出通知提醒"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
             }
             DesktopSwitch(
                 checked = config.desktopNotificationOnLive,
@@ -4424,9 +4567,9 @@ private fun GeneralSettingsTab(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("录制期间阻止系统睡眠", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("录制期间阻止系统睡眠"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "有活跃录制时告诉 Windows 不要进入睡眠。屏幕仍可正常息屏，不影响录制",
+                    tr("有活跃录制时告诉 Windows 不要进入睡眠。屏幕仍可正常息屏，不影响录制"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -4440,29 +4583,29 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SettingsSection(title = "关于与版本更新", icon = Icons.Default.Info) {
+    SettingsSection(title = tr("关于与版本更新"), icon = Icons.Default.Info) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("当前版本 ${AppVersion.NAME}", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(tr("当前版本 {0}", AppVersion.NAME), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    "检查云端是否有新版本发布",
+                    tr("检查云端是否有新版本发布"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopSecondaryButton(onClick = onOpenUsage) {
-                    Text("使用方法")
+                    Text(tr("使用方法"))
                 }
                 DesktopSecondaryButton(
                     enabled = !isCheckingUpdate,
                     onClick = onCheckUpdate,
                 ) {
-                    Text(if (isCheckingUpdate) "正在检查…" else "检查新版本")
+                    Text(if (isCheckingUpdate) tr("正在检查…") else tr("检查新版本"))
                 }
             }
         }
@@ -4473,6 +4616,7 @@ private fun GeneralSettingsTab(
 
 @Composable
 private fun SystemLogSettingsSection(onSnackbar: (String) -> Unit) {
+    val language = LocalAppLanguage.current
     val logLines by AppLog.lines.collectAsState()
     val logListState = rememberLazyListState()
 
@@ -4482,14 +4626,14 @@ private fun SystemLogSettingsSection(onSnackbar: (String) -> Unit) {
         }
     }
 
-    SettingsSection(title = "系统运行日志", icon = Icons.Default.Terminal) {
+    SettingsSection(title = tr("系统运行日志"), icon = Icons.Default.Terminal) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "记录各平台流地址解析、关键帧切段落盘及错误捕获",
+                tr("记录各平台流地址解析、关键帧切段落盘及错误捕获"),
                 style = MaterialTheme.typography.bodySmall,
                 color = AppleColors.LabelSecondary,
                 modifier = Modifier.weight(1f).padding(end = 16.dp),
@@ -4500,16 +4644,16 @@ private fun SystemLogSettingsSection(onSnackbar: (String) -> Unit) {
                         val allLogs = logLines.joinToString("\n")
                         val sel = StringSelection(allLogs)
                         Toolkit.getDefaultToolkit().systemClipboard.setContents(sel, null)
-                        onSnackbar("日志已复制到剪贴板")
+                        onSnackbar(I18nCatalog.tr(language, "日志已复制到剪贴板"))
                     },
                 ) {
-                    Text("复制日志")
+                    Text(tr("复制日志"))
                 }
                 DesktopSecondaryButton(
                     danger = true,
                     onClick = { AppLog.clear() },
                 ) {
-                    Text("清空")
+                    Text(tr("清空"))
                 }
             }
         }
@@ -4614,4 +4758,10 @@ private fun SettingsSection(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.85.dp)
         content()
     }
+}
+
+private fun formatLocalizedReplaySpanSeconds(seconds: Int, ms: MonitorStrings): String = when {
+    seconds <= 90 -> ms.unitSeconds(seconds)
+    seconds % 60 == 0 -> ms.unitMinutes(seconds / 60)
+    else -> ms.unitMinSec(seconds / 60, seconds % 60)
 }

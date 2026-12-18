@@ -49,18 +49,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeDialog
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -86,8 +85,15 @@ import com.liverec.desktop.ui.components.PassAvatarBleed
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.PlatformBrandMotif
 import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.components.ambientPhaseOffsetOf
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.drawAmbientCrystalMotion
+import com.liverec.desktop.ui.components.rememberCardAmbientPhase
 import com.liverec.desktop.ui.components.rememberStreamerAvatarVisual
+import com.liverec.desktop.ui.components.softCardShadow
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DarkAppColors
@@ -100,12 +106,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.jetbrains.skia.FilterBlurMode
-import org.jetbrains.skia.MaskFilter
-import org.jetbrains.skia.Paint
-import org.jetbrains.skia.Point as SkiaPoint
-import org.jetbrains.skia.RRect
-import org.jetbrains.skia.Shader
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
 import java.awt.Insets
@@ -307,7 +310,8 @@ object LiveAlertPopupManager {
                         setContent {
                             val config by MonitorHost.store.config.collectAsState()
                             val isDark = config.themeMode != "light"
-                            LiveRecDesktopTheme(isDark = isDark) {
+                            val language = remember(config.appLanguage) { AppLanguage.fromCode(config.appLanguage) }
+                            LiveRecDesktopTheme(isDark = isDark, language = language) {
                                 LiveAlertPopupCard(
                                     streamer = streamer,
                                     onRecord = {
@@ -459,11 +463,13 @@ internal fun LiveAlertPopupCard(
     val avatarUrl = dirEntry?.avatarUrl?.takeIf { it.isNotBlank() && !dirEntry.isStale(System.currentTimeMillis()) }
         ?: RoomDirectory.avatarUrlOf(streamer.sessionKey)
 
+    val libraryStrings = LocalAppStrings.current.library
     val labels = roomLabelsOf(
         platformKey = streamer.platform.key,
         roomId = streamer.roomId,
         displayName = streamer.displayName.takeIf { it.isNotBlank() },
         directory = directory,
+        strings = libraryStrings,
     )
 
     val baseVisual = rememberStreamerAvatarVisual(
@@ -555,6 +561,8 @@ internal fun LiveAlertPopupCard(
     var targetPointer by remember { mutableStateOf(Offset.Zero) }
 
     val motionEnabled = allowMotion && !dismissing
+    val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled)
+    val ambientOffset = remember(streamer.id) { ambientPhaseOffsetOf(streamer.id) }
     val targetGlow = if (pointerHovered && motionEnabled) 1f else 0f
     val targetNormX = if (pointerHovered && motionEnabled && cardWidthPx > 1) {
         ((targetPointer.x / cardWidthPx.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
@@ -598,79 +606,10 @@ internal fun LiveAlertPopupCard(
                 } else mod
             },
     ) {
-        // 1. 透明浮窗下的多层高斯悬空投影（留在卡片底层平面，衬托上方悬停上浮）
-        if (floatingCanvas) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val w = size.width
-                val h = size.height
-                val radiusPx = cornerDp.toPx()
-                val shadowBounds = RRect.makeXYWH(0f, 0f, w, h, radiusPx)
-                val dyHover = glowAlpha * 0.6.dp.toPx()
+        val rightTint = platformSecondary ?: platformAccent
+        val haloColor = lerp(platformAccent, avatarColor, 0.35f)
 
-                drawIntoCanvas { canvas ->
-                    val skCanvas = canvas.nativeCanvas
-
-                    // 1A. 柔和环境扩散投影（4.0 + 3*3.8 = 15.4dp <= 16dp，严格不截断）
-                    val ambientOffsetY = 4.0.dp.toPx() + dyHover
-                    val ambientSigma = 3.8.dp.toPx()
-                    val ambientAlpha = if (isDark) 0.44f else 0.16f
-                    Paint().use { paint ->
-                        paint.isAntiAlias = true
-                        paint.color = Color.Black.copy(alpha = ambientAlpha).toArgb()
-                        MaskFilter.makeBlur(FilterBlurMode.NORMAL, ambientSigma).use { blur ->
-                            paint.maskFilter = blur
-                            skCanvas.save()
-                            skCanvas.translate(0f, ambientOffsetY)
-                            skCanvas.drawRRect(shadowBounds, paint)
-                            skCanvas.restore()
-                        }
-                    }
-
-                    // 1B. 头像主色与平台品牌色双频微光晕
-                    val tintAlpha = (if (isDark) 0.22f else 0.13f) + glowAlpha * 0.08f
-                    val haloOffsetY = 3.0.dp.toPx() + dyHover
-                    val haloSigma = 3.8.dp.toPx()
-                    Paint().use { paint ->
-                        paint.isAntiAlias = true
-                        Shader.makeLinearGradient(
-                            SkiaPoint(0f, 0f),
-                            SkiaPoint(w, 0f),
-                            intArrayOf(
-                                avatarColor.copy(alpha = tintAlpha).toArgb(),
-                                platformAccent.copy(alpha = tintAlpha).toArgb(),
-                            ),
-                        ).use { shader ->
-                            MaskFilter.makeBlur(FilterBlurMode.NORMAL, haloSigma).use { blur ->
-                                paint.shader = shader
-                                paint.maskFilter = blur
-                                skCanvas.save()
-                                skCanvas.translate(0f, haloOffsetY)
-                                skCanvas.drawRRect(shadowBounds, paint)
-                                skCanvas.restore()
-                            }
-                        }
-                    }
-
-                    // 1C. 近距贴合轮廓阴影，增强悬浮卡片下缘立体感
-                    val contactOffsetY = 1.4.dp.toPx()
-                    val contactSigma = 1.4.dp.toPx()
-                    val contactAlpha = if (isDark) 0.28f else 0.09f
-                    Paint().use { paint ->
-                        paint.isAntiAlias = true
-                        paint.color = Color.Black.copy(alpha = contactAlpha).toArgb()
-                        MaskFilter.makeBlur(FilterBlurMode.NORMAL, contactSigma).use { blur ->
-                            paint.maskFilter = blur
-                            skCanvas.save()
-                            skCanvas.translate(0f, contactOffsetY)
-                            skCanvas.drawRRect(shadowBounds, paint)
-                            skCanvas.restore()
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. 悬浮通票卡片本体（带实时指针追光、微 3D 倾角与反向视差）
+        // 1 & 2. 3D 晶莹发光悬浮通票卡片本体（带外圈柔和彩色悬浮光晕、实时指针追光、常驻微浮与反向视差）
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -699,18 +638,75 @@ internal fun LiveAlertPopupCard(
                     }
                 }
                 .graphicsLayer {
-                    if (allowMotion && glowAlpha > 0.002f && !dismissing) {
-                        rotationX = -normY * 2.4f
-                        rotationY = normX * 2.8f
-                        translationY = -glowAlpha * 2.5.dp.toPx()
-                        cameraDistance = 14f * density
+                    val g = if (motionEnabled) glowAlpha else 0f
+                    val idleW = if (motionEnabled) (1f - g).coerceIn(0f, 1f) else 0f
+                    val hoverActive = g > 0.002f
+                    if (hoverActive || idleW > 0.002f) {
+                        var rx = if (hoverActive) -normY * 6.5f * g else 0f
+                        var ry = if (hoverActive) normX * 8.5f * g else 0f
+                        var ty = if (hoverActive) -g * 3.5.dp.toPx() else 0f
+                        if (idleW > 0.002f) {
+                            val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
+                            val a = phase * 2f * PI.toFloat()
+                            rx += cos(a) * 0.85f * idleW
+                            ry += sin(a) * 1.30f * idleW
+                            ty += -((sin(a) + 1f) * 0.5f) * 1.0.dp.toPx() * idleW
+                        }
+                        rotationX = rx
+                        rotationY = ry
+                        translationY = ty
+                        if (hoverActive) {
+                            scaleX = 1f + 0.018f * g
+                            scaleY = 1f + 0.018f * g
+                        }
+                        cameraDistance = 8.5f * density
                     }
+                }
+                .let { mod ->
+                    if (floatingCanvas) {
+                        if (isDark) {
+                            mod.softCardShadow(
+                                shape = cardShape,
+                                ambientColor = haloColor.copy(alpha = 0.44f),
+                                ambientBlur = 8.5.dp,
+                                ambientOffsetY = 4.0.dp,
+                                contactColor = Color.Black.copy(alpha = 0.72f),
+                                contactBlur = 3.2.dp,
+                                contactOffsetY = 2.8.dp,
+                            )
+                        } else {
+                            val shadowTone = lerp(Color(0xFF1E293B), haloColor, 0.56f)
+                            mod.softCardShadow(
+                                shape = cardShape,
+                                ambientColor = shadowTone.copy(alpha = 0.28f),
+                                ambientBlur = 8.5.dp,
+                                ambientOffsetY = 4.5.dp,
+                                contactColor = lerp(Color(0xFF0F172A), haloColor, 0.24f).copy(alpha = 0.16f),
+                                contactBlur = 2.4.dp,
+                                contactOffsetY = 2.0.dp,
+                            )
+                        }
+                    } else mod
                 }
                 .clip(cardShape)
                 .background(frostedCardBg)
                 .border(
-                    width = 0.8.dp,
-                    color = if (isDark) AppleColors.HairlineBorderLight.copy(alpha = 0.72f) else AppleColors.HairlineBorder,
+                    width = 1.35.dp,
+                    brush = if (isDark) {
+                        Brush.linearGradient(
+                            0.0f to lerp(Color.White, avatarColor, 0.42f).copy(alpha = 0.84f),
+                            0.45f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = 0.56f),
+                            1.0f to rightTint.copy(alpha = 0.76f),
+                        )
+                    } else {
+                        val topEdge = lerp(Color(0xFFA8B7CE), platformAccent, 0.46f)
+                        val bottomEdge = lerp(Color(0xFFB5C3D9), rightTint, 0.54f)
+                        Brush.linearGradient(
+                            0.0f to topEdge,
+                            0.55f to lerp(topEdge, bottomEdge, 0.5f),
+                            1.0f to bottomEdge,
+                        )
+                    },
                     shape = cardShape,
                 ),
         ) {
@@ -840,39 +836,195 @@ internal fun LiveAlertPopupCard(
                     )
                 }
 
-                // 2E. 顶部玻璃受光高光边 + 悬停双色流光边框
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cornerPx = cornerDp.toPx()
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.White.copy(alpha = if (isDark) 0.16f else 0.85f),
-                            0.18f to Color.White.copy(alpha = if (isDark) 0.04f else 0.14f),
-                            0.42f to Color.Transparent,
-                            1.0f to Color.Transparent,
-                            startY = 0f,
-                            endY = size.height,
-                        ),
-                        cornerRadius = CornerRadius(cornerPx, cornerPx),
-                        style = Stroke(width = 1.0.dp.toPx()),
-                    )
-                    if (glowAlpha > 0.01f) {
-                        val focusStop = Color.White.copy(alpha = (if (isDark) 0.85f else 0.92f) * glowAlpha)
-                        val leftStop = avatarColor.copy(alpha = 0.95f * glowAlpha)
-                        val rightStop = (platformSecondary ?: platformAccent).copy(alpha = 0.92f * glowAlpha)
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                0.0f to focusStop,
-                                0.28f to leftStop,
-                                0.60f to rightStop,
+                // 2E. 3D 晶莹玻璃倒角、底部厚度边、微星芒与常驻/悬停流光边框
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val cornerPx = cornerDp.toPx()
+                            val outerBorderPx = 1.35.dp.toPx()
+                            val rimStroke = Stroke(width = 1.1.dp.toPx())
+                            val glowStroke = Stroke(width = (if (isDark) 2.0.dp else 1.65.dp).toPx())
+                            val auraStroke = Stroke(width = (if (isDark) 4.4.dp else 3.4.dp).toPx())
+                            val innerInset = outerBorderPx + rimStroke.width * 0.5f
+                            val innerTopLeft = Offset(innerInset, innerInset)
+                            val innerSize = Size(
+                                (size.width - innerInset * 2f).coerceAtLeast(1f),
+                                (size.height - innerInset * 2f).coerceAtLeast(1f),
+                            )
+                            val innerRadius = CornerRadius(
+                                (cornerPx - innerInset).coerceAtLeast(1f),
+                                (cornerPx - innerInset).coerceAtLeast(1f),
+                            )
+                            val glowInset = outerBorderPx + glowStroke.width * 0.5f
+                            val glowTopLeft = Offset(glowInset, glowInset)
+                            val glowSize = Size(
+                                (size.width - glowInset * 2f).coerceAtLeast(1f),
+                                (size.height - glowInset * 2f).coerceAtLeast(1f),
+                            )
+                            val glowRadius = CornerRadius(
+                                (cornerPx - glowInset).coerceAtLeast(1f),
+                                (cornerPx - glowInset).coerceAtLeast(1f),
+                            )
+                            val topRimBrush = Brush.linearGradient(
+                                0.00f to Color.White.copy(alpha = if (isDark) 0.42f else 0.90f),
+                                0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.24f else 0.45f),
+                                0.62f to Color.Transparent,
+                                1.00f to rightTint.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                start = Offset(size.width * 0.15f, 0f),
+                                end = Offset(size.width * 0.85f, size.height),
+                            )
+                            val bottomStripH = 16.dp.toPx().coerceAtMost(size.height * 0.22f)
+                            val bottomStripTop = (size.height - bottomStripH).coerceAtLeast(0f)
+                            val bottomThickness = Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                1.0f to if (isDark) Color.Black.copy(alpha = 0.44f) else lerp(Color(0xFF0F172A), platformAccent, 0.30f).copy(alpha = 0.12f),
+                                startY = bottomStripTop,
+                                endY = size.height,
+                            )
+                            val rimY = innerInset
+                            val bandL = size.width * 0.44f
+                            val bandR = (size.width - cornerPx * 0.75f).coerceAtLeast(bandL + 24f)
+                            val topRibbon = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
+                                0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
+                                0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                1.00f to Color.Transparent,
+                                startX = bandL,
+                                endX = bandR,
+                            )
+                            val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
+                            val starY = rimY + 0.6.dp.toPx()
+                            val starCoreR = 4.0.dp.toPx()
+                            val starArmH = 9.dp.toPx()
+                            val starArmV = 5.dp.toPx()
+                            val starCoreBrush = Brush.radialGradient(
+                                0.0f to Color.White.copy(alpha = if (isDark) 0.96f else 0.98f),
+                                0.45f to lerp(Color.White, platformAccent, 0.40f).copy(alpha = if (isDark) 0.42f else 0.34f),
                                 1.0f to Color.Transparent,
-                                center = Offset(cursorX, cursorY),
-                                radius = 195.dp.toPx(),
-                            ),
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = 1.6.dp.toPx()),
-                        )
-                    }
-                }
+                                center = Offset(starX, starY),
+                                radius = starCoreR,
+                            )
+                            val sheenRadius = 195.dp.toPx()
+                            onDrawBehind {
+                                if (bottomStripH > 1f) {
+                                    drawRect(
+                                        brush = bottomThickness,
+                                        topLeft = Offset(0f, bottomStripTop),
+                                        size = Size(size.width, bottomStripH),
+                                    )
+                                }
+                                drawRoundRect(
+                                    brush = topRimBrush,
+                                    topLeft = innerTopLeft,
+                                    size = innerSize,
+                                    cornerRadius = innerRadius,
+                                    style = rimStroke,
+                                )
+                                drawLine(
+                                    brush = topRibbon,
+                                    start = Offset(bandL, rimY),
+                                    end = Offset(bandR, rimY),
+                                    strokeWidth = 1.5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                                val g = if (motionEnabled) glowAlpha else 0f
+                                if (motionEnabled) {
+                                    drawAmbientCrystalMotion(
+                                        rawPhase = ambientPhase.value,
+                                        phaseOffset = ambientOffset,
+                                        idleWeight = (1f - g).coerceIn(0f, 1f),
+                                        isDark = isDark,
+                                        primary = platformAccent,
+                                        secondary = rightTint,
+                                        rimTopLeft = glowTopLeft,
+                                        rimSize = glowSize,
+                                        rimCornerRadius = glowRadius,
+                                        rimStroke = glowStroke,
+                                        auraStroke = auraStroke,
+                                        bevelStartX = bandL,
+                                        bevelEndX = bandR,
+                                        bevelY = rimY,
+                                        starCenter = Offset(starX, starY),
+                                        starCoreR = starCoreR,
+                                        starArmH = starArmH,
+                                        starArmV = starArmV,
+                                        starStrokePx = 1.05.dp.toPx(),
+                                    )
+                                } else {
+                                    drawCircle(brush = starCoreBrush, radius = starCoreR, center = Offset(starX, starY))
+                                    drawLine(
+                                        brush = Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.5f to Color.White.copy(alpha = if (isDark) 0.88f else 0.94f),
+                                            1f to Color.Transparent,
+                                            startX = starX - starArmH,
+                                            endX = starX + starArmH,
+                                        ),
+                                        start = Offset(starX - starArmH, starY),
+                                        end = Offset(starX + starArmH, starY),
+                                        strokeWidth = 1.05.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                    drawLine(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.5f to Color.White.copy(alpha = if (isDark) 0.72f else 0.80f),
+                                            1f to Color.Transparent,
+                                            startY = starY - starArmV * 0.5f,
+                                            endY = starY + starArmV,
+                                        ),
+                                        start = Offset(starX, starY - starArmV * 0.5f),
+                                        end = Offset(starX, starY + starArmV),
+                                        strokeWidth = 0.85.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                                if (g > 0.01f) {
+                                    val bandShift = normX * size.width * 0.24f + normY * size.height * 0.12f
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            0.00f to Color.Transparent,
+                                            0.30f to avatarColor.copy(alpha = (if (isDark) 0.12f else 0.07f) * g),
+                                            0.48f to Color.White.copy(alpha = (if (isDark) 0.20f else 0.36f) * g),
+                                            0.66f to rightTint.copy(alpha = (if (isDark) 0.16f else 0.09f) * g),
+                                            1.00f to Color.Transparent,
+                                            start = Offset(size.width * 0.20f + bandShift, 0f),
+                                            end = Offset(size.width * 0.86f + bandShift, size.height),
+                                        ),
+                                    )
+                                    drawRoundRect(
+                                        brush = Brush.radialGradient(
+                                            0.0f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = (if (isDark) 0.44f else 0.28f) * g),
+                                            0.55f to rightTint.copy(alpha = (if (isDark) 0.24f else 0.14f) * g),
+                                            1.0f to Color.Transparent,
+                                            center = Offset(cursorX, cursorY),
+                                            radius = sheenRadius,
+                                        ),
+                                        topLeft = glowTopLeft,
+                                        size = glowSize,
+                                        cornerRadius = glowRadius,
+                                        style = auraStroke,
+                                    )
+                                    drawRoundRect(
+                                        brush = Brush.radialGradient(
+                                            0.0f to Color.White.copy(alpha = (if (isDark) 0.96f else 0.92f) * g),
+                                            0.28f to avatarColor.copy(alpha = 0.95f * g),
+                                            0.60f to rightTint.copy(alpha = 0.92f * g),
+                                            1.0f to Color.Transparent,
+                                            center = Offset(cursorX, cursorY),
+                                            radius = sheenRadius,
+                                        ),
+                                        topLeft = glowTopLeft,
+                                        size = glowSize,
+                                        cornerRadius = glowRadius,
+                                        style = glowStroke,
+                                    )
+                                }
+                            }
+                        },
+                )
             }
 
             // 3. 右栏前景内容：避开头像主视觉区域
@@ -905,12 +1057,13 @@ internal fun LiveAlertPopupCard(
                             pulsing = allowMotion && !dismissing,
                         )
                         Text(
-                            text = "开播提醒",
+                            text = tr("开播提醒"),
                             fontFamily = DesktopFontFamily,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = AppleColors.WarningText,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         PlatformBadge(streamer.platform)
                     }
@@ -949,7 +1102,7 @@ internal fun LiveAlertPopupCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "关闭",
+                            contentDescription = tr("关闭"),
                             tint = closeTint,
                             modifier = Modifier.size(14.dp),
                         )
@@ -989,13 +1142,13 @@ internal fun LiveAlertPopupCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AlertCompactActionButton(
-                        label = "去看看",
+                        label = tr("去看看"),
                         primary = false,
                         isDark = isDark,
                         onClick = onOpenBrowser,
                     )
                     AlertCompactActionButton(
-                        label = "立即录制",
+                        label = tr("立即录制"),
                         primary = true,
                         isDark = isDark,
                         onClick = onRecord,
@@ -1085,6 +1238,7 @@ private fun AlertCompactActionButton(
             fontSize = 11.sp,
             fontWeight = if (primary) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

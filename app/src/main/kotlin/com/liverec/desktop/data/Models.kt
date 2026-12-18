@@ -1,6 +1,8 @@
 package com.liverec.desktop.data
 
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import java.io.File
@@ -508,16 +510,23 @@ data class DanmakuStyleConfig(
     }
 }
 
-/** 将弹幕时间偏移格式化为直观中文提示（如 `提前 2.0s` / `不偏移` / `延后 1.5s`）。 */
-fun formatDanmakuOffsetLabel(offsetMillis: Long): String {
+/** 将弹幕时间偏移格式化为直观提示（如 `提前 2.0s` / `不偏移` / `延后 1.5s`）。 */
+fun formatDanmakuOffsetLabel(offsetMillis: Long): String =
+    formatDanmakuOffsetLabel(offsetMillis, AppLanguage.ZH_CN)
+
+fun formatDanmakuOffsetLabel(offsetMillis: Long, language: AppLanguage): String {
     val clamped = offsetMillis.coerceIn(
         DanmakuStyleConfig.MIN_OFFSET_MILLIS,
         DanmakuStyleConfig.MAX_OFFSET_MILLIS,
     )
-    if (clamped == 0L) return "不偏移"
+    if (clamped == 0L) return I18nCatalog.tr(language, "不偏移")
     val absSec = kotlin.math.abs(clamped) / 1000.0
     val secText = String.format(java.util.Locale.ROOT, "%.1fs", absSec)
-    return if (clamped < 0L) "提前 $secText" else "延后 $secText"
+    return if (clamped < 0L) {
+        I18nCatalog.format(language, "提前 {0}", secText)
+    } else {
+        I18nCatalog.format(language, "延后 {0}", secText)
+    }
 }
 
 /**

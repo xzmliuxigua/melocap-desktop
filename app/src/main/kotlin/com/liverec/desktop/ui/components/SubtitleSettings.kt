@@ -75,6 +75,10 @@ import com.liverec.desktop.translate.syncLegacySubtitleFields
 import com.liverec.desktop.translate.withPickedSubtitleModel
 import com.liverec.desktop.translate.withSubtitleTranslationEnabled
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -100,13 +104,14 @@ fun SubtitleSettings(
     onConfigChange: (MonitorConfig) -> Unit = { updated -> MonitorHost.store.updateConfig { updated } },
     detect: (MonitorConfig) -> BuiltInSubtitleState = { cfg -> BuiltInSubtitleRuntime.inspect(cfg) },
 ) {
+    val language = LocalAppLanguage.current
     var refresh by remember { mutableIntStateOf(0) }
     var state by remember {
         mutableStateOf(
             BuiltInSubtitleState(
                 status = if (config.subtitleModuleEnabled) BuiltInSubtitleStatus.RUNTIME_MISSING else BuiltInSubtitleStatus.DISABLED,
                 engineMode = config.subtitleEngineMode,
-                message = "检测字幕组件中…",
+                message = I18nCatalog.tr(language, "检测字幕组件中…"),
                 storage = SubtitleStorageUsage(BuiltInSubtitleRuntime.root(), 0L, 0L, 0L, emptyList(), emptyList()),
             ),
         )
@@ -140,9 +145,9 @@ fun SubtitleSettings(
         onRefresh = { refresh++ },
         onImportRuntime = {
             val chooser = JFileChooser().apply {
-                dialogTitle = "选择离线识别引擎文件 (.exe) 或所在目录"
+                dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎文件 (.exe) 或所在目录")
                 fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                fileFilter = FileNameExtensionFilter("可执行程序 (*.exe) 或引擎目录", "exe")
+                fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "可执行程序 (*.exe) 或引擎目录"), "exe")
             }
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
@@ -150,8 +155,8 @@ fun SubtitleSettings(
                     busyAction = true
                     message = runCatching {
                         val dst = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
-                        "已导入本地引擎：${dst.name}"
-                    }.getOrElse { "导入失败：${it.message}" }
+                        I18nCatalog.format(language, "已导入本地引擎：{0}", dst.name)
+                    }.getOrElse { I18nCatalog.format(language, "导入失败：{0}", it.message.orEmpty()) }
                     busyAction = false
                     refresh++
                 }
@@ -159,9 +164,9 @@ fun SubtitleSettings(
         },
         onImportModelFile = {
             val chooser = JFileChooser().apply {
-                dialogTitle = "选择本地离线语音模型 (.bin / .gguf / .onnx)"
+                dialogTitle = I18nCatalog.tr(language, "选择本地离线语音模型 (.bin / .gguf / .onnx)")
                 fileSelectionMode = JFileChooser.FILES_ONLY
-                fileFilter = FileNameExtensionFilter("语音模型文件 (*.bin, *.gguf, *.onnx)", "bin", "gguf", "onnx")
+                fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "语音模型文件 (*.bin, *.gguf, *.onnx)"), "bin", "gguf", "onnx")
             }
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
@@ -172,8 +177,8 @@ fun SubtitleSettings(
                         if (config.subtitleAsrModel.isBlank()) {
                             onConfigChange(syncLegacySubtitleFields(config.copy(subtitleAsrModel = dst.name)))
                         }
-                        "已导入模型：${dst.name}"
-                    }.getOrElse { "导入模型失败：${it.message}" }
+                        I18nCatalog.format(language, "已导入模型：{0}", dst.name)
+                    }.getOrElse { I18nCatalog.format(language, "导入模型失败：{0}", it.message.orEmpty()) }
                     busyAction = false
                     refresh++
                 }
@@ -181,7 +186,7 @@ fun SubtitleSettings(
         },
         onImportModelDir = {
             val chooser = JFileChooser().apply {
-                dialogTitle = "选择本地模型目录（如 Sherpa-ONNX SenseVoice 文件夹）"
+                dialogTitle = I18nCatalog.tr(language, "选择本地模型目录（如 Sherpa-ONNX SenseVoice 文件夹）")
                 fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
             }
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
@@ -193,8 +198,8 @@ fun SubtitleSettings(
                         if (config.subtitleAsrModel.isBlank()) {
                             onConfigChange(syncLegacySubtitleFields(config.copy(subtitleAsrModel = dst.name)))
                         }
-                        "已导入模型目录：${dst.name}"
-                    }.getOrElse { "导入模型目录失败：${it.message}" }
+                        I18nCatalog.format(language, "已导入模型目录：{0}", dst.name)
+                    }.getOrElse { I18nCatalog.format(language, "导入模型目录失败：{0}", it.message.orEmpty()) }
                     busyAction = false
                     refresh++
                 }
@@ -210,7 +215,11 @@ fun SubtitleSettings(
             scope.launch {
                 busyAction = true
                 val freed = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.clearCache() }
-                message = if (freed > 0L) "已清理缓存 ${Format.formatBytes(freed)}" else "当前没有可清理的临时缓存"
+                message = if (freed > 0L) {
+                    I18nCatalog.format(language, "已清理缓存 {0}", Format.formatBytes(freed))
+                } else {
+                    I18nCatalog.tr(language, "当前没有可清理的临时缓存")
+                }
                 busyAction = false
                 refresh++
             }
@@ -219,7 +228,7 @@ fun SubtitleSettings(
             scope.launch {
                 busyAction = true
                 withContext(Dispatchers.IO) { SubtitleService.shutdown() }
-                message = "已终止活跃字幕任务并释放推理引擎内存"
+                message = I18nCatalog.tr(language, "已终止活跃字幕任务并释放推理引擎内存")
                 busyAction = false
                 refresh++
             }
@@ -233,7 +242,7 @@ fun SubtitleSettings(
     if (confirmUninstall) {
         DesktopModalDialog(
             onDismissRequest = { if (!busyAction) confirmUninstall = false },
-            title = "确认卸载并关闭字幕模块",
+            title = tr("确认卸载并关闭字幕模块"),
             width = 460.dp,
             showCloseButton = false,
             dismissOnClickOutside = !busyAction,
@@ -255,9 +264,9 @@ fun SubtitleSettings(
                                 ),
                             )
                             message = if (report.success) {
-                                "已卸载字幕模块并释放 ${Format.formatBytes(report.freedBytes)}"
+                                I18nCatalog.format(language, "已卸载字幕模块并释放 {0}", Format.formatBytes(report.freedBytes))
                             } else {
-                                "已关闭字幕模块，部分文件被占用未能删除（已释放 ${Format.formatBytes(report.freedBytes)}）"
+                                I18nCatalog.format(language, "已关闭字幕模块，部分文件被占用未能删除（已释放 {0}）", Format.formatBytes(report.freedBytes))
                             }
                             busyAction = false
                             confirmUninstall = false
@@ -265,22 +274,23 @@ fun SubtitleSettings(
                         }
                     },
                 ) {
-                    Text(if (busyAction) "卸载中…" else "确认卸载")
+                    Text(if (busyAction) tr("卸载中…") else tr("确认卸载"))
                 }
             },
             dismissButton = {
                 DesktopSecondaryButton(enabled = !busyAction, onClick = { confirmUninstall = false }) {
-                    Text("取消")
+                    Text(tr("取消"))
                 }
             },
         ) {
             Text(
-                "将立即停止正在进行的字幕识别、释放子进程资源，并删除以下本地字幕组件：\n\n" +
-                    "• 离线识别引擎：${Format.formatBytes(state.storage.runtimeBytes)}\n" +
-                    "• 离线语音模型：${Format.formatBytes(state.storage.modelsBytes)}\n" +
-                    "• 临时音频缓存：${Format.formatBytes(state.storage.cacheBytes)}\n" +
-                    "共预计释放：${Format.formatBytes(state.storage.totalBytes)}\n\n" +
-                    "您录播与导出目录中已生成的 .srt 字幕会完整保留；日后如需使用可随时在此页面重新启用。",
+                tr(
+                    "将立即停止正在进行的字幕识别、释放子进程资源，并删除以下本地字幕组件：\n\n• 离线识别引擎：{0}\n• 离线语音模型：{1}\n• 临时音频缓存：{2}\n共预计释放：{3}\n\n您录播与导出目录中已生成的 .srt 字幕会完整保留；日后如需使用可随时在此页面重新启用。",
+                    Format.formatBytes(state.storage.runtimeBytes),
+                    Format.formatBytes(state.storage.modelsBytes),
+                    Format.formatBytes(state.storage.cacheBytes),
+                    Format.formatBytes(state.storage.totalBytes),
+                ),
                 color = AppleColors.LabelSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -299,7 +309,7 @@ fun SubtitleSettings(
                     onCheckedChange = { if (!busyAction) clearGlossaryOnUninstall = it },
                 )
                 Text(
-                    "同时清空专业术语表（${state.storage.glossaryTermCount} 条 / ${Format.formatBytes(state.storage.glossaryBytes)}）",
+                    tr("同时清空专业术语表（{0} 条 / {1}）", state.storage.glossaryTermCount, Format.formatBytes(state.storage.glossaryBytes)),
                     fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 )
@@ -341,9 +351,9 @@ fun SubtitleSettingsContent(
 
     if (!config.subtitleModuleEnabled) {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            SubtitleCard("内置字幕模块已卸载关闭") {
+            SubtitleCard(tr("内置字幕模块已卸载关闭")) {
                 Text(
-                    "字幕识别与组件已从内存与运行目录移除（当前组件占用 ${Format.formatBytes(state.storage.totalBytes)}）。录制与导出目录中已有的 .srt 字幕仍可正常显示与使用。",
+                    tr("字幕识别与组件已从内存与运行目录移除（当前组件占用 {0}）。录制与导出目录中已有的 .srt 字幕仍可正常显示与使用。", Format.formatBytes(state.storage.totalBytes)),
                     color = AppleColors.LabelSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -354,7 +364,7 @@ fun SubtitleSettingsContent(
                     onClick = { onChange(config.copy(subtitleModuleEnabled = true)) },
                     shape = AppDimens.RadiusControl,
                 ) {
-                    Text("重新启用字幕功能")
+                    Text(tr("重新启用字幕功能"))
                 }
             }
         }
@@ -509,27 +519,30 @@ private fun SubtitleOverviewContent(
     onReleaseMemory: () -> Unit,
     onRequestUninstall: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val sub = config.subtitleModel
     val terms by SubtitleGlossary.entriesFlow().collectAsState()
     val recognizeOnly = !subtitleTranslationEnabled(config)
     val canonicalTrans = if (recognizeOnly) "NONE" else ModelPresets.canonicalTranslationId(sub.translationProvider)
-    val transName = EngineCatalog.translationDisplayName(canonicalTrans)
+    val transName = tr(EngineCatalog.translationDisplayName(canonicalTrans))
     val transColor = Color(EngineCatalog.translationBrandColor(canonicalTrans))
     val isLocalAsr = sub.asrEngine == AsrEngine.SENSEVOICE_LOCAL
-    val asrPresetName = if (isLocalAsr) {
-        LocalAsrModelCatalog.getPresetById(
-            BuiltInSubtitleRuntime.root(),
-            sub.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID },
-        ).shortName
-    } else {
-        EngineCatalog.findCloudAsr(sub.asrEngine)?.shortName ?: sub.asrEngine.displayName
-    }
+    val asrPresetName = tr(
+        if (isLocalAsr) {
+            LocalAsrModelCatalog.getPresetById(
+                BuiltInSubtitleRuntime.root(),
+                sub.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID },
+            ).shortName
+        } else {
+            EngineCatalog.findCloudAsr(sub.asrEngine)?.shortName ?: sub.asrEngine.displayName
+        },
+    )
 
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         // Card 1: 核心引擎与翻译入口
-        SubtitleCard("核心引擎与翻译") {
+        SubtitleCard(tr("核心引擎与翻译")) {
             Text(
-                "统一配置翻译大模型（商业 API / Ollama / 免密通道）、语音识别引擎（本地离线 8 套 / 云端 4 套）、VAD 参数与专业术语库。",
+                tr("统一配置翻译大模型（商业 API / Ollama / 免密通道）、语音识别引擎（本地离线 8 套 / 云端 4 套）、VAD 参数与专业术语库。"),
                 color = AppleColors.LabelSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -538,15 +551,15 @@ private fun SubtitleOverviewContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SubtitlePillBadge(
-                    text = if (recognizeOnly) "翻译：仅识别原文" else "翻译：$transName",
+                    text = if (recognizeOnly) tr("翻译：仅识别原文") else tr("翻译：{0}", transName),
                     tint = transColor,
                 )
                 SubtitlePillBadge(
-                    text = "ASR：$asrPresetName",
+                    text = tr("ASR：{0}", asrPresetName),
                     tint = AppleColors.SystemGreen,
                 )
                 SubtitlePillBadge(
-                    text = "术语：${terms.count { it.enabled }} 条生效",
+                    text = tr("术语：{0} 条生效", terms.count { it.enabled }),
                     tint = AppleColors.Accent,
                 )
             }
@@ -556,16 +569,16 @@ private fun SubtitleOverviewContent(
             ) {
                 Icon(Icons.Outlined.Tune, null, Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("进入核心引擎配置", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("进入核心引擎配置"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.width(4.dp))
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(16.dp))
             }
         }
 
         // Card 2: 内置字幕引擎与组件 (存储 & 快速导入 & 释放内存)
-        SubtitleCard("内置字幕引擎与组件") {
+        SubtitleCard(tr("内置字幕引擎与组件")) {
             Text(
-                "字幕能力完全内置（安装包不预装模型权重，零外部软件联动），可按需导入本地离线引擎或使用在线语音识别 API。",
+                tr("字幕能力完全内置（安装包不预装模型权重，零外部软件联动），可按需导入本地离线引擎或使用在线语音识别 API。"),
                 color = AppleColors.LabelSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -575,7 +588,7 @@ private fun SubtitleOverviewContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("识别模式", color = AppleColors.LabelPrimary, modifier = Modifier.weight(1f))
+                Text(tr("识别模式"), color = AppleColors.LabelPrimary, modifier = Modifier.weight(1f))
                 val isLocal = config.subtitleEngineMode != "cloud" && sub.asrEngine == AsrEngine.SENSEVOICE_LOCAL
                 DesktopFilterPill(
                     selected = isLocal,
@@ -589,7 +602,7 @@ private fun SubtitleOverviewContent(
                             ),
                         )
                     },
-                    label = "本地离线识别",
+                    label = tr("本地离线识别"),
                 )
                 DesktopFilterPill(
                     selected = !isLocal,
@@ -604,7 +617,7 @@ private fun SubtitleOverviewContent(
                             ),
                         )
                     },
-                    label = "在线 Whisper API",
+                    label = tr("在线 Whisper API"),
                 )
             }
 
@@ -614,10 +627,17 @@ private fun SubtitleOverviewContent(
                 BuiltInSubtitleStatus.DISABLED -> AppleColors.LabelSecondary
                 else -> AppleColors.WarningText
             }
-            Text(state.message, color = statusColor, style = MaterialTheme.typography.bodySmall)
+            Text(localizeBuiltInSubtitleMessage(language, state.message), color = statusColor, style = MaterialTheme.typography.bodySmall)
 
             Text(
-                "存储占用：${Format.formatBytes(state.storage.totalBytes)}（引擎 ${Format.formatBytes(state.storage.runtimeBytes)} · 模型 ${Format.formatBytes(state.storage.modelsBytes)} · 缓存 ${Format.formatBytes(state.storage.cacheBytes)} · 术语 ${Format.formatBytes(state.storage.glossaryBytes)}）",
+                tr(
+                    "存储占用：{0}（引擎 {1} · 模型 {2} · 缓存 {3} · 术语 {4}）",
+                    Format.formatBytes(state.storage.totalBytes),
+                    Format.formatBytes(state.storage.runtimeBytes),
+                    Format.formatBytes(state.storage.modelsBytes),
+                    Format.formatBytes(state.storage.cacheBytes),
+                    Format.formatBytes(state.storage.glossaryBytes),
+                ),
                 color = AppleColors.LabelSecondary,
                 style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
             )
@@ -633,7 +653,7 @@ private fun SubtitleOverviewContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("当前识别模型", color = AppleColors.LabelPrimary)
+                        Text(tr("当前识别模型"), color = AppleColors.LabelPrimary)
                         DesktopDropdown(
                             options = modelNames,
                             selected = activeModel,
@@ -649,15 +669,15 @@ private fun SubtitleOverviewContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DesktopSecondaryButton(onClick = onImportRuntime, enabled = !busyAction) { Text("导入离线引擎") }
-                    DesktopSecondaryButton(onClick = onImportModelFile, enabled = !busyAction) { Text("导入模型文件") }
-                    DesktopSecondaryButton(onClick = onImportModelDir, enabled = !busyAction) { Text("导入模型目录") }
-                    DesktopGhostButton(onClick = onOpenStorageDir) { Text("打开组件目录") }
-                    DesktopGhostButton(onClick = onRefresh) { Text("重新检测") }
+                    DesktopSecondaryButton(onClick = onImportRuntime, enabled = !busyAction) { Text(tr("导入离线引擎")) }
+                    DesktopSecondaryButton(onClick = onImportModelFile, enabled = !busyAction) { Text(tr("导入模型文件")) }
+                    DesktopSecondaryButton(onClick = onImportModelDir, enabled = !busyAction) { Text(tr("导入模型目录")) }
+                    DesktopGhostButton(onClick = onOpenStorageDir) { Text(tr("打开组件目录")) }
+                    DesktopGhostButton(onClick = onRefresh) { Text(tr("重新检测")) }
                 }
             } else {
                 Text(
-                    "当前处于在线识别模式；请在「核心引擎配置 → 语音识别 (ASR)」管理硅基流动、阿里 FunASR、Whisper API 或火山引擎凭据。",
+                    tr("当前处于在线识别模式；请在「核心引擎配置 → 语音识别 (ASR)」管理硅基流动、阿里 FunASR、Whisper API 或火山引擎凭据。"),
                     color = AppleColors.LabelSecondary,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -677,33 +697,33 @@ private fun SubtitleOverviewContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DesktopSecondaryButton(onClick = onClearCache, enabled = !busyAction) {
-                    Text("清理缓存")
+                    Text(tr("清理缓存"))
                 }
                 DesktopSecondaryButton(onClick = onReleaseMemory, enabled = !busyAction) {
-                    Text("释放内存")
+                    Text(tr("释放内存"))
                 }
                 DesktopTonalButton(
                     onClick = onRequestUninstall,
                     enabled = !busyAction,
                     danger = true,
                 ) {
-                    Text("卸载字幕组件并释放内存")
+                    Text(tr("卸载字幕组件并释放内存"))
                 }
             }
         }
 
         // Card 3: 字幕生成
-        SubtitleCard("字幕生成") {
-            SubtitleToggle("录制时自动生成字幕", config.autoSubtitle) { onChange(config.copy(autoSubtitle = it)) }
-            Text("完成一个分段后后台识别，录制优先。未完成的任务可在媒体库或导出页手动补跑。", color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
+        SubtitleCard(tr("字幕生成")) {
+            SubtitleToggle(tr("录制时自动生成字幕"), config.autoSubtitle) { onChange(config.copy(autoSubtitle = it)) }
+            Text(tr("完成一个分段后后台识别，录制优先。未完成的任务可在媒体库或导出页手动补跑。"), color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
 
             val langCode = sanitizeSubtitleLanguage(config.subtitleLanguage)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("识别语言", color = AppleColors.LabelPrimary)
+                Text(tr("识别语言"), color = AppleColors.LabelPrimary)
                 DesktopDropdown(
                     options = SUBTITLE_LANGUAGES.map { it.first },
                     selected = langCode,
-                    labelFor = { code -> SUBTITLE_LANGUAGES.firstOrNull { it.first == code }?.second ?: code },
+                    labelFor = { code -> SUBTITLE_LANGUAGES.firstOrNull { it.first == code }?.second?.let { I18nCatalog.tr(language, it) } ?: code },
                     onSelect = {
                         onChange(config.copy(subtitleLanguage = it))
                     },
@@ -711,18 +731,18 @@ private fun SubtitleOverviewContent(
                 )
             }
 
-            SubtitleToggle("允许联网（在线识别与翻译）", config.subtitleAllowNetwork) {
+            SubtitleToggle(tr("允许联网（在线识别与翻译）"), config.subtitleAllowNetwork) {
                 onChange(config.copy(subtitleAllowNetwork = it))
             }
-            Text("关闭时严格禁用所有外网字幕请求，仅使用本地离线引擎与模型。", color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(tr("关闭时严格禁用所有外网字幕请求，仅使用本地离线引擎与模型。"), color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
 
             val targetCode = config.subtitleTargetLanguage.ifBlank { sub.targetLang }.ifBlank { "zh-Hans" }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("目标译文语言", color = AppleColors.LabelPrimary)
+                Text(tr("目标译文语言"), color = AppleColors.LabelPrimary)
                 DesktopDropdown(
                     options = TARGET_LANGUAGE_CHOICES.map { it.first },
                     selected = if (TARGET_LANGUAGE_CHOICES.any { it.first == targetCode }) targetCode else TARGET_LANGUAGE_CHOICES.first().first,
-                    labelFor = { code -> TARGET_LANGUAGE_CHOICES.firstOrNull { it.first == code }?.second ?: code },
+                    labelFor = { code -> TARGET_LANGUAGE_CHOICES.firstOrNull { it.first == code }?.second?.let { I18nCatalog.tr(language, it) } ?: code },
                     onSelect = {
                         onChange(
                             config.copy(
@@ -737,18 +757,24 @@ private fun SubtitleOverviewContent(
         }
 
         // Card 4: 字幕导出
-        SubtitleCard("字幕导出") {
+        SubtitleCard(tr("字幕导出")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("剪辑成片字幕", color = AppleColors.LabelPrimary)
+                Text(tr("剪辑成片字幕"), color = AppleColors.LabelPrimary)
                 DesktopDropdown(
                     options = listOf("none", "soft", "burn"),
                     selected = config.subtitleExportMode,
-                    labelFor = { when (it) { "none" -> "不导出"; "burn" -> "烧录到画面"; else -> "内嵌软字幕" } },
+                    labelFor = {
+                        when (it) {
+                            "none" -> I18nCatalog.tr(language, "不导出")
+                            "burn" -> I18nCatalog.tr(language, "烧录到画面")
+                            else -> I18nCatalog.tr(language, "内嵌软字幕")
+                        }
+                    },
                     onSelect = { onChange(config.copy(subtitleExportMode = it)) },
                     modifier = Modifier.width(155.dp),
                 )
             }
-            Text("软字幕保留可开关的文字轨道并附同名 SRT；烧录后按预设样式将字幕压入画面。", color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(tr("软字幕保留可开关的文字轨道并附同名 SRT；烧录后按预设样式将字幕压入画面。"), color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -775,10 +801,10 @@ private fun SubtitleStorageBar(storage: SubtitleStorageUsage) {
             if (glosFrac > 0f) Box(Modifier.weight(glosFrac.coerceAtLeast(0.02f)).fillMaxHeight().background(AppleColors.SystemGreen))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            StorageLegendDot("引擎", AppleColors.SystemIndigo)
-            StorageLegendDot("模型", AppleColors.Accent)
-            StorageLegendDot("缓存", AppleColors.SystemOrange)
-            StorageLegendDot("术语库", AppleColors.SystemGreen)
+            StorageLegendDot(tr("引擎"), AppleColors.SystemIndigo)
+            StorageLegendDot(tr("模型"), AppleColors.Accent)
+            StorageLegendDot(tr("缓存"), AppleColors.SystemOrange)
+            StorageLegendDot(tr("术语库"), AppleColors.SystemGreen)
         }
     }
 }
@@ -817,4 +843,72 @@ private fun SubtitleToggle(label: String, checked: Boolean, onChange: (Boolean) 
         Text(label, color = AppleColors.LabelPrimary, modifier = Modifier.weight(1f))
         DesktopSwitch(checked, onChange)
     }
+}
+
+private val SUBTITLE_NEED_API_KEY_REGEX = Regex("""^请先在「核心引擎配置 -> 语音识别 \(ASR\)」填入 (.+) API Key$""")
+private val SUBTITLE_CLOUD_READY_REGEX = Regex("""^(.+) 已就绪（模型：(.+)）$""")
+private val SUBTITLE_MISSING_RUNTIME_NEED_REGEX = Regex("""^未导入本地识别引擎（当前模型需要 (.+)），请先导入离线引擎或切换云端 ASR$""")
+private val SUBTITLE_MISSING_MODEL_REGEX = Regex("""^未导入本地识别模型（推荐 (.+)，支持 \.zip/\.tar\.gz 或模型文件/目录导入）$""")
+private val SUBTITLE_INCOMPAT_RUNTIME_REGEX = Regex("""^当前模型（(.+)）需要 (.+) 离线引擎，已导入程序（(.+)）不兼容$""")
+private val SUBTITLE_LOCAL_READY_REGEX = Regex("""^内置本地语音识别已就绪（引擎：(.+) · 模型：(.+)）$""")
+private val SUBTITLE_PHASE_PROGRESS_REGEX = Regex("""^(翻译字幕|阿里 FunASR 识别|硅基流动识别|云端识别) \((\d+)/(\d+)\)$""")
+
+internal fun localizeBuiltInSubtitleMessage(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    SUBTITLE_NEED_API_KEY_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "请先在「核心引擎配置 -> 语音识别 (ASR)」填入 {0} API Key",
+            I18nCatalog.tr(language, m.groupValues[1]),
+        )
+    }
+    SUBTITLE_CLOUD_READY_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "{0} 已就绪（模型：{1}）",
+            I18nCatalog.tr(language, m.groupValues[1]),
+            m.groupValues[2],
+        )
+    }
+    SUBTITLE_MISSING_RUNTIME_NEED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "未导入本地识别引擎（当前模型需要 {0}），请先导入离线引擎或切换云端 ASR",
+            m.groupValues[1],
+        )
+    }
+    SUBTITLE_MISSING_MODEL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "未导入本地识别模型（推荐 {0}，支持 .zip/.tar.gz 或模型文件/目录导入）",
+            I18nCatalog.tr(language, m.groupValues[1]),
+        )
+    }
+    SUBTITLE_INCOMPAT_RUNTIME_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "当前模型（{0}）需要 {1} 离线引擎，已导入程序（{2}）不兼容",
+            I18nCatalog.tr(language, m.groupValues[1]),
+            m.groupValues[2],
+            m.groupValues[3],
+        )
+    }
+    SUBTITLE_LOCAL_READY_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "内置本地语音识别已就绪（引擎：{0} · 模型：{1}）",
+            m.groupValues[1],
+            I18nCatalog.tr(language, m.groupValues[2]),
+        )
+    }
+    SUBTITLE_PHASE_PROGRESS_REGEX.matchEntire(raw)?.let { m ->
+        val prefix = when (m.groupValues[1]) {
+            "翻译字幕" -> I18nCatalog.format(language, "翻译字幕 ({0}/{1})", m.groupValues[2], m.groupValues[3])
+            "阿里 FunASR 识别" -> I18nCatalog.format(language, "阿里 FunASR 识别 ({0}/{1})", m.groupValues[2], m.groupValues[3])
+            "硅基流动识别" -> I18nCatalog.format(language, "硅基流动识别 ({0}/{1})", m.groupValues[2], m.groupValues[3])
+            else -> I18nCatalog.format(language, "云端识别 ({0}/{1})", m.groupValues[2], m.groupValues[3])
+        }
+        return prefix
+    }
+    return I18nCatalog.tr(language, raw)
 }

@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.translate.GlossaryTerm
 import com.liverec.desktop.translate.SubtitleGlossary
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -52,6 +55,7 @@ internal fun SubtitleGlossaryView(
     onBack: () -> Unit,
 ) {
     val terms by SubtitleGlossary.entriesFlow().collectAsState()
+    val language = LocalAppLanguage.current
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var editingTerm by remember { mutableStateOf<GlossaryTerm?>(null) }
@@ -63,7 +67,7 @@ internal fun SubtitleGlossaryView(
     LaunchedEffect(legacyPrompt) {
         val migrated = SubtitleGlossary.migrateLegacyPromptIfEmpty(legacyPrompt)
         if (migrated > 0) {
-            banner = SubtitleBannerTone.INFO to "已自动迁移旧版术语提示词共 $migrated 条"
+            banner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "已自动迁移旧版术语提示词共 {0} 条", migrated)
         }
     }
 
@@ -83,12 +87,12 @@ internal fun SubtitleGlossaryView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubtitleSubPageHeader(
-            title = "专业术语库",
-            subtitle = "自动注入翻译大模型提示词 · 格式与翻译软件互通",
+            title = tr("专业术语库"),
+            subtitle = tr("自动注入翻译大模型提示词 · 格式与翻译软件互通"),
             onBack = onBack,
             trailing = {
                 DesktopSecondaryButton(onClick = { showImportDialog = true }) {
-                    Text("导入导出", fontSize = 12.sp)
+                    Text(tr("导入导出"), fontSize = 12.sp)
                 }
                 DesktopPrimaryButton(
                     onClick = {
@@ -100,7 +104,7 @@ internal fun SubtitleGlossaryView(
                 ) {
                     Icon(Icons.Default.Add, null, Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("添加", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("添加"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             },
         )
@@ -108,7 +112,7 @@ internal fun SubtitleGlossaryView(
         AppSearchField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = "搜索原文、译文或备注…",
+            placeholder = tr("搜索原文、译文或备注…"),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -120,7 +124,7 @@ internal fun SubtitleGlossaryView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "共 ${terms.size} 条术语 · 已生效 $activeCount 条",
+                text = tr("共 {0} 条术语 · 已生效 {1} 条", terms.size, activeCount),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AppleColors.LabelSecondary,
@@ -128,7 +132,7 @@ internal fun SubtitleGlossaryView(
             )
             if (terms.isNotEmpty()) {
                 Text(
-                    text = "清空全部",
+                    text = tr("清空全部"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.DangerText,
@@ -149,9 +153,9 @@ internal fun SubtitleGlossaryView(
             if (filtered.isEmpty()) {
                 Text(
                     text = if (terms.isEmpty()) {
-                        "术语库暂无条目。\n点击右上角「+ 添加」单条录入，或「导入导出」直接粘贴 TSV（原文\\t译文）。"
+                        tr("术语库暂无条目。\n点击右上角「+ 添加」单条录入，或「导入导出」直接粘贴 TSV（原文\\t译文）。")
                     } else {
-                        "没有找到匹配「$searchQuery」的术语"
+                        tr("没有找到匹配「{0}」的术语", searchQuery)
                     },
                     fontSize = 12.5.sp,
                     lineHeight = 19.sp,
@@ -189,30 +193,30 @@ internal fun SubtitleGlossaryView(
                                 SubtitleGlossary.toggle(term.id, enabled)
                             },
                         )
-                        AppTooltip("编辑术语") {
+                        AppTooltip(tr("编辑术语")) {
                             IconButton(
                                 onClick = { editingTerm = term },
                                 modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
-                                    contentDescription = "编辑",
+                                    contentDescription = tr("编辑"),
                                     tint = AppleColors.LabelSecondary,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
                         }
-                        AppTooltip("删除术语") {
+                        AppTooltip(tr("删除术语")) {
                             IconButton(
                                 onClick = {
                                     SubtitleGlossary.delete(term.id)
-                                    banner = SubtitleBannerTone.INFO to "已删除术语「${term.source}」"
+                                    banner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "已删除术语「{0}」", term.source)
                                 },
                                 modifier = Modifier.size(30.dp).pointerHoverIcon(PointerIcon.Hand),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = "删除",
+                                    contentDescription = tr("删除"),
                                     tint = AppleColors.SystemRed,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -242,10 +246,10 @@ internal fun SubtitleGlossaryView(
                 val cur = editingTerm
                 if (cur == null) {
                     SubtitleGlossary.add(src, tgt, note)
-                    banner = SubtitleBannerTone.SUCCESS to "已添加术语：$src -> $tgt"
+                    banner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已添加术语：{0} -> {1}", src, tgt)
                 } else {
                     SubtitleGlossary.update(cur.copy(source = src, target = tgt, note = note))
-                    banner = SubtitleBannerTone.SUCCESS to "已更新术语：$src -> $tgt"
+                    banner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已更新术语：{0} -> {1}", src, tgt)
                 }
                 showAddDialog = false
                 editingTerm = null
@@ -258,15 +262,19 @@ internal fun SubtitleGlossaryView(
             currentTsv = SubtitleGlossary.exportTsv(),
             onCopyAll = { tsv ->
                 copyToClipboard(tsv)
-                banner = SubtitleBannerTone.INFO to "已复制全部术语表 TSV 到剪贴板"
+                banner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "已复制全部术语表 TSV 到剪贴板")
             },
             onImportText = { raw, replaceAll ->
                 val count = SubtitleGlossary.importText(raw, replaceAll = replaceAll)
                 showImportDialog = false
                 banner = if (count > 0) {
-                    SubtitleBannerTone.SUCCESS to "已${if (replaceAll) "覆盖" else "合并"}导入 $count 条术语"
+                    SubtitleBannerTone.SUCCESS to I18nCatalog.format(
+                        language,
+                        if (replaceAll) "已覆盖导入 {0} 条术语" else "已合并导入 {0} 条术语",
+                        count,
+                    )
                 } else {
-                    SubtitleBannerTone.WARNING to "未识别到有效术语行（格式：原文\\t译文 或 原文 -> 译文）"
+                    SubtitleBannerTone.WARNING to I18nCatalog.tr(language, "未识别到有效术语行（格式：原文\\t译文 或 原文 -> 译文）")
                 }
             },
             onDismiss = { showImportDialog = false },
@@ -276,14 +284,14 @@ internal fun SubtitleGlossaryView(
     if (showClearConfirm) {
         DesktopConfirmDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = "确认清空术语库？",
-            message = "将删除当前共 ${terms.size} 条专业术语配置，此操作不可撤销。",
-            confirmText = "确认清空",
+            title = tr("确认清空术语库？"),
+            message = tr("将删除当前共 {0} 条专业术语配置，此操作不可撤销。", terms.size),
+            confirmText = tr("确认清空"),
             danger = true,
             onConfirm = {
                 SubtitleGlossary.clearAll()
                 showClearConfirm = false
-                banner = SubtitleBannerTone.INFO to "已清空全部专业术语"
+                banner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "已清空全部专业术语")
             },
         )
     }
@@ -301,7 +309,7 @@ private fun TermEditDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = if (initial == null) "添加专业术语" else "编辑术语",
+        title = if (initial == null) tr("添加专业术语") else tr("编辑术语"),
         width = 440.dp,
         showCloseButton = false,
         confirmButton = {
@@ -309,34 +317,34 @@ private fun TermEditDialog(
                 onClick = { onSave(source.trim(), target.trim(), note.trim()) },
                 enabled = source.isNotBlank() && target.isNotBlank(),
             ) {
-                Text("保存术语")
+                Text(tr("保存术语"))
             }
         },
         dismissButton = {
-            DesktopSecondaryButton(onClick = onDismiss) { Text("取消") }
+            DesktopSecondaryButton(onClick = onDismiss) { Text(tr("取消")) }
         },
     ) {
         DesktopTextField(
             value = source,
             onValueChange = { source = it },
-            label = "原文（精确匹配）",
-            placeholder = "例如：下饭操作 / gg",
+            label = tr("原文（精确匹配）"),
+            placeholder = tr("例如：下饭操作 / gg"),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         DesktopTextField(
             value = target,
             onValueChange = { target = it },
-            label = "目标译文",
-            placeholder = "例如：Clumsy play",
+            label = tr("目标译文"),
+            placeholder = tr("例如：Clumsy play"),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
         DesktopTextField(
             value = note,
             onValueChange = { note = it },
-            label = "备注（可选）",
-            placeholder = "直播间黑话 / 角色昵称",
+            label = tr("备注（可选）"),
+            placeholder = tr("直播间黑话 / 角色昵称"),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -354,12 +362,12 @@ private fun ImportExportGlossaryDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = "批量导入 / 导出术语",
-        subtitle = "支持 Tab / -> / => / = / 逗号分隔，每行一条；可直接粘贴批量导入。",
+        title = tr("批量导入 / 导出术语"),
+        subtitle = tr("支持 Tab / -> / => / = / 逗号分隔，每行一条；可直接粘贴批量导入。"),
         width = 520.dp,
         showCloseButton = false,
         confirmButton = {
-            DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") }
+            DesktopSecondaryButton(onClick = onDismiss) { Text(tr("关闭")) }
         },
     ) {
         DesktopTextField(
@@ -377,15 +385,15 @@ private fun ImportExportGlossaryDialog(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DesktopSecondaryButton(onClick = { onCopyAll(text) }) {
-                Text("复制全部 TSV", fontSize = 11.5.sp)
+                Text(tr("复制全部 TSV"), fontSize = 11.5.sp)
             }
             DesktopSecondaryButton(onClick = { onImportText(text, false) }) {
-                Text("合并导入", fontSize = 11.5.sp)
+                Text(tr("合并导入"), fontSize = 11.5.sp)
             }
             DesktopPrimaryButton(
                 onClick = { onImportText(text, true) },
             ) {
-                Text("覆盖导入", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("覆盖导入"), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }

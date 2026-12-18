@@ -34,6 +34,10 @@ import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.ShowcaseWorkspace
 import com.liverec.desktop.ui.components.*
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
@@ -196,9 +200,10 @@ internal fun ConversionWorkbench(
     onOpenPath: (java.io.File) -> Unit = {},
     onPlayFile: (java.io.File) -> Unit = {},
 ) {
+    val language = LocalAppLanguage.current
     val summary = conversionSummary(tasks)
     val unifiedSummary = unifiedTaskSummary(tasks, exportJobs, subtitleJobs)
-    val extraItems = remember(exportJobs, subtitleJobs) { mapExtraUnifiedTasks(exportJobs, subtitleJobs) }
+    val extraItems = remember(exportJobs, subtitleJobs, language) { mapExtraUnifiedTasks(exportJobs, subtitleJobs, language) }
     val hasExtras = extraItems.isNotEmpty()
     var filter by remember { mutableStateOf<ConversionUiState?>(null) }
     var kindFilter by remember { mutableStateOf<UnifiedTaskKind?>(null) }
@@ -218,11 +223,15 @@ internal fun ConversionWorkbench(
     LaunchedEffect(unifiedSummary.active) { if (unifiedSummary.active == 0) confirmingCancel = false }
     if (confirmingCancel) {
         DesktopConfirmDialog(
-            title = "取消全部 ${unifiedSummary.active} 项后台任务？",
-            message = "将停止正在处理和排队的任务，包括当前筛选未显示的任务。\n" +
-                "转码 ${unifiedSummary.convertActive} 项，剪辑导出 ${unifiedSummary.exportActive} 项，语音字幕 ${unifiedSummary.subtitleActive} 项。",
-            confirmText = "确认全部取消",
-            dismissText = "继续处理",
+            title = tr("取消全部 {0} 项后台任务？", unifiedSummary.active),
+            message = tr(
+                "将停止正在处理和排队的任务，包括当前筛选未显示的任务。\n转码 {0} 项，剪辑导出 {1} 项，语音字幕 {2} 项。",
+                unifiedSummary.convertActive,
+                unifiedSummary.exportActive,
+                unifiedSummary.subtitleActive,
+            ),
+            confirmText = tr("确认全部取消"),
+            dismissText = tr("继续处理"),
             danger = true,
             confirmEnabled = unifiedSummary.active > 0,
             onDismissRequest = { confirmingCancel = false },
@@ -231,21 +240,36 @@ internal fun ConversionWorkbench(
     }
     Column(modifier.fillMaxSize()) {
         DesktopTopBar(
-            title = "转码队列",
+            title = tr("转码队列"),
             subtitle = if (hasExtras) {
-                "共 ${unifiedSummary.total} 项 · 活跃 ${unifiedSummary.active}（转码 ${unifiedSummary.convertActive} · 导出 ${unifiedSummary.exportActive} · 字幕 ${unifiedSummary.subtitleActive}）"
+                tr(
+                    "共 {0} 项 · 活跃 {1}（转码 {2} · 导出 {3} · 字幕 {4}）",
+                    unifiedSummary.total,
+                    unifiedSummary.active,
+                    unifiedSummary.convertActive,
+                    unifiedSummary.exportActive,
+                    unifiedSummary.subtitleActive,
+                )
             } else {
-                "共 ${summary.total} 项 · 处理中 ${summary.running} · 排队中 ${summary.queued} · 已完成 ${summary.completed} · 失败 ${summary.failed} · 已取消 ${summary.cancelled}"
+                tr(
+                    "共 {0} 项 · 处理中 {1} · 排队中 {2} · 已完成 {3} · 失败 {4} · 已取消 {5}",
+                    summary.total,
+                    summary.running,
+                    summary.queued,
+                    summary.completed,
+                    summary.failed,
+                    summary.cancelled,
+                )
             },
             actions = {
                 if (unifiedSummary.active > 0) {
                     DesktopGhostButton(onClick = { confirmingCancel = true }, danger = true, hoverWash = true) {
-                        Text("全部取消")
+                        Text(tr("全部取消"))
                     }
                 }
                 if (canClearConversionHistory(tasks) || hasClearableExtras) {
-                    AppTooltip("清空所有已结束的转码和导出记录，包括筛选外的记录。保留文件和字幕记录。") {
-                        DesktopGhostButton(onClick = onClearHistory, hoverWash = true) { Text("清空已结束") }
+                    AppTooltip(tr("清空所有已结束的转码和导出记录，包括筛选外的记录。保留文件和字幕记录。")) {
+                        DesktopGhostButton(onClick = onClearHistory, hoverWash = true) { Text(tr("清空已结束")) }
                     }
                 }
             },
@@ -263,41 +287,41 @@ internal fun ConversionWorkbench(
                     DesktopSegmentedControl(
                         options = listOf(null) + UnifiedTaskKind.entries,
                         selected = kindFilter,
-                        labelFor = { k -> k?.label ?: "全部类型" },
+                        labelFor = { k -> k?.localizedLabel(language) ?: I18nCatalog.tr(language, "全部类型") },
                         onSelect = { kindFilter = it },
-                        slotWidth = 76.dp,
+                        slotWidth = 88.dp,
                     )
                 }
                 DesktopDropdown(
                     options = listOf(null) + ConversionUiState.entries.filter { it != ConversionUiState.Empty },
                     selected = filter,
-                    labelFor = { state -> state?.let { conversionStatusModel(it).label } ?: "全部状态" },
-                    onSelect = { filter = it }, modifier = Modifier.width(126.dp),
+                    labelFor = { state -> state?.let { conversionStatusModel(it, language).label } ?: I18nCatalog.tr(language, "全部状态") },
+                    onSelect = { filter = it }, modifier = Modifier.width(142.dp),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("转码并发", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                    Text(tr("转码并发"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     DesktopDropdown(
                         options = (1..MonitorConfig.MAX_CONVERSION_CONCURRENT_LIMIT).toList() + 0,
                         selected = maxConcurrent,
-                        labelFor = { if (it == 0) "无限制" else "$it 路" },
-                        onSelect = onConcurrencyChange, modifier = Modifier.width(110.dp),
+                        labelFor = { if (it == 0) I18nCatalog.tr(language, "无限制") else I18nCatalog.format(language, "{0} 路", it) },
+                        onSelect = onConcurrencyChange, modifier = Modifier.width(120.dp),
                     )
                 }
             }
         if (visible.isEmpty() && visibleExtras.isEmpty()) {
             DesktopStatePanel(
                 DesktopContentState.Empty(Icons.Default.Autorenew,
-                    if (tasks.isEmpty() && extraItems.isEmpty()) "当前没有后台任务" else "没有符合条件的任务",
+                    if (tasks.isEmpty() && extraItems.isEmpty()) tr("当前没有后台任务") else tr("没有符合条件的任务"),
                     if (tasks.isEmpty() && extraItems.isEmpty()) {
-                        "在录播详情里转封装或生成字幕，或从剪辑专区导出作品。"
+                        tr("在录播详情里转封装或生成字幕，或从剪辑专区导出作品。")
                     } else {
-                        "清除筛选条件以查看其它任务；已有任务不会被删除。"
+                        tr("清除筛选条件以查看其它任务；已有任务不会被删除。")
                     }),
                 modifier = Modifier.weight(1f).fillMaxWidth().appleCardSurface(AppDimens.RadiusCard),
                 action = if (tasks.isEmpty() && extraItems.isEmpty()) ({
-                    DesktopSecondaryButton(onClick = { onNavRequested?.invoke(NavItem.LIBRARY) }) { Text("打开录播媒体库") }
+                    DesktopSecondaryButton(onClick = { onNavRequested?.invoke(NavItem.LIBRARY) }) { Text(tr("打开录播媒体库")) }
                 }) else ({
-                    DesktopSecondaryButton(onClick = { filter = null; kindFilter = null }) { Text("清除筛选") }
+                    DesktopSecondaryButton(onClick = { filter = null; kindFilter = null }) { Text(tr("清除筛选")) }
                 }),
             )
         } else {
@@ -317,7 +341,7 @@ internal fun ConversionWorkbench(
                         if (count == 0) continue
                         item(key = "section:${section.name}") {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(section.title, style = MaterialTheme.typography.titleMedium,
+                                Text(tr(section.title), style = MaterialTheme.typography.titleMedium,
                                     color = if (section == QueueSection.FAILED) AppleColors.DangerText else AppleColors.LabelPrimary)
                                 Text(count.toString(), style = TabularNumberStyle, fontSize = 13.sp, color = AppleColors.LabelSecondary)
                                 HorizontalDivider(Modifier.weight(1f), color = AppleColors.HairlineBorder)
@@ -389,11 +413,30 @@ private fun UnifiedExtraTaskCard(
     onOpenFolder: () -> Unit,
     onPlayOutput: () -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth().appleCardSurface(AppDimens.RadiusCard)) {
+    val language = LocalAppLanguage.current
+    val taskAccent = when (item.state) {
+        ConversionUiState.Running -> AppleColors.Accent
+        ConversionUiState.Completed -> com.liverec.desktop.ui.theme.StatusColors.Live
+        ConversionUiState.Failed -> AppleColors.SystemRed
+        ConversionUiState.Queued -> com.liverec.desktop.ui.theme.StatusColors.Queued
+        else -> AppleColors.SystemBlue
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .luminous3dCard(
+                shape = AppDimens.RadiusCard,
+                accentColor = taskAccent,
+                maxTiltX = 2.6f,
+                maxTiltY = 3.0f,
+                liftDp = 2.5.dp,
+                scaleBoost = 0.008f,
+            ),
+    ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    item.kind.label,
+                    item.kind.localizedLabel(language),
                     color = AppleColors.Accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -411,17 +454,17 @@ private fun UnifiedExtraTaskCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                DesktopStatusBadge(conversionStatusModel(item.state))
+                DesktopStatusBadge(conversionStatusModel(item.state, language))
                 if (item.state == ConversionUiState.Completed && item.outputFile != null) {
-                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 12.sp) }
+                    DesktopTonalButton(onClick = onPlayOutput) { Text(tr("播放产物"), fontSize = 12.sp) }
                 }
                 if (item.folder != null) {
-                    DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 12.sp) }
+                    DesktopGhostButton(onClick = onOpenFolder) { Text(tr("打开目录"), fontSize = 12.sp) }
                 }
                 if (item.canCancel) {
-                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 12.sp) }
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text(tr("取消任务"), fontSize = 12.sp) }
                 } else if (item.canDismiss) {
-                    DesktopGhostButton(onClick = onDismiss) { Text("移除记录", fontSize = 12.sp) }
+                    DesktopGhostButton(onClick = onDismiss) { Text(tr("移除记录"), fontSize = 12.sp) }
                 }
             }
             val detail = listOfNotNull(item.message?.takeIf { it.isNotBlank() }, item.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
@@ -443,12 +486,31 @@ private fun ConversionTaskCard(
     onOpenFolder: () -> Unit,
     onPlayOutput: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val state = conversionUiState(task)
-    Box(Modifier.fillMaxWidth().appleCardSurface(AppDimens.RadiusCard)) {
+    val taskAccent = when (state) {
+        ConversionUiState.Running -> AppleColors.Accent
+        ConversionUiState.Completed -> com.liverec.desktop.ui.theme.StatusColors.Live
+        ConversionUiState.Failed -> AppleColors.SystemRed
+        ConversionUiState.Queued -> com.liverec.desktop.ui.theme.StatusColors.Queued
+        else -> AppleColors.SystemBlue
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .luminous3dCard(
+                shape = AppDimens.RadiusCard,
+                accentColor = taskAccent,
+                maxTiltX = 2.6f,
+                maxTiltY = 3.0f,
+                liftDp = 2.5.dp,
+                scaleBoost = 0.008f,
+            ),
+    ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    task.mode.displayName,
+                    task.mode.localizedDisplayName(language),
                     color = AppleColors.LabelSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -466,50 +528,59 @@ private fun ConversionTaskCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                DesktopStatusBadge(conversionStatusModel(state))
+                DesktopStatusBadge(conversionStatusModel(state, language))
                 if (state == ConversionUiState.Completed && task.outputFile != null) {
-                    DesktopTonalButton(onClick = onPlayOutput) { Text("播放产物", fontSize = 12.sp) }
+                    DesktopTonalButton(onClick = onPlayOutput) { Text(tr("播放产物"), fontSize = 12.sp) }
                 }
-                DesktopGhostButton(onClick = onOpenFolder) { Text("打开目录", fontSize = 12.sp) }
+                DesktopGhostButton(onClick = onOpenFolder) { Text(tr("打开目录"), fontSize = 12.sp) }
                 if (state == ConversionUiState.Failed) {
-                    DesktopTonalButton(onClick = onRetry) { Text("重试", fontSize = 12.sp) }
+                    DesktopTonalButton(onClick = onRetry) { Text(tr("重试"), fontSize = 12.sp) }
                 }
                 if (state == ConversionUiState.Running || state == ConversionUiState.Queued) {
-                    DesktopGhostButton(onClick = onCancel, danger = true) { Text("取消任务", fontSize = 12.sp) }
+                    DesktopGhostButton(onClick = onCancel, danger = true) { Text(tr("取消任务"), fontSize = 12.sp) }
                 } else {
-                    AppTooltip("仅移除此任务的历史记录，不删除产物或录播") {
-                        DesktopGhostButton(onClick = onRemove) { Text("移除记录", fontSize = 12.sp) }
+                    AppTooltip(tr("仅移除此任务的历史记录，不删除产物或录播")) {
+                        DesktopGhostButton(onClick = onRemove) { Text(tr("移除记录"), fontSize = 12.sp) }
                     }
                 }
             }
             if (state == ConversionUiState.Running) {
                 TaskProgress(task.progress, listOfNotNull(
-                    task.message ?: "正在处理…", burnOptionsSummary(task), Format.formatTimestamp(task.startedAtMillis),
+                    task.message ?: tr("正在处理…"), burnOptionsSummary(task, language), Format.formatTimestamp(task.startedAtMillis),
                 ).joinToString(" · "))
             } else {
                 val detailText = when {
                     state == ConversionUiState.Completed && task.outputFile != null ->
-                        "产物：${task.outputFile.absolutePath} (${Format.formatBytes(task.outputFile.length())}) · ${Format.formatTimestamp(task.startedAtMillis)}"
+                        tr(
+                            "产物：{0} ({1}) · {2}",
+                            task.outputFile.absolutePath,
+                            Format.formatBytes(task.outputFile.length()),
+                            Format.formatTimestamp(task.startedAtMillis),
+                        )
                     state == ConversionUiState.Failed ->
-                        "失败原因：${task.message ?: "未知异常，请检查输入文件后重试。"}"
+                        tr("失败原因：{0}", task.message ?: tr("未知异常，请检查输入文件后重试。"))
                     !task.message.isNullOrBlank() ->
                         "${task.message} · ${Format.formatTimestamp(task.startedAtMillis)}"
                     else ->
-                        "所属目录：${task.sessionDir.absolutePath} · ${Format.formatTimestamp(task.startedAtMillis)}"
+                        tr("所属目录：{0} · {1}", task.sessionDir.absolutePath, Format.formatTimestamp(task.startedAtMillis))
                 }
-                val burnSummary = burnOptionsSummary(task)
+                val burnSummary = burnOptionsSummary(task, language)
                 TaskDetail(listOfNotNull(detailText, burnSummary).joinToString(" · "), state == ConversionUiState.Failed)
             }
         }
     }
 }
 
-private fun burnOptionsSummary(task: ConvertTask): String? {
+private fun burnOptionsSummary(task: ConvertTask, language: AppLanguage = AppLanguage.ZH_CN): String? {
     if (task.mode != com.liverec.desktop.postprocess.ConvertMode.BURN_DANMAKU) return null
     val layers = buildList {
-        if (task.burnOptions.includeNormal) add("滚动")
-        if (task.burnOptions.includeGiftBanners) add("礼物横幅")
+        if (task.burnOptions.includeNormal) add(I18nCatalog.tr(language, "滚动"))
+        if (task.burnOptions.includeGiftBanners) add(I18nCatalog.tr(language, "礼物横幅"))
         if (task.burnOptions.includeSuperChat) add("SC")
     }
-    return "图层：${layers.ifEmpty { listOf("无") }.joinToString(" + ")}"
+    return I18nCatalog.format(
+        language,
+        "图层：{0}",
+        layers.ifEmpty { listOf(I18nCatalog.tr(language, "无")) }.joinToString(" + "),
+    )
 }

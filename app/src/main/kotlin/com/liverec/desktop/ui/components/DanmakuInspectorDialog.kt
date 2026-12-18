@@ -65,6 +65,10 @@ import com.liverec.desktop.data.SessionMeta
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.CancellationException
@@ -144,6 +148,7 @@ fun DanmakuInspectorDialog(
     onLocateAt: ((Long) -> Unit)? = null,
     onClipGiftRange: ((startMs: Long, endMs: Long, focusMs: Long) -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
     val coroutineScope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var indexedDanmaku by remember(sessionDir) { mutableStateOf<List<IndexedDanmaku>>(emptyList()) }
@@ -181,10 +186,10 @@ fun DanmakuInspectorDialog(
                 try {
                     Triple(meta, DanmakuStore.read(sessionDir), null)
                 } catch (e: Exception) {
-                    Triple(meta, emptyList<DanmakuItem>(), "读取弹幕文件失败：${e.message}")
+                    Triple(meta, emptyList<DanmakuItem>(), I18nCatalog.format(language, "读取弹幕文件失败：{0}", e.message.orEmpty()))
                 }
             } else {
-                Triple(meta, emptyList<DanmakuItem>(), "未在该场次目录找到 danmaku.jsonl 文件")
+                Triple(meta, emptyList<DanmakuItem>(), I18nCatalog.tr(language, "未在该场次目录找到 danmaku.jsonl 文件"))
             }
         }
         val platform = loadedMeta?.platform
@@ -349,12 +354,12 @@ fun DanmakuInspectorDialog(
                         )
                         Column {
                             Text(
-                                text = "弹幕时光机与统计检视器",
+                                text = tr("弹幕时光机与统计检视器"),
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "目录：${sessionDir.name}",
+                                text = tr("目录：{0}", sessionDir.name),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -368,14 +373,14 @@ fun DanmakuInspectorDialog(
                         ) {
                             Icon(imageVector = Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("打开目录", fontSize = 12.sp)
+                            Text(tr("打开目录"), fontSize = 12.sp)
                         }
-                        AppTooltip(text = "关闭") {
+                        AppTooltip(text = tr("关闭")) {
                             IconButton(
                                 onClick = onDismissRequest,
                                 modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
                             ) {
-                                Icon(imageVector = Icons.Default.Close, contentDescription = "关闭")
+                                Icon(imageVector = Icons.Default.Close, contentDescription = tr("关闭"))
                             }
                         }
                     }
@@ -390,17 +395,17 @@ fun DanmakuInspectorDialog(
                     horizontalArrangement = Arrangement.SpaceAround,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatTile("弹幕总数", "$totalCount 条", Icons.AutoMirrored.Filled.Chat)
+                    StatTile(tr("弹幕总数"), tr("{0} 条", totalCount), Icons.AutoMirrored.Filled.Chat)
                     VerticalDivider(modifier = Modifier.height(36.dp))
-                    StatTile("互动用户数", "$uniqueUsers 人", Icons.Default.People)
+                    StatTile(tr("互动用户数"), tr("{0} 人", uniqueUsers), Icons.Default.People)
                     VerticalDivider(modifier = Modifier.height(36.dp))
-                    StatTile("录播覆盖时长", Format.formatDuration(maxTimestampMs), Icons.Default.Schedule)
+                    StatTile(tr("录播覆盖时长"), Format.formatDuration(maxTimestampMs, language), Icons.Default.Schedule)
                     if (topUsers.isNotEmpty()) {
                         VerticalDivider(modifier = Modifier.height(36.dp))
                         Column(horizontalAlignment = Alignment.Start) {
-                            Text("发弹幕榜首", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(tr("发弹幕榜首"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                "${topUsers.first().key} (${topUsers.first().value}条)",
+                                tr("{0} ({1}条)", topUsers.first().key, topUsers.first().value),
                                 style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -420,9 +425,9 @@ fun DanmakuInspectorDialog(
                         horizontalArrangement = Arrangement.spacedBy(18.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GiftStat("付费礼物", GiftBannerLogic.formatYuan(giftSummary.paidGiftYuan).ifBlank { "¥0" }, "${giftSummary.giftEventCount} 条")
-                        GiftStat("大航海", GiftBannerLogic.formatYuan(giftSummary.memberYuan).ifBlank { "¥0" }, "${giftSummary.memberCount} 人次")
-                        GiftStat("醒目留言 SC", GiftBannerLogic.formatYuan(giftSummary.superChatYuan).ifBlank { "¥0" }, "${giftSummary.superChatCount} 条")
+                        GiftStat(tr("付费礼物"), GiftBannerLogic.formatYuan(giftSummary.paidGiftYuan).ifBlank { "¥0" }, tr("{0} 条", giftSummary.giftEventCount))
+                        GiftStat(tr("大航海"), GiftBannerLogic.formatYuan(giftSummary.memberYuan).ifBlank { "¥0" }, tr("{0} 人次", giftSummary.memberCount))
+                        GiftStat(tr("醒目留言 SC"), GiftBannerLogic.formatYuan(giftSummary.superChatYuan).ifBlank { "¥0" }, tr("{0} 条", giftSummary.superChatCount))
                     }
                 }
 
@@ -440,18 +445,18 @@ fun DanmakuInspectorDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             val spanLabel = if (maxTimestampMs >= 120 * 60_000L) {
-                                "共 ${minuteBuckets.size} 段"
+                                tr("共 {0} 段", minuteBuckets.size)
                             } else {
-                                "每分钟"
+                                tr("每分钟")
                             }
                             Text(
-                                "高能弹幕密度波形图 ($spanLabel)",
+                                tr("高能弹幕密度波形图 ({0})", spanLabel),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "波峰表示全场互动名场面/打赏高峰",
+                                tr("波峰表示全场互动名场面/打赏高峰"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AppleColors.LabelSecondary,
                             )
@@ -538,7 +543,7 @@ fun DanmakuInspectorDialog(
                     DesktopTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = "搜索弹幕内容、用户名或粉丝牌",
+                        placeholder = tr("搜索弹幕内容、用户名或粉丝牌"),
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -549,14 +554,14 @@ fun DanmakuInspectorDialog(
                         },
                         trailingIcon = if (searchQuery.isNotEmpty()) {
                             {
-                                AppTooltip(text = "清空搜索") {
+                                AppTooltip(text = tr("清空搜索")) {
                                     IconButton(
                                         onClick = { searchQuery = "" },
                                         modifier = Modifier.size(24.dp).pointerHoverIcon(PointerIcon.Hand),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Clear,
-                                            contentDescription = "清空",
+                                            contentDescription = tr("清空"),
                                             tint = AppleColors.LabelSecondary,
                                             modifier = Modifier.size(15.dp),
                                         )
@@ -574,13 +579,13 @@ fun DanmakuInspectorDialog(
                         DesktopFilterPill(
                             selected = selectedKindFilter == null,
                             onClick = { selectedKindFilter = null },
-                            label = "全部",
+                            label = tr("全部"),
                         )
                         DanmakuKind.entries.filter { it != DanmakuKind.OTHER }.forEach { kind ->
                             DesktopFilterPill(
                                 selected = selectedKindFilter == kind,
                                 onClick = { selectedKindFilter = if (selectedKindFilter == kind) null else kind },
-                                label = kindLabel(kind),
+                                label = kindLabel(kind, language),
                             )
                         }
                     }
@@ -597,11 +602,11 @@ fun DanmakuInspectorDialog(
                     }
                 } else if (filteredDanmaku.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Text("未找到匹配的弹幕内容", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(tr("未找到匹配的弹幕内容"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     Text(
-                        "共匹配 ${filteredDanmaku.size} 条弹幕",
+                        tr("共匹配 {0} 条弹幕", filteredDanmaku.size),
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle),
                         color = AppleColors.LabelSecondary,
                     )
@@ -747,7 +752,7 @@ private fun DanmakuRow(
                     giftEntry.blindBoxName?.let { blindBoxName ->
                         Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                             Text(
-                                text = "盲盒：$blindBoxName",
+                                text = tr("盲盒：{0}", blindBoxName),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -758,7 +763,8 @@ private fun DanmakuRow(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val amount = GiftBannerLogic.formatYuan(giftEntry.priceYuan, giftEntry.isSilver, giftEntry.guardLevel)
+                    val rawAmount = GiftBannerLogic.formatYuan(giftEntry.priceYuan, giftEntry.isSilver, giftEntry.guardLevel)
+                    val amount = if (rawAmount == "免费") tr("免费") else rawAmount
                     if (amount.isNotBlank()) {
                         Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.tertiaryContainer) {
                             Text(amount, style = MaterialTheme.typography.labelSmall.merge(TabularNumberStyle), color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -767,7 +773,7 @@ private fun DanmakuRow(
                     }
                     GiftBannerLogic.guardLabel(giftEntry.guardLevel)?.let { guardLabel ->
                         Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                            Text(guardLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            Text(tr(guardLabel), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                         }
                     }
@@ -824,15 +830,15 @@ private fun DanmakuRow(
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (onLocateAt != null) {
-                AppTooltip("定位到播放器") {
+                AppTooltip(tr("定位到播放器")) {
                     TextButton(onClick = { onLocateAt(item.atMillis); onDismissRequest() }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text("定位", fontSize = 12.sp)
+                        Text(tr("定位"), fontSize = 12.sp)
                     }
                 }
             }
             if (onClipGiftRange != null && canClip) {
-                AppTooltip("以此事件为中心截取前 10 秒、后 20 秒") {
+                AppTooltip(tr("以此事件为中心截取前 10 秒、后 20 秒")) {
                     TextButton(
                         onClick = {
                             val (clipStart, clipEnd) = GiftMarkers.clampClipRange(item.atMillis, item.atMillis, effectiveDurationMillis)
@@ -842,7 +848,7 @@ private fun DanmakuRow(
                         contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp),
                     ) {
                         Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text("高光切片", fontSize = 12.sp)
+                        Text(tr("高光切片"), fontSize = 12.sp)
                     }
                 }
             }
@@ -886,12 +892,12 @@ internal fun findDanmakuIndexForBucket(
     return timestamps.indexOfFirst { it >= bucket.startMillis }
 }
 
-private fun kindLabel(kind: DanmakuKind): String = when (kind) {
-    DanmakuKind.CHAT -> "普通聊天"
-    DanmakuKind.GIFT -> "礼物"
-    DanmakuKind.SUPER_CHAT -> "醒目留言"
-    DanmakuKind.MEMBER -> "大航海/舰长"
-    DanmakuKind.OTHER -> "其他"
+private fun kindLabel(kind: DanmakuKind, language: AppLanguage = AppLanguage.ZH_CN): String = when (kind) {
+    DanmakuKind.CHAT -> I18nCatalog.tr(language, "普通聊天")
+    DanmakuKind.GIFT -> I18nCatalog.tr(language, "礼物")
+    DanmakuKind.SUPER_CHAT -> I18nCatalog.tr(language, "醒目留言")
+    DanmakuKind.MEMBER -> I18nCatalog.tr(language, "大航海/舰长")
+    DanmakuKind.OTHER -> I18nCatalog.tr(language, "其他")
 }
 
 private fun formatTimestamp(millis: Long): String {

@@ -81,6 +81,10 @@ import com.liverec.desktop.sniffer.WebPageSnifferEngine
 import com.liverec.desktop.sniffer.WebPageSnifferService
 import com.liverec.desktop.sniffer.WebPageSnifferUiState
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -136,6 +140,8 @@ fun ResourceSnifferDialog(
     initialTab: SnifferDialogTab = SnifferDialogTab.WEB_PAGE,
 ) {
     val coroutineScope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
+    val latestLanguage by rememberUpdatedState(language)
     val downloadManager = SnifferDownloadManager.shared
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -239,24 +245,34 @@ fun ResourceSnifferDialog(
     }
 
     fun copyResourceUrl(resource: CapturedResource, fromPreview: Boolean = false) {
+        val lang = latestLanguage
         val copied = runCatching {
             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(resource.url), null)
         }.isSuccess
-        val message = if (copied) "已复制" else "复制失败，请重试"
-        toastFeedback = if (copied) "$message ${resource.formatBadge} 链接" else message
+        val message = if (copied) I18nCatalog.tr(lang, "已复制") else I18nCatalog.tr(lang, "复制失败，请重试")
+        toastFeedback = if (copied) {
+            I18nCatalog.format(lang, "已复制 {0} 链接", localizeSnifferBadge(lang, resource.formatBadge))
+        } else {
+            message
+        }
         if (fromPreview) previewFeedback.show(resource.dedupKey, message)
     }
 
     fun enqueuePreviewDownload(resource: CapturedResource) {
+        val lang = latestLanguage
         // 点击时读队列的最新状态，覆盖双击快于界面刷新的情况。
         val alreadyQueued = downloadManager.tasks.value.any { it.isActive && it.resource.dedupKey == resource.dedupKey }
         val message = if (alreadyQueued) {
-            "已在下载队列中"
+            I18nCatalog.tr(lang, "已在下载队列中")
         } else {
             downloadManager.enqueue(resource)
-            "已加入下载队列"
+            I18nCatalog.tr(lang, "已加入下载队列")
         }
-        toastFeedback = if (alreadyQueued) message else "$message：${resource.suggestedFilename}"
+        toastFeedback = if (alreadyQueued) {
+            message
+        } else {
+            I18nCatalog.format(lang, "已加入下载队列：{0}", resource.suggestedFilename)
+        }
         previewFeedback.show(resource.dedupKey, message)
     }
 
@@ -286,10 +302,11 @@ fun ResourceSnifferDialog(
 
     fun chooseSaveDirectory() {
         val curDir = effectiveSaveRoot
+        val lang = latestLanguage
         SwingUtilities.invokeLater {
             val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
             val chooser = JFileChooser().apply {
-                dialogTitle = "选择嗅探资源保存目录"
+                dialogTitle = I18nCatalog.tr(lang, "选择嗅探资源保存目录")
                 fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
                 isAcceptAllFileFilterUsed = false
                 if (curDir.exists()) {
@@ -301,23 +318,24 @@ fun ResourceSnifferDialog(
             if (chooser.showOpenDialog(owner) == JFileChooser.APPROVE_OPTION) {
                 chooser.selectedFile?.let { picked ->
                     downloadManager.setCustomSaveDir(picked)
-                    toastFeedback = "保存目录已设为：${picked.absolutePath}"
+                    toastFeedback = I18nCatalog.format(lang, "保存目录已设为：{0}", picked.absolutePath)
                 }
             }
         }
     }
 
     fun enqueueDirectUrlAndSwitch() {
+        val lang = latestLanguage
         val target = urlInput.trim()
         if (target.isBlank()) {
-            probeMessage = "请先粘贴要下载的视频、音频、图片、文件或直播流链接"
+            probeMessage = I18nCatalog.tr(lang, "请先粘贴要下载的视频、音频、图片、文件或直播流链接")
             probeIsError = true
             return
         }
         val cached = probedResource?.takeIf { probedUrl == target }
         if (cached != null) {
             downloadManager.enqueue(cached)
-            toastFeedback = "已加入下载队列：${cached.suggestedFilename}"
+            toastFeedback = I18nCatalog.format(lang, "已加入下载队列：{0}", cached.suggestedFilename)
             activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
             return
         }
@@ -333,7 +351,7 @@ fun ResourceSnifferDialog(
                 probeMessage = msg
                 probeIsError = false
                 downloadManager.enqueue(res)
-                toastFeedback = "已加入下载队列：${res.suggestedFilename}"
+                toastFeedback = I18nCatalog.format(latestLanguage, "已加入下载队列：{0}", res.suggestedFilename)
                 activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
             } else {
                 probedResource = null
@@ -344,12 +362,13 @@ fun ResourceSnifferDialog(
     }
 
     fun handleBatchDownload(batch: List<CapturedResource>, clearSelection: () -> Unit) {
+        val lang = latestLanguage
         val deduped = batch.filter { res ->
             val existing = taskByDedupKey[res.dedupKey]
             existing == null || (existing.phase != SnifferDownloadPhase.QUEUED && existing.phase != SnifferDownloadPhase.RUNNING)
         }
         if (deduped.isEmpty()) {
-            toastFeedback = "所选资源均已在下载队列中"
+            toastFeedback = I18nCatalog.tr(lang, "所选资源均已在下载队列中")
             return
         }
         if (deduped.any { it.kind == SnifferResourceKind.LIVE }) {
@@ -359,9 +378,9 @@ fun ResourceSnifferDialog(
         clearSelection()
         val skipped = batch.size - deduped.size
         toastFeedback = if (skipped > 0) {
-            "已批量加入 ${deduped.size} 项（已跳过 $skipped 项下载中任务）"
+            I18nCatalog.format(lang, "已批量加入 {0} 项（已跳过 {1} 项下载中任务）", deduped.size, skipped)
         } else {
-            "已批量加入 ${deduped.size} 项到下载队列（可在「下载任务」查看进度）"
+            I18nCatalog.format(lang, "已批量加入 {0} 项到下载队列（可在「下载任务」查看进度）", deduped.size)
         }
     }
 
@@ -383,7 +402,7 @@ fun ResourceSnifferDialog(
         if (targetDir.exists()) {
             DesktopUtils.openDirectory(targetDir)
         } else {
-            toastFeedback = "目标文件已被移动或删除，已打开嗅探根目录"
+            toastFeedback = I18nCatalog.tr(latestLanguage, "目标文件已被移动或删除，已打开嗅探根目录")
             DesktopUtils.openDirectory(effectiveSaveRoot, createIfMissing = true)
         }
     }
@@ -402,14 +421,14 @@ fun ResourceSnifferDialog(
                 }
             }
         },
-        title = "全能资源嗅探工作台",
-        subtitle = "支持「指定单个网页」零代理精准抓包，也保留「实时嗅探」供电脑版微信视频号直播一键抓流开录",
+        title = tr("全能资源嗅探工作台"),
+        subtitle = tr("支持「指定单个网页」零代理精准抓包，也保留「实时嗅探」供电脑版微信视频号直播一键抓流开录"),
         width = 960.dp,
         maxHeight = 680.dp,
         showCloseButton = true,
         dismissOnClickOutside = !anySniffRunning && lightboxRequest == null && mediaPreviewRequest == null,
         extraFooterStart = {
-            AppTooltip("当前保存根目录：${effectiveSaveRoot.absolutePath}") {
+            AppTooltip(tr("当前保存根目录：{0}", effectiveSaveRoot.absolutePath)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -440,18 +459,18 @@ fun ResourceSnifferDialog(
                 modifier = Modifier.height(28.dp),
                 contentPadding = PaddingValues(horizontal = 9.dp),
             ) {
-                Text("更改目录", fontSize = 12.sp)
+                Text(tr("更改目录"), fontSize = 12.sp)
             }
             if (customSaveDir != null) {
                 DesktopGhostButton(
                     onClick = {
                         downloadManager.setCustomSaveDir(null)
-                        toastFeedback = "已恢复默认分类保存目录"
+                        toastFeedback = I18nCatalog.tr(latestLanguage, "已恢复默认分类保存目录")
                     },
                     modifier = Modifier.height(28.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Text("默认", fontSize = 12.sp, color = AppleColors.LabelTertiary)
+                    Text(tr("默认"), fontSize = 12.sp, color = AppleColors.LabelTertiary)
                 }
             }
             DesktopGhostButton(
@@ -461,7 +480,7 @@ fun ResourceSnifferDialog(
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("打开目录", fontSize = 12.sp)
+                Text(tr("打开目录"), fontSize = 12.sp)
             }
         },
         dismissButton = {
@@ -471,7 +490,7 @@ fun ResourceSnifferDialog(
                     WebPageSnifferService.stopSniff()
                     onDismissRequest()
                 },
-            ) { Text("关闭") }
+            ) { Text(tr("关闭")) }
         },
         confirmButton = {
             when (activeTab) {
@@ -482,7 +501,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("停止网页嗅探")
+                            Text(tr("停止网页嗅探"))
                         }
                     } else {
                         DesktopPrimaryButton(
@@ -496,7 +515,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (webPageState.showWindow) "打开窗口并嗅探" else "开始抓取此网页")
+                            Text(if (webPageState.showWindow) tr("打开窗口并嗅探") else tr("开始抓取此网页"))
                         }
                     }
                 }
@@ -508,7 +527,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("停止嗅探并恢复代理")
+                            Text(tr("停止嗅探并恢复代理"))
                         }
                     } else {
                         DesktopPrimaryButton(
@@ -520,7 +539,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (snifferState.busy) "启动中…" else "开始实时嗅探")
+                            Text(if (snifferState.busy) tr("启动中…") else tr("开始实时嗅探"))
                         }
                     }
                 }
@@ -531,7 +550,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("取消全部进行中")
+                            Text(tr("取消全部进行中"))
                         }
                     } else if (finishedTaskCount > 0) {
                         DesktopSecondaryButton(
@@ -539,7 +558,7 @@ fun ResourceSnifferDialog(
                         ) {
                             Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("清理已完成")
+                            Text(tr("清理已完成"))
                         }
                     }
                 }
@@ -555,11 +574,11 @@ fun ResourceSnifferDialog(
                                 color = LocalContentColor.current,
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("探测并入队…")
+                            Text(tr("探测并入队…"))
                         } else {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("加入下载队列")
+                            Text(tr("加入下载队列"))
                         }
                     }
                 }
@@ -573,19 +592,20 @@ fun ResourceSnifferDialog(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             SnifferDialogTab.entries.forEach { tab ->
+                val baseLabel = localizeSnifferTab(language, tab)
                 val tabLabel = when (tab) {
                     SnifferDialogTab.WEB_PAGE -> if (webPageState.resources.isNotEmpty()) {
-                        "${tab.label} (${webPageState.resources.size})"
-                    } else tab.label
+                        "$baseLabel (${webPageState.resources.size})"
+                    } else baseLabel
                     SnifferDialogTab.LIVE_SNIFFER -> if (snifferState.resources.isNotEmpty()) {
-                        "${tab.label} (${snifferState.resources.size})"
-                    } else tab.label
+                        "$baseLabel (${snifferState.resources.size})"
+                    } else baseLabel
                     SnifferDialogTab.DOWNLOAD_QUEUE -> when {
-                        activeTaskCount > 0 -> "${tab.label} ($activeTaskCount)"
-                        downloadTasks.isNotEmpty() -> "${tab.label} (${downloadTasks.size})"
-                        else -> tab.label
+                        activeTaskCount > 0 -> "$baseLabel ($activeTaskCount)"
+                        downloadTasks.isNotEmpty() -> "$baseLabel (${downloadTasks.size})"
+                        else -> baseLabel
                     }
-                    SnifferDialogTab.DIRECT_DOWNLOAD -> tab.label
+                    SnifferDialogTab.DIRECT_DOWNLOAD -> baseLabel
                 }
                 DesktopFilterPill(
                     selected = activeTab == tab,
@@ -599,12 +619,12 @@ fun ResourceSnifferDialog(
             when (activeTab) {
                 SnifferDialogTab.WEB_PAGE -> {
                     if (webPageState.running) {
-                        LiveStatusPill(label = if (webPageState.showWindow) "窗口抓包中" else "单页抓包中")
+                        LiveStatusPill(label = if (webPageState.showWindow) tr("窗口抓包中") else tr("单页抓包中"))
                     }
                     DesktopSegmentedControl(
                         options = listOf(false, true),
                         selected = webPageState.showWindow,
-                        labelFor = { show -> if (show) "弹窗浏览" else "静默抓包" },
+                        labelFor = { show -> if (show) I18nCatalog.tr(language, "弹窗浏览") else I18nCatalog.tr(language, "静默抓包") },
                         onSelect = { show ->
                             if (!webPageState.running && !webPageState.clearingProfile) {
                                 WebPageSnifferService.setShowWindow(show)
@@ -613,7 +633,7 @@ fun ResourceSnifferDialog(
                         slotWidth = 76.dp,
                         enabled = !webPageState.running && !webPageState.clearingProfile,
                     )
-                    AppTooltip("清理单页嗅探独立浏览器的登录态与缓存（不影响你日常使用的浏览器）") {
+                    AppTooltip(tr("清理单页嗅探独立浏览器的登录态与缓存（不影响你日常使用的浏览器）")) {
                         DesktopGhostButton(
                             onClick = { WebPageSnifferService.clearBrowserProfile() },
                             enabled = !webPageState.running && !webPageState.clearingProfile,
@@ -621,7 +641,7 @@ fun ResourceSnifferDialog(
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(
-                                text = if (webPageState.clearingProfile) "清理中…" else "清登录态",
+                                text = if (webPageState.clearingProfile) tr("清理中…") else tr("清登录态"),
                                 fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
@@ -630,14 +650,14 @@ fun ResourceSnifferDialog(
                 }
                 SnifferDialogTab.LIVE_SNIFFER -> {
                     if (snifferState.running) {
-                        LiveStatusPill(label = "嗅探中 :${snifferState.listenPort}")
+                        LiveStatusPill(label = tr("嗅探中 :{0}", snifferState.listenPort))
                     } else if (webPageState.running) {
-                        LiveStatusPill(label = "单页抓包中")
+                        LiveStatusPill(label = tr("单页抓包中"))
                     }
                     DesktopSegmentedControl(
                         options = SnifferCaptureScope.entries,
                         selected = snifferState.captureScope,
-                        labelFor = { it.label },
+                        labelFor = { localizeSnifferCaptureScope(language, it) },
                         onSelect = { scope ->
                             if (!snifferState.busy && scope != snifferState.captureScope) {
                                 ChannelsSnifferService.setCaptureScope(scope)
@@ -654,9 +674,9 @@ fun ResourceSnifferDialog(
                 }
                 else -> {
                     if (snifferState.running) {
-                        LiveStatusPill(label = "代理嗅探中 :${snifferState.listenPort}")
+                        LiveStatusPill(label = tr("代理嗅探中 :{0}", snifferState.listenPort))
                     } else if (webPageState.running) {
-                        LiveStatusPill(label = "单页抓包中")
+                        LiveStatusPill(label = tr("单页抓包中"))
                     }
                 }
             }
@@ -706,9 +726,9 @@ fun ResourceSnifferDialog(
                                     WebPageSnifferService.clearError()
                                 } else if (!raw.isNullOrBlank()) {
                                     webPageUrlInput = raw.replace("\r", " ").replace("\n", " ").trim()
-                                    toastFeedback = "未从剪贴板识别到标准 http(s) 链接，请核对网址"
+                                    toastFeedback = I18nCatalog.tr(latestLanguage, "未从剪贴板识别到标准 http(s) 链接，请核对网址")
                                 } else {
-                                    toastFeedback = "剪贴板中没有文本网址"
+                                    toastFeedback = I18nCatalog.tr(latestLanguage, "剪贴板中没有文本网址")
                                 }
                             },
                             thumbnails = webPageThumbnails,
@@ -731,7 +751,7 @@ fun ResourceSnifferDialog(
                             onRecordLive = ::handleRecordLive,
                             onDownloadResource = { resource, jumpToQueue ->
                                 downloadManager.enqueue(resource)
-                                toastFeedback = "已加入下载队列：${resource.suggestedFilename}"
+                                toastFeedback = I18nCatalog.format(latestLanguage, "已加入下载队列：{0}", resource.suggestedFilename)
                                 if (jumpToQueue) activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
                             },
                             onBatchDownload = { batch ->
@@ -774,7 +794,7 @@ fun ResourceSnifferDialog(
                                     ChannelsSnifferService.stopListening()
                                 }
                                 downloadManager.enqueue(resource)
-                                toastFeedback = "已加入下载队列：${resource.suggestedFilename}"
+                                toastFeedback = I18nCatalog.format(latestLanguage, "已加入下载队列：{0}", resource.suggestedFilename)
                                 if (jumpToQueue) activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
                             },
                             onBatchDownload = { batch ->
@@ -842,7 +862,7 @@ fun ResourceSnifferDialog(
                             onProbe = {
                                 val target = urlInput.trim()
                                 if (target.isBlank()) {
-                                    probeMessage = "请输入待探测的 HTTP / HTTPS 链接"
+                                    probeMessage = I18nCatalog.tr(latestLanguage, "请输入待探测的 HTTP / HTTPS 链接")
                                     probeIsError = true
                                     return@DirectDownloadTabBody
                                 }
@@ -944,7 +964,7 @@ private fun CertificateStatusButton(
 ) {
     val isDark = AppleColors.isDark
     if (caInstalled) {
-        AppTooltip("本机抓流根证书已受信任，点击可随时卸载") {
+        AppTooltip(tr("本机抓流根证书已受信任，点击可随时卸载")) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -964,7 +984,7 @@ private fun CertificateStatusButton(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = if (busy) "处理中…" else "证书已信任",
+                    text = if (busy) tr("处理中…") else tr("证书已信任"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = AppleColors.LabelSecondary,
@@ -972,7 +992,7 @@ private fun CertificateStatusButton(
             }
         }
     } else {
-        AppTooltip("首次嗅探 HTTPS 视频/图片/视频号需信任本机自签根证书（免管理员权限，私钥仅存本机，随时可卸载）") {
+        AppTooltip(tr("首次嗅探 HTTPS 视频/图片/视频号需信任本机自签根证书（免管理员权限，私钥仅存本机，随时可卸载）")) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -992,7 +1012,7 @@ private fun CertificateStatusButton(
                     modifier = Modifier.size(13.dp),
                 )
                 Text(
-                    text = if (busy) "安装中…" else "安装本机证书",
+                    text = if (busy) tr("安装中…") else tr("安装本机证书"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.WarningText,
@@ -1032,6 +1052,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
     onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
     onPreviewMedia: (CapturedResource) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     // 1. 目标网页地址输入条（粘贴网址 -> 只抓此页）
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1041,7 +1062,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
         DesktopTextField(
             value = urlInput,
             onValueChange = onUrlInputChange,
-            placeholder = "粘贴目标网页链接，例如 https://space.bilibili.com/1366321010/dynamic（只抓此页，不改系统代理）",
+            placeholder = tr("粘贴目标网页链接，例如 https://space.bilibili.com/1366321010/dynamic（只抓此页，不改系统代理）"),
             singleLine = true,
             enabled = !state.running && !state.clearingProfile,
             modifier = Modifier
@@ -1053,7 +1074,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
                     } else false
                 },
         )
-        AppTooltip("从剪贴板一键粘贴网址") {
+        AppTooltip(tr("从剪贴板一键粘贴网址")) {
             DesktopSecondaryButton(
                 onClick = onPasteClipboard,
                 enabled = !state.running && !state.clearingProfile,
@@ -1062,10 +1083,10 @@ private fun ColumnScope.WebPageSnifferTabBody(
             ) {
                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("粘贴", fontSize = 12.sp)
+                Text(tr("粘贴"), fontSize = 12.sp)
             }
         }
-        AppTooltip("在独立窗口打开目标网页完成登录或手动切换 1080P/4K，关闭窗口后将自动用最新登录态重抓") {
+        AppTooltip(tr("在独立窗口打开目标网页完成登录或手动切换 1080P/4K，关闭窗口后将自动用最新登录态重抓")) {
             DesktopSecondaryButton(
                 onClick = onLoginAndResniff,
                 enabled = urlInput.isNotBlank() && !state.running && !state.clearingProfile,
@@ -1074,19 +1095,19 @@ private fun ColumnScope.WebPageSnifferTabBody(
             ) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("弹窗登录并重抓", fontSize = 12.sp)
+                Text(tr("弹窗登录并重抓"), fontSize = 12.sp)
             }
         }
     }
 
     // 2. 状态提示条（即时 toast 反馈优先显示，避免被陈旧错误横幅长期遮挡）
-    val engineSummary = state.detectedBrowserName?.let { "$it 隔离引擎就绪" } ?: "静态 HTML 兜底模式"
+    val engineSummary = state.detectedBrowserName?.let { tr("{0} 隔离引擎就绪", it) } ?: tr("静态 HTML 兜底模式")
     val bannerText = when {
         toastFeedback != null -> toastFeedback
-        state.errorMessage != null -> state.errorMessage
-        !state.statusMessage.isNullOrBlank() -> state.statusMessage
-        state.showWindow -> "$engineSummary · 「弹窗浏览」将打开独立浏览器窗口，适合 B 站动态/小红书等需登录、滑块或手动点播放的网页"
-        else -> "$engineSummary · 「静默抓包」不改系统代理、不装证书、不混入其他标签流量；视频号请切「实时嗅探」"
+        state.errorMessage != null -> localizeSnifferDynamicMessage(language, state.errorMessage)
+        !state.statusMessage.isNullOrBlank() -> localizeSnifferDynamicMessage(language, state.statusMessage)
+        state.showWindow -> tr("{0} · 「弹窗浏览」将打开独立浏览器窗口，适合 B 站动态/小红书等需登录、滑块或手动点播放的网页", engineSummary)
+        else -> tr("{0} · 「静默抓包」不改系统代理、不装证书、不混入其他标签流量；视频号请切「实时嗅探」", engineSummary)
     }
     SnifferStatusBanner(
         text = bannerText,
@@ -1124,14 +1145,14 @@ private fun ColumnScope.WebPageSnifferTabBody(
         onAnchorNameChange = onAnchorNameChange,
         emptyIcon = Icons.Default.Language,
         isRunning = state.running,
-        runningTitle = if (state.showWindow) "正在监听独立浏览器窗口…" else "正在静默加载并滚动抓取此网页…",
-        idleTitle = "粘贴任意单个网页网址，点右下角「开始抓取此网页」",
+        runningTitle = if (state.showWindow) tr("正在监听独立浏览器窗口…") else tr("正在静默加载并滚动抓取此网页…"),
+        idleTitle = tr("粘贴任意单个网页网址，点右下角「开始抓取此网页」"),
         runningSubtitle = if (state.showWindow) {
-            "在弹出的独立窗口里登录、滚动或点播视频，捕获到的资源会实时出现在这里；关闭窗口即可结束"
+            tr("在弹出的独立窗口里登录、滚动或点播视频，捕获到的资源会实时出现在这里；关闭窗口即可结束")
         } else {
-            "只捕获该单一网页的视频、音频、图片、直播流与文件；若该站点需要登录或滑块，可切右上角「弹窗浏览」"
+            tr("只捕获该单一网页的视频、音频、图片、直播流与文件；若该站点需要登录或滑块，可切右上角「弹窗浏览」")
         },
-        idleSubtitle = "零系统代理修改、零其他网页杂音；电脑版微信视频号直播请切换到「实时嗅探」标签",
+        idleSubtitle = tr("零系统代理修改、零其他网页杂音；电脑版微信视频号直播请切换到「实时嗅探」标签"),
         listMinHeight = if (authHint != null) 170.dp else 190.dp,
         listMaxHeight = 290.dp,
         onClearList = onClearList,
@@ -1170,17 +1191,18 @@ private fun ColumnScope.LiveSnifferTabBody(
     onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
     onPreviewMedia: (CapturedResource) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val bannerText = when {
-        state.errorMessage != null -> state.errorMessage
+        state.errorMessage != null -> localizeSnifferDynamicMessage(language, state.errorMessage)
         toastFeedback != null -> toastFeedback
-        !state.caInstalled -> "首次嗅探 HTTPS 资源（视频号、桌面客户端媒体）请先点右上角「安装本机证书」；网银/微信聊天/支付默认自动直通跳过"
+        !state.caInstalled -> tr("首次嗅探 HTTPS 资源（视频号、桌面客户端媒体）请先点右上角「安装本机证书」；网银/微信聊天/支付默认自动直通跳过")
         !state.statusMessage.isNullOrBlank() -> buildString {
-            append(state.statusMessage)
+            append(localizeSnifferDynamicMessage(language, state.statusMessage))
             if (!state.upstreamProxySummary.isNullOrBlank()) {
-                append(" · 已自动级联原代理 ${state.upstreamProxySummary}")
+                append(I18nCatalog.format(language, " · 已自动级联原代理 {0}", state.upstreamProxySummary))
             }
         }
-        else -> "${state.captureScope.summary} · 关闭弹窗或停止嗅探即自动恢复系统代理"
+        else -> tr("{0} · 关闭弹窗或停止嗅探即自动恢复系统代理", localizeSnifferCaptureScopeSummary(language, state.captureScope))
     }
     SnifferStatusBanner(
         text = bannerText,
@@ -1210,10 +1232,10 @@ private fun ColumnScope.LiveSnifferTabBody(
         onAnchorNameChange = onAnchorNameChange,
         emptyIcon = Icons.Default.WifiTethering,
         isRunning = state.running,
-        runningTitle = "正在实时监听网络资源…",
-        idleTitle = "尚未开启实时嗅探",
-        runningSubtitle = "现在打开 PC 微信视频号直播间/小程序或播放音视频，捕获到的直播流与媒体会自动出现在这里",
-        idleSubtitle = "点击右下角「开始实时嗅探」，再去打开目标视频号直播间即可自动抓包（只抓单个网页请用「指定网页」标签）",
+        runningTitle = tr("正在实时监听网络资源…"),
+        idleTitle = tr("尚未开启实时嗅探"),
+        runningSubtitle = tr("现在打开 PC 微信视频号直播间/小程序或播放音视频，捕获到的直播流与媒体会自动出现在这里"),
+        idleSubtitle = tr("点击右下角「开始实时嗅探」，再去打开目标视频号直播间即可自动抓包（只抓单个网页请用「指定网页」标签）"),
         listMinHeight = 210.dp,
         listMaxHeight = 330.dp,
         onClearList = onClearList,
@@ -1234,6 +1256,7 @@ private fun SnifferAuthStatusBar(
     showLoginAction: Boolean,
     onLoginAndResniff: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val cardShape = AppDimens.RadiusControl
     val isDark = AppleColors.isDark
     val dotColor = when {
@@ -1268,7 +1291,7 @@ private fun SnifferAuthStatusBar(
                 .background(dotColor),
         )
         Text(
-            text = hint,
+            text = localizeSnifferDynamicMessage(language, hint),
             fontSize = 12.sp,
             lineHeight = 15.sp,
             color = if (isGuest) AppleColors.WarningText else AppleColors.LabelSecondary,
@@ -1290,7 +1313,7 @@ private fun SnifferAuthStatusBar(
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "弹窗登录并重抓",
+                    text = tr("弹窗登录并重抓"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.WarningText,
@@ -1386,6 +1409,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
     onPreviewImage: (List<CapturedResource>, CapturedResource) -> Unit,
     onPreviewMedia: (CapturedResource) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val cardShape = AppDimens.RadiusControl
     val countsByKind = remember(resources) {
         SnifferResourceKind.entries.associateWith { kind -> resources.count { it.kind == kind } }
@@ -1413,14 +1437,15 @@ private fun ColumnScope.CapturedResourceWorkspace(
         DesktopFilterPill(
             selected = selectedKind == null,
             onClick = { onSelectKind(null) },
-            label = "全部 (${resources.size})",
+            label = tr("全部 ({0})", resources.size),
         )
         SnifferResourceKind.entries.forEach { kind ->
             val count = countsByKind[kind] ?: 0
+            val kindLabel = localizeSnifferKind(language, kind)
             DesktopFilterPill(
                 selected = selectedKind == kind,
                 onClick = { onSelectKind(kind) },
-                label = if (count > 0) "${kind.label} ($count)" else kind.label,
+                label = if (count > 0) "$kindLabel ($count)" else kindLabel,
                 leadingIcon = iconForKind(kind),
                 leadingColor = if (selectedKind == kind) AppleColors.Accent else tintForKind(kind),
             )
@@ -1434,7 +1459,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         val allVisibleSelected = filteredResources.isNotEmpty() && selectedVisible.size == filteredResources.size
-        AppTooltip(if (allVisibleSelected) "取消全选当前列表" else "全选当前筛选结果") {
+        AppTooltip(if (allVisibleSelected) tr("取消全选当前列表") else tr("全选当前筛选结果")) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1457,7 +1482,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 SnifferCheckboxVisual(checked = allVisibleSelected)
                 Text(
-                    text = if (selectedVisible.isNotEmpty()) "已选 ${selectedVisible.size}" else "全选",
+                    text = if (selectedVisible.isNotEmpty()) tr("已选 {0}", selectedVisible.size) else tr("全选"),
                     fontSize = 12.sp,
                     style = TabularNumberStyle,
                     color = AppleColors.LabelPrimary,
@@ -1468,14 +1493,14 @@ private fun ColumnScope.CapturedResourceWorkspace(
         AppSearchField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            placeholder = "筛选已捕获列表（文件名、域名或格式如 mp4 / png / pdf）…",
+            placeholder = tr("筛选已捕获列表（文件名、域名或格式如 mp4 / png / pdf）…"),
             modifier = Modifier.weight(1f),
         )
 
         DesktopDropdown(
             options = SnifferSizeFilter.entries,
             selected = sizeFilter,
-            labelFor = { it.label },
+            labelFor = { if (it == SnifferSizeFilter.ANY) I18nCatalog.tr(language, "全部大小") else it.label },
             onSelect = onSelectSizeFilter,
             modifier = Modifier.width(114.dp),
         )
@@ -1488,7 +1513,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("下载已选 (${selectedVisible.size})", fontSize = 12.sp)
+                Text(tr("下载已选 ({0})", selectedVisible.size), fontSize = 12.sp)
             }
         } else {
             DesktopSecondaryButton(
@@ -1499,7 +1524,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("下载全部 (${batchAllCandidates.size})", fontSize = 12.sp)
+                Text(tr("下载全部 ({0})", batchAllCandidates.size), fontSize = 12.sp)
             }
         }
 
@@ -1509,7 +1534,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             modifier = Modifier.height(34.dp),
             contentPadding = PaddingValues(horizontal = 8.dp),
         ) {
-            Text("清空", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            Text(tr("清空"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
         }
     }
 
@@ -1520,7 +1545,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "直播录制备注名",
+                text = tr("直播录制备注名"),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
                 color = AppleColors.LabelSecondary,
@@ -1528,7 +1553,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             DesktopTextField(
                 value = customAnchorName,
                 onValueChange = onAnchorNameChange,
-                placeholder = "选填（点击「立即录制」后作为录播媒体库主播名称，留空默认「视频号直播」）",
+                placeholder = tr("选填（点击「立即录制」后作为录播媒体库主播名称，留空默认「视频号直播」）"),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -1564,7 +1589,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = when {
-                        resources.isNotEmpty() -> "当前筛选条件下没有匹配的资源"
+                        resources.isNotEmpty() -> tr("当前筛选条件下没有匹配的资源")
                         isRunning -> runningTitle
                         else -> idleTitle
                     },
@@ -1575,7 +1600,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = when {
-                        resources.isNotEmpty() -> "共捕获 ${resources.size} 条资源，可切换分类、清空筛选词或将体积筛选调整为「全部大小」查看"
+                        resources.isNotEmpty() -> tr("共捕获 {0} 条资源，可切换分类、清空筛选词或将体积筛选调整为「全部大小」查看", resources.size)
                         isRunning -> runningSubtitle
                         else -> idleSubtitle
                     },
@@ -1758,9 +1783,10 @@ private fun CapturedResourceRow(
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
+                    val language = LocalAppLanguage.current
                     Icon(
                         imageVector = iconForKind(resource.kind),
-                        contentDescription = resource.kind.label,
+                        contentDescription = localizeSnifferKind(language, resource.kind),
                         tint = kindTint,
                         modifier = Modifier.size(20.dp),
                     )
@@ -1774,7 +1800,7 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "内置预览播放",
+                            contentDescription = tr("内置预览播放"),
                             tint = Color.White,
                             modifier = Modifier.size(22.dp),
                         )
@@ -1782,8 +1808,9 @@ private fun CapturedResourceRow(
                 }
             }
         }
+        val language = LocalAppLanguage.current
         if (isPreviewable) {
-            AppTooltip(if (isImage) "点击放大预览图片" else "点击内置预览播放") {
+            AppTooltip(if (isImage) tr("点击放大预览图片") else tr("点击内置预览播放")) {
                 thumbContent()
             }
         } else {
@@ -1796,7 +1823,7 @@ private fun CapturedResourceRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = resource.formatBadge,
+                    text = localizeSnifferBadge(language, resource.formatBadge),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = kindTint,
@@ -1828,8 +1855,8 @@ private fun CapturedResourceRow(
                 )
                 val sizeLabel = when {
                     resource.contentLength > 0L -> Format.formatBytes(resource.contentLength)
-                    resource.kind == SnifferResourceKind.LIVE -> "实时流"
-                    else -> "未知大小"
+                    resource.kind == SnifferResourceKind.LIVE -> tr("实时流")
+                    else -> tr("未知大小")
                 }
                 Text(
                     text = "$sizeLabel · $timeText",
@@ -1860,18 +1887,18 @@ private fun CapturedResourceRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            AppTooltip("复制资源直链") {
+            AppTooltip(tr("复制资源直链")) {
                 DesktopGhostButton(
                     onClick = onCopy,
                     modifier = Modifier.height(28.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp),
                 ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = "复制", modifier = Modifier.size(13.dp))
+                    Icon(Icons.Default.ContentCopy, contentDescription = tr("复制"), modifier = Modifier.size(13.dp))
                 }
             }
 
             if (isPreviewable) {
-                AppTooltip(if (isImage) "放大预览图片" else "内置预览播放") {
+                AppTooltip(if (isImage) tr("放大预览图片") else tr("内置预览播放")) {
                     DesktopGhostButton(
                         onClick = onPreview,
                         modifier = Modifier.height(28.dp),
@@ -1879,11 +1906,11 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(
                             imageVector = if (isImage) Icons.Default.Visibility else Icons.Default.PlayArrow,
-                            contentDescription = "预览",
+                            contentDescription = tr("预览"),
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(Modifier.width(3.dp))
-                        Text("预览", fontSize = 12.sp)
+                        Text(tr("预览"), fontSize = 12.sp)
                     }
                 }
             }
@@ -1895,14 +1922,14 @@ private fun CapturedResourceRow(
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 9.dp),
                     ) {
-                        Text("存为 MP4", fontSize = 12.sp)
+                        Text(tr("存为 MP4"), fontSize = 12.sp)
                     }
                     DesktopPrimaryButton(
                         onClick = onRecordLive,
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("立即录制", fontSize = 12.sp)
+                        Text(tr("立即录制"), fontSize = 12.sp)
                     }
                 } else {
                     DesktopPrimaryButton(
@@ -1910,7 +1937,7 @@ private fun CapturedResourceRow(
                         modifier = Modifier.height(28.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("录为 MP4", fontSize = 12.sp)
+                        Text(tr("录为 MP4"), fontSize = 12.sp)
                     }
                 }
             } else {
@@ -1922,7 +1949,7 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("打开位置", fontSize = 12.sp)
+                        Text(tr("打开位置"), fontSize = 12.sp)
                     }
                 } else {
                     val isBusy = downloadTask?.phase == SnifferDownloadPhase.RUNNING ||
@@ -1935,7 +1962,7 @@ private fun CapturedResourceRow(
                     ) {
                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (isBusy) "队列中" else "下载", fontSize = 12.sp)
+                        Text(if (isBusy) tr("队列中") else tr("下载"), fontSize = 12.sp)
                     }
                 }
             }
@@ -1946,14 +1973,14 @@ private fun CapturedResourceRow(
 @Composable
 private fun InlineTaskStatusBadge(task: SnifferDownloadTask) {
     val (label, color) = when (task.phase) {
-        SnifferDownloadPhase.QUEUED -> "排队中" to AppleColors.WarningText
+        SnifferDownloadPhase.QUEUED -> tr("排队中") to AppleColors.WarningText
         SnifferDownloadPhase.RUNNING -> {
             val pct = task.progressFraction?.let { "${(it * 100).toInt()}%" } ?: Format.formatBytes(task.downloadedBytes)
-            "下载中 $pct" to AppleColors.Accent
+            tr("下载中 {0}", pct) to AppleColors.Accent
         }
-        SnifferDownloadPhase.COMPLETED -> "已保存" to AppleColors.SuccessText
-        SnifferDownloadPhase.FAILED -> "失败" to AppleColors.DangerText
-        SnifferDownloadPhase.CANCELLED -> "已取消" to AppleColors.LabelTertiary
+        SnifferDownloadPhase.COMPLETED -> tr("已保存") to AppleColors.SuccessText
+        SnifferDownloadPhase.FAILED -> tr("失败") to AppleColors.DangerText
+        SnifferDownloadPhase.CANCELLED -> tr("已取消") to AppleColors.LabelTertiary
     }
     Text(
         text = label,
@@ -1992,7 +2019,7 @@ private fun ColumnScope.DownloadQueueTabBody(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            text = "共 ${tasks.size} 项任务 · 进行中 $runningCount · 已完成 $doneCount（最多 3 路并发，重名自动编号不覆盖）",
+            text = tr("共 {0} 项任务 · 进行中 {1} · 已完成 {2}（最多 3 路并发，重名自动编号不覆盖）", tasks.size, runningCount, doneCount),
             fontSize = 12.sp,
             style = TabularNumberStyle,
             color = AppleColors.LabelSecondary,
@@ -2001,7 +2028,7 @@ private fun ColumnScope.DownloadQueueTabBody(
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = "默认按 直播与视频 / 音频 / 图片 / 文件 归档",
+            text = tr("默认按 直播与视频 / 音频 / 图片 / 文件 归档"),
             fontSize = 12.sp,
             color = AppleColors.LabelSecondary,
             maxLines = 1,
@@ -2032,14 +2059,14 @@ private fun ColumnScope.DownloadQueueTabBody(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "暂无下载任务",
+                    text = tr("暂无下载任务"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppleColors.LabelPrimary,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "在「指定网页」「实时嗅探」点击下载/批量下载，或在「粘贴直链」入队后，实时进度与速度将显示在这里",
+                    text = tr("在「指定网页」「实时嗅探」点击下载/批量下载，或在「粘贴直链」入队后，实时进度与速度将显示在这里"),
                     fontSize = 12.sp,
                     color = AppleColors.LabelSecondary,
                 )
@@ -2047,7 +2074,7 @@ private fun ColumnScope.DownloadQueueTabBody(
                 DesktopGhostButton(onClick = { onOpenDir(effectiveSaveRoot) }) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("查看已保存目录", fontSize = 12.sp)
+                    Text(tr("查看已保存目录"), fontSize = 12.sp)
                 }
             }
         } else {
@@ -2094,6 +2121,7 @@ private fun DownloadTaskRow(
     onPreviewImage: (CapturedResource, File) -> Unit,
     onPreviewMedia: (CapturedResource, File) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val rowShape = RoundedCornerShape(10.dp)
     val kindTint = tintForKind(task.resource.kind)
     val phaseColor = when (task.phase) {
@@ -2125,7 +2153,7 @@ private fun DownloadTaskRow(
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = task.resource.formatBadge,
+                text = localizeSnifferBadge(language, task.resource.formatBadge),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = kindTint,
@@ -2156,7 +2184,7 @@ private fun DownloadTaskRow(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = task.phase.label,
+                text = localizeSnifferPhase(language, task.phase),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = phaseColor,
@@ -2170,7 +2198,7 @@ private fun DownloadTaskRow(
                             modifier = Modifier.height(26.dp),
                             contentPadding = PaddingValues(horizontal = 9.dp),
                         ) {
-                            Text("停止并保存", fontSize = 12.sp)
+                            Text(tr("停止并保存"), fontSize = 12.sp)
                         }
                     }
                     DesktopGhostButton(
@@ -2178,7 +2206,7 @@ private fun DownloadTaskRow(
                         modifier = Modifier.height(26.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
-                        Text("取消", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                        Text(tr("取消"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     }
                 }
                 SnifferDownloadPhase.QUEUED -> {
@@ -2187,7 +2215,7 @@ private fun DownloadTaskRow(
                         modifier = Modifier.height(26.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) {
-                        Text("取消", fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                        Text(tr("取消"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
                     }
                 }
                 SnifferDownloadPhase.FAILED, SnifferDownloadPhase.CANCELLED -> {
@@ -2198,7 +2226,7 @@ private fun DownloadTaskRow(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("重试", fontSize = 12.sp)
+                        Text(tr("重试"), fontSize = 12.sp)
                     }
                 }
                 SnifferDownloadPhase.COMPLETED -> {
@@ -2210,13 +2238,13 @@ private fun DownloadTaskRow(
                             modifier = Modifier.height(26.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
-                            Text("打开目录", fontSize = 12.sp)
+                            Text(tr("打开目录"), fontSize = 12.sp)
                         }
                         val isMedia = SnifferPreviewSession.isMediaPreviewable(task.resource.kind)
                         val isImage = task.resource.kind == SnifferResourceKind.IMAGE
                         if (isMedia) {
                             if (hasValidFile) {
-                                AppTooltip("在弹窗内快速预览播放") {
+                                AppTooltip(tr("在弹窗内快速预览播放")) {
                                     DesktopSecondaryButton(
                                         onClick = { onPreviewMedia(task.resource, file) },
                                         modifier = Modifier.height(26.dp),
@@ -2224,7 +2252,7 @@ private fun DownloadTaskRow(
                                     ) {
                                         Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(3.dp))
-                                        Text("预览", fontSize = 12.sp)
+                                        Text(tr("预览"), fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -2235,7 +2263,7 @@ private fun DownloadTaskRow(
                             ) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("播放", fontSize = 12.sp)
+                                Text(tr("播放"), fontSize = 12.sp)
                             }
                         } else if (isImage) {
                             DesktopSecondaryButton(
@@ -2243,7 +2271,7 @@ private fun DownloadTaskRow(
                                 modifier = Modifier.height(26.dp),
                                 contentPadding = PaddingValues(horizontal = 9.dp),
                             ) {
-                                Text("打开文件", fontSize = 12.sp)
+                                Text(tr("打开文件"), fontSize = 12.sp)
                             }
                             if (hasValidFile) {
                                 DesktopPrimaryButton(
@@ -2253,7 +2281,7 @@ private fun DownloadTaskRow(
                                 ) {
                                     Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(13.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("预览", fontSize = 12.sp)
+                                    Text(tr("预览"), fontSize = 12.sp)
                                 }
                             }
                         } else {
@@ -2262,7 +2290,7 @@ private fun DownloadTaskRow(
                                 modifier = Modifier.height(26.dp),
                                 contentPadding = PaddingValues(horizontal = 9.dp),
                             ) {
-                                Text("打开文件", fontSize = 12.sp)
+                                Text(tr("打开文件"), fontSize = 12.sp)
                             }
                         }
                     }
@@ -2293,7 +2321,7 @@ private fun DownloadTaskRow(
                 val bytesInfo = if (task.totalBytes > 0L) {
                     "${Format.formatBytes(task.downloadedBytes)} / ${Format.formatBytes(task.totalBytes)}"
                 } else {
-                    "已写入 ${Format.formatBytes(task.downloadedBytes)}"
+                    tr("已写入 {0}", Format.formatBytes(task.downloadedBytes))
                 }
                 Text(
                     text = bytesInfo,
@@ -2301,7 +2329,7 @@ private fun DownloadTaskRow(
                     style = TabularNumberStyle,
                     color = AppleColors.LabelSecondary,
                 )
-                val speedText = if (task.speedBytesPerSec > 0L) "${Format.formatBytes(task.speedBytesPerSec)}/s" else "连接中…"
+                val speedText = if (task.speedBytesPerSec > 0L) "${Format.formatBytes(task.speedBytesPerSec)}/s" else tr("连接中…")
                 Text(
                     text = speedText,
                     fontSize = 12.sp,
@@ -2320,7 +2348,7 @@ private fun DownloadTaskRow(
             )
         } else if (task.phase == SnifferDownloadPhase.FAILED && !task.errorMessage.isNullOrBlank()) {
             Text(
-                text = task.errorMessage,
+                text = localizeSnifferDynamicMessage(language, task.errorMessage),
                 fontSize = 12.sp,
                 color = AppleColors.DangerText,
                 maxLines = 2,
@@ -2341,7 +2369,9 @@ private fun ColumnScope.DirectDownloadTabBody(
     onProbe: () -> Unit,
     onPreviewProbed: (CapturedResource) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val scroll = rememberScrollState()
+    val localizedProbeMessage = probeMessage?.let { localizeSnifferDynamicMessage(language, it) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2353,13 +2383,13 @@ private fun ColumnScope.DirectDownloadTabBody(
         DesktopTextField(
             value = urlInput,
             onValueChange = onUrlChange,
-            label = "任意终端资源直链（HTTP / HTTPS）",
-            placeholder = "支持 FLV / M3U8 直播流、MP4 / WebM 视频、MP3 / FLAC 音频、JPG / PNG / WebP 图片及 PDF / ZIP 等直链",
+            label = tr("任意终端资源直链（HTTP / HTTPS）"),
+            placeholder = tr("支持 FLV / M3U8 直播流、MP4 / WebM 视频、MP3 / FLAC 音频、JPG / PNG / WebP 图片及 PDF / ZIP 等直链"),
             singleLine = false,
             minLines = 3,
             maxLines = 5,
             isError = probeIsError,
-            supportingText = if (probeIsError) probeMessage else null,
+            supportingText = if (probeIsError) localizedProbeMessage else null,
             enabled = !isProbing,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -2379,15 +2409,15 @@ private fun ColumnScope.DirectDownloadTabBody(
                         color = LocalContentColor.current,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("探测中…")
+                    Text(tr("探测中…"))
                 } else {
                     Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(5.dp))
-                    Text("探测资源类型与大小")
+                    Text(tr("探测资源类型与大小"))
                 }
             }
             Text(
-                text = "若要粘贴普通网页链接抓取其全部媒体，请使用「指定网页」标签",
+                text = tr("若要粘贴普通网页链接抓取其全部媒体，请使用「指定网页」标签"),
                 fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
@@ -2427,7 +2457,7 @@ private fun ColumnScope.DirectDownloadTabBody(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "${probedResource.kind.label} · ${probedResource.formatBadge}",
+                            text = "${localizeSnifferKind(language, probedResource.kind)} · ${localizeSnifferBadge(language, probedResource.formatBadge)}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = tint,
@@ -2442,15 +2472,15 @@ private fun ColumnScope.DirectDownloadTabBody(
                         )
                     }
                     Text(
-                        text = probeMessage.orEmpty(),
+                        text = localizedProbeMessage.orEmpty(),
                         fontSize = 12.sp,
                         color = AppleColors.LabelSecondary,
                     )
                     Text(
                         text = if (probedResource.kind == SnifferResourceKind.LIVE) {
-                            "下载通道：FFmpeg 无损分片封装 MP4（支持随时秒停保存）"
+                            tr("下载通道：FFmpeg 无损分片封装 MP4（支持随时秒停保存）")
                         } else {
-                            "下载通道：原生 HTTP 流式直下（自动保留原扩展名并按分类归档）"
+                            tr("下载通道：原生 HTTP 流式直下（自动保留原扩展名并按分类归档）")
                         },
                         fontSize = 12.sp,
                         color = AppleColors.LabelSecondary,
@@ -2468,12 +2498,197 @@ private fun ColumnScope.DirectDownloadTabBody(
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("预览", fontSize = 12.sp)
+                        Text(tr("预览"), fontSize = 12.sp)
                     }
                 }
             }
         }
     }
+}
+
+private fun localizeSnifferTab(language: AppLanguage, tab: SnifferDialogTab): String = when (tab) {
+    SnifferDialogTab.WEB_PAGE -> I18nCatalog.tr(language, "指定网页")
+    SnifferDialogTab.LIVE_SNIFFER -> I18nCatalog.tr(language, "实时嗅探")
+    SnifferDialogTab.DOWNLOAD_QUEUE -> I18nCatalog.tr(language, "下载任务")
+    SnifferDialogTab.DIRECT_DOWNLOAD -> I18nCatalog.tr(language, "粘贴直链")
+}
+
+private fun localizeSnifferKind(language: AppLanguage, kind: SnifferResourceKind): String = when (kind) {
+    SnifferResourceKind.LIVE -> I18nCatalog.tr(language, "直播流")
+    SnifferResourceKind.VIDEO -> I18nCatalog.tr(language, "视频")
+    SnifferResourceKind.AUDIO -> I18nCatalog.tr(language, "音频")
+    SnifferResourceKind.IMAGE -> I18nCatalog.tr(language, "图片")
+    SnifferResourceKind.FILE -> I18nCatalog.tr(language, "文件")
+}
+
+private fun localizeSnifferCaptureScope(language: AppLanguage, scope: SnifferCaptureScope): String = when (scope) {
+    SnifferCaptureScope.ALL_MEDIA -> I18nCatalog.tr(language, "全网资源")
+    SnifferCaptureScope.CHANNELS_ONLY -> I18nCatalog.tr(language, "仅视频号直播")
+}
+
+private fun localizeSnifferCaptureScopeSummary(language: AppLanguage, scope: SnifferCaptureScope): String = when (scope) {
+    SnifferCaptureScope.ALL_MEDIA -> I18nCatalog.tr(language, "浏览器、微信、小程序与音视频站均可嗅探（自动透传跳过网银/登录/聊天等敏感域名）")
+    SnifferCaptureScope.CHANNELS_ONLY -> I18nCatalog.tr(language, "仅识别视频号与常用直播 CDN，其他站点全部直通不解密")
+}
+
+private fun localizeSnifferPhase(language: AppLanguage, phase: SnifferDownloadPhase): String = when (phase) {
+    SnifferDownloadPhase.QUEUED -> I18nCatalog.tr(language, "排队中")
+    SnifferDownloadPhase.RUNNING -> I18nCatalog.tr(language, "下载中")
+    SnifferDownloadPhase.COMPLETED -> I18nCatalog.tr(language, "已完成")
+    SnifferDownloadPhase.FAILED -> I18nCatalog.tr(language, "失败")
+    SnifferDownloadPhase.CANCELLED -> I18nCatalog.tr(language, "已取消")
+}
+
+internal fun localizeSnifferBadge(language: AppLanguage, badge: String): String {
+    if (badge.isBlank() || language == AppLanguage.ZH_CN) return badge
+    var out = badge
+    if (out.contains("杜比视界")) {
+        out = out.replace("杜比视界", I18nCatalog.tr(language, "杜比视界"))
+    }
+    if (out.endsWith("·合流")) {
+        out = out.removeSuffix("·合流") + I18nCatalog.tr(language, "·合流")
+    }
+    return out
+}
+
+private val SNIFFER_LISTEN_NO_CA_REGEX = Regex("""^正在监听 127\.0\.0\.1:(\d+)（(.+)） · 未安装本机证书时仅捕获 HTTP，请先点击右上角安装证书$""")
+private val SNIFFER_LISTEN_REGEX = Regex("""^正在监听 127\.0\.0\.1:(\d+)（(.+)）$""")
+private val SNIFFER_START_LISTEN_FAIL_REGEX = Regex("""^启动监听失败：(.+)$""")
+private val SNIFFER_INIT_CERT_FAIL_REGEX = Regex("""^初始化本机证书失败：(.+)$""")
+private val SNIFFER_CERT_INSTALL_FAIL_REGEX = Regex("""^调用 certutil 安装证书失败：(.+)$""")
+private val SNIFFER_CERT_UNTRUSTED_REGEX = Regex("""^未完成证书信任：(.+)$""")
+private val SNIFFER_CERT_UNINSTALL_FAIL_REGEX = Regex("""^卸载证书失败：(.+)$""")
+private val SNIFFER_STATIC_DONE_REGEX = Regex("""^静态解析完成，发现 (\d+) 条媒体/文件链接（安装 Edge 或 Chrome 可支持动态网页抓包）$""")
+private val SNIFFER_CDP_TIMEOUT_REGEX = Regex("""^(.+) 调试通道启动超时，请关闭可能占用的后台浏览器窗口后重试$""")
+private val SNIFFER_DIRECT_CAPTURED_REGEX = Regex("""^已捕获目标直链资源（共 (\d+) 条，未写入浏览器默认下载目录）$""")
+private val SNIFFER_NAV_FAIL_REGEX = Regex("""^目标网页加载失败（(.+)），请检查网址是否可访问$""")
+private val SNIFFER_SCROLL_STEP_REGEX = Regex("""^页面已加载，正在自动滚动触发懒加载资源（(\d+)/3）…$""")
+private val SNIFFER_SILENT_DONE_REGEX = Regex("""^单页静默抓包已完成（本次共捕获 (\d+) 条资源，系统代理未受影响）$""")
+private val SNIFFER_WINDOW_DONE_REGEX = Regex("""^独立窗口浏览嗅探已结束（累计捕获 (\d+) 条资源）$""")
+private val SNIFFER_WEB_DONE_REGEX = Regex("""^指定网页嗅探完成（已捕获 (\d+) 条资源）$""")
+private val SNIFFER_WEB_STOP_REGEX = Regex("""^已停止指定网页嗅探（已捕获 (\d+) 条资源）$""")
+private val SNIFFER_AUTH_SYNC_REGEX = Regex("""^已自动同步 (.+) 设置页登录态$""")
+private val SNIFFER_PROBE_FALLBACK_REGEX = Regex("""^未能探测到响应头，已按 (.+) \((.+)\) 准备直接尝试下载$""")
+private val SNIFFER_PROBE_HTTP_ERR_REGEX = Regex("""^探测失败：服务器返回 HTTP (\d+)（链接可能已过期、需鉴权或禁止访问）$""")
+private val SNIFFER_PROBE_OK_REGEX = Regex("""^探测成功：(.+) \((.+)\) · 大小：(.+) · 文件名：(.+)$""")
+private val SNIFFER_HTTP_CODE_REGEX = Regex("""^服务器返回 HTTP (\d+)$""")
+private val SNIFFER_FFMPEG_EXIT_REGEX = Regex("""^FFmpeg 退出码 (-?\d+)，未能保存流文件$""")
+private val SNIFFER_DASH_FAIL_REGEX = Regex("""^FFmpeg 合并音视频失败（退出码 (-?\d+)）$""")
+private val SNIFFER_HTML_FAIL_REGEX = Regex("""^静态抓取网页失败：(.+)$""")
+private val SNIFFER_HTML_HTTP_REGEX = Regex("""^网页访问失败：服务器返回 HTTP (\d+)$""")
+private val SNIFFER_IMG_DENIED_REGEX = Regex("""^图片请求被拒绝（HTTP (\d+)），登录态可能已过期或被防盗链拦截$""")
+private val SNIFFER_IMG_HTTP_FAIL_REGEX = Regex("""^图片请求失败（HTTP (\d+)）$""")
+private val SNIFFER_IMG_TOO_LARGE_REGEX = Regex("""^图片体积超过 (.+)$""")
+
+internal fun localizeSnifferDynamicMessage(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    SNIFFER_LISTEN_NO_CA_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "正在监听 127.0.0.1:{0}（{1}） · 未安装本机证书时仅捕获 HTTP，请先点击右上角安装证书",
+            m.groupValues[1],
+            I18nCatalog.tr(language, m.groupValues[2]),
+        )
+    }
+    SNIFFER_LISTEN_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "正在监听 127.0.0.1:{0}（{1}）",
+            m.groupValues[1],
+            I18nCatalog.tr(language, m.groupValues[2]),
+        )
+    }
+    SNIFFER_START_LISTEN_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "启动监听失败：{0}", m.groupValues[1])
+    }
+    SNIFFER_INIT_CERT_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "初始化本机证书失败：{0}", m.groupValues[1])
+    }
+    SNIFFER_CERT_INSTALL_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "调用 certutil 安装证书失败：{0}", m.groupValues[1])
+    }
+    SNIFFER_CERT_UNTRUSTED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "未完成证书信任：{0}", m.groupValues[1])
+    }
+    SNIFFER_CERT_UNINSTALL_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "卸载证书失败：{0}", m.groupValues[1])
+    }
+    SNIFFER_STATIC_DONE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "静态解析完成，发现 {0} 条媒体/文件链接（安装 Edge 或 Chrome 可支持动态网页抓包）", m.groupValues[1])
+    }
+    SNIFFER_CDP_TIMEOUT_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "{0} 调试通道启动超时，请关闭可能占用的后台浏览器窗口后重试", m.groupValues[1])
+    }
+    SNIFFER_DIRECT_CAPTURED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已捕获目标直链资源（共 {0} 条，未写入浏览器默认下载目录）", m.groupValues[1])
+    }
+    SNIFFER_NAV_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "目标网页加载失败（{0}），请检查网址是否可访问", m.groupValues[1])
+    }
+    SNIFFER_SCROLL_STEP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "页面已加载，正在自动滚动触发懒加载资源（{0}/3）…", m.groupValues[1])
+    }
+    SNIFFER_SILENT_DONE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "单页静默抓包已完成（本次共捕获 {0} 条资源，系统代理未受影响）", m.groupValues[1])
+    }
+    SNIFFER_WINDOW_DONE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "独立窗口浏览嗅探已结束（累计捕获 {0} 条资源）", m.groupValues[1])
+    }
+    SNIFFER_WEB_DONE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "指定网页嗅探完成（已捕获 {0} 条资源）", m.groupValues[1])
+    }
+    SNIFFER_WEB_STOP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已停止指定网页嗅探（已捕获 {0} 条资源）", m.groupValues[1])
+    }
+    SNIFFER_AUTH_SYNC_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已自动同步 {0} 设置页登录态", I18nCatalog.tr(language, m.groupValues[1]))
+    }
+    SNIFFER_PROBE_FALLBACK_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "未能探测到响应头，已按 {0} ({1}) 准备直接尝试下载",
+            I18nCatalog.tr(language, m.groupValues[1]),
+            localizeSnifferBadge(language, m.groupValues[2]),
+        )
+    }
+    SNIFFER_PROBE_HTTP_ERR_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "探测失败：服务器返回 HTTP {0}（链接可能已过期、需鉴权或禁止访问）", m.groupValues[1])
+    }
+    SNIFFER_PROBE_OK_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "探测成功：{0} ({1}) · 大小：{2} · 文件名：{3}",
+            I18nCatalog.tr(language, m.groupValues[1]),
+            localizeSnifferBadge(language, m.groupValues[2]),
+            I18nCatalog.tr(language, m.groupValues[3]),
+            m.groupValues[4],
+        )
+    }
+    SNIFFER_HTTP_CODE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "服务器返回 HTTP {0}", m.groupValues[1])
+    }
+    SNIFFER_FFMPEG_EXIT_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "FFmpeg 退出码 {0}，未能保存流文件", m.groupValues[1])
+    }
+    SNIFFER_DASH_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "FFmpeg 合并音视频失败（退出码 {0}）", m.groupValues[1])
+    }
+    SNIFFER_HTML_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "静态抓取网页失败：{0}", I18nCatalog.tr(language, m.groupValues[1]))
+    }
+    SNIFFER_HTML_HTTP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "网页访问失败：服务器返回 HTTP {0}", m.groupValues[1])
+    }
+    SNIFFER_IMG_DENIED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "图片请求被拒绝（HTTP {0}），登录态可能已过期或被防盗链拦截", m.groupValues[1])
+    }
+    SNIFFER_IMG_HTTP_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "图片请求失败（HTTP {0}）", m.groupValues[1])
+    }
+    SNIFFER_IMG_TOO_LARGE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "图片体积超过 {0}", m.groupValues[1])
+    }
+    return I18nCatalog.tr(language, raw)
 }
 
 @Composable

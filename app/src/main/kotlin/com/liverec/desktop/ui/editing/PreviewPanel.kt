@@ -100,6 +100,7 @@ import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay
 import com.liverec.desktop.ui.components.DanmakuChatOverlay
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.WebSuperChatStack
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -454,12 +455,12 @@ private fun PreviewVideoViewport(
                 )
             }
             hasContent -> Text(
-                text = "解码中…",
+                text = tr("解码中…"),
                 color = onVideoInk,
                 fontSize = 13.sp,
             )
             else -> Text(
-                text = "加一段素材就能在这里预览",
+                text = tr("加一段素材就能在这里预览"),
                 color = onVideoInk,
                 fontSize = 13.sp,
             )
@@ -532,7 +533,7 @@ private fun PreviewVideoViewport(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = "当前片段已隐藏，导出时将自动跳过",
+                    text = tr("当前片段已隐藏，导出时将自动跳过"),
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -1019,7 +1020,7 @@ private fun PreviewPanelShell(
                         horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
                     ) {
                         PreviewCurrentTimecode(playheadMsProvider = playheadMsProvider)
-                        AppTooltip(text = if (playing) "暂停预览 (Space)" else "播放预览 (Space)") {
+                        AppTooltip(text = if (playing) tr("暂停预览 (Space)") else tr("播放预览 (Space)")) {
                             val playInteraction = remember { MutableInteractionSource() }
                             val playHovered by playInteraction.collectIsHoveredAsState()
                             Box(
@@ -1051,7 +1052,7 @@ private fun PreviewPanelShell(
                             ) {
                                 Icon(
                                     imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playing) "暂停" else "播放",
+                                    contentDescription = if (playing) tr("暂停") else tr("播放"),
                                     tint = if (hasContent) EditorColors.Accent else EditorColors.TextSecondary,
                                     modifier = Modifier.size(playIconSize),
                                 )
@@ -1125,7 +1126,7 @@ private fun PreviewDanmakuSettingsButton(
     val border = if (active) EditorColors.Accent.copy(alpha = 0.58f) else EditorColors.Divider
     val ink = if (active) EditorColors.Accent else EditorColors.TextSecondary
 
-    AppTooltip("弹幕样式与过滤设置") {
+    AppTooltip(tr("弹幕样式与过滤设置")) {
         Box(
             modifier = Modifier
                 .size(sizeDp)
@@ -1144,7 +1145,7 @@ private fun PreviewDanmakuSettingsButton(
         ) {
             Icon(
                 imageVector = Icons.Default.Tune,
-                contentDescription = "弹幕样式与过滤设置",
+                contentDescription = tr("弹幕样式与过滤设置"),
                 tint = ink,
                 modifier = Modifier.size(14.dp),
             )

@@ -23,6 +23,10 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.QrCode
 import com.liverec.desktop.platform.bilibili.*
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -41,10 +45,10 @@ internal sealed interface QrLoginUiState {
 
 internal enum class QrStatus { Waiting, Scanned, Expired }
 
-internal fun qrStatusText(status: QrStatus): String = when (status) {
-    QrStatus.Waiting -> "等待扫描中，请打开哔哩哔哩手机客户端扫一扫"
-    QrStatus.Scanned -> "已扫描成功！请在手机端点击「确认登录」"
-    QrStatus.Expired -> "该二维码已过期，请点击下方「换一张」刷新"
+internal fun qrStatusText(status: QrStatus, language: AppLanguage = AppLanguage.ZH_CN): String = when (status) {
+    QrStatus.Waiting -> I18nCatalog.tr(language, "等待扫描中，请打开哔哩哔哩手机客户端扫一扫")
+    QrStatus.Scanned -> I18nCatalog.tr(language, "已扫描成功！请在手机端点击「确认登录」")
+    QrStatus.Expired -> I18nCatalog.tr(language, "该二维码已过期，请点击下方「换一张」刷新")
 }
 
 @Composable
@@ -52,6 +56,7 @@ fun BilibiliQrDialog(
     onDismissRequest: () -> Unit,
     onSuccess: (String) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val login = remember { BilibiliQrLogin() }
     var attempt by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<QrLoginUiState>(QrLoginUiState.Loading) }
@@ -65,7 +70,10 @@ fun BilibiliQrDialog(
             throw e
         } catch (e: Exception) {
             AppLog.w(TAG, "申请二维码失败：${e.message}")
-            state = QrLoginUiState.Failed("申请二维码失败：${e.message ?: "网络异常"}", retryable = true)
+            state = QrLoginUiState.Failed(
+                I18nCatalog.format(language, "申请二维码失败：{0}", e.message ?: I18nCatalog.tr(language, "网络异常")),
+                retryable = true,
+            )
             return@LaunchedEffect
         }
         state = QrLoginUiState.Showing(ticket, QrStatus.Waiting)
@@ -80,7 +88,10 @@ fun BilibiliQrDialog(
             } catch (e: Exception) {
                 if (++failures >= MAX_POLL_FAILURES) {
                     AppLog.w(TAG, "轮询连续失败 $failures 次，已停止：${e.message}")
-                    state = QrLoginUiState.Failed("网络轮询异常：${e.message ?: "连接超时"}", retryable = true)
+                    state = QrLoginUiState.Failed(
+                        I18nCatalog.format(language, "网络轮询异常：{0}", e.message ?: I18nCatalog.tr(language, "连接超时")),
+                        retryable = true,
+                    )
                     return@LaunchedEffect
                 }
                 continue
@@ -97,7 +108,10 @@ fun BilibiliQrDialog(
                     val cookie = outcome.cookie
                     if (cookie == null) {
                         AppLog.w(TAG, "扫码确认了，但响应头里没有 SESSDATA")
-                        state = QrLoginUiState.Failed("登录确认成功，但未解析到 SESSDATA 凭据，请重试。", retryable = true)
+                        state = QrLoginUiState.Failed(
+                            I18nCatalog.tr(language, "登录确认成功，但未解析到 SESSDATA 凭据，请重试。"),
+                            retryable = true,
+                        )
                     } else {
                         onSuccess(cookie)
                     }
@@ -105,7 +119,10 @@ fun BilibiliQrDialog(
                 }
                 is QrPollState.Failed -> {
                     AppLog.w(TAG, "扫码轮询返回失败：code=${polled.code} ${polled.message}")
-                    state = QrLoginUiState.Failed("登录失败（${polled.code}）：${polled.message}", retryable = true)
+                    state = QrLoginUiState.Failed(
+                        I18nCatalog.format(language, "登录失败（{0}）：{1}", polled.code, polled.message),
+                        retryable = true,
+                    )
                     return@LaunchedEffect
                 }
             }
@@ -120,13 +137,13 @@ fun BilibiliQrDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismissRequest,
-        title = "哔哩哔哩 扫码登录",
-        subtitle = "仅本地读取 SESSDATA 用于解锁原画质与弹幕抓流",
+        title = tr("哔哩哔哩 扫码登录"),
+        subtitle = tr("仅本地读取 SESSDATA 用于解锁原画质与弹幕抓流"),
         width = 400.dp,
         confirmButton = if (canRetry) {
             {
                 DesktopPrimaryButton(onClick = { attempt += 1 }) {
-                    Text("换一张")
+                    Text(tr("换一张"))
                 }
             }
         } else {
@@ -134,7 +151,7 @@ fun BilibiliQrDialog(
         },
         dismissButton = {
             DesktopSecondaryButton(onClick = onDismissRequest) {
-                Text("关闭")
+                Text(tr("关闭"))
             }
         },
     ) {
@@ -158,7 +175,7 @@ fun BilibiliQrDialog(
                     ) {
                         CircularProgressIndicator(color = AppleColors.Accent, strokeWidth = 2.2.dp)
                     }
-                    Text("正在生成登录二维码…", fontSize = 13.sp, color = AppleColors.LabelSecondary)
+                    Text(tr("正在生成登录二维码…"), fontSize = 13.sp, color = AppleColors.LabelSecondary)
                 }
 
                 is QrLoginUiState.Showing -> {
@@ -173,14 +190,14 @@ fun BilibiliQrDialog(
                         QrCanvas(current.ticket.url)
                     }
                     Text(
-                        text = qrStatusText(current.status),
+                        text = qrStatusText(current.status, language),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppleColors.LabelPrimary,
                         textAlign = TextAlign.Center,
                     )
                     Text(
-                        text = "1. 打开手机「哔哩哔哩」App\n2. 点击右上角「扫一扫」\n3. 对准屏幕扫描并确认登录",
+                        text = tr("1. 打开手机「哔哩哔哩」App\n2. 点击右上角「扫一扫」\n3. 对准屏幕扫描并确认登录"),
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = AppleColors.LabelSecondary,
@@ -222,7 +239,7 @@ private fun QrCanvas(text: String) {
             modifier = Modifier.size(QR_SIZE).background(Color.White),
             contentAlignment = Alignment.Center,
         ) {
-            Text("二维码生成失败", color = Color.Red)
+            Text(tr("二维码生成失败"), color = Color.Red)
         }
         return
     }

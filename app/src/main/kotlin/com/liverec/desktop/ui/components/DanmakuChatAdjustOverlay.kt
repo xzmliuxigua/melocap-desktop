@@ -55,6 +55,7 @@ import com.liverec.desktop.danmaku.ChatResizeHandle
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuChatMetrics
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -216,7 +217,7 @@ fun DanmakuChatAdjustOverlay(
                         modifier = Modifier.size(11.dp),
                     )
                     Text(
-                        text = "拖动移位 · 双击复位",
+                        text = tr("拖动移位 · 双击复位"),
                         fontFamily = DesktopFontFamily,
                         color = Color.White.copy(alpha = 0.90f),
                         fontSize = 10.sp,
@@ -331,12 +332,12 @@ fun DanmakuChatAdjustOverlay(
                 val yPct = (((metrics.panelTop - viewportRect.top) / viewportRect.height) * 100f).roundToInt().coerceIn(0, 100)
                 "X $xPct% · Y $yPct%"
             } else {
-                "默认右下"
+                tr("默认右下")
             }
             val readoutText = if (safeContainerW < 340f) {
                 "$widthPct%×$heightPct%"
             } else {
-                "宽 $widthPct% · 高 $heightPct% · $posText"
+                tr("宽 {0}% · 高 {1}% · {2}", widthPct, heightPct, posText)
             }
 
             val barShape = RoundedCornerShape(10.dp)
@@ -392,7 +393,7 @@ fun DanmakuChatAdjustOverlay(
                             modifier = Modifier.size(12.dp),
                         )
                         Text(
-                            text = "恢复默认",
+                            text = tr("恢复默认"),
                             fontFamily = DesktopFontFamily,
                             color = EditorColors.TextPrimary,
                             fontSize = 11.sp,
@@ -422,7 +423,7 @@ fun DanmakuChatAdjustOverlay(
                                 modifier = Modifier.size(12.dp),
                             )
                             Text(
-                                text = "完成",
+                                text = tr("完成"),
                                 fontFamily = DesktopFontFamily,
                                 color = Color.White,
                                 fontSize = 11.sp,

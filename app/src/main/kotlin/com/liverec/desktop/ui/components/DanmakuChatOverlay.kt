@@ -58,11 +58,25 @@ import com.liverec.desktop.data.DanmakuChatLayoutMode
 import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val CHAT_CACHE_CAPACITY = 256
+
+private fun localizedSampleChatItems(language: AppLanguage): List<DanmakuItem> =
+    if (language == AppLanguage.ZH_CN) SAMPLE_CHAT_PREVIEW_ITEMS
+    else SAMPLE_CHAT_PREVIEW_ITEMS.map { item ->
+        item.copy(
+            text = I18nCatalog.tr(language, item.text),
+            user = I18nCatalog.tr(language, item.user),
+            medalName = item.medalName?.let { I18nCatalog.tr(language, it) },
+            gift = item.gift?.copy(giftName = I18nCatalog.tr(language, item.gift.giftName)),
+        )
+    }
 
 private val SAMPLE_CHAT_PREVIEW_ITEMS: List<DanmakuItem> = listOf(
     DanmakuItem(
@@ -553,9 +567,10 @@ fun DanmakuChatOverlay(
         }
     }
 
-    val sampleItems = remember(cleanStyle.showNormal, effectiveIncludeGifts, cleanStyle.chatShowGifts) {
+    val language = LocalAppLanguage.current
+    val sampleItems = remember(cleanStyle.showNormal, effectiveIncludeGifts, cleanStyle.chatShowGifts, language) {
         DanmakuChatLayout.prepareChatStreamItems(
-            items = SAMPLE_CHAT_PREVIEW_ITEMS,
+            items = localizedSampleChatItems(language),
             includeNormal = cleanStyle.showNormal,
             includeGifts = effectiveIncludeGifts,
             sessionPlatform = PlatformId.BILIBILI,

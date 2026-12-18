@@ -36,6 +36,10 @@ import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.delay
@@ -239,9 +243,10 @@ internal fun previewTargetPosition(
 internal fun formatPreviewButtonLabel(
     pendingStart: Long?,
     ranges: List<ClipRange>,
+    language: AppLanguage = AppLanguage.ZH_CN,
 ): String? = when {
-    pendingStart != null -> "回看起点"
-    ranges.isNotEmpty() -> "试看第${ranges.size}段"
+    pendingStart != null -> I18nCatalog.tr(language, "回看起点")
+    ranges.isNotEmpty() -> I18nCatalog.format(language, "试看第{0}段", ranges.size)
     else -> null
 }
 
@@ -422,6 +427,7 @@ fun ClipMarkBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val language = LocalAppLanguage.current
     val pending = picker.pendingStart
     val spans = picker.ranges.map { TimelineSpan(it.startMillis, it.endMillis) }
     var scrubbingMillis by remember { mutableStateOf<Long?>(null) }
@@ -457,16 +463,16 @@ fun ClipMarkBar(
         ) {
             Text(
                 text = if (pending == null) {
-                    "挑几段拼起来：播到要开始的地方，按「标记起点」"
+                    tr("挑几段拼起来：播到要开始的地方，按「标记起点」")
                 } else {
-                    "已定起点 ${Format.formatClock(pending)} —— 播到要结束的地方，按「标记终点」"
+                    tr("已定起点 {0} —— 播到要结束的地方，按「标记终点」", Format.formatClock(pending))
                 },
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.9f),
             )
             picker.message?.let { errorMessage ->
                 Text(
-                    text = errorMessage,
+                    text = I18nCatalog.tr(language, errorMessage),
                     fontSize = 12.sp,
                     color = AppleColors.DangerText,
                     fontWeight = FontWeight.Medium,
@@ -488,7 +494,7 @@ fun ClipMarkBar(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = if (pending == null) "标记起点" else "标记终点",
+                    text = if (pending == null) tr("标记起点") else tr("标记终点"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -510,7 +516,7 @@ fun ClipMarkBar(
             }
 
             val previewTarget = previewTargetPosition(pending, picker.ranges)
-            val previewLabel = formatPreviewButtonLabel(pending, picker.ranges)
+            val previewLabel = formatPreviewButtonLabel(pending, picker.ranges, language)
             if (previewTarget != null && previewLabel != null) {
                 OutlinedButton(
                     onClick = { onSeek(previewTarget) },
@@ -525,7 +531,7 @@ fun ClipMarkBar(
                 onClick = picker.onUndo,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
-                Text("撤销", fontSize = 12.sp, color = if (pending != null || picker.ranges.isNotEmpty()) Color.White else Color.Gray)
+                Text(tr("撤销"), fontSize = 12.sp, color = if (pending != null || picker.ranges.isNotEmpty()) Color.White else Color.Gray)
             }
 
             Button(
@@ -534,7 +540,7 @@ fun ClipMarkBar(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = if (picker.ranges.isEmpty()) "完成" else "完成（${picker.ranges.size} 段）",
+                    text = if (picker.ranges.isEmpty()) tr("完成") else tr("完成（{0} 段）", picker.ranges.size),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -551,28 +557,36 @@ fun ClipMarkBar(
 internal fun formatClipDanmakuBurnSummary(
     style: DanmakuStyleConfig,
     filter: DanmakuFilterConfig,
+    language: AppLanguage = AppLanguage.ZH_CN,
 ): Pair<String, String?> {
     val cleanStyle = style.sanitized()
     val cleanFilter = filter.sanitized()
-    val styleLine = "同步当前弹幕样式：${formatDanmakuStyleBrief(cleanStyle)} · 与预览 1:1 一致"
+    val styleLine = I18nCatalog.format(
+        language,
+        "同步当前弹幕样式：{0} · 与预览 1:1 一致",
+        formatDanmakuStyleBrief(cleanStyle, language),
+    )
     val filterParts = buildList {
         if (cleanFilter.collapseDuplicates) {
             val sec = String.format(Locale.ROOT, "%.1fs", cleanFilter.duplicateWindowMillis / 1000.0)
-            add("去重合并($sec)")
+            add(I18nCatalog.format(language, "去重合并({0})", sec))
         }
-        if (cleanFilter.blockedKeywords.isNotEmpty()) add("关键词 ${cleanFilter.blockedKeywords.size} 项")
-        if (cleanFilter.blockedRegexes.isNotEmpty()) add("正则 ${cleanFilter.blockedRegexes.size} 条")
-        if (cleanFilter.blockedUsers.isNotEmpty()) add("屏蔽用户 ${cleanFilter.blockedUsers.size} 个")
-        if (cleanFilter.filterEmoteOnly) add("屏蔽纯表情")
-        if (cleanFilter.filterSymbolOnly) add("屏蔽纯符号")
+        if (cleanFilter.blockedKeywords.isNotEmpty()) add(I18nCatalog.format(language, "关键词 {0} 项", cleanFilter.blockedKeywords.size))
+        if (cleanFilter.blockedRegexes.isNotEmpty()) add(I18nCatalog.format(language, "正则 {0} 条", cleanFilter.blockedRegexes.size))
+        if (cleanFilter.blockedUsers.isNotEmpty()) add(I18nCatalog.format(language, "屏蔽用户 {0} 个", cleanFilter.blockedUsers.size))
+        if (cleanFilter.filterEmoteOnly) add(I18nCatalog.tr(language, "屏蔽纯表情"))
+        if (cleanFilter.filterSymbolOnly) add(I18nCatalog.tr(language, "屏蔽纯符号"))
         if (cleanFilter.minTextLength > 0 || cleanFilter.maxTextLength > 0) {
-            val minLabel = if (cleanFilter.minTextLength > 0) "${cleanFilter.minTextLength}" else "不限"
-            val maxLabel = if (cleanFilter.maxTextLength > 0) "${cleanFilter.maxTextLength}" else "不限"
-            add("字数 $minLabel~$maxLabel")
+            val unlimited = I18nCatalog.tr(language, "不限")
+            val minLabel = if (cleanFilter.minTextLength > 0) "${cleanFilter.minTextLength}" else unlimited
+            val maxLabel = if (cleanFilter.maxTextLength > 0) "${cleanFilter.maxTextLength}" else unlimited
+            add(I18nCatalog.format(language, "字数 {0}~{1}", minLabel, maxLabel))
         }
-        if (cleanFilter.maxPerSecond > 0) add("限流 ${cleanFilter.maxPerSecond} 条/秒（SC 豁免）")
+        if (cleanFilter.maxPerSecond > 0) add(I18nCatalog.format(language, "限流 {0} 条/秒（SC 豁免）", cleanFilter.maxPerSecond))
     }
-    val filterLine = filterParts.takeIf { it.isNotEmpty() }?.let { "已同步过滤规则：${it.joinToString(" · ")}" }
+    val filterLine = filterParts.takeIf { it.isNotEmpty() }?.let {
+        I18nCatalog.format(language, "已同步过滤规则：{0}", it.joinToString(" · "))
+    }
     return styleLine to filterLine
 }
 
@@ -611,6 +625,7 @@ fun ClipConfirmDialog(
     onAdjustSubtitleStyle: (() -> Unit)? = null,
     onOpenSubtitleConfig: (() -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
     val totalDuration = ranges.sumOf { (it.endMillis - it.startMillis).coerceAtLeast(0L) }
     val effectiveBurnDanmaku = (burnDanmaku && hasDanmaku) || (burnSuperChat && hasSuperChat)
     val effectiveBurnExistingSub = burnSubtitles && hasSubtitles
@@ -621,19 +636,19 @@ fun ClipConfirmDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = "剪辑「$label」",
+        title = tr("剪辑「{0}」", label),
         width = 500.dp,
         confirmButton = {
             DesktopPrimaryButton(
                 enabled = ranges.isNotEmpty(),
                 onClick = onStart,
             ) {
-                Text("开始剪辑", fontWeight = FontWeight.Bold)
+                Text(tr("开始剪辑"), fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             DesktopSecondaryButton(onClick = onDismiss) {
-                Text("取消")
+                Text(tr("取消"))
             }
         },
     ) {
@@ -645,7 +660,7 @@ fun ClipConfirmDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "挑了 ${ranges.size} 个片段，合计时长 ${Format.formatClock(totalDuration)}",
+                text = tr("挑了 {0} 个片段，合计时长 {1}", ranges.size, Format.formatClock(totalDuration)),
                 style = MaterialTheme.typography.bodyMedium,
                 color = AppleColors.LabelPrimary,
             )
@@ -671,7 +686,7 @@ fun ClipConfirmDialog(
                         onClick = { onRemove(i) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
-                        Text("删除", color = AppleColors.SystemRed, fontSize = 12.sp)
+                        Text(tr("删除"), color = AppleColors.SystemRed, fontSize = 12.sp)
                     }
                 }
             }
@@ -690,9 +705,9 @@ fun ClipConfirmDialog(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = when {
-                        hasDanmaku -> "将普通滚动弹幕烧录进画面（需重编码）"
-                        isRecordingSession -> "这一场没有抓到普通弹幕，烧不了"
-                        else -> "当前视频无弹幕文件，不可烧录"
+                        hasDanmaku -> tr("将普通滚动弹幕烧录进画面（需重编码）")
+                        isRecordingSession -> tr("这一场没有抓到普通弹幕，烧不了")
+                        else -> tr("当前视频无弹幕文件，不可烧录")
                     },
                     fontSize = 12.sp,
                     color = if (hasDanmaku) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
@@ -711,9 +726,9 @@ fun ClipConfirmDialog(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = when {
-                        hasSuperChat -> "将醒目留言（SC）烧录进画面（左下角渐变卡片）"
-                        isRecordingSession -> "这一场没有抓到醒目留言（SC）"
-                        else -> "当前视频无醒目留言（SC）数据"
+                        hasSuperChat -> tr("将醒目留言（SC）烧录进画面（左下角渐变卡片）")
+                        isRecordingSession -> tr("这一场没有抓到醒目留言（SC）")
+                        else -> tr("当前视频无醒目留言（SC）数据")
                     },
                     fontSize = 12.sp,
                     color = if (hasSuperChat) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
@@ -736,9 +751,9 @@ fun ClipConfirmDialog(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = when {
-                        hasGiftBanners -> "将礼物与大航海横幅烧录进画面（右下角渐变横幅）"
-                        isRecordingSession -> "这一场没有抓到可渲染的礼物或大航海事件"
-                        else -> "当前视频无礼物或大航海事件数据"
+                        hasGiftBanners -> tr("将礼物与大航海横幅烧录进画面（右下角渐变横幅）")
+                        isRecordingSession -> tr("这一场没有抓到可渲染的礼物或大航海事件")
+                        else -> tr("当前视频无礼物或大航海事件数据")
                     },
                     fontSize = 12.sp,
                     color = if (hasGiftBanners) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
@@ -746,8 +761,8 @@ fun ClipConfirmDialog(
             }
 
             if (effectiveBurnDanmaku) {
-                val (styleLine, filterLine) = remember(danmakuStyle, danmakuFilter) {
-                    formatClipDanmakuBurnSummary(danmakuStyle, danmakuFilter)
+                val (styleLine, filterLine) = remember(danmakuStyle, danmakuFilter, language) {
+                    formatClipDanmakuBurnSummary(danmakuStyle, danmakuFilter, language)
                 }
                 Column(
                     modifier = Modifier
@@ -790,9 +805,9 @@ fun ClipConfirmDialog(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (allowSubtitleTools) {
-                            "将字幕烧录进画面（按当前自定义位置与样式硬编码）"
+                            tr("将字幕烧录进画面（按当前自定义位置与样式硬编码）")
                         } else {
-                            "将已有字幕烧录进画面（需重编码）"
+                            tr("将已有字幕烧录进画面（需重编码）")
                         },
                         fontSize = 12.sp,
                         color = AppleColors.LabelPrimary,
@@ -816,9 +831,9 @@ fun ClipConfirmDialog(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (canAutoRecognizeSubtitles) {
-                                "识别所选片段字幕并烧录进画面（需重编码）"
+                                tr("识别所选片段字幕并烧录进画面（需重编码）")
                             } else {
-                                "识别所选片段字幕并烧录进画面（字幕引擎未就绪）"
+                                tr("识别所选片段字幕并烧录进画面（字幕引擎未就绪）")
                             },
                             fontSize = 12.sp,
                             color = if (canAutoRecognizeSubtitles) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
@@ -831,8 +846,8 @@ fun ClipConfirmDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = subtitleEngineHint?.takeIf { it.isNotBlank() }
-                                    ?: "请先在「设置 → 语音字幕」完成引擎与联网/模型配置",
+                                text = subtitleEngineHint?.takeIf { it.isNotBlank() }?.let { I18nCatalog.tr(language, it) }
+                                    ?: tr("请先在「设置 → 语音字幕」完成引擎与联网/模型配置"),
                                 fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                                 modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -843,13 +858,13 @@ fun ClipConfirmDialog(
                                     modifier = Modifier.height(28.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("查看字幕配置", fontSize = 12.sp)
+                                    Text(tr("查看字幕配置"), fontSize = 12.sp)
                                 }
                             }
                         }
                     } else if (!effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
                         Text(
-                            text = "$subtitleEngineHint · 仅识别所选片段，不耗时扫描整场",
+                            text = tr("{0} · 仅识别所选片段，不耗时扫描整场", I18nCatalog.tr(language, subtitleEngineHint)),
                             fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                             modifier = Modifier.padding(start = 34.dp),
@@ -859,7 +874,7 @@ fun ClipConfirmDialog(
             }
 
             if (effectiveBurnSub && allowSubtitleTools) {
-                val styleSummary = remember(subtitleStyle) { formatStyleSummary(subtitleStyle.sanitized()) }
+                val styleSummary = remember(subtitleStyle, language) { formatStyleSummary(subtitleStyle.sanitized(), language) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -876,7 +891,7 @@ fun ClipConfirmDialog(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "字幕烧录样式与位置",
+                            text = tr("字幕烧录样式与位置"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AppleColors.LabelPrimary,
@@ -889,7 +904,7 @@ fun ClipConfirmDialog(
                         )
                         if (effectiveAutoRecognizeSub && !subtitleEngineHint.isNullOrBlank()) {
                             Text(
-                                text = "引擎：$subtitleEngineHint（仅识别所选片段）",
+                                text = tr("引擎：{0}（仅识别所选片段）", I18nCatalog.tr(language, subtitleEngineHint)),
                                 fontSize = 11.5.sp,
                                 color = AppleColors.LabelSecondary,
                             )
@@ -901,7 +916,7 @@ fun ClipConfirmDialog(
                             modifier = Modifier.height(30.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp),
                         ) {
-                            Text("调整样式与位置", fontSize = 12.sp)
+                            Text(tr("调整样式与位置"), fontSize = 12.sp)
                         }
                     }
                 }
@@ -910,11 +925,11 @@ fun ClipConfirmDialog(
             Text(
                 text = when {
                     effectiveAutoRecognizeSub ->
-                        "已启用片段字幕识别与画面烧录：任务将进入「转码队列」实时显示识别与压制步骤，完成后自动归档至「导出作品」。"
+                        tr("已启用片段字幕识别与画面烧录：任务将进入「转码队列」实时显示识别与压制步骤，完成后自动归档至「导出作品」。")
                     needReencode ->
-                        "已启用画面烧录：任务将进入「转码队列」实时显示压制进度，完成后自动归档至「导出作品」。"
+                        tr("已启用画面烧录：任务将进入「转码队列」实时显示压制进度，完成后自动归档至「导出作品」。")
                     else ->
-                        "无损切片将进入「转码队列」极速导出并自动归档至「导出作品」。"
+                        tr("无损切片将进入「转码队列」极速导出并自动归档至「导出作品」。")
                 },
                 fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,

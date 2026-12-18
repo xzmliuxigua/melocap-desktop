@@ -94,6 +94,9 @@ import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -150,13 +153,13 @@ fun EditorLeftPanelModeSwitch(
                 else -> EditorColors.TextSecondary
             }
             val label = when {
-                entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> "剪口播…"
-                entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> "剪口播 ($subtitleCount)"
-                else -> entry.label
+                entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> tr("剪口播…")
+                entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> tr("剪口播 ({0})", subtitleCount)
+                else -> tr(entry.label)
             }
             val tooltip = when (entry) {
-                EditorLeftPanelMode.MATERIALS -> "浏览录播场次、本地视频与图片素材"
-                EditorLeftPanelMode.SPEECH_CUT -> "剪映同款智能剪口播：识别字幕、一键去气口与水词"
+                EditorLeftPanelMode.MATERIALS -> tr("浏览录播场次、本地视频与图片素材")
+                EditorLeftPanelMode.SPEECH_CUT -> tr("剪映同款智能剪口播：识别字幕、一键去气口与水词")
             }
             Box(modifier = Modifier.weight(1f)) {
                 AppTooltip(tooltip) {
@@ -263,8 +266,8 @@ fun MaterialLibraryPanel(
             ) {
                 MaterialTab.entries.forEach { entry ->
                     TabChip(
-                        shortLabel = entry.shortLabel,
-                        fullLabel = entry.label,
+                        shortLabel = tr(entry.shortLabel),
+                        fullLabel = tr(entry.label),
                         selected = entry == tab,
                         onClick = { setTab(entry) },
                         modifier = Modifier.weight(1f),
@@ -273,10 +276,11 @@ fun MaterialLibraryPanel(
             }
 
             // 紧凑素材检索框（聚焦时自动暂停工作台单键快捷键）
+            val localizedTabLabel = tr(tab.label)
             MaterialSearchField(
                 value = searchQuery,
                 onValueChange = { sessionState.searchQuery = it },
-                placeholder = "搜索${tab.label}…",
+                placeholder = tr("搜索{0}…", localizedTabLabel),
                 onFocusChanged = { currentOnTextEditingChange(it) },
             )
 
@@ -285,7 +289,7 @@ fun MaterialLibraryPanel(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${visible.size} 项",
+                    text = tr("{0} 项", visible.size),
                     color = EditorColors.TextSecondary,
                     fontSize = 12.sp,
                     style = TabularNumberStyle,
@@ -294,7 +298,7 @@ fun MaterialLibraryPanel(
                 if (tab == MaterialTab.RECORDING && onRefresh != null) {
                     val refreshInteraction = remember { MutableInteractionSource() }
                     val refreshHovered by refreshInteraction.collectIsHoveredAsState()
-                    AppTooltip("刷新录播场次列表（正在或刚结束的直播场次将立即显现）") {
+                    AppTooltip(tr("刷新录播场次列表（正在或刚结束的直播场次将立即显现）")) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -314,12 +318,12 @@ fun MaterialLibraryPanel(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = "刷新录播场次",
+                                contentDescription = tr("刷新录播场次"),
                                 tint = EditorColors.TextSecondary,
                                 modifier = Modifier.size(12.dp),
                             )
                             Text(
-                                text = "刷新",
+                                text = tr("刷新"),
                                 color = EditorColors.TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -331,7 +335,7 @@ fun MaterialLibraryPanel(
                     val importInteraction = remember { MutableInteractionSource() }
                     val importHovered by importInteraction.collectIsHoveredAsState()
                     val importEnabled = importProgress == null
-                    AppTooltip("选择本地${tab.label}导入当前草稿（支持多选或直接拖入窗口）") {
+                    AppTooltip(tr("选择本地{0}导入当前草稿（支持多选或直接拖入窗口）", localizedTabLabel)) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -367,7 +371,7 @@ fun MaterialLibraryPanel(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = if (importEnabled) "导入文件" else "导入中…",
+                                text = if (importEnabled) tr("导入文件") else tr("导入中…"),
                                 color = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -394,7 +398,7 @@ fun MaterialLibraryPanel(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "导入 ${importProgress.completed}/${importProgress.total} · ${importProgress.currentName}",
+                            text = tr("导入 {0}/{1} · {2}", importProgress.completed, importProgress.total, importProgress.currentName),
                             color = EditorColors.TextPrimary,
                             fontSize = 12.sp,
                             style = TabularNumberStyle,
@@ -402,7 +406,7 @@ fun MaterialLibraryPanel(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        AppTooltip("取消剩余导入") {
+                        AppTooltip(tr("取消剩余导入")) {
                             Box(
                                 modifier = Modifier
                                     .size(18.dp)
@@ -414,7 +418,7 @@ fun MaterialLibraryPanel(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = "取消导入",
+                                    contentDescription = tr("取消导入"),
                                     tint = EditorColors.TextSecondary,
                                     modifier = Modifier.size(11.dp),
                                 )
@@ -442,9 +446,9 @@ fun MaterialLibraryPanel(
                     ) {
                         Text(
                             text = when {
-                                searchQuery.isNotBlank() -> "未找到匹配「${searchQuery.trim()}」的素材"
-                                tab == MaterialTab.RECORDING -> "录制根目录里没有可用的场次"
-                                else -> "还没有导入过${tab.label}，可点击右上角或直接拖入窗口"
+                                searchQuery.isNotBlank() -> tr("未找到匹配「{0}」的素材", searchQuery.trim())
+                                tab == MaterialTab.RECORDING -> tr("录制根目录里没有可用的场次")
+                                else -> tr("还没有导入过{0}，可点击右上角或直接拖入窗口", localizedTabLabel)
                             },
                             color = EditorColors.TextSecondary,
                             fontSize = 12.sp,
@@ -597,7 +601,7 @@ private fun MaterialSearchField(
             },
         )
         if (value.isNotEmpty()) {
-            AppTooltip("清空搜索 (Esc)") {
+            AppTooltip(tr("清空搜索 (Esc)")) {
                 Box(
                     modifier = Modifier
                         .size(16.dp)
@@ -609,7 +613,7 @@ private fun MaterialSearchField(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Clear,
-                        contentDescription = "清空搜索",
+                        contentDescription = tr("清空搜索"),
                         tint = EditorColors.TextSecondary,
                         modifier = Modifier.size(10.dp),
                     )
@@ -715,27 +719,30 @@ private fun MaterialCard(
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
 
+    val language = LocalAppLanguage.current
     val cardShape = RoundedCornerShape(10.dp)
+    val addToTailLabel = tr("添加到时间线末尾")
     ContextMenuArea(
         items = {
             buildList {
-                add(ContextMenuItem("追加到时间线末尾") { currentOnAdd() })
+                add(ContextMenuItem(I18nCatalog.tr(language, "追加到时间线末尾")) { currentOnAdd() })
                 if (onInsertAtPlayhead != null) {
-                    add(ContextMenuItem("在播放头处插入") { onInsertAtPlayhead() })
+                    add(ContextMenuItem(I18nCatalog.tr(language, "在播放头处插入")) { onInsertAtPlayhead() })
                 }
                 if (onOpenFolder != null) {
-                    add(ContextMenuItem("在文件夹中显示") { onOpenFolder() })
+                    add(ContextMenuItem(I18nCatalog.tr(language, "在文件夹中显示")) { onOpenFolder() })
                 }
                 if (onDeleteExternal != null) {
-                    add(ContextMenuItem("删除素材副本") { onDeleteExternal() })
+                    add(ContextMenuItem(I18nCatalog.tr(language, "删除素材副本")) { onDeleteExternal() })
                 }
             }
         },
     ) {
         AppTooltip(
-            text = buildString {
-                if (added) append("已在轨道（可再次添加）· ")
-                append("${item.title} · ${item.subtitle}\n双击或点「+」添加到时间线，拖拽可插入指定位置")
+            text = if (added) {
+                tr("已在轨道（可再次添加）· {0} · {1}\n双击或点「+」添加到时间线，拖拽可插入指定位置", item.title, item.subtitle)
+            } else {
+                tr("{0} · {1}\n双击或点「+」添加到时间线，拖拽可插入指定位置", item.title, item.subtitle)
             },
         ) {
             Column(
@@ -819,7 +826,7 @@ private fun MaterialCard(
                     }
                     if (added) {
                         Text(
-                            text = "已在轨",
+                            text = tr("已在轨"),
                             color = EditorColors.Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -840,7 +847,7 @@ private fun MaterialCard(
                                 .align(Alignment.BottomEnd)
                                 .padding(5.dp),
                         ) {
-                            AppTooltip("添加到时间线末尾") {
+                            AppTooltip(addToTailLabel) {
                                 Box(
                                     modifier = Modifier
                                         .size(24.dp)
@@ -857,7 +864,7 @@ private fun MaterialCard(
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .semantics {
                                             role = Role.Button
-                                            contentDescription = "添加到时间线末尾"
+                                            contentDescription = addToTailLabel
                                             onClick {
                                                 currentOnAdd()
                                                 true
@@ -879,7 +886,7 @@ private fun MaterialCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = "添加到时间线末尾",
+                                        contentDescription = addToTailLabel,
                                         tint = if (addHovered) EditorColors.OnAccent else EditorColors.TextPrimary,
                                         modifier = Modifier.size(14.dp),
                                     )

@@ -123,6 +123,11 @@ import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.localizeBuiltInSubtitleMessage
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -307,6 +312,7 @@ fun SpeechCutPanel(
         )
     },
 ) {
+    val language = LocalAppLanguage.current
     val searchQuery = sessionState.searchQuery
     val activeMatchIndex = sessionState.activeMatchIndex
     val showDeleted = sessionState.showDeleted
@@ -425,7 +431,7 @@ fun SpeechCutPanel(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = "智能剪口播",
+                        text = tr("智能剪口播"),
                         color = EditorColors.TextPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -435,7 +441,7 @@ fun SpeechCutPanel(
                     )
                     if (activeUtteranceCount > 0) {
                         Text(
-                            text = "· $activeUtteranceCount 句",
+                            text = tr("· {0} 句", activeUtteranceCount),
                             color = EditorColors.TextSecondary,
                             fontSize = 12.sp,
                             style = TabularNumberStyle,
@@ -452,9 +458,9 @@ fun SpeechCutPanel(
                     val recShape = RoundedCornerShape(8.dp)
                     AppTooltip(
                         text = when {
-                            isRecognizing -> "正在识别时间线字幕…"
-                            !hasSegments -> "请先向时间线添加视频素材"
-                            else -> "直连内置语音引擎识别全部或当前选中片段字幕"
+                            isRecognizing -> tr("正在识别时间线字幕…")
+                            !hasSegments -> tr("请先向时间线添加视频素材")
+                            else -> tr("直连内置语音引擎识别全部或当前选中片段字幕")
                         },
                     ) {
                         Row(
@@ -493,7 +499,7 @@ fun SpeechCutPanel(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = if (isRecognizing) "识别中…" else "识别字幕",
+                                text = if (isRecognizing) tr("识别中…") else tr("识别字幕"),
                                 color = if (recEnabled) EditorColors.Accent else EditorColors.TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -510,9 +516,9 @@ fun SpeechCutPanel(
 
                     val canRecognizeSelected = selectedSegment != null && selectedSegment.isVideo
                     val selectedSegSubtitle = when {
-                        selectedSegment == null -> "请先在时间线选中一个片段"
-                        !selectedSegment.isVideo -> "当前选中为静态图片，无语音"
-                        else -> "第 ${selectedSegment.index + 1} 段 · ${timecode(selectedSegment.durationMillis)}"
+                        selectedSegment == null -> tr("请先在时间线选中一个片段")
+                        !selectedSegment.isVideo -> tr("当前选中为静态图片，无语音")
+                        else -> tr("第 {0} 段 · {1}", selectedSegment.index + 1, timecode(selectedSegment.durationMillis))
                     }
                     DropdownMenu(
                         expanded = recognizeMenuExpanded,
@@ -525,13 +531,13 @@ fun SpeechCutPanel(
                             text = {
                                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
-                                        text = "识别全部",
+                                        text = tr("识别全部"),
                                         color = EditorColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
-                                        text = "整条时间线（优先复用录播场次字幕）",
+                                        text = tr("整条时间线（优先复用录播场次字幕）"),
                                         color = EditorColors.TextSecondary,
                                         fontSize = 12.sp,
                                     )
@@ -542,13 +548,13 @@ fun SpeechCutPanel(
                                 onRecognize(EditorSubtitleScope.All, false)
                             },
                         )
-                        AppTooltip(if (canRecognizeSelected) "仅识别并更新该视频段区间字幕" else selectedSegSubtitle) {
+                        AppTooltip(if (canRecognizeSelected) tr("仅识别并更新该视频段区间字幕") else selectedSegSubtitle) {
                             DropdownMenuItem(
                                 enabled = canRecognizeSelected,
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
-                                            text = "识别当前片段",
+                                            text = tr("识别当前片段"),
                                             color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.70f),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
@@ -578,13 +584,13 @@ fun SpeechCutPanel(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
-                                            text = "重新识别全部",
+                                            text = tr("重新识别全部"),
                                             color = EditorColors.Warning,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
                                         Text(
-                                            text = "忽略已有缓存，强制重新语音识别",
+                                            text = tr("忽略已有缓存，强制重新语音识别"),
                                             color = EditorColors.TextSecondary,
                                             fontSize = 12.sp,
                                         )
@@ -600,7 +606,7 @@ fun SpeechCutPanel(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
-                                            text = "重新识别当前片段",
+                                            text = tr("重新识别当前片段"),
                                             color = if (canRecognizeSelected) EditorColors.Warning else EditorColors.TextSecondary.copy(alpha = 0.70f),
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
@@ -641,7 +647,7 @@ fun SpeechCutPanel(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "${recognitionProgress.stage} · ${(recognitionProgress.fraction.coerceIn(0f, 1f) * 100f).toInt()}%",
+                            text = "${localizeEditorSubtitleStage(language, recognitionProgress.stage)} · ${(recognitionProgress.fraction.coerceIn(0f, 1f) * 100f).toInt()}%",
                             color = EditorColors.Accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -655,11 +661,11 @@ fun SpeechCutPanel(
                             contentPadding = PaddingValues(horizontal = 6.dp),
                             modifier = Modifier.height(22.dp),
                         ) {
-                            Text("取消", fontSize = 12.sp)
+                            Text(tr("取消"), fontSize = 12.sp)
                         }
                     }
                     Text(
-                        text = recognitionProgress.message,
+                        text = localizeEditorSubtitleMessage(language, recognitionProgress.message),
                         color = EditorColors.TextSecondary,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -694,19 +700,19 @@ fun SpeechCutPanel(
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = recognitionError,
+                            text = localizeEditorSubtitleMessage(language, recognitionError),
                             color = EditorColors.TextPrimary,
                             fontSize = 12.sp,
                             lineHeight = 14.sp,
                         )
                         Text(
-                            text = "请前往「设置 → 语音字幕」检查或启用引擎与模型配置",
+                            text = tr("请前往「设置 → 语音字幕」检查或启用引擎与模型配置"),
                             color = EditorColors.Warning,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                    AppTooltip("关闭提示") {
+                    AppTooltip(tr("关闭提示")) {
                         Box(
                             modifier = Modifier
                                 .size(18.dp)
@@ -717,7 +723,7 @@ fun SpeechCutPanel(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "关闭提示",
+                                contentDescription = tr("关闭提示"),
                                 tint = EditorColors.TextSecondary,
                                 modifier = Modifier.size(11.dp),
                             )
@@ -749,7 +755,7 @@ fun SpeechCutPanel(
                             modifier = Modifier.padding(top = 1.dp).size(13.dp),
                         )
                         Text(
-                            text = "时间线已手动调整，现有字幕时间戳已失效，请重新识别后再剪口播或烧录",
+                            text = tr("时间线已手动调整，现有字幕时间戳已失效，请重新识别后再剪口播或烧录"),
                             color = EditorColors.TextPrimary,
                             fontSize = 12.sp,
                             lineHeight = 14.sp,
@@ -762,7 +768,7 @@ fun SpeechCutPanel(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp).align(Alignment.End),
                     ) {
-                        Text("重新识别", fontSize = 12.sp)
+                        Text(tr("重新识别"), fontSize = 12.sp)
                     }
                 }
             }
@@ -803,12 +809,12 @@ fun SpeechCutPanel(
                 // 一键去气口/静音
                 SpeechToolbarChip(
                     icon = Icons.Default.GraphicEq,
-                    label = if (silenceCount > 0) "去气口 ($silenceCount)" else "去气口",
+                    label = if (silenceCount > 0) tr("去气口 ({0})", silenceCount) else tr("去气口"),
                     tooltip = when {
-                        !hasUtterances -> "请先点击上方「识别字幕」识别口播内容"
-                        subtitlesStale -> "时间线调整后字幕已失效，请重新识别"
-                        silenceCount > 0 -> "一键裁除 ≥${formatThresholdSec(options.minPauseMillis)} 的静音气口（共 $silenceCount 处，保留 ${options.keepPausePaddingMillis}ms 呼吸留白）"
-                        else -> "当前阈值下没有可裁除的静音停顿"
+                        !hasUtterances -> tr("请先点击上方「识别字幕」识别口播内容")
+                        subtitlesStale -> tr("时间线调整后字幕已失效，请重新识别")
+                        silenceCount > 0 -> tr("一键裁除 ≥{0} 的静音气口（共 {1} 处，保留 {2}ms 呼吸留白）", formatThresholdSec(options.minPauseMillis), silenceCount, options.keepPausePaddingMillis)
+                        else -> tr("当前阈值下没有可裁除的静音停顿")
                     },
                     enabled = hasUtterances && !subtitlesStale && silenceCount > 0 && !isRecognizing,
                     highlighted = silenceCount > 0,
@@ -823,7 +829,7 @@ fun SpeechCutPanel(
                     SpeechToolbarChip(
                         icon = Icons.Default.Tune,
                         label = formatThresholdSec(options.minPauseMillis),
-                        tooltip = "调整静音判定阈值（当前 ≥${formatThresholdSec(options.minPauseMillis)}，留白 ${options.keepPausePaddingMillis}ms）",
+                        tooltip = tr("调整静音判定阈值（当前 ≥{0}，留白 {1}ms）", formatThresholdSec(options.minPauseMillis), options.keepPausePaddingMillis),
                         enabled = true,
                         highlighted = false,
                         onClick = { silenceSettingsExpanded = true },
@@ -849,12 +855,12 @@ fun SpeechCutPanel(
                 // 一键去水词（语气词 + 重复口吃）
                 SpeechToolbarChip(
                     icon = Icons.Default.AutoAwesome,
-                    label = if (fillerCount > 0) "去水词 ($fillerCount)" else "去水词",
+                    label = if (fillerCount > 0) tr("去水词 ({0})", fillerCount) else tr("去水词"),
                     tooltip = when {
-                        !hasUtterances -> "请先点击上方「识别字幕」识别口播内容"
-                        subtitlesStale -> "时间线调整后字幕已失效，请重新识别"
-                        fillerCount > 0 -> "一键删除语气词、口癖与重复口吃（已检出 $fillerCount 处）"
-                        else -> "当前未检出语气水词或重复口吃"
+                        !hasUtterances -> tr("请先点击上方「识别字幕」识别口播内容")
+                        subtitlesStale -> tr("时间线调整后字幕已失效，请重新识别")
+                        fillerCount > 0 -> tr("一键删除语气词、口癖与重复口吃（已检出 {0} 处）", fillerCount)
+                        else -> tr("当前未检出语气水词或重复口吃")
                     },
                     enabled = hasUtterances && !subtitlesStale && fillerCount > 0 && !isRecognizing,
                     highlighted = fillerCount > 0,
@@ -868,9 +874,9 @@ fun SpeechCutPanel(
                 // 显示/隐藏已删切换（眼睛按钮）
                 AppTooltip(
                     text = if (showDeleted) {
-                        "当前显示已删片段（$deletedCount 处），点击隐藏"
+                        tr("当前显示已删片段（{0} 处），点击隐藏", deletedCount)
                     } else {
-                        "显示已删片段（$deletedCount 处）"
+                        tr("显示已删片段（{0} 处）", deletedCount)
                     },
                 ) {
                     val eyeInteraction = remember { MutableInteractionSource() }
@@ -906,7 +912,7 @@ fun SpeechCutPanel(
                     ) {
                         Icon(
                             imageVector = if (showDeleted) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = if (showDeleted) "隐藏已删片段" else "显示已删片段",
+                            contentDescription = if (showDeleted) tr("隐藏已删片段") else tr("显示已删片段"),
                             tint = if (showDeleted) EditorColors.Accent else EditorColors.TextSecondary,
                             modifier = Modifier.size(13.dp),
                         )
@@ -979,9 +985,9 @@ fun SpeechCutPanel(
                     .takeIf { selectedEntries.size == 1 }
                 val summaryText = if (selectedRange != null) {
                     val durSec = (selectedRange.endMillis - selectedRange.startMillis).coerceAtLeast(0L) / 1000.0
-                    "已选 ${selectedEntries.size} 项 · ${timecode(selectedRange.startMillis)} (${String.format(Locale.US, "%.1fs", durSec)})"
+                    tr("已选 {0} 项 · {1} ({2})", selectedEntries.size, timecode(selectedRange.startMillis), String.format(Locale.US, "%.1fs", durSec))
                 } else {
-                    "已选 ${selectedEntries.size} 项（已删除，可撤销恢复）"
+                    tr("已选 {0} 项（已删除，可撤销恢复）", selectedEntries.size)
                 }
 
                 SpeechCutSelectionBar(
@@ -1129,29 +1135,30 @@ private class ActiveSpeechEntryIndex(entries: List<SpeechCutEntry>) {
     }
 }
 
-private fun formatEntryHoverHint(entry: SpeechCutEntry): String = when (entry) {
+private fun formatEntryHoverHint(language: AppLanguage, entry: SpeechCutEntry): String = when (entry) {
     is SpeechCutEntry.Utterance -> buildString {
         append(timecode(entry.startMillis))
         append(" - ")
         append(timecode(entry.endMillis))
         if (entry.deleted) {
-            append(" · 已删除")
+            append(I18nCatalog.tr(language, " · 已删除"))
         } else {
-            val reason = entry.fillerReason ?: if (entry.isRepeat) "检测到相邻重复口吃" else null
+            val reason = entry.fillerReason?.let { localizeFillerReason(language, it) }
+                ?: if (entry.isRepeat) I18nCatalog.tr(language, "检测到相邻重复口吃") else null
             if (!reason.isNullOrBlank()) {
                 append(" · ")
                 append(reason)
             }
         }
         if (!entry.translation.isNullOrBlank()) {
-            append(" · 译：")
+            append(I18nCatalog.tr(language, " · 译："))
             append(entry.translation)
         }
     }
     is SpeechCutEntry.Pause -> if (entry.deleted) {
-        "已删除静音停顿 ${entry.formatLabel()}"
+        I18nCatalog.format(language, "已删除静音停顿 {0}", entry.formatLabel())
     } else {
-        "静音停顿 ${entry.formatLabel()}（${timecode(entry.startMillis)} - ${timecode(entry.endMillis)}）"
+        I18nCatalog.format(language, "静音停顿 {0}（{1} - {2}）", entry.formatLabel(), timecode(entry.startMillis), timecode(entry.endMillis))
     }
 }
 
@@ -1237,9 +1244,10 @@ private fun SpeechCutTranscriptFlow(
         }
 
         // 轻量悬停信息栏：替代为上千个词条逐一创建重型 TooltipBox/Popup
+        val language = LocalAppLanguage.current
         val currentHovered = hoveredEntry
         Text(
-            text = currentHovered?.let(::formatEntryHoverHint) ?: "点击词条定位 · Ctrl/Shift 多选 · 悬停查看时间戳",
+            text = currentHovered?.let { formatEntryHoverHint(language, it) } ?: tr("点击词条定位 · Ctrl/Shift 多选 · 悬停查看时间戳"),
             color = if (currentHovered != null) EditorColors.TextPrimary.copy(alpha = 0.84f) else EditorColors.TextSecondary,
             fontSize = 12.sp,
             style = TabularNumberStyle,
@@ -1348,7 +1356,7 @@ private fun UtteranceTokenChip(
         )
         if (isFlagged) {
             Text(
-                text = if (entry.isRepeat && !entry.isFiller) "重复" else "水词",
+                text = if (entry.isRepeat && !entry.isFiller) tr("重复") else tr("水词"),
                 color = EditorColors.Warning,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1460,7 +1468,7 @@ private fun SpeechCutSelectionBar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            AppTooltip("取消选中") {
+            AppTooltip(tr("取消选中")) {
                 Box(
                     modifier = Modifier
                         .size(18.dp)
@@ -1472,7 +1480,7 @@ private fun SpeechCutSelectionBar(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "取消选中",
+                        contentDescription = tr("取消选中"),
                         tint = EditorColors.TextSecondary,
                         modifier = Modifier.size(11.dp),
                     )
@@ -1486,8 +1494,8 @@ private fun SpeechCutSelectionBar(
         ) {
             SelectionActionButton(
                 icon = Icons.Default.DeleteOutline,
-                label = "删除该段",
-                tooltip = if (canDelete) "非破坏性删减选中口播片段与对应视频时间轴" else "已删除条目不可重复裁除",
+                label = tr("删除该段"),
+                tooltip = if (canDelete) tr("非破坏性删减选中口播片段与对应视频时间轴") else tr("已删除条目不可重复裁除"),
                 enabled = canDelete,
                 danger = true,
                 onClick = onDelete,
@@ -1495,24 +1503,24 @@ private fun SpeechCutSelectionBar(
             )
             SelectionActionButton(
                 icon = Icons.Default.ContentCut,
-                label = "分割",
-                tooltip = if (canSplit) "在选中口播起止边界处分割时间线片段" else "请单选一条未删口播再执行分割",
+                label = tr("分割"),
+                tooltip = if (canSplit) tr("在选中口播起止边界处分割时间线片段") else tr("请单选一条未删口播再执行分割"),
                 enabled = canSplit,
                 onClick = onSplit,
                 modifier = Modifier.weight(1f),
             )
             SelectionActionButton(
                 icon = Icons.Default.Refresh,
-                label = "重识",
-                tooltip = if (canReRecognize) "仅重新识别当前选中区间字幕（保留其余区间）" else "当前无法重识选中区间",
+                label = tr("重识"),
+                tooltip = if (canReRecognize) tr("仅重新识别当前选中区间字幕（保留其余区间）") else tr("当前无法重识选中区间"),
                 enabled = canReRecognize,
                 onClick = onReRecognize,
                 modifier = Modifier.weight(1f),
             )
             SelectionActionButton(
                 icon = Icons.AutoMirrored.Filled.Undo,
-                label = "撤销",
-                tooltip = if (canUndo) "撤销上一步操作 (Ctrl+Z)" else "没有可撤销的历史步骤",
+                label = tr("撤销"),
+                tooltip = if (canUndo) tr("撤销上一步操作 (Ctrl+Z)") else tr("没有可撤销的历史步骤"),
                 enabled = canUndo,
                 onClick = onUndo,
                 modifier = Modifier.weight(1f),
@@ -1658,7 +1666,7 @@ private fun SpeechCutSearchBar(
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
                         Text(
-                            text = "输入关键词快速定位",
+                            text = tr("输入关键词快速定位"),
                             color = EditorColors.TextSecondary,
                             fontSize = 12.sp,
                             maxLines = 1,
@@ -1677,26 +1685,26 @@ private fun SpeechCutSearchBar(
                 style = TabularNumberStyle,
                 maxLines = 1,
             )
-            AppTooltip("上一处命中") {
+            AppTooltip(tr("上一处命中")) {
                 SearchNavIconButton(
                     icon = Icons.Default.KeyboardArrowUp,
-                    contentDescription = "上一处命中",
+                    contentDescription = tr("上一处命中"),
                     enabled = matchTotal > 0,
                     onClick = onPrevMatch,
                 )
             }
-            AppTooltip("下一处命中") {
+            AppTooltip(tr("下一处命中")) {
                 SearchNavIconButton(
                     icon = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "下一处命中",
+                    contentDescription = tr("下一处命中"),
                     enabled = matchTotal > 0,
                     onClick = onNextMatch,
                 )
             }
-            AppTooltip("清空关键词 (Esc)") {
+            AppTooltip(tr("清空关键词 (Esc)")) {
                 SearchNavIconButton(
                     icon = Icons.Default.Clear,
-                    contentDescription = "清空关键词",
+                    contentDescription = tr("清空关键词"),
                     enabled = true,
                     onClick = { onValueChange("") },
                 )
@@ -1829,7 +1837,7 @@ private fun SpeechCutSilenceTuningMenuContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "静音气口判定阈值",
+                text = tr("静音气口判定阈值"),
                 color = EditorColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1858,7 +1866,7 @@ private fun SpeechCutSilenceTuningMenuContent(
                 )
             }
             CompactOptionPill(
-                label = if (isCustomThreshold) "自定义 ${formatThresholdSec(options.minPauseMillis)}" else "自定义",
+                label = if (isCustomThreshold) tr("自定义 {0}", formatThresholdSec(options.minPauseMillis)) else tr("自定义"),
                 selected = isCustomThreshold || thresholdCustomExpanded,
                 onClick = { thresholdCustomExpanded = !thresholdCustomExpanded },
                 modifier = Modifier.testTag("speech-cut-threshold-custom-chip"),
@@ -1869,7 +1877,7 @@ private fun SpeechCutSilenceTuningMenuContent(
                 initialText = formatThresholdSec(options.minPauseMillis).removeSuffix("s"),
                 allowDecimal = true,
                 suffix = "s",
-                rangeHint = "范围 0.2 ~ 5.0 秒（Enter 应用）",
+                rangeHint = tr("范围 0.2 ~ 5.0 秒（Enter 应用）"),
                 stepDelta = { raw, dir ->
                     val base = parseSpeechCutSilenceThresholdMillis(raw) ?: options.minPauseMillis
                     val next = (base + dir * 100L).coerceIn(SPEECH_CUT_MIN_SILENCE_MS, SPEECH_CUT_MAX_SILENCE_MS)
@@ -1895,7 +1903,7 @@ private fun SpeechCutSilenceTuningMenuContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "剪除后保留呼吸留白",
+                text = tr("剪除后保留呼吸留白"),
                 color = EditorColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1924,7 +1932,7 @@ private fun SpeechCutSilenceTuningMenuContent(
                 )
             }
             CompactOptionPill(
-                label = if (isCustomPadding) "自定义 ${options.keepPausePaddingMillis}ms" else "自定义",
+                label = if (isCustomPadding) tr("自定义 {0}ms", options.keepPausePaddingMillis) else tr("自定义"),
                 selected = isCustomPadding || paddingCustomExpanded,
                 onClick = { paddingCustomExpanded = !paddingCustomExpanded },
                 modifier = Modifier.testTag("speech-cut-padding-custom-chip"),
@@ -1935,7 +1943,7 @@ private fun SpeechCutSilenceTuningMenuContent(
                 initialText = options.keepPausePaddingMillis.coerceIn(SPEECH_CUT_MIN_PADDING_MS, SPEECH_CUT_MAX_PADDING_MS).toString(),
                 allowDecimal = false,
                 suffix = "ms",
-                rangeHint = "范围 0 ~ 500 毫秒（Enter 应用）",
+                rangeHint = tr("范围 0 ~ 500 毫秒（Enter 应用）"),
                 stepDelta = { raw, dir ->
                     val base = parseSpeechCutPaddingMillis(raw) ?: options.keepPausePaddingMillis
                     val next = (base + dir * 20L).coerceIn(SPEECH_CUT_MIN_PADDING_MS, SPEECH_CUT_MAX_PADDING_MS)
@@ -2094,7 +2102,7 @@ private fun SpeechCutInlineCustomStepper(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "应用",
+                    text = tr("应用"),
                     color = EditorColors.OnAccent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -2189,9 +2197,9 @@ private fun SpeechCutEmptyState(
             )
             Text(
                 text = when {
-                    hasDeletedOnly -> "当前全部条目已删除"
-                    !hasSegments -> "先向时间线添加视频片段"
-                    else -> "还没有口播字幕"
+                    hasDeletedOnly -> tr("当前全部条目已删除")
+                    !hasSegments -> tr("先向时间线添加视频片段")
+                    else -> tr("还没有口播字幕")
                 },
                 color = EditorColors.TextPrimary,
                 fontSize = 12.sp,
@@ -2200,9 +2208,9 @@ private fun SpeechCutEmptyState(
             )
             Text(
                 text = when {
-                    hasDeletedOnly -> "点击下方按钮可查看已删条目，或按 Ctrl+Z 撤销恢复。"
-                    !hasSegments -> "从「素材库」添加录播或本地视频后，即可一键识别并像改文档一样剪辑视频。"
-                    else -> "请先点击上方「识别字幕」识别口播内容，再标注气口停顿与语气水词并一键精剪。"
+                    hasDeletedOnly -> tr("点击下方按钮可查看已删条目，或按 Ctrl+Z 撤销恢复。")
+                    !hasSegments -> tr("从「素材库」添加录播或本地视频后，即可一键识别并像改文档一样剪辑视频。")
+                    else -> tr("请先点击上方「识别字幕」识别口播内容，再标注气口停顿与语气水词并一键精剪。")
                 },
                 color = EditorColors.TextSecondary,
                 fontSize = 12.sp,
@@ -2215,7 +2223,7 @@ private fun SpeechCutEmptyState(
                     contentPadding = PaddingValues(horizontal = 10.dp),
                     modifier = Modifier.height(28.dp),
                 ) {
-                    Text("显示已删片段", fontSize = 12.sp)
+                    Text(tr("显示已删片段"), fontSize = 12.sp)
                 }
             } else if (hasSegments) {
                 DesktopPrimaryButton(
@@ -2224,7 +2232,7 @@ private fun SpeechCutEmptyState(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     modifier = Modifier.height(30.dp),
                 ) {
-                    Text(if (isRecognizing) "识别中…" else "识别全部字幕", fontSize = 12.sp)
+                    Text(if (isRecognizing) tr("识别中…") else tr("识别全部字幕"), fontSize = 12.sp)
                 }
                 if (selectedSegment != null && selectedSegment.isVideo) {
                     DesktopSecondaryButton(
@@ -2234,7 +2242,7 @@ private fun SpeechCutEmptyState(
                         modifier = Modifier.height(28.dp),
                     ) {
                         Text(
-                            text = "仅识别第 ${selectedSegment.index + 1} 段",
+                            text = tr("仅识别第 {0} 段", selectedSegment.index + 1),
                             fontSize = 12.sp,
                             style = TabularNumberStyle,
                         )
@@ -2242,6 +2250,103 @@ private fun SpeechCutEmptyState(
                 }
             }
         }
+    }
+}
+
+private val EDITOR_SUB_REUSED_REGEX = Regex("""^第 (\d+)/(\d+) 段已复用录播字幕（(\d+) 条）$""")
+private val EDITOR_SUB_EXTRACTING_REGEX = Regex("""^正在提取第 (\d+)/(\d+) 段音频…$""")
+private val EDITOR_SUB_NO_AUDIO_SKIP_REGEX = Regex("""^第 (\d+)/(\d+) 段无音轨，已跳过$""")
+private val EDITOR_SUB_NO_AUDIO_KEEP_REGEX = Regex("""^第 (\d+)/(\d+) 段无音轨，已跳过并保留原有字幕$""")
+private val EDITOR_SUB_EXTRACT_FAIL_REGEX = Regex("""^第 (\d+)/(\d+) 段音频提取失败$""")
+private val EDITOR_SUB_EXTRACT_FAIL_KEEP_REGEX = Regex("""^第 (\d+)/(\d+) 段音频提取失败，已跳过并保留原有字幕$""")
+private val EDITOR_SUB_RECOGNIZING_REGEX = Regex("""^正在识别第 (\d+)/(\d+) 段语音…$""")
+private val EDITOR_SUB_DONE_SEG_REGEX = Regex("""^已完成第 (\d+)/(\d+) 段（识别 (\d+) 条）$""")
+private val EDITOR_SUB_FAIL_SEG_REGEX = Regex("""^第 (\d+)/(\d+) 段字幕识别失败：(.+)；已保留原有字幕$""")
+private val EDITOR_SUB_SEG_STAGE_REGEX = Regex("""^第 (\d+)/(\d+) 段：(.+)$""")
+private val EDITOR_SUB_DONE_ALL_REGEX = Regex("""^字幕识别完成，共 (\d+) 条$""")
+private val EDITOR_SUB_MISSING_SEG_REGEX = Regex("""^未找到指定的时间线片段：(.+)$""")
+private val EDITOR_SUB_INVALID_RANGE_REGEX = Regex("""^识别时间区间无效：(.+)$""")
+
+internal fun localizeEditorSubtitleStage(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    return when (raw) {
+        "规划时间线" -> I18nCatalog.tr(language, "规划时间线")
+        "复用场次字幕" -> I18nCatalog.tr(language, "复用场次字幕")
+        "提取音频" -> I18nCatalog.tr(language, "提取音频")
+        "跳过无音轨" -> I18nCatalog.tr(language, "跳过无音轨")
+        "提取失败" -> I18nCatalog.tr(language, "提取失败")
+        "语音识别" -> I18nCatalog.tr(language, "语音识别")
+        "识别失败" -> I18nCatalog.tr(language, "识别失败")
+        "完成" -> I18nCatalog.tr(language, "完成")
+        else -> localizeBuiltInSubtitleMessage(language, raw)
+    }
+}
+
+internal fun localizeEditorSubtitleMessage(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    EDITOR_SUB_REUSED_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "第 {0}/{1} 段已复用录播字幕（{2} 条）", m.groupValues[1], m.groupValues[2], m.groupValues[3])
+    }
+    EDITOR_SUB_EXTRACTING_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "正在提取第 {0}/{1} 段音频…", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_NO_AUDIO_SKIP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "第 {0}/{1} 段无音轨，已跳过", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_NO_AUDIO_KEEP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "第 {0}/{1} 段无音轨，已跳过并保留原有字幕", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_EXTRACT_FAIL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "第 {0}/{1} 段音频提取失败", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_EXTRACT_FAIL_KEEP_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "第 {0}/{1} 段音频提取失败，已跳过并保留原有字幕", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_RECOGNIZING_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "正在识别第 {0}/{1} 段语音…", m.groupValues[1], m.groupValues[2])
+    }
+    EDITOR_SUB_DONE_SEG_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "已完成第 {0}/{1} 段（识别 {2} 条）", m.groupValues[1], m.groupValues[2], m.groupValues[3])
+    }
+    EDITOR_SUB_FAIL_SEG_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "第 {0}/{1} 段字幕识别失败：{2}；已保留原有字幕",
+            m.groupValues[1],
+            m.groupValues[2],
+            localizeBuiltInSubtitleMessage(language, m.groupValues[3]),
+        )
+    }
+    EDITOR_SUB_SEG_STAGE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "第 {0}/{1} 段：{2}",
+            m.groupValues[1],
+            m.groupValues[2],
+            localizeBuiltInSubtitleMessage(language, m.groupValues[3]),
+        )
+    }
+    EDITOR_SUB_DONE_ALL_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "字幕识别完成，共 {0} 条", m.groupValues[1])
+    }
+    EDITOR_SUB_MISSING_SEG_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "未找到指定的时间线片段：{0}", m.groupValues[1])
+    }
+    EDITOR_SUB_INVALID_RANGE_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "识别时间区间无效：{0}", m.groupValues[1])
+    }
+    return localizeBuiltInSubtitleMessage(language, raw)
+}
+
+internal fun localizeFillerReason(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    return when {
+        raw == "无效标点碎片" -> I18nCatalog.tr(language, "无效标点碎片")
+        raw.startsWith("自定义水词：") -> I18nCatalog.format(language, "自定义水词：{0}", raw.removePrefix("自定义水词："))
+        raw.startsWith("语气水词：") -> I18nCatalog.format(language, "语气水词：{0}", raw.removePrefix("语气水词："))
+        raw.startsWith("短卡壳语气词：") -> I18nCatalog.format(language, "短卡壳语气词：{0}", raw.removePrefix("短卡壳语气词："))
+        raw.startsWith("短卡壳重复：") -> I18nCatalog.format(language, "短卡壳重复：{0}", raw.removePrefix("短卡壳重复："))
+        else -> I18nCatalog.tr(language, raw)
     }
 }
 

@@ -179,6 +179,74 @@ class PlatformPassCardTest {
     }
 
     @Test
+    fun `idle pass card subtly animates without pointer input and stays static when disabled`() {
+        val s = Streamer(
+            id = "idle-1",
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            roomId = "21919321",
+            displayName = "HiiroVTuber",
+        )
+        val syntheticAvatar = createSyntheticPortraitBitmap()
+        val row = MonitorRowModel(
+            streamer = s,
+            roomStatus = RoomStatus(s.id, MonitorPhase.WAITING, note = "未开播"),
+            uiStatus = MonitorUiStatus.Offline,
+            activeRecording = false,
+            searchableText = s.displayName,
+        )
+
+        fun idleFramesDiffer(allowMotion: Boolean): Boolean {
+            lateinit var scene: ImageComposeScene
+            SwingUtilities.invokeAndWait {
+                scene = ImageComposeScene(380, 200, Density(1f)) {
+                    LiveRecDesktopTheme(isDark = true) {
+                        Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(12.dp)) {
+                            PlatformPassCard(
+                                row = row,
+                                label = "HiiroVTuber",
+                                entry = null,
+                                session = null,
+                                allowMotion = allowMotion,
+                                selected = false,
+                                restoreFocus = false,
+                                onFocusRestored = {},
+                                onDetails = {},
+                                onAction = {},
+                                allowDiskAvatarLookup = false,
+                                previewBitmap = syntheticAvatar,
+                            )
+                        }
+                    }
+                }
+            }
+            fun frame(timeNanos: Long): IntArray {
+                lateinit var pixels: IntArray
+                SwingUtilities.invokeAndWait {
+                    scene.render(timeNanos).use { image ->
+                        image.encodeToData()!!.use { data ->
+                            val bitmap = ImageIO.read(data.bytes.inputStream())
+                            pixels = bitmap.getRGB(0, 0, 380, 200, null, 0, 380)
+                        }
+                    }
+                }
+                return pixels
+            }
+            return try {
+                frame(1_000_000_000L) // warmup
+                val f1 = frame(1_200_000_000L)
+                val f2 = frame(3_000_000_000L) // +1.8s later, no pointer ever enters
+                !f1.contentEquals(f2)
+            } finally {
+                SwingUtilities.invokeAndWait { scene.close() }
+            }
+        }
+
+        assertTrue("Idle pass card must gently animate when allowMotion=true", idleFramesDiffer(allowMotion = true))
+        assertFalse("Idle pass card must stay pixel-static when allowMotion=false", idleFramesDiffer(allowMotion = false))
+    }
+
+    @Test
     fun `render pass card showcase captures with synthetic photo and fallback in light and dark themes`() {
         val syntheticAvatar = createSyntheticPortraitBitmap()
         assertEquals(64, syntheticAvatar.width)

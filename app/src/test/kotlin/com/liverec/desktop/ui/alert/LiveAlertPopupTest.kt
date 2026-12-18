@@ -238,6 +238,69 @@ class LiveAlertPopupTest {
     }
 
     @Test
+    fun testIdleAmbientMotionAfterArrivalAndStaticWhenDisabled() {
+        val s = streamer(id = "alert-idle-1", platform = PlatformId.DOUYIN, displayName = "飞天狙")
+        val avatar = createPortraitBitmap(subjectR = 0, subjectG = 194, subjectB = 188, whiteBackdrop = false)
+
+        fun idleAfterArrivalDiffers(allowMotion: Boolean): Boolean {
+            lateinit var scene: ImageComposeScene
+            SwingUtilities.invokeAndWait {
+                scene = ImageComposeScene(FLOATING_WINDOW_WIDTH, FLOATING_WINDOW_HEIGHT, Density(1f)) {
+                    LiveRecDesktopTheme(isDark = true) {
+                        LiveAlertPopupCard(
+                            streamer = s,
+                            onRecord = {},
+                            onOpenBrowser = {},
+                            onClose = {},
+                            floatingCanvas = true,
+                            allowMotion = allowMotion,
+                            allowDiskAvatarLookup = false,
+                            previewBitmap = avatar,
+                            previewLiveTitle = "常驻微动效验证",
+                        )
+                    }
+                }
+            }
+            fun frame(timeNanos: Long): IntArray {
+                lateinit var pixels: IntArray
+                SwingUtilities.invokeAndWait {
+                    scene.render(timeNanos).use { image ->
+                        image.encodeToData()!!.use { data ->
+                            val bitmap = ImageIO.read(data.bytes.inputStream())
+                            pixels = bitmap.getRGB(
+                                0,
+                                0,
+                                FLOATING_WINDOW_WIDTH,
+                                FLOATING_WINDOW_HEIGHT,
+                                null,
+                                0,
+                                FLOATING_WINDOW_WIDTH,
+                            )
+                        }
+                    }
+                }
+                return pixels
+            }
+            return try {
+                // 先推进过一次性弹出与扫光期（>1s），再在不移动鼠标的情况下采样 1.8s 后的画面
+                var t = 1_000_000_000L
+                repeat(35) {
+                    t += 40_000_000L
+                    frame(t)
+                }
+                val f1 = frame(t + 100_000_000L)
+                val f2 = frame(t + 1_900_000_000L)
+                !f1.contentEquals(f2)
+            } finally {
+                SwingUtilities.invokeAndWait { scene.close() }
+            }
+        }
+
+        assertTrue("开播提醒弹窗在静止态应保持常驻 3D 流光微动效", idleAfterArrivalDiffers(allowMotion = true))
+        assertFalse("关闭动效时开播提醒弹窗静止态必须保持完全静止", idleAfterArrivalDiffers(allowMotion = false))
+    }
+
+    @Test
     fun renderLiveAlertPopupCaptures() {
         val whiteBackdropAvatar = createPortraitBitmap(subjectR = 92, subjectG = 114, subjectB = 214, whiteBackdrop = true)
         val douyinAvatar = createPortraitBitmap(subjectR = 0, subjectG = 194, subjectB = 188, whiteBackdrop = false)

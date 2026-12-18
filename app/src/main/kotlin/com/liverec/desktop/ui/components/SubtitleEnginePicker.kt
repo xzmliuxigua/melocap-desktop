@@ -47,6 +47,9 @@ import com.liverec.desktop.translate.ModelPresets
 import com.liverec.desktop.translate.OpenSourceMode
 import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.SubtitleTranslator
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +75,7 @@ internal fun SubtitleEnginePicker(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     val apiEngines = EngineCatalog.API_TRANSLATION_ENGINES
     val openEngines = EngineCatalog.OPEN_SOURCE_TRANSLATION_ENGINES
 
@@ -112,8 +116,8 @@ internal fun SubtitleEnginePicker(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubtitleSubPageHeader(
-            title = "翻译引擎选择",
-            subtitle = "每个引擎独立记忆专属 API Key、模型与接口地址，随时自由切换",
+            title = tr("翻译引擎选择"),
+            subtitle = tr("每个引擎独立记忆专属 API Key、模型与接口地址，随时自由切换"),
             onBack = onBack,
         )
 
@@ -121,7 +125,8 @@ internal fun SubtitleEnginePicker(
             options = listOf(0, 1),
             selected = categoryTab,
             labelFor = { tab ->
-                if (tab == 0) "商业 API (${apiEngines.size})" else "开源 / 免密 (${openEngines.size})"
+                if (tab == 0) I18nCatalog.format(language, "商业 API ({0})", apiEngines.size)
+                else I18nCatalog.format(language, "开源 / 免密 ({0})", openEngines.size)
             },
             onSelect = { next ->
                 categoryTab = next
@@ -137,9 +142,9 @@ internal fun SubtitleEnginePicker(
         if (categoryTab == 0) {
             SubtitleTwoColumnGrid(items = apiEngines) { spec, tileMod ->
                 SubtitleEngineTile(
-                    title = spec.shortName,
-                    miniSub = spec.highlight,
-                    badge = spec.categoryBadge,
+                    title = tr(spec.shortName),
+                    miniSub = tr(spec.highlight),
+                    badge = tr(spec.categoryBadge),
                     brandColor = Color(spec.brandColorLong),
                     avatarLetter = spec.badgeText,
                     selected = selectedApiSpec.id == spec.id,
@@ -151,9 +156,9 @@ internal fun SubtitleEnginePicker(
         } else {
             SubtitleTwoColumnGrid(items = openEngines) { spec, tileMod ->
                 SubtitleEngineTile(
-                    title = spec.shortName,
-                    miniSub = spec.highlight,
-                    badge = spec.categoryBadge,
+                    title = tr(spec.shortName),
+                    miniSub = tr(spec.highlight),
+                    badge = tr(spec.categoryBadge),
                     brandColor = Color(spec.brandColorLong),
                     avatarLetter = spec.badgeText,
                     selected = selectedOpenSpec.id == spec.id,
@@ -175,20 +180,20 @@ internal fun SubtitleEnginePicker(
 
             if (categoryTab == 0) {
                 brandColor = Color(selectedApiSpec.brandColorLong)
-                displayName = selectedApiSpec.name
-                devLabel = selectedApiSpec.developer
-                highlight = selectedApiSpec.highlight
-                desc = selectedApiSpec.detailText
-                scenarios = selectedApiSpec.suitableScenarios
-                cost = selectedApiSpec.costDesc
+                displayName = tr(selectedApiSpec.name)
+                devLabel = tr(selectedApiSpec.developer)
+                highlight = tr(selectedApiSpec.highlight)
+                desc = tr(selectedApiSpec.detailText)
+                scenarios = tr(selectedApiSpec.suitableScenarios)
+                cost = tr(selectedApiSpec.costDesc)
             } else {
                 brandColor = Color(selectedOpenSpec.brandColorLong)
-                displayName = selectedOpenSpec.name
-                devLabel = selectedOpenSpec.developer
-                highlight = selectedOpenSpec.highlight
-                desc = selectedOpenSpec.detailText
-                scenarios = selectedOpenSpec.suitableScenarios
-                cost = selectedOpenSpec.costDesc
+                displayName = tr(selectedOpenSpec.name)
+                devLabel = tr(selectedOpenSpec.developer)
+                highlight = tr(selectedOpenSpec.highlight)
+                desc = tr(selectedOpenSpec.detailText)
+                scenarios = tr(selectedOpenSpec.suitableScenarios)
+                cost = tr(selectedOpenSpec.costDesc)
             }
 
             Row(
@@ -230,12 +235,12 @@ internal fun SubtitleEnginePicker(
                 color = AppleColors.LabelSecondary,
             )
             Text(
-                text = "适用场景：$scenarios",
+                text = tr("适用场景：{0}", scenarios),
                 fontSize = 12.sp,
                 color = AppleColors.LabelPrimary,
             )
             Text(
-                text = "资费成本：$cost",
+                text = tr("资费成本：{0}", cost),
                 fontSize = 12.sp,
                 color = AppleColors.LabelPrimary,
             )
@@ -249,37 +254,38 @@ internal fun SubtitleEnginePicker(
             when {
                 isNoneMode -> {
                     SubtitleNoticeBanner(
-                        text = "已选择「仅识别(不翻译)」模式：生成字幕时只保留语音识别结果，不发送任何翻译网络请求。",
+                        text = tr("已选择「仅识别(不翻译)」模式：生成字幕时只保留语音识别结果，不发送任何翻译网络请求。"),
                         tone = SubtitleBannerTone.INFO,
                     )
                     SubtitleActionPair(
-                        secondaryLabel = "返回主页",
+                        secondaryLabel = tr("返回主页"),
                         onSecondary = onBack,
-                        primaryLabel = "设为仅识别模式",
+                        primaryLabel = tr("设为仅识别模式"),
                         onPrimary = {
                             onSaveEngineConfig("NONE", "", "", "", false, true)
-                            testBanner = SubtitleBannerTone.SUCCESS to "已切换为「仅识别不翻译」模式"
+                            testBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.tr(language, "已切换为「仅识别不翻译」模式")
                         },
                     )
                 }
 
                 isKeylessFree -> {
+                    val localizedShort = tr(selectedOpenSpec.shortName)
                     SubtitleNoticeBanner(
-                        text = "免密通道已激活：内置免费通道，无需申请或填写任何 API Key。",
+                        text = tr("免密通道已激活：内置免费通道，无需申请或填写任何 API Key。"),
                         tone = SubtitleBannerTone.SUCCESS,
                     )
                     SubtitleActionPair(
-                        secondaryLabel = "仅设为当前引擎",
+                        secondaryLabel = tr("仅设为当前引擎"),
                         onSecondary = {
                             onSaveEngineConfig(selectedOpenSpec.id, "", "", "", false, true)
-                            testBanner = SubtitleBannerTone.SUCCESS to "已启用免密通道：${selectedOpenSpec.shortName}"
+                            testBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已启用免密通道：{0}", localizedShort)
                         },
-                        primaryLabel = "测试连通并启用",
+                        primaryLabel = tr("测试连通并启用"),
                         primaryLoading = isTesting,
                         onPrimary = {
                             scope.launch {
                                 isTesting = true
-                                testBanner = SubtitleBannerTone.INFO to "正在测试 ${selectedOpenSpec.shortName} 连通性…"
+                                testBanner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "正在测试 {0} 连通性…", localizedShort)
                                 val res = withContext(Dispatchers.IO) {
                                     SubtitleTranslator.testConnection(
                                         providerId = selectedOpenSpec.id,
@@ -294,7 +300,7 @@ internal fun SubtitleEnginePicker(
                                     onSaveEngineConfig(selectedOpenSpec.id, "", "", "", false, true)
                                     testBanner = SubtitleBannerTone.SUCCESS to msg
                                 }.onFailure { err ->
-                                    testBanner = SubtitleBannerTone.ERROR to "测试失败：${err.message}"
+                                    testBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "测试失败：{0}", err.message.orEmpty())
                                 }
                             }
                         },
@@ -315,7 +321,7 @@ internal fun SubtitleEnginePicker(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "局域网 Ollama / 自建桥接引导",
+                                    text = tr("局域网 Ollama / 自建桥接引导"),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = AppleColors.LabelPrimary,
@@ -333,23 +339,23 @@ internal fun SubtitleEnginePicker(
                                     DesktopSecondaryButton(
                                         onClick = {
                                             copyToClipboard(selectedOpenSpec.ollamaCommand)
-                                            testBanner = SubtitleBannerTone.INFO to "已复制命令到剪贴板"
+                                            testBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "已复制命令到剪贴板")
                                         },
                                     ) {
-                                        Text("复制启动命令", fontSize = 12.sp)
+                                        Text(tr("复制启动命令"), fontSize = 12.sp)
                                     }
                                     if (selectedOpenSpec.modelScopeUrl.isNotBlank()) {
                                         DesktopSecondaryButton(
                                             onClick = { DesktopUtils.openUrl(selectedOpenSpec.modelScopeUrl) },
                                         ) {
-                                            Text("魔搭下载", fontSize = 12.sp)
+                                            Text(tr("魔搭下载"), fontSize = 12.sp)
                                         }
                                     }
                                     if (selectedOpenSpec.hfMirrorUrl.isNotBlank()) {
                                         DesktopSecondaryButton(
                                             onClick = { DesktopUtils.openUrl(selectedOpenSpec.hfMirrorUrl) },
                                         ) {
-                                            Text("HF 镜像", fontSize = 12.sp)
+                                            Text(tr("HF 镜像"), fontSize = 12.sp)
                                         }
                                     }
                                 }
@@ -361,13 +367,13 @@ internal fun SubtitleEnginePicker(
                     SubtitleSecretField(
                         value = draftKey,
                         onValueChange = { draftKey = it },
-                        label = if (isOllamaLan) "访问密钥 / Bearer Token (本地局域网可留空)" else "API Key (仅保存给当前引擎)",
-                        placeholder = if (isOllamaLan) "本地部署通常无需填写" else "粘贴 API Key…",
-                        actionLabel = if (keyUrl.isNotBlank()) "官网获取 Key" else null,
+                        label = if (isOllamaLan) tr("访问密钥 / Bearer Token (本地局域网可留空)") else tr("API Key (仅保存给当前引擎)"),
+                        placeholder = if (isOllamaLan) tr("本地部署通常无需填写") else tr("粘贴 API Key…"),
+                        actionLabel = if (keyUrl.isNotBlank()) tr("官网获取 Key") else null,
                         onActionClick = { DesktopUtils.openUrl(keyUrl) },
                     )
 
-                    SubtitleFieldHeader(label = "模型名称（点击进入三级模型选择器）")
+                    SubtitleFieldHeader(label = tr("模型名称（点击进入三级模型选择器）"))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -391,7 +397,7 @@ internal fun SubtitleEnginePicker(
                                 color = AppleColors.LabelPrimary,
                             )
                             Text(
-                                text = "点击挑选推荐模型或实时拉取 /v1/models 探测可用性",
+                                text = tr("点击挑选推荐模型或实时拉取 /v1/models 探测可用性"),
                                 fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
@@ -417,13 +423,13 @@ internal fun SubtitleEnginePicker(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "AI 深度思考模式 (Reasoning)",
+                                    text = tr("AI 深度思考模式 (Reasoning)"),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AppleColors.LabelPrimary,
                                 )
                                 Text(
-                                    text = "开启更精准但耗时显著增加；直播字幕批量翻译建议关闭",
+                                    text = tr("开启更精准但耗时显著增加；直播字幕批量翻译建议关闭"),
                                     fontSize = 12.sp,
                                     color = AppleColors.LabelSecondary,
                                 )
@@ -438,26 +444,26 @@ internal fun SubtitleEnginePicker(
                     SubtitleLabeledField(
                         value = draftBaseUrl,
                         onValueChange = { draftBaseUrl = it },
-                        label = "接口地址 (Base URL)",
+                        label = tr("接口地址 (Base URL)"),
                         placeholder = EngineCatalog.defaultBaseUrlForTranslation(activeTileId).ifBlank { "https://..." },
-                        actionLabel = "恢复默认",
+                        actionLabel = tr("恢复默认"),
                         onActionClick = {
                             draftBaseUrl = EngineCatalog.defaultBaseUrlForTranslation(activeTileId)
                         },
                     )
 
                     SubtitleActionPair(
-                        secondaryLabel = "仅保存配置",
+                        secondaryLabel = tr("仅保存配置"),
                         onSecondary = {
                             onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, draftKey, draftThinking, true)
-                            testBanner = SubtitleBannerTone.SUCCESS to "已保存并启用 $displayName（$draftModel）"
+                            testBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已保存并启用 {0}（{1}）", displayName, draftModel)
                         },
-                        primaryLabel = "保存并测试连接",
+                        primaryLabel = tr("保存并测试连接"),
                         primaryLoading = isTesting,
                         onPrimary = {
                             scope.launch {
                                 isTesting = true
-                                testBanner = SubtitleBannerTone.INFO to "正在连接 $displayName 探测模型 $draftModel …"
+                                testBanner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "正在连接 {0} 探测模型 {1} …", displayName, draftModel)
                                 val res = withContext(Dispatchers.IO) {
                                     SubtitleTranslator.testConnection(
                                         providerId = activeTileId,
@@ -472,7 +478,7 @@ internal fun SubtitleEnginePicker(
                                     onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, draftKey, draftThinking, true)
                                     testBanner = SubtitleBannerTone.SUCCESS to msg
                                 }.onFailure { err ->
-                                    testBanner = SubtitleBannerTone.ERROR to "连接失败：${err.message}"
+                                    testBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "连接失败：{0}", err.message.orEmpty())
                                 }
                             }
                         },
@@ -504,7 +510,7 @@ internal fun SubtitleEnginePicker(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "$displayName 申请与配置指南",
+                                text = tr("{0} 申请与配置指南", displayName),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleColors.LabelPrimary,
@@ -523,7 +529,7 @@ internal fun SubtitleEnginePicker(
                             ) {
                                 guideSteps.forEachIndexed { idx, step ->
                                     Text(
-                                        text = "${idx + 1}. $step",
+                                        text = "${idx + 1}. ${tr(step)}",
                                         fontSize = 12.sp,
                                         lineHeight = 17.sp,
                                         color = AppleColors.LabelSecondary,

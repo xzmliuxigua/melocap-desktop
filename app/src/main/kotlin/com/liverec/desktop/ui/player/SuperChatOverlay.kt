@@ -50,6 +50,7 @@ import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.player.PlaybackRotation
 import com.liverec.desktop.player.PlaybackZoomLevel
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlin.math.ceil
@@ -263,7 +264,7 @@ private fun WebSuperChatCard(
     val bodyFontSizeSp = with(density) { metrics.fontSizePx.toSp() }
     val bodyLineHeightSp = with(density) { metrics.lineHeightPx.toSp() }
     val avatarInitialSp = with(density) { (metrics.avatarSize * 0.48f).toSp() }
-    val displayUser = item.user.ifBlank { "观众" }
+    val displayUser = item.user.ifBlank { tr("观众") }
 
     // 整张卡片通过离屏层统一应用一次 opacity，与 DanmakuOverlayRenderer.saveLayer 完全一致，避免底色、边框与文字叠色透暗
     Box(

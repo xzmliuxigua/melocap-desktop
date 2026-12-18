@@ -265,10 +265,16 @@ import com.liverec.desktop.ui.editing.dragLeftPanelSplitter
 import com.liverec.desktop.ui.editing.dragRightPanelSplitter
 import com.liverec.desktop.ui.editing.loadProjectMedia
 import com.liverec.desktop.ui.editing.loadRecordingMaterials
+import com.liverec.desktop.ui.editing.localizeEditorSubtitleMessage
+import com.liverec.desktop.ui.editing.localizeEditorSubtitleStage
 import com.liverec.desktop.ui.editing.minTimelineHeightDp
 import com.liverec.desktop.ui.editing.rememberCoverFrameCache
 import com.liverec.desktop.ui.editing.resolveVisibleThreeColumnWeights
 import com.liverec.desktop.ui.editing.timecode
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -464,16 +470,17 @@ internal fun prepareEditorSpeechCut(
     cutRanges: List<ClipRange>,
     options: SpeechCutOptions = SpeechCutOptions(),
     projectSubtitlesStale: Boolean = false,
+    language: AppLanguage = AppLanguage.ZH_CN,
 ): EditorSpeechCutPreparation {
     if (projectSubtitlesStale) {
-        return EditorSpeechCutPreparation(warning = "时间线已手动调整，请重新识别字幕后再剪口播")
+        return EditorSpeechCutPreparation(warning = I18nCatalog.tr(language, "时间线已手动调整，请重新识别字幕后再剪口播"))
     }
     if (document.utterances.isEmpty()) {
-        return EditorSpeechCutPreparation(warning = "请先点击上方「识别字幕」识别口播内容")
+        return EditorSpeechCutPreparation(warning = I18nCatalog.tr(language, "请先点击上方「识别字幕」识别口播内容"))
     }
     val result = applySpeechCut(segments, cues, document, cutRanges, options)
     if (result.segments.isEmpty()) {
-        return EditorSpeechCutPreparation(warning = "该操作将清空全部时间线片段，已拦截保护草稿")
+        return EditorSpeechCutPreparation(warning = I18nCatalog.tr(language, "该操作将清空全部时间线片段，已拦截保护草稿"))
     }
     return EditorSpeechCutPreparation(result = result)
 }
@@ -825,6 +832,8 @@ fun ClipEditorScreen(
     onRegisterDropHandler: (((List<File>) -> Unit)?) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
+    val latestLanguage by rememberUpdatedState(language)
     val activeProjectId by rememberUpdatedState(projectId)
     val config by MonitorHost.config.collectAsState()
     val resolvedFfmpegPath by produceState<String?>(initialValue = null, key1 = config.ffmpegPath) {
@@ -1176,9 +1185,9 @@ fun ClipEditorScreen(
         selectedIndex = selectedIndex.coerceIn(0, currentSegments.lastIndex)
         selectionAnchorIndex = 0
         val tip = if (currentSegments.size == 1) {
-            "已选中全部 1 段片段"
+            I18nCatalog.tr(latestLanguage, "已选中全部 1 段片段")
         } else {
-            "已全选 ${currentSegments.size} 段片段（按 Esc 取消多选）"
+            I18nCatalog.format(latestLanguage, "已全选 {0} 段片段（按 Esc 取消多选）", currentSegments.size)
         }
         feedback = FeedbackMessage(DesktopFeedbackTone.Info, tip)
     }
@@ -1305,12 +1314,12 @@ fun ClipEditorScreen(
                         dirty = false
                         saveFailed = false
                     }
-                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Success, "草稿已保存")
+                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "草稿已保存"))
                 }
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.SKIPPED_STALE -> Unit
                 com.liverec.desktop.editing.ClipProjectStore.WriteResult.FAILED -> {
                     saveFailed = true
-                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Error, "保存失败，请检查磁盘空间或文件权限")
+                    if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Error, I18nCatalog.tr(latestLanguage, "保存失败，请检查磁盘空间或文件权限"))
                 }
             }
         }
@@ -1360,7 +1369,14 @@ fun ClipEditorScreen(
                 AppLog.w("ClipEditorScreen", "草稿字幕保存失败：${e.message}", e)
                 withContext(Dispatchers.Main) {
                     if (activeProjectId == savedProjectId) {
-                        showFeedback(FeedbackMessage(DesktopFeedbackTone.Warning, "草稿字幕保存失败：${e.message ?: "请检查磁盘空间或文件权限"}"))
+                        val detail = e.message?.let { localizeEditorSubtitleMessage(latestLanguage, it) }
+                            ?: I18nCatalog.tr(latestLanguage, "请检查磁盘空间或文件权限")
+                        showFeedback(
+                            FeedbackMessage(
+                                DesktopFeedbackTone.Warning,
+                                I18nCatalog.format(latestLanguage, "草稿字幕保存失败：{0}", detail),
+                            ),
+                        )
                     }
                 }
             }
@@ -1423,7 +1439,7 @@ fun ClipEditorScreen(
         if (cleaned == current.name) return
         setTimelineProject(current.copy(name = cleaned, updatedAtMillis = System.currentTimeMillis()))
         dirty = true
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已重命名为「$cleaned」")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(latestLanguage, "已重命名为「{0}」", cleaned))
     }
 
     fun recognizeSubtitles(
@@ -1433,25 +1449,29 @@ fun ClipEditorScreen(
         val currentProj = project ?: return
         val activeResolver = resolver ?: return
         if (currentProj.segments.isEmpty()) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先向时间线添加视频素材后再识别字幕")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "请先向时间线添加视频素材后再识别字幕"))
             return
         }
         if (activeSubtitleJob?.isActive == true) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在识别字幕，请等待完成或先点击取消")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "正在识别字幕，请等待完成或先点击取消"))
             return
         }
         if (resizeSnapshot != null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "请先结束时间线裁剪，再识别字幕")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "请先结束时间线裁剪，再识别字幕"))
             return
         }
         val recordingsRoot = RecordingStorage.root()
         if (forceReRecognize) {
             val checkErr = runCatching { validateEditorSubtitleConfig(config, recordingsRoot) }.exceptionOrNull()
             if (checkErr != null) {
-                val msg = checkErr.message ?: "内置字幕模块尚未就绪"
+                val msg = checkErr.message ?: I18nCatalog.tr(latestLanguage, "内置字幕模块尚未就绪")
                 subtitleRecognitionError = msg
                 leftPanelMode = EditorLeftPanelMode.SPEECH_CUT
-                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "$msg（请前往「设置 → 语音字幕」完成配置）")
+                val localizedMsg = localizeEditorSubtitleMessage(latestLanguage, msg)
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Warning,
+                    I18nCatalog.format(latestLanguage, "{0}（请前往「设置 → 语音字幕」完成配置）", localizedMsg),
+                )
                 return
             }
         }
@@ -1486,7 +1506,12 @@ fun ClipEditorScreen(
                 if (!isActive || activeProjectId != capturedProjectId || timelineRevision != capturedRevision ||
                     subtitleRecognitionSeq != requestSeq
                 ) {
-                    showFeedback(FeedbackMessage(DesktopFeedbackTone.Warning, "识别期间已切换项目或调整时间线，结果已丢弃，请重新识别"))
+                    showFeedback(
+                        FeedbackMessage(
+                            DesktopFeedbackTone.Warning,
+                            I18nCatalog.tr(latestLanguage, "识别期间已切换项目或调整时间线，结果已丢弃，请重新识别"),
+                        ),
+                    )
                     return@launch
                 }
                 val commitProject = project ?: return@launch
@@ -1503,16 +1528,17 @@ fun ClipEditorScreen(
                 speechCutDoc = null
                 subtitleRecognitionError = null
                 persistProjectSubtitlesAsync(result.cues)
+                val lang = latestLanguage
                 val summary = buildString {
-                    append("字幕识别完成，共 ${result.cues.size} 条")
+                    append(I18nCatalog.format(lang, "字幕识别完成，共 {0} 条", result.cues.size))
                     if (result.newlyRecognizedCount > 0 || result.reusedSessionCount > 0) {
-                        append("（新识别 ${result.newlyRecognizedCount} · 复用 ${result.reusedSessionCount}）")
+                        append(I18nCatalog.format(lang, "（新识别 {0} · 复用 {1}）", result.newlyRecognizedCount, result.reusedSessionCount))
                     }
                     if (result.warnings.isNotEmpty()) {
                         append("；")
-                        append(result.warnings.first())
+                        append(localizeEditorSubtitleMessage(lang, result.warnings.first()))
                     }
-                    if (!subtitlesSynchronized) append("；仍有失效区间，请重新识别全部字幕")
+                    if (!subtitlesSynchronized) append(I18nCatalog.tr(lang, "；仍有失效区间，请重新识别全部字幕"))
                 }
                 feedback = FeedbackMessage(
                     when {
@@ -1524,21 +1550,33 @@ fun ClipEditorScreen(
                 )
             } catch (e: CancellationException) {
                 if (subtitleRecognitionSeq == requestSeq) {
-                    val message = if (activeProjectId == capturedProjectId) "已取消字幕识别" else "已切换项目，本次字幕识别结果未提交"
+                    val message = if (activeProjectId == capturedProjectId) {
+                        I18nCatalog.tr(latestLanguage, "已取消字幕识别")
+                    } else {
+                        I18nCatalog.tr(latestLanguage, "已切换项目，本次字幕识别结果未提交")
+                    }
                     showFeedback(FeedbackMessage(DesktopFeedbackTone.Info, message))
                 }
                 throw e
             } catch (e: IllegalStateException) {
                 if (isCurrentRequest()) {
-                    val msg = e.message ?: "内置字幕模块尚未就绪"
+                    val msg = e.message ?: I18nCatalog.tr(latestLanguage, "内置字幕模块尚未就绪")
                     subtitleRecognitionError = msg
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "$msg（请前往「设置 → 语音字幕」完成配置）")
+                    val localizedMsg = localizeEditorSubtitleMessage(latestLanguage, msg)
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Warning,
+                        I18nCatalog.format(latestLanguage, "{0}（请前往「设置 → 语音字幕」完成配置）", localizedMsg),
+                    )
                 }
             } catch (e: Exception) {
                 if (isCurrentRequest()) {
-                    val msg = e.message ?: "字幕识别异常"
+                    val msg = e.message ?: I18nCatalog.tr(latestLanguage, "字幕识别异常")
                     subtitleRecognitionError = msg
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, "字幕识别失败：$msg")
+                    val localizedMsg = localizeEditorSubtitleMessage(latestLanguage, msg)
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Error,
+                        I18nCatalog.format(latestLanguage, "字幕识别失败：{0}", localizedMsg),
+                    )
                 }
             } finally {
                 if (isCurrentRequest()) {
@@ -1554,7 +1592,7 @@ fun ClipEditorScreen(
         val activeResolver = resolver ?: return
         val latestJobRunning = latestExportJobFor(EditingExportController.jobs.value, projectId)?.phase == ExportPhase.RUNNING
         if (planningExport || exportRunning || latestJobRunning) return
-        clipExportBlockingReason(exportOptions)?.let { reason ->
+        clipExportBlockingReason(exportOptions, latestLanguage)?.let { reason ->
             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, reason)
             activeInspectorTab = InspectorTab.EXPORT
             return
@@ -1563,7 +1601,7 @@ fun ClipEditorScreen(
         val inMs = markInMs
         val outMs = markOutMs
         if (exportMarkedRangeOnly && (inMs == null || outMs == null || outMs <= inMs)) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "导出区间无效，请重新设置入点和出点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "导出区间无效，请重新设置入点和出点"))
             return
         }
         val exportSegments = if (exportMarkedRangeOnly) {
@@ -1572,7 +1610,7 @@ fun ClipEditorScreen(
             current.segments.toList()
         }
         if (exportSegments.isEmpty()) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "标记区间内没有可导出的片段")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "标记区间内没有可导出的片段"))
             return
         }
 
@@ -1614,7 +1652,9 @@ fun ClipEditorScreen(
                     planExport(exportProject) { source -> activeResolver.resolve(source) }
                 }
                 if (plan !is ExportPlan.Ready) {
-                    val reason = (plan as ExportPlan.Blocked).problems.joinToString("；")
+                    val reason = (plan as ExportPlan.Blocked).problems.joinToString("；") {
+                        localizeEditorExportMessage(latestLanguage, it)
+                    }
                     feedback = FeedbackMessage(DesktopFeedbackTone.Error, reason)
                     return@launch
                 }
@@ -1632,9 +1672,12 @@ fun ClipEditorScreen(
                     explicitSubtitles = explicitSubtitleSnapshot,
                 )
                 if (id == null) {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, "这份剪辑暂时无法导出，请检查素材状态")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, I18nCatalog.tr(latestLanguage, "这份剪辑暂时无法导出，请检查素材状态"))
                 } else if (plan.notes.isNotEmpty()) {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, plan.notes.joinToString("；"))
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Info,
+                        plan.notes.joinToString("；") { localizeEditorExportMessage(latestLanguage, it) },
+                    )
                 }
             } finally {
                 planningExport = false
@@ -1652,7 +1695,7 @@ fun ClipEditorScreen(
             val resolved = withContext(Dispatchers.IO) { activeResolver.resolve(item.source) }
             if (resolved != null) {
                 if (!resolved.hasVideo) {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这是纯音频文件，剪辑需要带画面的素材")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "这是纯音频文件，剪辑需要带画面的素材"))
                     return emptyList()
                 }
                 val ranges = contiguousMaterialRanges(resolved.parts)
@@ -1668,11 +1711,11 @@ fun ClipEditorScreen(
             MediaProbe.probe(item.file, ffmpegPath)
         }
         if (info.durationMillis <= 0L) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这份素材量不出时长，可能文件还没写完或已损坏")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "这份素材量不出时长，可能文件还没写完或已损坏"))
             return emptyList()
         }
         if (!info.hasVideo) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "这是纯音频文件，剪辑需要带画面的素材")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "这是纯音频文件，剪辑需要带画面的素材"))
             return emptyList()
         }
         sourceMaxDurations = sourceMaxDurations + (item.source to info.durationMillis)
@@ -1695,7 +1738,7 @@ fun ClipEditorScreen(
                 if (added.size > 1) {
                     feedback = FeedbackMessage(
                         DesktopFeedbackTone.Info,
-                        "检测到已删除分段，已自动拆分为 ${added.size} 段连续片段",
+                        I18nCatalog.format(latestLanguage, "检测到已删除分段，已自动拆分为 {0} 段连续片段", added.size),
                     )
                 }
             } finally {
@@ -1733,7 +1776,7 @@ fun ClipEditorScreen(
                 if (added.size > 1) {
                     feedback = FeedbackMessage(
                         DesktopFeedbackTone.Info,
-                        "检测到已删除分段，已自动拆分为 ${added.size} 段连续片段",
+                        I18nCatalog.format(latestLanguage, "检测到已删除分段，已自动拆分为 {0} 段连续片段", added.size),
                     )
                 }
             } finally {
@@ -1769,7 +1812,7 @@ fun ClipEditorScreen(
     fun dropAt(item: MaterialItem, position: Offset) {
         val placement = externalPlacementAt(position, project?.segments.orEmpty(), altBypass = altPressed)
         if (placement == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "请将素材拖放到下方时间线区域，或双击素材 / 点击「+」追加")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "请将素材拖放到下方时间线区域，或双击素材 / 点击「+」追加"))
             return
         }
         insertAt(item, placement.timeMs)
@@ -1778,7 +1821,7 @@ fun ClipEditorScreen(
     fun importExternalFiles(files: List<File>) {
         if (files.isEmpty()) return
         if (activeImportJob?.isActive == true) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "正在导入素材，请等待当前批次完成")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "正在导入素材，请等待当前批次完成"))
             return
         }
         activeImportJob = scope.launch {
@@ -1792,7 +1835,7 @@ fun ClipEditorScreen(
                 if (supported.isEmpty()) {
                     feedback = FeedbackMessage(
                         DesktopFeedbackTone.Warning,
-                        "未找到支持的视频或图片文件（支持 MP4/FLV/MKV/MOV/TS/PNG/JPG/WEBP/GIF）",
+                        I18nCatalog.tr(latestLanguage, "未找到支持的视频或图片文件（支持 MP4/FLV/MKV/MOV/TS/PNG/JPG/WEBP/GIF）"),
                     )
                     return@launch
                 }
@@ -1824,27 +1867,35 @@ fun ClipEditorScreen(
                 if (firstTab != null && successCount > 0) {
                     materialTab = firstTab
                 }
+                val lang = latestLanguage
                 feedback = when {
                     successCount > 0 && failCount == 0 && subtitleWarn == null -> FeedbackMessage(
                         DesktopFeedbackTone.Success,
-                        if (successCount == 1) "已导入 1 个素材" else "已批量导入 $successCount 个素材",
+                        if (successCount == 1) {
+                            I18nCatalog.tr(lang, "已导入 1 个素材")
+                        } else {
+                            I18nCatalog.format(lang, "已批量导入 {0} 个素材", successCount)
+                        },
                     )
                     successCount > 0 -> FeedbackMessage(
                         DesktopFeedbackTone.Warning,
                         buildString {
-                            append("已导入 $successCount 个素材")
-                            if (failCount > 0) append("，$failCount 个失败")
-                            if (subtitleWarn != null) append("（字幕复制失败：$subtitleWarn）")
+                            append(I18nCatalog.format(lang, "已导入 {0} 个素材", successCount))
+                            if (failCount > 0) append(I18nCatalog.format(lang, "，{0} 个失败", failCount))
+                            if (subtitleWarn != null) append(I18nCatalog.format(lang, "（字幕复制失败：{0}）", subtitleWarn))
                         },
                     )
-                    else -> FeedbackMessage(DesktopFeedbackTone.Error, "导入失败：无法读取选中文件或文件内容为空")
+                    else -> FeedbackMessage(DesktopFeedbackTone.Error, I18nCatalog.tr(lang, "导入失败：无法读取选中文件或文件内容为空"))
                 }
             } catch (_: CancellationException) {
                 if (successCount > 0) {
                     mediaVersion++
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消剩余导入（已完成 $successCount 个）")
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Info,
+                        I18nCatalog.format(latestLanguage, "已取消剩余导入（已完成 {0} 个）", successCount),
+                    )
                 } else {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消素材导入")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已取消素材导入"))
                 }
             } finally {
                 importProgress = null
@@ -1863,12 +1914,17 @@ fun ClipEditorScreen(
     }
 
     fun importFile(tab: MaterialTab) {
+        val lang = latestLanguage
         val filter = when (tab) {
-            MaterialTab.IMAGE -> FileNameExtensionFilter("图片文件", *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray())
-            else -> FileNameExtensionFilter("视频文件", *SUPPORTED_VIDEO_EXTENSIONS.toTypedArray())
+            MaterialTab.IMAGE -> FileNameExtensionFilter(I18nCatalog.tr(lang, "图片文件"), *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray())
+            else -> FileNameExtensionFilter(I18nCatalog.tr(lang, "视频文件"), *SUPPORTED_VIDEO_EXTENSIONS.toTypedArray())
         }
         val chooser = JFileChooser().apply {
-            dialogTitle = if (tab == MaterialTab.IMAGE) "选择图片（可多选）" else "选择视频（可多选）"
+            dialogTitle = if (tab == MaterialTab.IMAGE) {
+                I18nCatalog.tr(lang, "选择图片（可多选）")
+            } else {
+                I18nCatalog.tr(lang, "选择视频（可多选）")
+            }
             fileSelectionMode = JFileChooser.FILES_ONLY
             isMultiSelectionEnabled = true
             fileFilter = filter
@@ -2103,7 +2159,10 @@ fun ClipEditorScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "字幕读取失败：${e.message}")
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Warning,
+                    I18nCatalog.format(latestLanguage, "字幕读取失败：{0}", e.message.orEmpty()),
+                )
                 emptyList()
             }
         }
@@ -2337,19 +2396,19 @@ fun ClipEditorScreen(
     fun markIn() {
         val current = project ?: return
         if (current.segments.isEmpty()) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先添加素材后再设置入点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "请先添加素材后再设置入点"))
             return
         }
         val nextIn = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
         markInMs = nextIn
         exportMarkedRangeOnly = markOutMs != null && markOutMs!! > nextIn
-        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已设入点 ${Format.formatClock(nextIn)}")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(latestLanguage, "已设入点 {0}", Format.formatClock(nextIn)))
     }
 
     fun markOut() {
         val current = project ?: return
         if (current.segments.isEmpty()) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先添加素材后再设置出点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "请先添加素材后再设置出点"))
             return
         }
         val nextOut = playheadMsState.longValue.coerceIn(0L, current.durationMillis)
@@ -2358,9 +2417,9 @@ fun ClipEditorScreen(
         feedback = FeedbackMessage(
             if (markInMs != null && nextOut > markInMs!!) DesktopFeedbackTone.Success else DesktopFeedbackTone.Warning,
             if (markInMs != null && nextOut > markInMs!!) {
-                "已设出点 ${Format.formatClock(nextOut)}"
+                I18nCatalog.format(latestLanguage, "已设出点 {0}", Format.formatClock(nextOut))
             } else {
-                "已设出点 ${Format.formatClock(nextOut)}；出点必须晚于入点"
+                I18nCatalog.format(latestLanguage, "已设出点 {0}；出点必须晚于入点", Format.formatClock(nextOut))
             },
         )
     }
@@ -2381,7 +2440,7 @@ fun ClipEditorScreen(
         val start = marker.clipStartMs.coerceIn(0L, current.durationMillis)
         val end = marker.clipEndMs.coerceIn(0L, current.durationMillis)
         if (end <= start) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "礼物高光区间为空，无法预填导出范围")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "礼物高光区间为空，无法预填导出范围"))
             return
         }
         seekTo(marker.atMillis)
@@ -2390,7 +2449,7 @@ fun ClipEditorScreen(
         exportMarkedRangeOnly = true
         exportOptions = exportOptions.copy(burnDanmaku = true, burnGiftBanners = true)
         activeInspectorTab = InspectorTab.EXPORT
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已预填礼物高光导出区间；确认后再点击「导出成片」")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已预填礼物高光导出区间；确认后再点击「导出成片」"))
     }
 
     fun setMarksToSegment(index: Int) {
@@ -2401,7 +2460,7 @@ fun ClipEditorScreen(
         markOutMs = start + currentSegments[index].durationMillis
         syncSingleSelection(index, currentSegments)
         exportMarkedRangeOnly = currentSegments[index].durationMillis > 0L
-        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已设第 ${index + 1} 段为入出点区间")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(latestLanguage, "已设第 {0} 段为入出点区间", index + 1))
     }
 
     fun extractRangeBetween(startMs: Long, endMs: Long) {
@@ -2409,12 +2468,12 @@ fun ClipEditorScreen(
         val start = startMs.coerceIn(0L, current.durationMillis)
         val end = endMs.coerceIn(0L, current.durationMillis)
         if (end <= start) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "出点必须晚于入点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "出点必须晚于入点"))
             return
         }
         val extracted = editorExportSegmentsForRange(current.segments, start, end)
         if (extracted.isEmpty()) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "所选区间太短，无法提取有效片段")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "所选区间太短，无法提取有效片段"))
             return
         }
         mutate { it.copy(segments = extracted) }
@@ -2423,7 +2482,7 @@ fun ClipEditorScreen(
         clearMarks()
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Success,
-            "已提取区间（${extracted.size} 段 · ${Format.formatDuration(totalDurationMs(extracted))}）",
+            I18nCatalog.format(latestLanguage, "已提取区间（{0} 段 · {1}）", extracted.size, Format.formatDuration(totalDurationMs(extracted))),
         )
     }
 
@@ -2431,7 +2490,7 @@ fun ClipEditorScreen(
         val start = markInMs
         val end = markOutMs
         if (start == null || end == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "请先设置入点和出点")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "请先设置入点和出点"))
             return
         }
         extractRangeBetween(start, end)
@@ -2462,7 +2521,7 @@ fun ClipEditorScreen(
                         ),
                     )
                 }
-                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已加入剪辑")
+                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已加入剪辑"))
             },
         )
     }
@@ -2474,13 +2533,13 @@ fun ClipEditorScreen(
         val target = index?.let { currentSegments.getOrNull(it) }
         val halves = located?.let { (_, offset) -> target?.let { splitSegment(it, offset) } }
         when {
-            located == null -> feedback = FeedbackMessage(DesktopFeedbackTone.Info, "先把播放头点到要切开的位置")
+            located == null -> feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "先把播放头点到要切开的位置"))
             halves == null -> feedback = FeedbackMessage(
                 DesktopFeedbackTone.Info,
                 if (target is ClipSegment.Still) {
-                    "图片每段至少要 1 秒，播放头离两端都太近了"
+                    I18nCatalog.tr(latestLanguage, "图片每段至少要 1 秒，播放头离两端都太近了")
                 } else {
-                    "最少保留 $MIN_VIDEO_MILLIS 毫秒，播放头再挪开一点"
+                    I18nCatalog.format(latestLanguage, "最少保留 {0} 毫秒，播放头再挪开一点", MIN_VIDEO_MILLIS)
                 },
             )
             index != null -> {
@@ -2503,6 +2562,7 @@ fun ClipEditorScreen(
 
     fun applySpeechCutMutation(cutRanges: List<ClipRange>, actionLabel: String) {
         val currentProj = project ?: return
+        val lang = latestLanguage
         val preparation = prepareEditorSpeechCut(
             segments = currentProj.segments,
             cues = activeSubtitles,
@@ -2510,14 +2570,21 @@ fun ClipEditorScreen(
             cutRanges = cutRanges,
             options = speechCutOptions,
             projectSubtitlesStale = projectSubtitlesStale,
+            language = lang,
         )
         val res = preparation.result
         if (res == null) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, preparation.warning ?: "$actionLabel：无法执行")
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Warning,
+                preparation.warning ?: I18nCatalog.format(lang, "{0}：无法执行", actionLabel),
+            )
             return
         }
         if (cutRanges.isEmpty() || res.appliedCutRanges.isEmpty() || res.segments == currentProj.segments) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "$actionLabel：目标区间过短，未产生可裁除改动")
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                I18nCatalog.format(lang, "{0}：目标区间过短，未产生可裁除改动", actionLabel),
+            )
             return
         }
         undo.push(undoSnapshot(currentProj))
@@ -2539,18 +2606,21 @@ fun ClipEditorScreen(
         playheadMsState.longValue = projectedPlayhead
         previewPlayer?.seekTo(projectedPlayhead)
         val removedSec = String.format(java.util.Locale.US, "%.1fs", res.removedDurationMillis / 1000.0)
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "$actionLabel：已删减 $removedSec，按 Ctrl+Z 可撤销")
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Success,
+            I18nCatalog.format(lang, "{0}：已删减 {1}，按 Ctrl+Z 可撤销", actionLabel, removedSec),
+        )
     }
 
     fun splitAtSpeechBoundary(timelineMillis: Long) {
         val currentProj = project ?: return
         if (projectSubtitlesStale) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "时间线已手动调整，请重新识别字幕后再剪口播")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "时间线已手动调整，请重新识别字幕后再剪口播"))
             return
         }
         val nextSegments = splitSegmentsAtSpeechBoundary(currentProj.segments, timelineMillis)
         if (nextSegments == currentProj.segments) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "该口播边界紧邻片段端头，无法再分割")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "该口播边界紧邻片段端头，无法再分割"))
             return
         }
         val subtitlesWereCurrent = projectSubtitles != null && !projectSubtitlesStale
@@ -2561,7 +2631,7 @@ fun ClipEditorScreen(
         if (subtitlesWereCurrent) subtitlesTimelineRevision = timelineRevision
         dirty = true
         seekTo(timelineMillis)
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已在 ${timecode(timelineMillis)} 处分割片段")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(latestLanguage, "已在 {0} 处分割片段", timecode(timelineMillis)))
     }
 
     fun duplicateSegmentAt(index: Int) {
@@ -2576,7 +2646,7 @@ fun ClipEditorScreen(
         }
         syncSingleSelection(index + 1, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已复制第 ${index + 1} 段")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(latestLanguage, "已复制第 {0} 段", index + 1))
     }
 
     fun duplicateSelected() {
@@ -2602,7 +2672,7 @@ fun ClipEditorScreen(
             selectionAnchorIndex = firstNew
         }
         if (!textEditing) runCatching { editorFocus.requestFocus() }
-        feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已批量复制 ${newIds.size} 段")
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(latestLanguage, "已批量复制 {0} 段", newIds.size))
     }
 
     fun deleteSelected() {
@@ -2628,7 +2698,7 @@ fun ClipEditorScreen(
             )
             seekTo(deletedStartMs.coerceIn(0L, stamped.durationMillis), syncSelection = false)
             if (!textEditing) runCatching { editorFocus.requestFocus() }
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已批量删除 ${ids.size} 段（按 Ctrl+Z 可撤销）")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(latestLanguage, "已批量删除 {0} 段（按 Ctrl+Z 可撤销）", ids.size))
             return
         }
         val idx = currentSegments.indexOfFirst { it.id in ids }
@@ -2714,7 +2784,11 @@ fun ClipEditorScreen(
         if (res == null) {
             feedback = FeedbackMessage(
                 DesktopFeedbackTone.Info,
-                if (edge == TrimEdge.LEFT) "当前位置无法向左裁剪（保留右侧不足最小时长）" else "当前位置无法向右裁剪（保留左侧不足最小时长）",
+                if (edge == TrimEdge.LEFT) {
+                    I18nCatalog.tr(latestLanguage, "当前位置无法向左裁剪（保留右侧不足最小时长）")
+                } else {
+                    I18nCatalog.tr(latestLanguage, "当前位置无法向右裁剪（保留左侧不足最小时长）")
+                },
             )
             return
         }
@@ -2734,7 +2808,11 @@ fun ClipEditorScreen(
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Info,
-            if (nextHidden) "已隐藏第 ${index + 1} 段（导出时将跳过）" else "已重新启用第 ${index + 1} 段",
+            if (nextHidden) {
+                I18nCatalog.format(latestLanguage, "已隐藏第 {0} 段（导出时将跳过）", index + 1)
+            } else {
+                I18nCatalog.format(latestLanguage, "已重新启用第 {0} 段", index + 1)
+            },
         )
     }
 
@@ -2754,7 +2832,11 @@ fun ClipEditorScreen(
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Info,
-            if (nextHidden) "已批量隐藏 ${ids.size} 段（导出时将跳过）" else "已批量启用 ${ids.size} 段",
+            if (nextHidden) {
+                I18nCatalog.format(latestLanguage, "已批量隐藏 {0} 段（导出时将跳过）", ids.size)
+            } else {
+                I18nCatalog.format(latestLanguage, "已批量启用 {0} 段", ids.size)
+            },
         )
     }
 
@@ -2765,9 +2847,16 @@ fun ClipEditorScreen(
         syncSingleSelection(index, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = if (turningOn && currentSeg.sourceDurationMillis > 180_000L) {
-            FeedbackMessage(DesktopFeedbackTone.Warning, "已开启倒放（超过 3 分钟片段导出需更多内存与时间）")
+            FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "已开启倒放（超过 3 分钟片段导出需更多内存与时间）"))
         } else {
-            FeedbackMessage(DesktopFeedbackTone.Info, if (turningOn) "第 ${index + 1} 段已开启倒放" else "第 ${index + 1} 段已恢复正放")
+            FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                if (turningOn) {
+                    I18nCatalog.format(latestLanguage, "第 {0} 段已开启倒放", index + 1)
+                } else {
+                    I18nCatalog.format(latestLanguage, "第 {0} 段已恢复正放", index + 1)
+                },
+            )
         }
     }
 
@@ -2777,7 +2866,14 @@ fun ClipEditorScreen(
         mutateAudioOnly { it.copy(segments = toggleSegmentMuted(it.segments, index)) }
         syncSingleSelection(index, project?.segments.orEmpty())
         if (!textEditing) runCatching { editorFocus.requestFocus() }
-        feedback = FeedbackMessage(DesktopFeedbackTone.Info, if (turningMuted) "已静音第 ${index + 1} 段" else "已恢复第 ${index + 1} 段声音")
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Info,
+            if (turningMuted) {
+                I18nCatalog.format(latestLanguage, "已静音第 {0} 段", index + 1)
+            } else {
+                I18nCatalog.format(latestLanguage, "已恢复第 {0} 段声音", index + 1)
+            },
+        )
     }
 
     fun toggleMuteSelected() {
@@ -2791,7 +2887,7 @@ fun ClipEditorScreen(
         }
         val nextSegments = toggleSegmentsMutedByIds(currentSegments, ids)
         if (nextSegments == currentSegments) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, "所选片段均为图片，无音轨可静音")
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "所选片段均为图片，无音轨可静音"))
             return
         }
         val selectedVideos = nextSegments.filterIsInstance<ClipSegment.Video>().filter { it.id in ids }
@@ -2800,7 +2896,11 @@ fun ClipEditorScreen(
         if (!textEditing) runCatching { editorFocus.requestFocus() }
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Info,
-            if (turningMuted) "已批量静音 ${selectedVideos.size} 段视频" else "已批量恢复 ${selectedVideos.size} 段声音",
+            if (turningMuted) {
+                I18nCatalog.format(latestLanguage, "已批量静音 {0} 段视频", selectedVideos.size)
+            } else {
+                I18nCatalog.format(latestLanguage, "已批量恢复 {0} 段声音", selectedVideos.size)
+            },
         )
     }
 
@@ -2846,7 +2946,7 @@ fun ClipEditorScreen(
                     }
                 }
                 if (stillSource == null) {
-                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, "未能抽取当前画面作为定格帧")
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Error, I18nCatalog.tr(latestLanguage, "未能抽取当前画面作为定格帧"))
                     return@launch
                 }
                 if (seg is ClipSegment.Video) mediaVersion++
@@ -2874,7 +2974,7 @@ fun ClipEditorScreen(
                     }
                 }
                 if (!textEditing) runCatching { editorFocus.requestFocus() }
-                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已在播放头插入 3 秒定格帧，按 Ctrl+Z 可撤销")
+                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已在播放头插入 3 秒定格帧，按 Ctrl+Z 可撤销"))
             } finally {
                 freezingFrame = false
             }
@@ -2885,7 +2985,7 @@ fun ClipEditorScreen(
         if (shortcutHelpOpen) {
             if (shortcut == EditorShortcut.SHOW_HELP || shortcut == EditorShortcut.BACK) {
                 shortcutHelpOpen = false
-                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已关闭快捷键速查")
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已关闭快捷键速查"))
             }
             return
         }
@@ -2929,7 +3029,11 @@ fun ClipEditorScreen(
                 magnetEnabled = !magnetEnabled
                 feedback = FeedbackMessage(
                     DesktopFeedbackTone.Info,
-                    if (magnetEnabled) "已开启时间线磁吸" else "已关闭时间线磁吸",
+                    if (magnetEnabled) {
+                        I18nCatalog.tr(latestLanguage, "已开启时间线磁吸")
+                    } else {
+                        I18nCatalog.tr(latestLanguage, "已关闭时间线磁吸")
+                    },
                 )
             }
             EditorShortcut.SHOW_HELP -> shortcutHelpOpen = !shortcutHelpOpen
@@ -2943,11 +3047,11 @@ fun ClipEditorScreen(
                 when {
                     shortcutHelpOpen -> {
                         shortcutHelpOpen = false
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已关闭快捷键速查")
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已关闭快捷键速查"))
                     }
                     chatAdjusting -> {
                         finishChatAdjust(commit = true)
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已保存聊天流位置与大小")
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已保存聊天流位置与大小"))
                     }
                     danmakuPopoverOpen -> danmakuPopoverOpen = false
                     highlightSource != null -> highlightSource = null
@@ -2957,11 +3061,11 @@ fun ClipEditorScreen(
                     }
                     resolveBatchIds(project?.segments.orEmpty()).size > 1 -> {
                         clearMultiSelect()
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已取消多选，再按 Esc 可返回剪辑列表")
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已取消多选，再按 Esc 可返回剪辑列表"))
                     }
                     markInMs != null || markOutMs != null -> {
                         clearMarks()
-                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已清除入出点标记，再按 Esc 可返回剪辑列表")
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已清除入出点标记，再按 Esc 可返回剪辑列表"))
                     }
                     else -> {
                         flushLayoutPrefs()
@@ -2994,7 +3098,7 @@ fun ClipEditorScreen(
         previewPlayer?.previewSourceFrame(part.file, localMs)
     }
 
-    val exportBlockingReason = clipExportBlockingReason(exportOptions)
+    val exportBlockingReason = clipExportBlockingReason(exportOptions, language)
 
     EditorTheme {
         Box(
@@ -3071,11 +3175,11 @@ fun ClipEditorScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 // ── 顶栏（54dp，带窗口拖拽区与右侧窗控前分割线） ──
                 ClipEditorTopBar(
-                    title = current?.name ?: if (loading) "读取中…" else "草稿不可用",
+                    title = current?.name ?: if (loading) tr("读取中…") else tr("草稿不可用"),
                     subtitle = when {
-                        current != null -> "${current.segments.size} 段 · ${Format.formatDuration(current.durationMillis)}"
-                        loading -> "读取中…"
-                        else -> "草稿文件不存在或已损坏"
+                        current != null -> tr("{0} 段 · {1}", current.segments.size, Format.formatDuration(current.durationMillis))
+                        loading -> tr("读取中…")
+                        else -> tr("草稿文件不存在或已损坏")
                     },
                     canRename = current != null,
                     renamingTitle = renamingTitle && current != null,
@@ -3101,7 +3205,7 @@ fun ClipEditorScreen(
                         scope.launch {
                             val material = withContext(Dispatchers.IO) { activeResolver.resolve(origin.source) }
                             if (material == null) {
-                                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "素材不可用")
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "素材不可用"))
                                 return@launch
                             }
                             highlightFiles = material.parts.map { it.file }
@@ -3203,7 +3307,7 @@ fun ClipEditorScreen(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = "草稿保存失败，请检查磁盘空间或文件权限",
+                                    text = tr("草稿保存失败，请检查磁盘空间或文件权限"),
                                     fontSize = 12.sp,
                                     color = EditorColors.TextPrimary,
                                     modifier = Modifier.weight(1f),
@@ -3213,7 +3317,7 @@ fun ClipEditorScreen(
                                     contentPadding = PaddingValues(horizontal = 10.dp),
                                     modifier = Modifier.height(26.dp),
                                 ) {
-                                    Text("重试保存", fontSize = 12.sp)
+                                    Text(tr("重试保存"), fontSize = 12.sp)
                                 }
                             }
                         }
@@ -3255,13 +3359,13 @@ fun ClipEditorScreen(
                                         modifier = Modifier.size(34.dp),
                                     )
                                     Text(
-                                        text = "无法打开该剪辑草稿",
+                                        text = tr("无法打开该剪辑草稿"),
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = EditorColors.TextPrimary,
                                     )
                                     Text(
-                                        text = "草稿文件可能已被删除、移动或损坏，请返回列表重新选择。",
+                                        text = tr("草稿文件可能已被删除、移动或损坏，请返回列表重新选择。"),
                                         fontSize = 12.sp,
                                         color = EditorColors.TextSecondary,
                                     )
@@ -3270,7 +3374,7 @@ fun ClipEditorScreen(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         modifier = Modifier.height(34.dp),
                                     ) {
-                                        Text("返回剪辑列表", fontSize = 12.sp)
+                                        Text(tr("返回剪辑列表"), fontSize = 12.sp)
                                     }
                                 }
                             }
@@ -3305,9 +3409,9 @@ fun ClipEditorScreen(
                                     ) {
                                         if (leftCollapsed) {
                                             CollapsedPanelRail(
-                                                label = if (leftPanelMode == EditorLeftPanelMode.SPEECH_CUT) "口播" else "素材",
+                                                label = if (leftPanelMode == EditorLeftPanelMode.SPEECH_CUT) tr("口播") else tr("素材"),
                                                 expandIcon = Icons.AutoMirrored.Filled.LastPage,
-                                                tooltip = "展开左侧素材与剪口播面板",
+                                                tooltip = tr("展开左侧素材与剪口播面板"),
                                                 onExpand = { leftCollapsed = false },
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
@@ -3337,8 +3441,8 @@ fun ClipEditorScreen(
                                                         )
                                                         PanelCollapseIconButton(
                                                             icon = Icons.Default.FirstPage,
-                                                            tooltip = "折叠左侧素材/口播栏（扩大预览与时间线空间）",
-                                                            contentDescription = "折叠左侧栏",
+                                                            tooltip = tr("折叠左侧素材/口播栏（扩大预览与时间线空间）"),
+                                                            contentDescription = tr("折叠左侧栏"),
                                                             onClick = {
                                                                 clearTextFocusIfEditing()
                                                                 leftCollapsed = true
@@ -3377,9 +3481,15 @@ fun ClipEditorScreen(
                                                                         }
                                                                         if (ok) {
                                                                             mediaVersion++
-                                                                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, "已删除素材副本「${item.title}」")
+                                                                            feedback = FeedbackMessage(
+                                                                                DesktopFeedbackTone.Success,
+                                                                                I18nCatalog.format(latestLanguage, "已删除素材副本「{0}」", item.title),
+                                                                            )
                                                                         } else {
-                                                                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, "无法删除：素材正在轨道中使用或被占用")
+                                                                            feedback = FeedbackMessage(
+                                                                                DesktopFeedbackTone.Warning,
+                                                                                I18nCatalog.tr(latestLanguage, "无法删除：素材正在轨道中使用或被占用"),
+                                                                            )
                                                                         }
                                                                     }
                                                                 },
@@ -3431,15 +3541,15 @@ fun ClipEditorScreen(
                                                                 onSeek = { targetMs -> seekTo(targetMs) },
                                                                 onCutSilences = {
                                                                     val ranges = collectSilenceCutRanges(effectiveSpeechCutDoc, speechCutOptions)
-                                                                    applySpeechCutMutation(ranges, "一键去气口")
+                                                                    applySpeechCutMutation(ranges, I18nCatalog.tr(latestLanguage, "一键去气口"))
                                                                 },
                                                                 onCutFillers = {
                                                                     val ranges = collectFillerCutRanges(effectiveSpeechCutDoc)
-                                                                    applySpeechCutMutation(ranges, "一键去水词")
+                                                                    applySpeechCutMutation(ranges, I18nCatalog.tr(latestLanguage, "一键去水词"))
                                                                 },
                                                                 onDeleteEntries = { ids ->
                                                                     val ranges = collectEntryCutRanges(effectiveSpeechCutDoc, ids, speechCutOptions)
-                                                                    applySpeechCutMutation(ranges, "删减口播片段")
+                                                                    applySpeechCutMutation(ranges, I18nCatalog.tr(latestLanguage, "删减口播片段"))
                                                                 },
                                                                 onSplitAtMillis = { boundaryMs -> splitAtSpeechBoundary(boundaryMs) },
                                                                 canUndo = undo.canUndo,
@@ -3476,8 +3586,8 @@ fun ClipEditorScreen(
                                             frameFlow = previewPlayer.frame,
                                             playing = previewPlaying,
                                             label = selectedSegment?.let {
-                                                "第 ${selectedIndex + 1} 段 · ${Format.formatDuration(it.durationMillis)}"
-                                            } ?: "加一段素材就能在这里预览",
+                                                tr("第 {0} 段 · {1}", selectedIndex + 1, Format.formatDuration(it.durationMillis))
+                                            } ?: tr("加一段素材就能在这里预览"),
                                             playheadMsProvider = readPlayheadMs,
                                             totalMs = current.durationMillis,
                                             hasContent = previewSlices.isNotEmpty(),
@@ -3518,7 +3628,7 @@ fun ClipEditorScreen(
                                             },
                                             onChatAdjustDone = {
                                                 finishChatAdjust(commit = true)
-                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "聊天流位置与大小已保存")
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "聊天流位置与大小已保存"))
                                             },
                                             modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
                                         )
@@ -3526,9 +3636,9 @@ fun ClipEditorScreen(
                                         if (inspectorCollapsed) {
                                             Spacer(modifier = Modifier.width(8.dp))
                                             CollapsedPanelRail(
-                                                label = "属性",
+                                                label = tr("属性"),
                                                 expandIcon = Icons.Default.FirstPage,
-                                                tooltip = "展开右侧属性检视栏",
+                                                tooltip = tr("展开右侧属性检视栏"),
                                                 onExpand = { inspectorCollapsed = false },
                                             )
                                         } else {
@@ -3692,12 +3802,12 @@ fun ClipEditorScreen(
                                                 val savedStyle = activeSubtitleStyle.sanitized()
                                                 MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
                                                 draftSubtitleStyle = null
-                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, "字幕样式已保存到全局配置")
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "字幕样式已保存到全局配置"))
                                             },
                                             onResetSubtitleStyle = {
                                                 val defaultStyle = SubtitleStyleConfig()
                                                 draftSubtitleStyle = if (defaultStyle == config.subtitleStyle.sanitized()) null else defaultStyle
-                                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, "已恢复默认字幕样式")
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已恢复默认字幕样式"))
                                             },
                                             exportOptions = exportOptions,
                                             onExportOptionsChange = { exportOptions = it },
@@ -3906,9 +4016,9 @@ fun ClipEditorScreen(
                     else -> EditorColors.Divider
                 }
                 val hintText = when {
-                    snapped -> "松手插入 · 已吸附 ${Format.formatDuration(placement!!.timeMs)}"
-                    overTrack -> "松手插入 · ${Format.formatDuration(placement!!.timeMs)}"
-                    else -> "拖到下方时间线释放"
+                    snapped -> tr("松手插入 · 已吸附 {0}", Format.formatDuration(placement!!.timeMs))
+                    overTrack -> tr("松手插入 · {0}", Format.formatDuration(placement!!.timeMs))
+                    else -> tr("拖到下方时间线释放")
                 }
                 val hintColor = when {
                     snapped -> EditorColors.SnapGuide
@@ -4062,7 +4172,7 @@ internal fun InlineTitleField(
                 }
             },
         )
-        AppTooltip("保存名称 (Enter)") {
+        AppTooltip(tr("保存名称 (Enter)")) {
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -4072,7 +4182,7 @@ internal fun InlineTitleField(
                     .clickable(role = Role.Button) { commitOnce() },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Check, contentDescription = "保存名称", tint = EditorColors.Accent, modifier = Modifier.size(14.dp))
+                Icon(Icons.Default.Check, contentDescription = tr("保存名称"), tint = EditorColors.Accent, modifier = Modifier.size(14.dp))
             }
         }
     }
@@ -4127,7 +4237,7 @@ internal fun ClipEditorTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AppTooltip(text = "返回剪辑列表 (Esc)") {
+            AppTooltip(text = tr("返回剪辑列表 (Esc)")) {
                 val backInteraction = remember { MutableInteractionSource() }
                 val backHovered by backInteraction.collectIsHoveredAsState()
                 Box(
@@ -4152,7 +4262,7 @@ internal fun ClipEditorTopBar(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回剪辑列表",
+                        contentDescription = tr("返回剪辑列表"),
                         tint = EditorColors.TextPrimary,
                         modifier = Modifier.size(16.dp),
                     )
@@ -4173,7 +4283,7 @@ internal fun ClipEditorTopBar(
                 } else {
                     val titleInteraction = remember { MutableInteractionSource() }
                     val titleHovered by titleInteraction.collectIsHoveredAsState()
-                    AppTooltip(if (canRename) "点击重命名剪辑草稿" else "") {
+                    AppTooltip(if (canRename) tr("点击重命名剪辑草稿") else "") {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
@@ -4202,7 +4312,7 @@ internal fun ClipEditorTopBar(
                             if (canRename) {
                                 Icon(
                                     imageVector = Icons.Default.Edit,
-                                    contentDescription = "重命名草稿",
+                                    contentDescription = tr("重命名草稿"),
                                     tint = if (titleHovered) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.6f),
                                     modifier = Modifier.size(12.dp),
                                 )
@@ -4262,7 +4372,7 @@ internal fun ClipEditorTopBar(
                     else -> EditorColors.Panel
                 }
                 val helpBorder = if (shortcutHelpOpen) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider
-                AppTooltip("快捷键速查表 (?)") {
+                AppTooltip(tr("快捷键速查表 (?)")) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -4301,9 +4411,9 @@ internal fun ClipEditorTopBar(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = when {
-                            exportRunning -> "导出中…"
-                            planningExport -> "准备中…"
-                            else -> "导出成片"
+                            exportRunning -> tr("导出中…")
+                            planningExport -> tr("准备中…")
+                            else -> tr("导出成片")
                         },
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -4360,12 +4470,12 @@ internal fun EditorViewToggleGroup(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         EditorViewTogglePill(
-            label = "礼物高能",
+            label = tr("礼物高能"),
             checked = showGiftHighlights,
             tooltip = when {
-                giftHighlightCount <= 0 -> "当前时间线暂无礼物高能数据（点击可预设显示状态）"
-                showGiftHighlights -> "已显示礼物高能条与高能菱形（共 $giftHighlightCount 处），点击隐藏"
-                else -> "点击显示礼物高能条与高能菱形（共 $giftHighlightCount 处）"
+                giftHighlightCount <= 0 -> tr("当前时间线暂无礼物高能数据（点击可预设显示状态）")
+                showGiftHighlights -> tr("已显示礼物高能条与高能菱形（共 {0} 处），点击隐藏", giftHighlightCount)
+                else -> tr("点击显示礼物高能条与高能菱形（共 {0} 处）", giftHighlightCount)
             },
             indicatorColor = if (showGiftHighlights) giftAccent else null,
             onToggle = onToggleGiftHighlights,
@@ -4379,12 +4489,12 @@ internal fun EditorViewToggleGroup(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             EditorViewTogglePill(
-                label = "弹幕",
+                label = tr("弹幕"),
                 checked = showDanmaku,
                 tooltip = when {
-                    danmakuCount <= 0 -> if (showDanmaku) "已开启弹幕预览与时间线密度条（当前时间线暂无弹幕）" else "已关闭弹幕预览与时间线密度条"
-                    showDanmaku -> "已显示预览弹幕与时间线密度条（共 $danmakuCount 条），点击隐藏"
-                    else -> "点击显示预览弹幕与时间线密度条（共 $danmakuCount 条）"
+                    danmakuCount <= 0 -> if (showDanmaku) tr("已开启弹幕预览与时间线密度条（当前时间线暂无弹幕）") else tr("已关闭弹幕预览与时间线密度条")
+                    showDanmaku -> tr("已显示预览弹幕与时间线密度条（共 {0} 条），点击隐藏", danmakuCount)
+                    else -> tr("点击显示预览弹幕与时间线密度条（共 {0} 条）", danmakuCount)
                 },
                 onToggle = onToggleDanmaku,
                 modifier = Modifier.testTag("toggle_danmaku"),
@@ -4403,7 +4513,7 @@ internal fun EditorViewToggleGroup(
                     settingsHovered -> EditorColors.TextPrimary
                     else -> EditorColors.TextSecondary
                 }
-                AppTooltip("弹幕样式、过滤与导出烧录入口") {
+                AppTooltip(tr("弹幕样式、过滤与导出烧录入口")) {
                     Box(
                         modifier = Modifier
                             .size(24.dp)
@@ -4422,7 +4532,7 @@ internal fun EditorViewToggleGroup(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tune,
-                            contentDescription = "弹幕样式与过滤设置",
+                            contentDescription = tr("弹幕样式与过滤设置"),
                             tint = settingsInk,
                             modifier = Modifier.size(13.dp),
                         )
@@ -4435,12 +4545,12 @@ internal fun EditorViewToggleGroup(
         Box(modifier = Modifier.padding(horizontal = 2.dp).width(0.8.dp).height(14.dp).background(EditorColors.Divider))
 
         EditorViewTogglePill(
-            label = "字幕",
+            label = tr("字幕"),
             checked = showSubtitles,
             tooltip = when {
-                subtitleCount <= 0 -> if (showSubtitles) "已开启预览画面字幕叠层（当前暂无字幕，可在左侧「剪口播」识别）" else "已隐藏预览画面字幕叠层"
-                showSubtitles -> "已显示预览画面字幕叠层（共 $subtitleCount 条），点击隐藏；样式请在右栏「属性 → 字幕弹幕」调整"
-                else -> "点击显示预览画面字幕叠层（共 $subtitleCount 条）"
+                subtitleCount <= 0 -> if (showSubtitles) tr("已开启预览画面字幕叠层（当前暂无字幕，可在左侧「剪口播」识别）") else tr("已隐藏预览画面字幕叠层")
+                showSubtitles -> tr("已显示预览画面字幕叠层（共 {0} 条），点击隐藏；样式请在右栏「属性 → 字幕弹幕」调整", subtitleCount)
+                else -> tr("点击显示预览画面字幕叠层（共 {0} 条）", subtitleCount)
             },
             onToggle = onToggleSubtitles,
             modifier = Modifier.testTag("toggle_subtitles"),
@@ -4583,12 +4693,12 @@ private fun EditorDanmakuPopover(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (burnDanmaku) "成片导出：已开启弹幕烧录" else "成片导出：未开启弹幕烧录",
+                    text = if (burnDanmaku) tr("成片导出：已开启弹幕烧录") else tr("成片导出：未开启弹幕烧录"),
                     color = EditorColors.TextSecondary,
                     fontSize = 12.sp,
                 )
                 Text(
-                    text = "导出烧录设置 →",
+                    text = tr("导出烧录设置 →"),
                     color = EditorColors.Accent,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -4609,6 +4719,7 @@ private fun SubtitleProgressBanner(
     onOpenSpeechCut: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -4625,13 +4736,13 @@ private fun SubtitleProgressBanner(
         ) {
             CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = EditorColors.Accent)
             Text(
-                text = "字幕识别 · ${progress.stage}",
+                text = tr("字幕识别 · {0}", localizeEditorSubtitleStage(language, progress.stage)),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = EditorColors.Accent,
             )
             Text(
-                text = progress.message,
+                text = localizeEditorSubtitleMessage(language, progress.message),
                 fontSize = 12.sp,
                 color = EditorColors.TextSecondary,
                 maxLines = 1,
@@ -4649,7 +4760,7 @@ private fun SubtitleProgressBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(24.dp),
             ) {
-                Text("查看剪口播", fontSize = 12.sp)
+                Text(tr("查看剪口播"), fontSize = 12.sp)
             }
             DesktopGhostButton(
                 onClick = onCancel,
@@ -4657,7 +4768,7 @@ private fun SubtitleProgressBanner(
                 contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.height(24.dp),
             ) {
-                Text("取消", fontSize = 12.sp)
+                Text(tr("取消"), fontSize = 12.sp)
             }
         }
         LinearProgressIndicator(
@@ -4703,11 +4814,12 @@ private fun ExportBanner(
     onOpenFolder: (File) -> Unit,
     onGoToExports: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val (tint, title) = when (phase) {
-        ExportPhase.RUNNING -> EditorColors.Accent to "正在导出成片"
-        ExportPhase.COMPLETED -> EditorColors.ClipStroke to "导出完成"
-        ExportPhase.FAILED -> EditorColors.Danger to "导出失败"
-        ExportPhase.CANCELLED -> EditorColors.TextSecondary to "已取消"
+        ExportPhase.RUNNING -> EditorColors.Accent to tr("正在导出成片")
+        ExportPhase.COMPLETED -> EditorColors.ClipStroke to tr("导出完成")
+        ExportPhase.FAILED -> EditorColors.Danger to tr("导出失败")
+        ExportPhase.CANCELLED -> EditorColors.TextSecondary to tr("已取消")
     }
 
     Column(
@@ -4730,7 +4842,7 @@ private fun ExportBanner(
             Text(text = title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = tint)
             if (!message.isNullOrBlank()) {
                 Text(
-                    text = message,
+                    text = localizeEditorExportMessage(language, message),
                     fontSize = 12.sp,
                     color = EditorColors.TextSecondary,
                     maxLines = 1,
@@ -4754,7 +4866,7 @@ private fun ExportBanner(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("取消", fontSize = 12.sp)
+                        Text(tr("取消"), fontSize = 12.sp)
                     }
                 }
                 ExportPhase.COMPLETED -> {
@@ -4766,7 +4878,7 @@ private fun ExportBanner(
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("打开目录", fontSize = 12.sp, maxLines = 1)
+                            Text(tr("打开目录"), fontSize = 12.sp, maxLines = 1)
                         }
                     }
                     DesktopSecondaryButton(
@@ -4776,14 +4888,14 @@ private fun ExportBanner(
                     ) {
                         Icon(Icons.Default.MovieFilter, contentDescription = null, modifier = Modifier.size(13.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("查看导出作品", fontSize = 12.sp, maxLines = 1)
+                        Text(tr("查看导出作品"), fontSize = 12.sp, maxLines = 1)
                     }
                     DesktopGhostButton(
                         onClick = onDismiss,
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("收起", fontSize = 12.sp)
+                        Text(tr("收起"), fontSize = 12.sp)
                     }
                 }
                 else -> {
@@ -4792,7 +4904,7 @@ private fun ExportBanner(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier.height(26.dp),
                     ) {
-                        Text("收起", fontSize = 12.sp)
+                        Text(tr("收起"), fontSize = 12.sp)
                     }
                 }
             }
@@ -4817,7 +4929,7 @@ internal fun ClipAiHighlightsAction(hasVideo: Boolean, onClick: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 8.dp),
         modifier = Modifier.height(30.dp),
     ) {
-        Text(availability.actionLabel, fontSize = 12.sp, maxLines = 1)
+        Text(tr(availability.actionLabel), fontSize = 12.sp, maxLines = 1)
     }
 }
 
@@ -4828,9 +4940,9 @@ private fun SaveStatusBadge(
     onSaveClick: (() -> Unit)?,
 ) {
     val label = when {
-        saveFailed -> "保存失败 · 重试"
-        dirty -> "待保存"
-        else -> "已自动保存"
+        saveFailed -> tr("保存失败 · 重试")
+        dirty -> tr("待保存")
+        else -> tr("已自动保存")
     }
     val tint = when {
         saveFailed -> EditorColors.Danger
@@ -5020,13 +5132,13 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "工作台快捷键速查",
+                        text = tr("工作台快捷键速查"),
                         color = EditorColors.TextPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "光标位于搜索框或数字输入框时，单键自动让行文字输入",
+                        text = tr("光标位于搜索框或数字输入框时，单键自动让行文字输入"),
                         color = EditorColors.TextSecondary,
                         fontSize = 12.sp,
                     )
@@ -5038,7 +5150,7 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
                 ) {
                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("关闭 (Esc)", fontSize = 12.sp)
+                    Text(tr("关闭 (Esc)"), fontSize = 12.sp)
                 }
             }
 
@@ -5056,23 +5168,23 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ShortcutHelpGroup(
-                        title = "播放与导航",
+                        title = tr("播放与导航"),
                         entries = listOf(
-                            "Space" to "播放 / 暂停预览",
-                            "J / K / L" to "倒放减速 / 暂停 / 倍速",
-                            "← / →" to "逐帧微调（±33ms）",
-                            "Shift + ← / →" to "大步快退 / 快进（±1s）",
-                            "[ / ] / ↑ / ↓" to "跳到上一 / 下一接缝",
-                            "Home / End" to "跳到开头 / 末尾",
+                            "Space" to tr("播放 / 暂停预览"),
+                            "J / K / L" to tr("倒放减速 / 暂停 / 倍速"),
+                            "← / →" to tr("逐帧微调（±33ms）"),
+                            "Shift + ← / →" to tr("大步快退 / 快进（±1s）"),
+                            "[ / ] / ↑ / ↓" to tr("跳到上一 / 下一接缝"),
+                            "Home / End" to tr("跳到开头 / 末尾"),
                         ),
                     )
                     ShortcutHelpGroup(
-                        title = "标记与视图",
+                        title = tr("标记与视图"),
                         entries = listOf(
-                            "I / O" to "设导出入点 / 出点",
-                            "Alt + X" to "清除入出点标记",
-                            "N" to "切换时间线磁吸",
-                            "Ctrl + = / - / 0" to "放大 / 缩小 / 全片适配",
+                            "I / O" to tr("设导出入点 / 出点"),
+                            "Alt + X" to tr("清除入出点标记"),
+                            "N" to tr("切换时间线磁吸"),
+                            "Ctrl + = / - / 0" to tr("放大 / 缩小 / 全片适配"),
                         ),
                     )
                 }
@@ -5081,29 +5193,68 @@ private fun EditorShortcutHelpOverlay(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ShortcutHelpGroup(
-                        title = "剪辑与片段",
+                        title = tr("剪辑与片段"),
                         entries = listOf(
-                            "S / Ctrl + B" to "在播放头处分割",
-                            "Q / W" to "裁剪至播放头左 / 右侧",
-                            "V / M" to "隐藏/启用 · 静音/恢复",
-                            "Ctrl + D" to "复制选中片段",
-                            "Ctrl + A" to "全选时间线片段",
-                            "Delete / Backspace" to "删除选中片段",
+                            "S / Ctrl + B" to tr("在播放头处分割"),
+                            "Q / W" to tr("裁剪至播放头左 / 右侧"),
+                            "V / M" to tr("隐藏/启用 · 静音/恢复"),
+                            "Ctrl + D" to tr("复制选中片段"),
+                            "Ctrl + A" to tr("全选时间线片段"),
+                            "Delete / Backspace" to tr("删除选中片段"),
                         ),
                     )
                     ShortcutHelpGroup(
-                        title = "草稿与帮助",
+                        title = tr("草稿与帮助"),
                         entries = listOf(
-                            "Ctrl + Z / Ctrl + Y" to "撤销 / 重做（含字幕/口播）",
-                            "Ctrl + S" to "立即保存草稿",
-                            "?" to "打开或关闭快捷键速查",
-                            "Esc" to "逐级退阶浮层/多选/标记或返回",
+                            "Ctrl + Z / Ctrl + Y" to tr("撤销 / 重做（含字幕/口播）"),
+                            "Ctrl + S" to tr("立即保存草稿"),
+                            "?" to tr("打开或关闭快捷键速查"),
+                            "Esc" to tr("逐级退阶浮层/多选/标记或返回"),
                         ),
                     )
                 }
             }
         }
     }
+}
+
+private val EXPORT_SEG_PROBLEM_REGEX = Regex("""^第 (\d+) 段：(.+)$""")
+private val EXPORT_USING_ENC_REGEX = Regex("""^使用 (.+) 编码导出$""")
+private val EXPORT_FALLBACK_ENC_REGEX = Regex("""^(.+) 不可用，切换 (.+) 重试$""")
+private val EXPORT_TIMEOUT_REGEX = Regex("""^导出超时：任务运行超过 (\d+) 分钟$""")
+private val EXPORT_DONE_NOTES_REGEX = Regex("""^已完成（(.+)）$""")
+
+private fun localizeEditorExportMessage(language: AppLanguage, raw: String): String {
+    if (raw.isBlank() || language == AppLanguage.ZH_CN) return raw
+    EXPORT_SEG_PROBLEM_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "第 {0} 段：{1}",
+            m.groupValues[1],
+            I18nCatalog.tr(language, m.groupValues[2]),
+        )
+    }
+    EXPORT_USING_ENC_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "使用 {0} 编码导出", m.groupValues[1])
+    }
+    EXPORT_FALLBACK_ENC_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(
+            language,
+            "{0} 不可用，切换 {1} 重试",
+            I18nCatalog.tr(language, m.groupValues[1]),
+            m.groupValues[2],
+        )
+    }
+    EXPORT_TIMEOUT_REGEX.matchEntire(raw)?.let { m ->
+        return I18nCatalog.format(language, "导出超时：任务运行超过 {0} 分钟", m.groupValues[1])
+    }
+    EXPORT_DONE_NOTES_REGEX.matchEntire(raw)?.let { m ->
+        val translatedNotes = m.groupValues[1].split("；").joinToString(" · ") { part ->
+            localizeEditorExportMessage(language, part.trim())
+        }
+        return I18nCatalog.format(language, "已完成（{0}）", translatedNotes)
+    }
+    return I18nCatalog.tr(language, raw)
 }
 
 @Composable

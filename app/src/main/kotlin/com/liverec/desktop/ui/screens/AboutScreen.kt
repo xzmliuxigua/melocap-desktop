@@ -52,6 +52,10 @@ import com.liverec.desktop.ui.components.WatermelonLogo
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -72,6 +76,8 @@ import org.jetbrains.skia.Image as SkiaImage
  */
 @Composable
 fun AboutScreen(onOpenUsage: () -> Unit) {
+    val language = LocalAppLanguage.current
+    val appStrings = LocalAppStrings.current
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
@@ -105,11 +111,11 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
                 is UpdateCheckResult.AlreadyLatest -> {
                     statusIsError = false
-                    statusMessage = "当前已是最新版本 (v${AppVersion.NAME})"
+                    statusMessage = I18nCatalog.format(language, "当前已是最新版本 (v{0})", AppVersion.NAME)
                 }
                 is UpdateCheckResult.Failed -> {
                     statusIsError = true
-                    statusMessage = "检查更新失败：${result.reason}"
+                    statusMessage = I18nCatalog.format(language, "检查更新失败：{0}", result.reason)
                 }
             }
         }
@@ -117,8 +123,8 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         DesktopTopBar(
-            title = "关于西瓜录制",
-            subtitle = "MeloCap · 纯粹、无声、7x24 小时可靠录制",
+            title = tr("关于西瓜录制"),
+            subtitle = tr("MeloCap · 纯粹、无声、7x24 小时可靠录制"),
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         Box(
@@ -163,7 +169,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "西瓜录制 · MeloCap",
+                                text = tr("西瓜录制 · MeloCap"),
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AppleColors.LabelPrimary,
@@ -182,7 +188,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                             )
                         }
                         Text(
-                            text = "多平台无人值守直播录制与离线剪辑工作台",
+                            text = tr("多平台无人值守直播录制与离线剪辑工作台"),
                             fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                         )
@@ -242,14 +248,14 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "本应用由 ${Author.NAME} 制作",
+                            text = tr("本应用由 {0} 制作", Author.NAME),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AppleColors.LabelPrimary,
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "B站个人主页：space.bilibili.com/1366321010",
+                            text = tr("B站个人主页：space.bilibili.com/1366321010"),
                             fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                         )
@@ -260,7 +266,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "访问主页",
+                            text = tr("访问主页"),
                             fontSize = 12.sp,
                             color = AppleColors.Accent,
                             fontWeight = FontWeight.Medium,
@@ -303,13 +309,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         )
                         Column {
                             Text(
-                                text = "使用方法与排坑指南",
+                                text = tr("使用方法与排坑指南"),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = AppleColors.LabelPrimary,
                             )
                             Text(
-                                text = "7x24 小时无人值守挂机必看注意事项与故障自查",
+                                text = tr("7x24 小时无人值守挂机必看注意事项与故障自查"),
                                 fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                             )
@@ -343,20 +349,20 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "声明与使用规范",
+                        text = tr("声明与使用规范"),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = AppleColors.LabelPrimary,
                     )
                 }
                 Text(
-                    text = DISCLAIMER_TEXT,
+                    text = appStrings.onboardingCard1Body.ifBlank { DISCLAIMER_TEXT },
                     fontSize = 12.sp,
                     color = AppleColors.LabelSecondary,
                     lineHeight = 18.sp,
                 )
                 Text(
-                    text = "录制期间程序会通过 Windows API 阻止系统进入睡眠（屏幕仍可息屏），保证长时间后台挂机连续录制不中断。长时间录制建议保持电脑通电与网络稳定。",
+                    text = tr("录制期间程序会通过 Windows API 阻止系统进入睡眠（屏幕仍可息屏），保证长时间后台挂机连续录制不中断。长时间录制建议保持电脑通电与网络稳定。"),
                     fontSize = 12.sp,
                     color = AppleColors.LabelSecondary,
                     lineHeight = 18.sp,
@@ -373,8 +379,8 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AboutPropertyRow("应用版本", AppVersion.NAME)
-                    AboutPropertyRow("架构与规范", "GOP 关键帧对齐 · 时间戳归零 · 双端协议契约一致")
+                    AboutPropertyRow(tr("应用版本"), AppVersion.NAME)
+                    AboutPropertyRow(tr("架构与规范"), tr("GOP 关键帧对齐 · 时间戳归零 · 双端协议契约一致"))
                 }
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
@@ -388,12 +394,12 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("检查云端更新", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
+                        Text(tr("检查云端更新"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = AppleColors.LabelPrimary)
                         statusMessage?.let { message ->
                             Spacer(Modifier.height(6.dp))
                             com.liverec.desktop.ui.components.DesktopStatusBadge(
                                 com.liverec.desktop.ui.components.DesktopStatusModel(
-                                    if (statusIsError) "检查失败" else "已检查",
+                                    if (statusIsError) tr("检查失败") else tr("已检查"),
                                     if (statusIsError) com.liverec.desktop.ui.components.DesktopStatusTone.Critical else com.liverec.desktop.ui.components.DesktopStatusTone.Good,
                                     if (statusIsError) Icons.Default.Error else Icons.Default.CheckCircle,
                                 ))
@@ -408,11 +414,11 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         if (isCheckingUpdate) {
                             CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("检查中…", fontSize = 12.sp)
+                            Text(tr("检查中…"), fontSize = 12.sp)
                         } else {
                             Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("检查新版本", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(tr("检查新版本"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -434,7 +440,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
-                            text = "录播存储根目录",
+                            text = tr("录播存储根目录"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = AppleColors.LabelPrimary,
@@ -452,7 +458,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     ) {
                         Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("打开文件夹", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                        Text(tr("打开文件夹"), fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
 
@@ -468,7 +474,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(
-                            text = "剪辑工程库目录",
+                            text = tr("剪辑工程库目录"),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = AppleColors.LabelPrimary,
@@ -486,7 +492,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     ) {
                         Icon(imageVector = Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = AppleColors.LabelPrimary)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("打开文件夹", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+                        Text(tr("打开文件夹"), fontSize = 12.sp, color = AppleColors.LabelPrimary)
                     }
                 }
 
@@ -500,13 +506,13 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "运行时环境",
+                        text = tr("运行时环境"),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppleColors.LabelPrimary,
                     )
                     Text(
-                        text = "Java ${System.getProperty("java.version")} · Skia GPU 加速",
+                        text = tr("Java {0} · Skia GPU 加速", System.getProperty("java.version")),
                         fontSize = 12.sp,
                         style = TabularNumberStyle,
                         color = AppleColors.LabelSecondary,

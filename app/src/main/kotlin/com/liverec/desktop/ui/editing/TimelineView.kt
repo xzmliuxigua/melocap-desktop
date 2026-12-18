@@ -137,6 +137,9 @@ import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -1092,25 +1095,25 @@ private fun TimelineToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-            ToolIcon(Icons.AutoMirrored.Filled.Undo, "撤销 (Ctrl+Z)", canUndo, onUndo)
-            ToolIcon(Icons.AutoMirrored.Filled.Redo, "重做 (Ctrl+Y)", canRedo, onRedo)
-            ToolIcon(Icons.Default.Save, "保存草稿 (Ctrl+S)", true, onQuickSave)
+            ToolIcon(Icons.AutoMirrored.Filled.Undo, tr("撤销 (Ctrl+Z)"), canUndo, onUndo)
+            ToolIcon(Icons.AutoMirrored.Filled.Redo, tr("重做 (Ctrl+Y)"), canRedo, onRedo)
+            ToolIcon(Icons.Default.Save, tr("保存草稿 (Ctrl+S)"), true, onQuickSave)
             Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-            ToolIcon(Icons.Default.ContentCut, "在播放头处分割 (S)", canSplit, onSplit)
-            ToolIcon(Icons.Default.Delete, "删除选中片段 (Delete)", hasSelection, onDelete)
+            ToolIcon(Icons.Default.ContentCut, tr("在播放头处分割 (S)"), canSplit, onSplit)
+            ToolIcon(Icons.Default.Delete, tr("删除选中片段 (Delete)"), hasSelection, onDelete)
             if (onTrimLeftToPlayhead != null) {
-                ToolIcon(Icons.Default.FirstPage, "裁剪至播放头左侧 (Q)", canTrimLeft, onTrimLeftToPlayhead)
+                ToolIcon(Icons.Default.FirstPage, tr("裁剪至播放头左侧 (Q)"), canTrimLeft, onTrimLeftToPlayhead)
             }
             if (onTrimRightToPlayhead != null) {
-                ToolIcon(Icons.AutoMirrored.Filled.LastPage, "裁剪至播放头右侧 (W)", canTrimRight, onTrimRightToPlayhead)
+                ToolIcon(Icons.AutoMirrored.Filled.LastPage, tr("裁剪至播放头右侧 (W)"), canTrimRight, onTrimRightToPlayhead)
             }
             if (onFreezeFrame != null) {
-                ToolIcon(Icons.Default.PhotoCamera, "在播放头定格 (3s)", hasSelection, onFreezeFrame)
+                ToolIcon(Icons.Default.PhotoCamera, tr("在播放头定格 (3s)"), hasSelection, onFreezeFrame)
             }
             if (onToggleReverse != null) {
                 ToolIcon(
                     icon = Icons.Default.Replay,
-                    description = if (selectedReversed) "关闭视频倒放" else "开启视频倒放",
+                    description = if (selectedReversed) tr("关闭视频倒放") else tr("开启视频倒放"),
                     enabled = selectedIsVideo,
                     onClick = { onToggleReverse(selectedIndex) },
                     active = selectedIsVideo && selectedReversed,
@@ -1120,7 +1123,7 @@ private fun TimelineToolbar(
             if (toggleDisableHandler != null) {
                 ToolIcon(
                     icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    description = if (selectedDisabled) "启用选中片段 (V)" else "隐藏选中片段 (V)",
+                    description = if (selectedDisabled) tr("启用选中片段 (V)") else tr("隐藏选中片段 (V)"),
                     enabled = hasSelection,
                     onClick = toggleDisableHandler,
                     active = hasSelection && selectedDisabled,
@@ -1130,55 +1133,55 @@ private fun TimelineToolbar(
 
             if (onMarkIn != null) {
                 TimelineToolChip(
-                    label = "设入点",
+                    label = tr("设入点"),
                     checked = markInMs != null,
                     onClick = onMarkIn,
                     action = true,
-                    tooltip = markInMs?.let { "入点 ${TimelineMetrics.formatRulerLabel(it)} (I)" } ?: "将播放头设为导出区间入点 (I)",
+                    tooltip = markInMs?.let { tr("入点 {0} (I)", TimelineMetrics.formatRulerLabel(it)) } ?: tr("将播放头设为导出区间入点 (I)"),
                 )
             }
             if (onMarkOut != null) {
                 TimelineToolChip(
-                    label = "设出点",
+                    label = tr("设出点"),
                     checked = markOutMs != null,
                     onClick = onMarkOut,
                     action = true,
-                    tooltip = markOutMs?.let { "出点 ${TimelineMetrics.formatRulerLabel(it)} (O)" } ?: "将播放头设为导出区间出点 (O)",
+                    tooltip = markOutMs?.let { tr("出点 {0} (O)", TimelineMetrics.formatRulerLabel(it)) } ?: tr("将播放头设为导出区间出点 (O)"),
                 )
             }
             val hasValidMarkedRange = markInMs != null && markOutMs != null && markOutMs > markInMs
             if (hasValidMarkedRange && onExtractRange != null) {
                 TimelineToolChip(
-                    label = "提取区间",
+                    label = tr("提取区间"),
                     checked = false,
                     onClick = onExtractRange,
                     action = true,
-                    tooltip = "将标记区间提取成新的草稿时间线",
+                    tooltip = tr("将标记区间提取成新的草稿时间线"),
                 )
             }
             if ((markInMs != null || markOutMs != null) && onClearMarks != null) {
                 TimelineToolChip(
-                    label = "清区间",
+                    label = tr("清区间"),
                     checked = false,
                     onClick = onClearMarks,
                     action = true,
-                    tooltip = "清除入点与出点标记 (Alt+X)",
+                    tooltip = tr("清除入点与出点标记 (Alt+X)"),
                 )
             }
             Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
 
             TimelineToolChip(
-                label = "磁吸",
+                label = tr("磁吸"),
                 checked = magnetEnabled,
                 onClick = onToggleMagnet,
-                tooltip = "磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭，N 键切换）",
+                tooltip = tr("磁吸：拖动播放头、片段与裁剪边缘时对齐接缝（按住 Alt 拖动临时关闭，N 键切换）"),
             )
             TimelineToolChip(
-                label = "适配",
+                label = tr("适配"),
                 checked = false,
                 onClick = onFit,
                 action = true,
-                tooltip = "适配：在视口中显示完整剪辑时间线 (Ctrl+0)",
+                tooltip = tr("适配：在视口中显示完整剪辑时间线 (Ctrl+0)"),
             )
             }
         }
@@ -1336,6 +1339,7 @@ private fun GiftMarkerStrip(
     modifier: Modifier = Modifier,
 ) {
     if (totalMillis <= 0L || markers.isEmpty()) return
+    val language = LocalAppLanguage.current
     val density = LocalDensity.current
     val markerColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
     val maxChipWidth = 112.dp
@@ -1352,13 +1356,11 @@ private fun GiftMarkerStrip(
         markers.forEach { marker ->
             key(marker.id) {
                 val amount = GiftBannerLogic.formatYuan(marker.totalYuan).removePrefix("¥")
+                val rangeText = "${TimelineMetrics.formatRulerLabel(marker.clipStartMs)} – ${TimelineMetrics.formatRulerLabel(marker.clipEndMs)}"
                 val tooltip = buildString {
                     append(marker.title)
                     if (marker.subtitle.isNotBlank()) append("\n").append(marker.subtitle)
-                    append("\n推荐区间：")
-                    append(TimelineMetrics.formatRulerLabel(marker.clipStartMs))
-                    append(" – ")
-                    append(TimelineMetrics.formatRulerLabel(marker.clipEndMs))
+                    append("\n").append(I18nCatalog.format(language, "推荐区间：{0}", rangeText))
                 }
                 Box(
                     modifier = Modifier
@@ -1382,10 +1384,10 @@ private fun GiftMarkerStrip(
                             items = {
                                 buildList {
                                     if (onMarkerClick != null) {
-                                        add(ContextMenuItem("定位到此处") { onMarkerClick(marker) })
+                                        add(ContextMenuItem(I18nCatalog.tr(language, "定位到此处")) { onMarkerClick(marker) })
                                     }
                                     if (onApplyRange != null) {
-                                        add(ContextMenuItem("套用高光区间到导出（不改草稿）") { onApplyRange(marker) })
+                                        add(ContextMenuItem(I18nCatalog.tr(language, "套用高光区间到导出（不改草稿）")) { onApplyRange(marker) })
                                     }
                                 }
                             },
@@ -1449,7 +1451,7 @@ private fun TrackHead(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "时间刻度",
+                    text = tr("时间刻度"),
                     color = EditorColors.TextSecondary,
                     fontSize = 10.5.sp,
                     maxLines = 1,
@@ -1468,7 +1470,7 @@ private fun TrackHead(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "弹幕高能",
+                        text = tr("弹幕高能"),
                         color = EditorColors.Accent.copy(alpha = 0.90f),
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -1489,7 +1491,7 @@ private fun TrackHead(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
-                        text = "礼物打点",
+                        text = tr("礼物打点"),
                         color = giftColor,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -1509,7 +1511,7 @@ private fun TrackHead(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = if (showGiftMarkerTrack) "主轨 · 高能" else "主轨",
+                    text = if (showGiftMarkerTrack) tr("主轨 · 高能") else tr("主轨"),
                     color = if (showGiftMarkerTrack) giftColor else EditorColors.TextPrimary,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -1517,7 +1519,7 @@ private fun TrackHead(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "$segmentCount 段",
+                    text = tr("{0} 段", segmentCount),
                     color = EditorColors.TextSecondary,
                     fontSize = 12.sp,
                     style = TabularNumberStyle,
@@ -1748,6 +1750,7 @@ private fun TrackContent(
     canTrimRight: Boolean = false,
 ) {
     val density = LocalDensity.current
+    val language = LocalAppLanguage.current
 
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var resizingIndex by remember { mutableIntStateOf(-1) }
@@ -1883,7 +1886,7 @@ private fun TrackContent(
     ) {
         if (segments.isEmpty()) {
             Text(
-                text = if (emptyDropHighlight) "松手添加到时间线" else "把左边的素材拖到这里，或双击素材 / 点击「+」添加到时间线",
+                text = if (emptyDropHighlight) tr("松手添加到时间线") else tr("把左边的素材拖到这里，或双击素材 / 点击「+」添加到时间线"),
                 color = if (emptyDropHighlight) {
                     if (externalDropSnapped) EditorColors.SnapGuide else EditorColors.Accent
                 } else {
@@ -2013,7 +2016,7 @@ private fun TrackContent(
                                     val latest = segmentsState.value
                                     if (index !in latest.indices) emptyList() else buildList {
                                         val rightClickMs = lastRightClickTimeMs
-                                        add(ContextMenuItem("跳到此处") {
+                                        add(ContextMenuItem(I18nCatalog.tr(language, "跳到此处")) {
                                             val currentSegments = segmentsState.value
                                             if (index in currentSegments.indices) {
                                                 currentOnSelectWithModifiers?.invoke(index, false, false) ?: currentOnSelect(index)
@@ -2023,13 +2026,13 @@ private fun TrackContent(
                                                 currentOnSeek(targetMs, false)
                                             }
                                         })
-                                        add(ContextMenuItem("选择片段") {
+                                        add(ContextMenuItem(I18nCatalog.tr(language, "选择片段")) {
                                             currentOnSelectWithModifiers?.invoke(index, false, false) ?: currentOnSelect(index)
                                         })
                                         val splitTargetMs = rightClickMs ?: currentReadPlayheadMs()
                                         val canSplitAtRightClick = rightClickMs != null && canSplitAt(latest, rightClickMs)
                                         if (canSplitAtRightClick) {
-                                            add(ContextMenuItem("在此处分割 (S)") {
+                                            add(ContextMenuItem(I18nCatalog.tr(language, "在此处分割 (S)")) {
                                                 val handler = currentOnSplitAtMillis
                                                 if (handler != null) {
                                                     handler(rightClickMs!!)
@@ -2039,43 +2042,43 @@ private fun TrackContent(
                                                 }
                                             })
                                         } else if (currentCanSplit || index == selectedIndex) {
-                                            add(ContextMenuItem("在播放头处分割 (S)") { currentOnSplit() })
+                                            add(ContextMenuItem(I18nCatalog.tr(language, "在播放头处分割 (S)")) { currentOnSplit() })
                                         }
                                         val segNow = latest[index]
                                         if (currentCanTrimLeft) {
                                             currentOnTrimLeft?.let { trimLeft ->
-                                                add(ContextMenuItem("裁剪至播放头左侧 (Q)") { trimLeft() })
+                                                add(ContextMenuItem(I18nCatalog.tr(language, "裁剪至播放头左侧 (Q)")) { trimLeft() })
                                             }
                                         }
                                         if (currentCanTrimRight) {
                                             currentOnTrimRight?.let { trimRight ->
-                                                add(ContextMenuItem("裁剪至播放头右侧 (W)") { trimRight() })
+                                                add(ContextMenuItem(I18nCatalog.tr(language, "裁剪至播放头右侧 (W)")) { trimRight() })
                                             }
                                         }
                                         currentOnFreeze?.let { freeze ->
-                                            add(ContextMenuItem("在播放头定格 (3s)") {
+                                            add(ContextMenuItem(I18nCatalog.tr(language, "在播放头定格 (3s)")) {
                                                 currentOnSelect(index)
                                                 freeze()
                                             })
                                         }
                                         currentOnSetMarksToSegment?.let { setRange ->
-                                            add(ContextMenuItem("设为入出点区间") { setRange(index) })
+                                            add(ContextMenuItem(I18nCatalog.tr(language, "设为入出点区间")) { setRange(index) })
                                         }
                                         currentOnDuplicate?.let { duplicate ->
-                                            add(ContextMenuItem("复制片段副本 (Ctrl+D)") { duplicate(index) })
+                                            add(ContextMenuItem(I18nCatalog.tr(language, "复制片段副本 (Ctrl+D)")) { duplicate(index) })
                                         }
                                         if (segNow is ClipSegment.Video) {
                                             currentOnToggleReverse?.let { toggleReverse ->
-                                                add(ContextMenuItem(if (segNow.reversed) "关闭倒放" else "开启倒放") { toggleReverse(index) })
+                                                add(ContextMenuItem(if (segNow.reversed) I18nCatalog.tr(language, "关闭倒放") else I18nCatalog.tr(language, "开启倒放")) { toggleReverse(index) })
                                             }
                                             currentOnToggleMute?.let { toggleMute ->
-                                                add(ContextMenuItem(if (segNow.muted) "取消静音 (M)" else "静音片段 (M)") { toggleMute(index) })
+                                                add(ContextMenuItem(if (segNow.muted) I18nCatalog.tr(language, "取消静音 (M)") else I18nCatalog.tr(language, "静音片段 (M)")) { toggleMute(index) })
                                             }
                                         }
                                         currentOnToggleDisable?.let { toggleDisable ->
-                                            add(ContextMenuItem(if (segNow.disabled) "启用片段 (V)" else "隐藏片段 (V)") { toggleDisable(index) })
+                                            add(ContextMenuItem(if (segNow.disabled) I18nCatalog.tr(language, "启用片段 (V)") else I18nCatalog.tr(language, "隐藏片段 (V)")) { toggleDisable(index) })
                                         }
-                                        add(ContextMenuItem("删除片段") {
+                                        add(ContextMenuItem(I18nCatalog.tr(language, "删除片段")) {
                                             val currentSegments = segmentsState.value
                                             if (index in currentSegments.indices) {
                                                 currentOnSelect(index)
@@ -2552,7 +2555,7 @@ private fun ClipBlock(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "第 ${index + 1} 段",
+                        text = tr("第 {0} 段", index + 1),
                         color = if (selected) EditorColors.TextPrimary else EditorColors.TextSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -2562,7 +2565,7 @@ private fun ClipBlock(
                     if (width >= 82.dp) {
                         if (disabled) {
                             Text(
-                                text = "已隐藏",
+                                text = tr("已隐藏"),
                                 color = EditorColors.Danger,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2570,7 +2573,7 @@ private fun ClipBlock(
                             )
                         } else if (reversed) {
                             Text(
-                                text = "倒放",
+                                text = tr("倒放"),
                                 color = EditorColors.Accent,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2578,7 +2581,7 @@ private fun ClipBlock(
                             )
                         } else if (muted) {
                             Text(
-                                text = "静音",
+                                text = tr("静音"),
                                 color = EditorColors.TextSecondary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -3119,6 +3122,7 @@ private fun SnapGuideOverlay(
     rulerHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val language = LocalAppLanguage.current
     val snapColor = EditorColors.SnapGuide
     val labelBg = EditorColors.OverlaySurface
     val outlineColor = EditorColors.Background
@@ -3132,7 +3136,7 @@ private fun SnapGuideOverlay(
             fontFeatureSettings = "tnum",
         )
     }
-    val labelCache = remember(measurer, labelStyle) {
+    val labelCache = remember(measurer, labelStyle, language) {
         object : LinkedHashMap<Long, TextLayoutResult>(64, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, TextLayoutResult>?): Boolean =
                 size > 64
@@ -3180,7 +3184,7 @@ private fun SnapGuideOverlay(
 
         // 导引线顶端旁极简时间码小标签（自动防越右边界）
         val layout = labelCache[guideMs]
-            ?: measurer.measure("吸附 ${TimelineMetrics.formatSnapGuideTime(guideMs)}", labelStyle)
+            ?: measurer.measure(I18nCatalog.format(language, "吸附 {0}", TimelineMetrics.formatSnapGuideTime(guideMs)), labelStyle)
                 .also { labelCache[guideMs] = it }
         val padX = 5.dp.toPx()
         val padY = 2.dp.toPx()

@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.RemoteUpdateInfo
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
@@ -38,7 +39,7 @@ fun UpdateDialog(
                 onDismiss()
             }
         },
-        title = updateInfo.title.ifBlank { "发现全新版本" },
+        title = updateInfo.title.ifBlank { tr("发现全新版本") },
         width = 440.dp,
         showCloseButton = !updateInfo.forceUpdate,
         dismissOnClickOutside = !updateInfo.forceUpdate,
@@ -54,13 +55,13 @@ fun UpdateDialog(
                     }
                 },
             ) {
-                Text("去看看新视频", fontFamily = DesktopFontFamily)
+                Text(tr("去看看新视频"), fontFamily = DesktopFontFamily)
             }
         },
         dismissButton = if (!updateInfo.forceUpdate) {
             {
                 DesktopSecondaryButton(onClick = onDismiss) {
-                    Text("稍后提醒", fontFamily = DesktopFontFamily)
+                    Text(tr("稍后提醒"), fontFamily = DesktopFontFamily)
                 }
             }
         } else {
@@ -78,7 +79,7 @@ fun UpdateDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "最新版本：${updateInfo.versionName}",
+                    text = tr("最新版本：{0}", updateInfo.versionName),
                     style = TabularNumberStyle,
                     fontFamily = DesktopFontFamily,
                     fontSize = 12.sp,
@@ -89,7 +90,7 @@ fun UpdateDialog(
         }
         Text(
             text = updateInfo.message.ifBlank {
-                "发现新版本，快去看看最新介绍视频和获取方式吧！"
+                tr("发现新版本，快去看看最新介绍视频和获取方式吧！")
             },
             fontFamily = DesktopFontFamily,
             fontSize = 13.sp,

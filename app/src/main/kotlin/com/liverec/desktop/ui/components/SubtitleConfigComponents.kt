@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -91,12 +92,12 @@ internal fun SubtitleSubPageHeader(
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
+                contentDescription = tr("返回"),
                 modifier = Modifier.size(15.dp),
                 tint = AppleColors.LabelPrimary,
             )
             Spacer(Modifier.width(4.dp))
-            Text("返回", fontSize = 12.sp, color = AppleColors.LabelPrimary)
+            Text(tr("返回"), fontSize = 12.sp, color = AppleColors.LabelPrimary)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -344,7 +345,7 @@ internal fun SubtitleEngineTile(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (inUse) {
-                    SubtitlePillBadge(text = "当前", tint = AppleColors.SystemGreen)
+                    SubtitlePillBadge(text = tr("当前"), tint = AppleColors.SystemGreen)
                 }
             }
             Text(
@@ -440,7 +441,7 @@ internal fun SubtitleSecretField(
                 ) {
                     Icon(
                         imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (revealed) "隐藏密钥" else "显示密钥",
+                        contentDescription = if (revealed) tr("隐藏密钥") else tr("显示密钥"),
                         tint = AppleColors.LabelSecondary,
                         modifier = Modifier.size(16.dp),
                     )

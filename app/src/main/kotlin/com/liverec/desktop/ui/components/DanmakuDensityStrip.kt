@@ -57,6 +57,8 @@ import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
 import com.liverec.desktop.danmaku.densityBucketsFor
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import java.util.Locale
@@ -364,13 +366,20 @@ private fun DanmakuDensityInteractionLayer(
             color = tooltipTextColor,
         )
     }
-    val hoverLabel = remember(hoverMarker, hoverBucket, onGiftMarkerClip != null) {
+    val language = LocalAppLanguage.current
+    val hoverLabel = remember(hoverMarker, hoverBucket, onGiftMarkerClip != null, language) {
         val marker = hoverMarker
         if (marker != null) {
-            "${formatClock(marker.atMillis)} · ${marker.title}\n${marker.subtitle} · 点击定位" +
-                if (onGiftMarkerClip != null) " · 右键切高光" else ""
+            val base = I18nCatalog.format(
+                language,
+                "{0} · {1}\n{2} · 点击定位",
+                formatClock(marker.atMillis),
+                marker.title,
+                marker.subtitle,
+            )
+            if (onGiftMarkerClip != null) I18nCatalog.format(language, "{0} · 右键切高光", base) else base
         } else {
-            hoverBucket?.let { "${formatClock(it.startMillis)} · ${it.count} 条" }
+            hoverBucket?.let { I18nCatalog.format(language, "{0} · {1} 条", formatClock(it.startMillis), it.count) }
         }
     }
     val tooltipBoundsWidthPx = if (visibleWidthPx != null) minOf(visibleWidthPx, widthPx) else widthPx
@@ -391,7 +400,7 @@ private fun DanmakuDensityInteractionLayer(
         val marker = hoverMarker
         val clip = onGiftMarkerClip
         if (marker != null && clip != null) {
-            listOf(ContextMenuItem("按此切高光") { clip(marker) })
+            listOf(ContextMenuItem(I18nCatalog.tr(language, "按此切高光")) { clip(marker) })
         } else {
             emptyList()
         }

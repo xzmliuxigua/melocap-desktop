@@ -134,6 +134,7 @@ import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.luminous3dCard
 import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.i18n.EditingStrings
 import com.liverec.desktop.ui.i18n.LocalAppStrings
@@ -756,7 +757,12 @@ internal fun EditingProjectCard(
                     .fillMaxWidth()
                     .testTag("editing-project-card:${entry.id}")
                     .desktopPressScale(cardInteraction, targetScale = 0.988f)
-                    .appleCardSurface(AppDimens.RadiusCard)
+                    .luminous3dCard(
+                        shape = AppDimens.RadiusCard,
+                        accentColor = if (isRunningExport) StatusColors.Live else AppleColors.Accent,
+                        selected = cardFocused || menuExpanded,
+                        allowMotion = !isWindowResizing,
+                    )
                     .then(hoverOutlineModifier)
                     .onFocusChanged { cardFocused = it.isFocused }
                     .hoverable(cardInteraction)

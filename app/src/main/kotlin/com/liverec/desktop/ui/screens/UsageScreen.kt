@@ -21,6 +21,10 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.StatusColors
@@ -36,11 +40,12 @@ import com.liverec.desktop.ui.theme.StatusColors
  */
 @Composable
 fun UsageScreen(onBack: () -> Unit) {
+    val language = LocalAppLanguage.current
     val scrollState = rememberScrollState()
     Column(modifier = Modifier.fillMaxSize()) {
         DesktopTopBar(
-            title = "使用方法",
-            subtitle = "排查指南与录制须知",
+            title = tr("使用方法"),
+            subtitle = tr("排查指南与录制须知"),
             onBack = onBack,
         )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -58,15 +63,14 @@ fun UsageScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Text(
-                        text = "它替你盯着几个直播间：谁开播就自动录下来，下播自动收尾，" +
-                            "录完的文件都在「录播媒体库」。下面八节按「踩到的概率」排。",
+                        text = tr("它替你盯着几个直播间：谁开播就自动录下来，下播自动收尾，录完的文件都在「录播媒体库」。下面八节按「踩到的概率」排。"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppleColors.LabelSecondary,
                     )
 
-                    usageSections().forEachIndexed { index, section ->
+                    usageSections(language).forEachIndexed { index, section ->
                         Text(
-                            "${index + 1}、${section.title}",
+                            tr("{0}、{1}", index + 1, section.title),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 8.dp),
@@ -89,7 +93,7 @@ fun UsageScreen(onBack: () -> Unit) {
                     }
 
                     Text(
-                        "作者：西瓜录制 Desktop",
+                        tr("作者：西瓜录制 Desktop"),
                         style = MaterialTheme.typography.bodySmall,
                         color = AppleColors.LabelTertiary,
                         modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
@@ -110,14 +114,23 @@ data class UsageSection(val title: String, val body: List<String>)
 private const val NOTICE_SECTION_INDEX = 3
 
 /**
- * 八节。文案全部写在这里，不放字符串资源 —— 和项目现有做法一致。
+ * 八节。文案全部写在这里，并通过 [I18nCatalog] 映射到 9 种界面语言。
  *
  * 几句话是刻意这么写的：
  * - 第一节必须明说「不会有任何提示」。这是用户唯一无法自救的失败方式
  * - 第四节必须点到 FLV 与播放器
  * - 第六节**不许**写「选原画就是原画」。给哪一档由房间自己公布的档位决定
  */
-fun usageSections(): List<UsageSection> = listOf(
+fun usageSections(): List<UsageSection> = usageSections(AppLanguage.ZH_CN)
+
+fun usageSections(language: AppLanguage): List<UsageSection> = RAW_USAGE_SECTIONS.map { section ->
+    UsageSection(
+        title = I18nCatalog.tr(language, section.title),
+        body = section.body.map { I18nCatalog.tr(language, it) },
+    )
+}
+
+private val RAW_USAGE_SECTIONS: List<UsageSection> = listOf(
     UsageSection(
         title = "后台守护（最重要）",
         body = listOf(

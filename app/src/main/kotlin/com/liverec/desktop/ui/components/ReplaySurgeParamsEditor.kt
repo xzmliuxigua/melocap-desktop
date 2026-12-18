@@ -37,6 +37,9 @@ import com.liverec.desktop.data.SWITCH_OFF
 import com.liverec.desktop.data.SWITCH_ON
 import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.data.formatReplaySurgeParamsSummary
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
@@ -53,9 +56,9 @@ fun ReplaySurgeParamsEditor(
     canReset: Boolean,
     tagPrefix: String,
     modifier: Modifier = Modifier,
-    headerTitle: String = "触发条件参数",
+    headerTitle: String = tr("触发条件参数"),
     headerSubtitle: String? = null,
-    resetLabel: String = "恢复默认",
+    resetLabel: String = tr("恢复默认"),
     framed: Boolean = false,
 ) {
     val clean = remember(params) { params.sanitized() }
@@ -112,9 +115,9 @@ fun ReplaySurgeParamsEditor(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.7.dp)
 
         ReplaySurgeParamSliderRow(
-            label = "统计时间窗",
-            readout = "${clean.windowSeconds} 秒",
-            helper = "统计几秒内突然刷屏",
+            label = tr("统计时间窗"),
+            readout = tr("{0} 秒", clean.windowSeconds),
+            helper = tr("统计几秒内突然刷屏"),
             value = clean.windowSeconds.toFloat(),
             valueRange = MonitorConfig.MIN_REPLAY_SURGE_WINDOW_SECONDS.toFloat()..
                 MonitorConfig.MAX_REPLAY_SURGE_WINDOW_SECONDS.toFloat(),
@@ -123,7 +126,7 @@ fun ReplaySurgeParamsEditor(
             },
             sliderTag = "$tagPrefix-window-slider",
             decimals = 0,
-            unitSuffix = "秒",
+            unitSuffix = tr("秒"),
             numericStep = 1.0,
             onCommitNumeric = { v ->
                 onChange(clean.copy(windowSeconds = v.roundToInt()).sanitized())
@@ -131,9 +134,9 @@ fun ReplaySurgeParamsEditor(
         )
 
         ReplaySurgeParamSliderRow(
-            label = "最少弹幕条数",
-            readout = "${clean.minBurstCount} 条",
-            helper = "这段时间至少刷满多少条才触发",
+            label = tr("最少弹幕条数"),
+            readout = tr("{0} 条", clean.minBurstCount),
+            helper = tr("这段时间至少刷满多少条才触发"),
             value = clean.minBurstCount.toFloat(),
             valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_BURST_COUNT.toFloat()..
                 MonitorConfig.MAX_REPLAY_SURGE_MIN_BURST_COUNT.toFloat(),
@@ -142,7 +145,7 @@ fun ReplaySurgeParamsEditor(
             },
             sliderTag = "$tagPrefix-burst-slider",
             decimals = 0,
-            unitSuffix = "条",
+            unitSuffix = tr("条"),
             numericStep = 1.0,
             onCommitNumeric = { v ->
                 onChange(clean.copy(minBurstCount = v.roundToInt()).sanitized())
@@ -150,9 +153,9 @@ fun ReplaySurgeParamsEditor(
         )
 
         ReplaySurgeParamSliderRow(
-            label = "相对平时倍率",
-            readout = "${String.format(Locale.ROOT, "%.1f", clean.minMultiplier)} 倍",
-            helper = "比近 1 分钟平时弹幕快几倍才触发",
+            label = tr("相对平时倍率"),
+            readout = tr("{0} 倍", String.format(Locale.ROOT, "%.1f", clean.minMultiplier)),
+            helper = tr("比近 1 分钟平时弹幕快几倍才触发"),
             value = clean.minMultiplier.toFloat(),
             valueRange = MonitorConfig.MIN_REPLAY_SURGE_MIN_MULTIPLIER.toFloat()..
                 MonitorConfig.MAX_REPLAY_SURGE_MIN_MULTIPLIER.toFloat(),
@@ -162,7 +165,7 @@ fun ReplaySurgeParamsEditor(
             },
             sliderTag = "$tagPrefix-multiplier-slider",
             decimals = 1,
-            unitSuffix = "倍",
+            unitSuffix = tr("倍"),
             numericStep = 0.1,
             onCommitNumeric = { v ->
                 onChange(clean.copy(minMultiplier = v).sanitized())
@@ -248,6 +251,7 @@ fun StreamerReplaySurgeSection(
     modifier: Modifier = Modifier,
     recordDanmakuEnabled: Boolean = true,
 ) {
+    val language = LocalAppLanguage.current
     val autoOptions = remember { listOf(INHERIT_SWITCH, SWITCH_ON, SWITCH_OFF) }
     val sensitivityOptions = remember { listOf(false, true) }
     val effectiveAuto = effectiveSwitch(autoSave, globalAutoSave)
@@ -263,7 +267,7 @@ fun StreamerReplaySurgeSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "弹幕刷屏自动抓拍（本直播间）",
+            text = tr("弹幕刷屏自动抓拍（本直播间）"),
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = AppleColors.LabelPrimary,
@@ -276,7 +280,7 @@ fun StreamerReplaySurgeSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "自动抓拍",
+                    text = tr("自动抓拍"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = AppleColors.LabelPrimary,
                 )
@@ -285,9 +289,9 @@ fun StreamerReplaySurgeSection(
                     selected = autoSave,
                     labelFor = {
                         when (it) {
-                            SWITCH_ON -> "开启"
-                            SWITCH_OFF -> "关闭"
-                            else -> "跟随全局"
+                            SWITCH_ON -> I18nCatalog.tr(language, "开启")
+                            SWITCH_OFF -> I18nCatalog.tr(language, "关闭")
+                            else -> I18nCatalog.tr(language, "跟随全局")
                         }
                     },
                     onSelect = onAutoSaveChange,
@@ -296,9 +300,9 @@ fun StreamerReplaySurgeSection(
                 )
             }
             val autoHint = when (autoSave) {
-                SWITCH_ON -> "本直播间强制开启弹幕刷屏自动抓拍（即使全局关闭也生效）"
-                SWITCH_OFF -> "本直播间仅保留手动或快捷键保存，不自动抓拍"
-                else -> "当前跟随全局设置（全局${if (globalAutoSave) "已开启" else "已关闭"}）"
+                SWITCH_ON -> tr("本直播间强制开启弹幕刷屏自动抓拍（即使全局关闭也生效）")
+                SWITCH_OFF -> tr("本直播间仅保留手动或快捷键保存，不自动抓拍")
+                else -> tr("当前跟随全局设置（全局{0}）", if (globalAutoSave) tr("已开启") else tr("已关闭"))
             }
             Text(
                 text = autoHint,
@@ -315,7 +319,7 @@ fun StreamerReplaySurgeSection(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!recordDanmakuEnabled) {
                     Text(
-                        text = "需开启下方「录制直播弹幕」，弹幕刷屏自动抓拍才会生效",
+                        text = tr("需开启下方「录制直播弹幕」，弹幕刷屏自动抓拍才会生效"),
                         fontSize = 11.5.sp,
                         color = AppleColors.WarningText,
                     )
@@ -329,14 +333,16 @@ fun StreamerReplaySurgeSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "触发灵敏度",
+                        text = tr("触发灵敏度"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = AppleColors.LabelPrimary,
                     )
                     DesktopSegmentedControl(
                         options = sensitivityOptions,
                         selected = customEnabled,
-                        labelFor = { if (it) "单独设置本房" else "跟随全局默认" },
+                        labelFor = {
+                            I18nCatalog.tr(language, if (it) "单独设置本房" else "跟随全局默认")
+                        },
                         onSelect = onCustomEnabledChange,
                         slotWidth = 104.dp,
                         modifier = Modifier.testTag("streamer-replay-surge-sensitivity-mode"),
@@ -353,8 +359,15 @@ fun StreamerReplaySurgeSection(
                             .border(0.7.dp, AppleColors.HairlineBorder, infoShape)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
+                        val gp = globalParams.sanitized()
+                        val summary = tr(
+                            "{0} 秒内 ≥{1} 条且 ≥{2} 倍",
+                            gp.windowSeconds,
+                            gp.minBurstCount,
+                            String.format(Locale.ROOT, "%.1f", gp.minMultiplier),
+                        )
                         Text(
-                            text = "当前沿用全局默认：${formatReplaySurgeParamsSummary(globalParams)}",
+                            text = tr("当前沿用全局默认：{0}", summary),
                             style = TabularNumberStyle,
                             fontSize = 11.5.sp,
                             color = AppleColors.LabelSecondary,
@@ -368,9 +381,9 @@ fun StreamerReplaySurgeSection(
                         onReset = { onParamsChange(standardDefaults) },
                         canReset = params.sanitized() != standardDefaults,
                         tagPrefix = "streamer-replay-surge",
-                        headerTitle = "本房间触发灵敏度参数",
-                        headerSubtitle = "仅作用于当前直播间，冷清房可适当调低门槛、大房间调高门槛",
-                        resetLabel = "恢复默认",
+                        headerTitle = tr("本房间触发灵敏度参数"),
+                        headerSubtitle = tr("仅作用于当前直播间，冷清房可适当调低门槛、大房间调高门槛"),
+                        resetLabel = tr("恢复默认"),
                         framed = false,
                     )
                 }

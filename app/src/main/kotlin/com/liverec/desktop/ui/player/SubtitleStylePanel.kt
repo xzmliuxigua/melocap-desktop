@@ -60,6 +60,9 @@ import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopSwitch
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DarkAppColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
@@ -171,6 +174,7 @@ fun SubtitleStylePanel(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val language = LocalAppLanguage.current
     val clean = style.sanitized()
     val isDark = EditorColors.isDark
     val palette = resolveSubtitleFieldPalette(useEditorPalette = true)
@@ -202,7 +206,7 @@ fun SubtitleStylePanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "字幕样式微调",
+                    text = tr("字幕样式微调"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 15.sp,
@@ -218,21 +222,21 @@ fun SubtitleStylePanel(
                         modifier = Modifier.height(32.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp),
                     ) {
-                        Text("取消", fontSize = 12.5.sp)
+                        Text(tr("取消"), fontSize = 12.5.sp)
                     }
                     DesktopPrimaryButton(
                         onClick = onSave,
                         modifier = Modifier.height(32.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
-                        Text("保存", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(tr("保存"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "可直接用鼠标拖动视频画面中的字幕框，保存后在播放器与硬压制导出同时生效",
+                text = tr("可直接用鼠标拖动视频画面中的字幕框，保存后在播放器与硬压制导出同时生效"),
                 fontFamily = DesktopFontFamily,
                 color = palette.accent,
                 fontSize = 11.5.sp,
@@ -240,7 +244,7 @@ fun SubtitleStylePanel(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = formatStyleSummary(clean),
+                text = formatStyleSummary(clean, language),
                 color = palette.textSecondary,
                 style = TabularNumberStyle,
                 fontSize = 11.5.sp,
@@ -267,7 +271,7 @@ fun SubtitleStylePanel(
                     onClick = { onChange(SubtitleStyleConfig()) },
                     modifier = Modifier.fillMaxWidth().height(32.dp),
                 ) {
-                    Text("恢复默认样式", fontSize = 12.5.sp)
+                    Text(tr("恢复默认样式"), fontSize = 12.5.sp)
                 }
             }
         }
@@ -302,6 +306,7 @@ fun SubtitlePositionFields(
     onChange: (SubtitleStyleConfig) -> Unit,
     useEditorPalette: Boolean = false,
 ) {
+    val language = LocalAppLanguage.current
     val clean = style.sanitized()
     val palette = resolveSubtitleFieldPalette(useEditorPalette)
     val sliderColors = SliderDefaults.colors(
@@ -319,7 +324,7 @@ fun SubtitlePositionFields(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "垂直位置 (Y轴)",
+                    text = tr("垂直位置 (Y轴)"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 13.sp,
@@ -354,7 +359,7 @@ fun SubtitlePositionFields(
                 SUBTITLE_Y_PRESETS.forEach { (presetY, label) ->
                     val selected = clean.posYPercent == presetY
                     StyleOptionChip(
-                        label = label,
+                        label = tr(label),
                         selected = selected,
                         onClick = { onChange(clean.copy(posYPercent = presetY)) },
                         accent = palette.accent,
@@ -382,7 +387,7 @@ fun SubtitlePositionFields(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "水平对齐",
+                    text = tr("水平对齐"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 13.sp,
@@ -390,10 +395,10 @@ fun SubtitlePositionFields(
                     fontWeight = FontWeight.Medium,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallStepChip("← 左移", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
+                    SmallStepChip(tr("← 左移"), palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posXPercent = (baseX - 2f).coerceIn(0f, 100f)))
                     }
-                    SmallStepChip("右移 →", palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
+                    SmallStepChip(tr("右移 →"), palette.chipHover, palette.chipBg, palette.chipBorder, palette.chipText) {
                         onChange(clean.copy(posXPercent = (baseX + 2f).coerceIn(0f, 100f)))
                     }
                 }
@@ -402,9 +407,9 @@ fun SubtitlePositionFields(
                 SubtitleAlign.entries.forEach { align ->
                     val selected = clean.posXPercent == null && clean.alignMode == align
                     val label = when (align) {
-                        SubtitleAlign.LEFT -> "靠左"
-                        SubtitleAlign.CENTER -> "居中"
-                        SubtitleAlign.RIGHT -> "靠右"
+                        SubtitleAlign.LEFT -> tr("靠左")
+                        SubtitleAlign.CENTER -> tr("居中")
+                        SubtitleAlign.RIGHT -> tr("靠右")
                     }
                     StyleOptionChip(
                         label = label,
@@ -432,6 +437,7 @@ fun SubtitleAppearanceFields(
     onChange: (SubtitleStyleConfig) -> Unit,
     useEditorPalette: Boolean = false,
 ) {
+    val language = LocalAppLanguage.current
     val clean = style.sanitized()
     val palette = resolveSubtitleFieldPalette(useEditorPalette)
     val sliderColors = SliderDefaults.colors(
@@ -449,7 +455,7 @@ fun SubtitleAppearanceFields(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "字号大小",
+                    text = tr("字号大小"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 13.sp,
@@ -485,7 +491,7 @@ fun SubtitleAppearanceFields(
         // 4. 文字颜色
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "原文颜色（译文固定琥珀金）",
+                text = tr("原文颜色（译文固定琥珀金）"),
                 fontFamily = DesktopFontFamily,
                 color = palette.textPrimary,
                 fontSize = 13.sp,
@@ -495,7 +501,7 @@ fun SubtitleAppearanceFields(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SUBTITLE_COLOR_SWATCHES.forEach { (colorLong, swatchName) ->
                     val selected = clean.textColorArgb == colorLong
-                    AppTooltip(swatchName) {
+                    AppTooltip(tr(swatchName)) {
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
@@ -524,7 +530,7 @@ fun SubtitleAppearanceFields(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "背景底色深浅",
+                    text = tr("背景底色深浅"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 13.sp,
@@ -557,7 +563,7 @@ fun SubtitleAppearanceFields(
         ) {
             Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "文字阴影 / 描边",
+                    text = tr("文字阴影 / 描边"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textPrimary,
                     fontSize = 13.sp,
@@ -565,7 +571,7 @@ fun SubtitleAppearanceFields(
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "浅色画面依然保持清晰边缘",
+                    text = tr("浅色画面依然保持清晰边缘"),
                     fontFamily = DesktopFontFamily,
                     color = palette.textSecondary,
                     fontSize = 11.5.sp,

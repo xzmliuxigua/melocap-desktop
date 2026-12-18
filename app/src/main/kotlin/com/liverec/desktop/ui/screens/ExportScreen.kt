@@ -78,6 +78,13 @@ import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.luminous3dCard
+import com.liverec.desktop.ui.dayLabel
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.VideoPropertiesDialog
 import com.liverec.desktop.ui.sessionTimeText
@@ -108,6 +115,8 @@ private val exportMediaLoadSemaphore = Semaphore(3)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
+    val language = LocalAppLanguage.current
+    val libraryStrings = LocalAppStrings.current.library
     val config by MonitorHost.config.collectAsState()
     val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
         value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
@@ -180,23 +189,23 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             DesktopTopBar(
-                title = "导出作品",
-                subtitle = "${items.size} 个 · ${Format.formatBytes(totalBytes)}" +
-                    if (searchQuery.isNotBlank()) " · 匹配 ${visibleItems.size} 个" else "",
+                title = tr("导出作品"),
+                subtitle = tr("{0} 个 · {1}", items.size, Format.formatBytes(totalBytes)) +
+                    if (searchQuery.isNotBlank()) tr(" · 匹配 {0} 个", visibleItems.size) else "",
                 actions = {
                     DesktopGhostButton(
                         onClick = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(ExportLibrary.root()) } },
                     ) {
                         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                         Spacer(Modifier.width(5.dp))
-                        Text("导出目录")
+                        Text(tr("导出目录"))
                     }
-                    AppTooltip(text = "刷新") {
+                    AppTooltip(text = tr("刷新")) {
                         IconButton(
                             onClick = { refreshTrigger++ },
                             modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = AppleColors.LabelSecondary)
+                            Icon(Icons.Default.Refresh, contentDescription = tr("刷新"), tint = AppleColors.LabelSecondary)
                         }
                     }
                 },
@@ -206,7 +215,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppSearchField(searchQuery, { searchQuery = it }, placeholder = "搜索作品、文件名…", modifier = Modifier.weight(1f))
+                AppSearchField(searchQuery, { searchQuery = it }, placeholder = tr("搜索作品、文件名…"), modifier = Modifier.weight(1f))
                 MediaViewSelector(viewMode) { viewMode = it }
             }
 
@@ -227,7 +236,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "正在导出",
+                                    text = tr("正在导出"),
                                     color = AppleColors.Accent,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -237,7 +246,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         .padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                                 Text(
-                                    text = job.projectName.ifBlank { "剪辑成片" },
+                                    text = job.projectName.ifBlank { tr("剪辑成片") },
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AppleColors.LabelPrimary,
@@ -246,7 +255,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.weight(1f),
                                 )
                                 Text(
-                                    text = "${job.message?.takeIf { it.isNotBlank() } ?: "处理中…"} · $pct%",
+                                    text = "${job.message?.takeIf { it.isNotBlank() } ?: tr("处理中…")} · $pct%",
                                     style = TabularNumberStyle,
                                     fontSize = 12.sp,
                                     color = AppleColors.LabelSecondary,
@@ -258,7 +267,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.height(26.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("查看队列", fontSize = 12.sp)
+                                    Text(tr("查看队列"), fontSize = 12.sp)
                                 }
                                 DesktopGhostButton(
                                     onClick = { EditingExportController.cancel(job.id) },
@@ -266,7 +275,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                     modifier = Modifier.height(26.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                 ) {
-                                    Text("取消", fontSize = 12.sp)
+                                    Text(tr("取消"), fontSize = 12.sp)
                                 }
                             }
                             LinearProgressIndicator(
@@ -301,7 +310,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 contentType = "day_header",
                             ) {
                                 Text(
-                                    text = exportDayLabel(day.dayStartMillis, now, zone),
+                                    text = dayLabel(day.dayStartMillis, now, zone, libraryStrings),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = AppleColors.LabelPrimary,
@@ -340,8 +349,8 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         compact = viewMode == MediaViewMode.List,
                                         hasSubtitle = hasSub,
                                         subtitleJob = subJob,
-                                        onPlay = { onRequestPlay(playbackRequestOf(item, zone)) },
-                                        onQuickClip = { onRequestPlay(playbackRequestOf(item, zone).copy(isClipping = true)) },
+                                        onPlay = { onRequestPlay(playbackRequestOf(item, zone, language)) },
+                                        onQuickClip = { onRequestPlay(playbackRequestOf(item, zone, language).copy(isClipping = true)) },
                                         onProperties = { propertiesTarget = item },
                                         onOpenExternal = {
                                             coroutineScope.launch {
@@ -383,9 +392,13 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
         deleteTarget?.let { target ->
             DesktopConfirmDialog(
                 onDismissRequest = { deleteTarget = null },
-                title = "确认删除导出作品",
-                message = "确定要删除以下导出文件及关联同名字幕吗？\n\n文件：${target.file.name}\n大小：${Format.formatBytes(target.sizeBytes)}\n\n此操作不可撤销。",
-                confirmText = "删除",
+                title = tr("确认删除导出作品"),
+                message = tr(
+                    "确定要删除以下导出文件及关联同名字幕吗？\n\n文件：{0}\n大小：{1}\n\n此操作不可撤销。",
+                    target.file.name,
+                    Format.formatBytes(target.sizeBytes),
+                ),
+                confirmText = tr("删除"),
                 danger = true,
                 onConfirm = {
                     coroutineScope.launch {
@@ -395,7 +408,12 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                             mediaCache.remove(target.file.absolutePath)?.thumbnail?.let {
                                 ThumbnailCache.invalidate(it.absolutePath)
                             }
-                            snackbarMessage = "已删除 ${target.file.name}（释放 ${Format.formatBytes(outcome.freedBytes)}）"
+                            snackbarMessage = I18nCatalog.format(
+                                language,
+                                "已删除 {0}（释放 {1}）",
+                                target.file.name,
+                                Format.formatBytes(outcome.freedBytes),
+                            )
                         } else {
                             snackbarMessage = outcome.reason
                         }
@@ -454,9 +472,13 @@ private suspend fun loadExportMedia(
     }
 }
 
-internal fun playbackRequestOf(item: ExportLibrary.Item, zone: TimeZone = TimeZone.getDefault()): PlaybackRequest {
+internal fun playbackRequestOf(
+    item: ExportLibrary.Item,
+    zone: TimeZone = TimeZone.getDefault(),
+    language: AppLanguage = AppLanguage.ZH_CN,
+): PlaybackRequest {
     val time = sessionTimeText(item.atMillis, zone)
-    val title = item.label.ifBlank { item.originName ?: "导出作品" }
+    val title = item.label.ifBlank { item.originName ?: I18nCatalog.tr(language, "导出作品") }
     return PlaybackRequest(
         files = listOf(item.file),
         sessionDir = null,
@@ -482,18 +504,20 @@ internal fun ExportGridCard(
     onOpenExternal: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val path = item.file.absolutePath
     val cardScope = rememberCoroutineScope()
     val isReplay = ExportLibrary.isReplayItem(item)
+    val unknownStreamer = tr("未知主播")
     val displayLabel = if (isReplay) {
-        if (item.label == "回放") "未知主播" else item.label.removeSuffix("_回放").ifBlank { "未知主播" }
+        if (item.label == "回放") unknownStreamer else item.label.removeSuffix("_回放").ifBlank { unknownStreamer }
     } else item.label
     val hasDanmaku by produceState(initialValue = false, key1 = path, key2 = refreshKey) {
         value = withContext(Dispatchers.IO) { ExportLibrary.hasDanmaku(item) }
     }
     val itemDetails = buildList {
-        if (isReplay) add("即时回放")
-        if (hasDanmaku) add("含弹幕")
+        if (isReplay) add(tr("即时回放"))
+        if (hasDanmaku) add(tr("含弹幕"))
     }
     var retry by remember(path) { mutableIntStateOf(0) }
     val cachedMedia = mediaCache[path]?.takeIf { cached ->
@@ -582,17 +606,17 @@ internal fun ExportGridCard(
     ContextMenuArea(
         items = {
             listOfNotNull(
-                if (item.isPlayable) ContextMenuItem("播放") { onPlay() } else null,
-                if (item.isPlayable) ContextMenuItem("快速切片") { onQuickClip() } else null,
-                if (item.isPlayable) ContextMenuItem("用外部播放器打开") { onOpenExternal() } else null,
-                ContextMenuItem("视频属性") { onProperties() },
-                ContextMenuItem("在文件夹中显示") { openFolderAsync() },
-                ContextMenuItem("删除作品") { onDelete() },
+                if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "播放")) { onPlay() } else null,
+                if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "快速切片")) { onQuickClip() } else null,
+                if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "用外部播放器打开")) { onOpenExternal() } else null,
+                ContextMenuItem(I18nCatalog.tr(language, "视频属性")) { onProperties() },
+                ContextMenuItem(I18nCatalog.tr(language, "在文件夹中显示")) { openFolderAsync() },
+                ContextMenuItem(I18nCatalog.tr(language, "删除作品")) { onDelete() },
             )
         },
     ) {
         if (compact) {
-            val durationText = durationBadgeOf(media?.durationMillis ?: 0L)
+            val durationText = durationBadgeOf(media?.durationMillis ?: 0L, language)
             MediaListItem(displayLabel.ifBlank { item.file.nameWithoutExtension }, item.file.name,
                 buildList {
                     addAll(itemDetails)
@@ -602,13 +626,17 @@ internal fun ExportGridCard(
                     if (hasSubtitle) add("CC")
                 }.joinToString(" · "),
                 coverBitmap, media == null || coverLoading, onPlay, openFolderAsync, onRetryThumbnail,
-                playable = item.isPlayable, detailLabel = "文件夹", onActivate = { if (item.isPlayable) onPlay() else openFolderAsync() },
+                playable = item.isPlayable, detailLabel = tr("文件夹"), onActivate = { if (item.isPlayable) onPlay() else openFolderAsync() },
                 durationLabel = durationText)
         } else Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .desktopPressScale(cardInteraction, enabled = item.isPlayable, targetScale = 0.985f)
-                .appleCardSurface(AppDimens.RadiusCard)
+                .luminous3dCard(
+                    shape = AppDimens.RadiusCard,
+                    accentColor = if (isReplay) com.liverec.desktop.ui.theme.StatusColors.Info else AppleColors.Accent,
+                    allowMotion = item.isPlayable,
+                )
                 .hoverable(cardInteraction)
                 .then(if (item.isPlayable) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .clickable(
@@ -616,13 +644,6 @@ internal fun ExportGridCard(
                     indication = null,
                     enabled = item.isPlayable,
                     onClick = onPlay,
-                )
-                .then(
-                    if (cardHovered && item.isPlayable) {
-                        Modifier.border(1.0.dp, cardBorderColor, AppDimens.RadiusCard)
-                    } else {
-                        Modifier
-                    },
                 ),
         ) {
             Column {
@@ -657,7 +678,7 @@ internal fun ExportGridCard(
                     }
 
                     VideoDurationBadge(
-                        text = durationBadgeOf(media?.durationMillis ?: 0L),
+                        text = durationBadgeOf(media?.durationMillis ?: 0L, language),
                         onImage = bm != null,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
@@ -683,7 +704,7 @@ internal fun ExportGridCard(
                         }
                         if (!item.isPlayable) {
                             Text(
-                                text = "⚠ 空文件",
+                                text = tr("⚠ 空文件"),
                                 fontSize = 12.sp,
                                 color = Color.White,
                                 modifier = Modifier
@@ -694,7 +715,7 @@ internal fun ExportGridCard(
                         }
                         if (subtitleJob?.busy == true) {
                             Text(
-                                text = "字幕 ${(subtitleJob.progress * 100).toInt()}%",
+                                text = tr("字幕 {0}%", (subtitleJob.progress * 100).toInt()),
                                 fontSize = 12.sp,
                                 color = Color.White,
                                 style = TabularNumberStyle,
@@ -733,7 +754,7 @@ internal fun ExportGridCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "播放",
+                                contentDescription = tr("播放"),
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp),
                             )
@@ -744,7 +765,7 @@ internal fun ExportGridCard(
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = displayLabel.ifBlank { "未命名成片" },
+                            text = displayLabel.ifBlank { tr("未命名成片") },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -781,32 +802,32 @@ internal fun ExportGridCard(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (item.isPlayable) {
-                                AppTooltip("用外部播放器打开") {
+                                AppTooltip(tr("用外部播放器打开")) {
                                     IconButton(onClick = onOpenExternal, modifier = Modifier.size(26.dp)) {
                                         Icon(
                                             imageVector = Icons.Default.PlayCircle,
-                                            contentDescription = "外部播放器",
+                                            contentDescription = tr("外部播放器"),
                                             tint = AppleColors.LabelSecondary,
                                             modifier = Modifier.size(15.dp),
                                         )
                                     }
                                 }
                             }
-                            AppTooltip("视频属性") {
+                            AppTooltip(tr("视频属性")) {
                                 IconButton(onClick = onProperties, modifier = Modifier.size(26.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.Info,
-                                        contentDescription = "视频属性",
+                                        contentDescription = tr("视频属性"),
                                         tint = AppleColors.LabelSecondary,
                                         modifier = Modifier.size(15.dp),
                                     )
                                 }
                             }
-                            AppTooltip("删除作品") {
+                            AppTooltip(tr("删除作品")) {
                                 IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
-                                        contentDescription = "删除作品",
+                                        contentDescription = tr("删除作品"),
                                         tint = AppleColors.SystemRed,
                                         modifier = Modifier.size(15.dp),
                                     )
@@ -821,5 +842,5 @@ internal fun ExportGridCard(
 }
 
 /** 时长徽标。读不出来时**不写 `0:00`**（那是句假话），也不留空。 */
-private fun durationBadgeOf(durationMillis: Long): String =
-    if (durationMillis > 0L) Format.formatClock(durationMillis) else "时长未知"
+private fun durationBadgeOf(durationMillis: Long, language: AppLanguage = AppLanguage.ZH_CN): String =
+    if (durationMillis > 0L) Format.formatClock(durationMillis) else I18nCatalog.tr(language, "时长未知")

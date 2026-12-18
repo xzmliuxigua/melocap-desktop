@@ -93,6 +93,9 @@ import com.liverec.desktop.sniffer.CapturedResource
 import com.liverec.desktop.sniffer.SnifferPreviewSession
 import com.liverec.desktop.sniffer.SnifferResourceKind
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.PlayerIconButton
 import com.liverec.desktop.ui.player.PlayerPillButton
 import com.liverec.desktop.ui.player.PlayerSeekBar
@@ -203,9 +206,10 @@ fun SnifferMediaPreviewDialog(
         )
     }
 
-    val subtitleText = remember(resource, playerState.media, session?.isUsingLocalFile, effectiveLocalFile) {
+    val language = LocalAppLanguage.current
+    val subtitleText = remember(resource, playerState.media, session?.isUsingLocalFile, effectiveLocalFile, language) {
         buildList {
-            val badge = resource.formatBadge.trim()
+            val badge = localizeSnifferBadge(language, resource.formatBadge.trim())
             if (badge.isNotEmpty()) add(badge)
             val codec = resource.codecLabel?.trim().orEmpty()
             if (codec.isNotEmpty() && !badge.contains(codec, ignoreCase = true)) {
@@ -223,18 +227,24 @@ fun SnifferMediaPreviewDialog(
             if (sizeBytes > 0L) {
                 add(Format.formatBytes(sizeBytes))
             }
-            add(if (session?.isUsingLocalFile == true) "本地已下载" else "远程直连预览")
+            add(
+                if (session?.isUsingLocalFile == true) {
+                    I18nCatalog.tr(language, "本地已下载")
+                } else {
+                    I18nCatalog.tr(language, "远程直连预览")
+                },
+            )
         }.joinToString(" · ")
     }
 
     val feedback = remember(actionFeedback) { actionFeedback ?: SnifferPreviewActionFeedback() }
     fun copyUrl() {
         onCopyUrl(resource)
-        if (actionFeedback == null) feedback.show(resource.dedupKey, "已复制")
+        if (actionFeedback == null) feedback.show(resource.dedupKey, I18nCatalog.tr(language, "已复制"))
     }
     fun downloadMedia() {
         onDownload(resource)
-        if (actionFeedback == null) feedback.show(resource.dedupKey, "已加入下载队列")
+        if (actionFeedback == null) feedback.show(resource.dedupKey, I18nCatalog.tr(language, "已加入下载队列"))
     }
 
     fun togglePlayback() {
@@ -283,7 +293,7 @@ fun SnifferMediaPreviewDialog(
                     modifier = Modifier.size(14.dp),
                 )
                 Spacer(modifier = Modifier.width(5.dp))
-                Text("复制直链")
+                Text(tr("复制直链"))
             }
             if (effectiveLocalFile != null && onOpenDir != null) {
                 DesktopGhostButton(onClick = { onOpenDir(effectiveLocalFile) }) {
@@ -293,7 +303,7 @@ fun SnifferMediaPreviewDialog(
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("打开位置")
+                    Text(tr("打开位置"))
                 }
             }
             if (effectiveLocalFile != null && onOpenFullPlayer != null) {
@@ -310,14 +320,14 @@ fun SnifferMediaPreviewDialog(
                         modifier = Modifier.size(15.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text("全屏播放")
+                    Text(tr("全屏播放"))
                 }
             }
             feedback.Label(resource.dedupKey, AppleColors.LabelSecondary)
         },
         dismissButton = {
             DesktopSecondaryButton(onClick = onDismissRequest) {
-                Text("关闭预览")
+                Text(tr("关闭预览"))
             }
         },
         confirmButton = if (session == null || !session.isUsingLocalFile) {
@@ -329,7 +339,7 @@ fun SnifferMediaPreviewDialog(
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(modifier = Modifier.width(5.dp))
-                    Text(if (isDownloading) "队列中" else "下载保存")
+                    Text(if (isDownloading) tr("队列中") else tr("下载保存"))
                 }
             }
         } else {
@@ -375,11 +385,14 @@ fun SnifferMediaPreviewDialog(
                 ) {
                     if (session == null || initError != null) {
                         PreviewErrorOverlay(
-                            message = SnifferPreviewSession.friendlyPreviewError(
-                                rawError = initError,
-                                isLive = resource.kind == SnifferResourceKind.LIVE,
+                            message = localizeSnifferDynamicMessage(
+                                language,
+                                SnifferPreviewSession.friendlyPreviewError(
+                                    rawError = initError,
+                                    isLive = resource.kind == SnifferResourceKind.LIVE,
+                                ),
                             ),
-                            hint = "可关闭预览后重新抓取网页，或尝试直接下载到本地播放",
+                            hint = tr("可关闭预览后重新抓取网页，或尝试直接下载到本地播放"),
                             onRetry = null,
                             onDownload = ::downloadMedia,
                             isDownloading = isDownloading,
@@ -424,7 +437,7 @@ fun SnifferMediaPreviewDialog(
                                         } else {
                                             Icons.Default.PlayArrow
                                         },
-                                        contentDescription = "播放",
+                                        contentDescription = tr("播放"),
                                         tint = Color.White,
                                         modifier = Modifier.size(32.dp),
                                     )
@@ -446,7 +459,7 @@ fun SnifferMediaPreviewDialog(
                             ) {
                                 PulsingDot(color = AppleColors.SystemRed, size = 6.dp)
                                 Text(
-                                    text = "实时试看",
+                                    text = tr("实时试看"),
                                     fontFamily = DesktopFontFamily,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -472,7 +485,7 @@ fun SnifferMediaPreviewDialog(
                                         modifier = Modifier.size(32.dp),
                                     )
                                     Text(
-                                        text = if (session.state.value.positionMillis > 0L) "正在缓冲…" else "正在连接并解析媒体流…",
+                                        text = if (session.state.value.positionMillis > 0L) tr("正在缓冲…") else tr("正在连接并解析媒体流…"),
                                         fontFamily = DesktopFontFamily,
                                         fontSize = 12.sp,
                                         color = Color.White.copy(alpha = 0.86f),
@@ -481,9 +494,12 @@ fun SnifferMediaPreviewDialog(
                             }
                         } else if (playerState.phase == PlaybackPhase.FAILED) {
                             PreviewErrorOverlay(
-                                message = SnifferPreviewSession.friendlyPreviewError(
-                                    rawError = playerState.error,
-                                    isLive = playerState.isLive,
+                                message = localizeSnifferDynamicMessage(
+                                    language,
+                                    SnifferPreviewSession.friendlyPreviewError(
+                                        rawError = playerState.error,
+                                        isLive = playerState.isLive,
+                                    ),
                                 ),
                                 hint = null,
                                 onRetry = { session.retry() },
@@ -525,9 +541,9 @@ fun SnifferMediaPreviewDialog(
                             ) {
                                 Text(
                                     text = if (playerState.isLive) {
-                                        "实时流试看（不支持拖动进度）"
+                                        tr("实时流试看（不支持拖动进度）")
                                     } else {
-                                        "当前流未报告总时长（支持实时播放与暂停）"
+                                        tr("当前流未报告总时长（支持实时播放与暂停）")
                                     },
                                     fontFamily = DesktopFontFamily,
                                     fontSize = 12.sp,
@@ -552,9 +568,9 @@ fun SnifferMediaPreviewDialog(
                                 onClick = { togglePlayback() },
                                 enabled = playerState.canControl,
                                 contentDescription = when {
-                                    playerState.isPlaying -> "暂停（Space）"
-                                    playerState.phase == PlaybackPhase.ENDED -> "重新播放（Space）"
-                                    else -> "播放（Space）"
+                                    playerState.isPlaying -> tr("暂停（Space）")
+                                    playerState.phase == PlaybackPhase.ENDED -> tr("重新播放（Space）")
+                                    else -> tr("播放（Space）")
                                 },
                             )
 
@@ -568,7 +584,7 @@ fun SnifferMediaPreviewDialog(
                                     text = formatSpeedLabel(playerState.speed),
                                     active = abs(playerState.speed - 1.0f) > 0.01f,
                                     enabled = speedEnabled,
-                                    tooltip = "点击切换倍速（1.0× / 1.25× / 1.5× / 2.0×）",
+                                    tooltip = tr("点击切换倍速（1.0× / 1.25× / 1.5× / 2.0×）"),
                                     onClick = {
                                         val nextSpeed = PREVIEW_SPEED_CYCLE.firstOrNull {
                                             it > playerState.speed + 0.01f
@@ -585,7 +601,7 @@ fun SnifferMediaPreviewDialog(
                                     Icons.AutoMirrored.Filled.VolumeUp
                                 },
                                 onClick = { session.controller.toggleMute() },
-                                contentDescription = if (playerState.muted) "取消静音（M）" else "静音（M）",
+                                contentDescription = if (playerState.muted) tr("取消静音（M）") else tr("静音（M）"),
                             )
 
                             Slider(
@@ -633,7 +649,7 @@ private fun SnifferPreviewClock(state: State<PlayerState>) {
     val label = if (!playback.isLive && playback.durationMillis > 0L) {
         "$position / ${formatPlayerClock(playback.durationMillis)}"
     } else {
-        "已试看 $position"
+        tr("已试看 {0}", position)
     }
     Text(
         text = label,
@@ -674,20 +690,27 @@ private fun PreviewAudioStage(
     state: PlayerState,
     onTogglePlay: () -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val interaction = remember { MutableInteractionSource() }
     val statusText = when (state.phase) {
-        PlaybackPhase.PLAYING -> "播放中"
-        PlaybackPhase.PAUSED -> "已暂停"
-        PlaybackPhase.IDLE, PlaybackPhase.PREPARING -> "缓冲中"
-        PlaybackPhase.ENDED -> "已播完"
-        PlaybackPhase.FAILED -> "加载失败"
+        PlaybackPhase.PLAYING -> tr("播放中")
+        PlaybackPhase.PAUSED -> tr("已暂停")
+        PlaybackPhase.IDLE, PlaybackPhase.PREPARING -> tr("缓冲中")
+        PlaybackPhase.ENDED -> tr("已播完")
+        PlaybackPhase.FAILED -> tr("加载失败")
     }
-    val audioMeta = remember(state.media) {
+    val audioMeta = remember(state.media, language) {
         buildList {
             state.media.audioCodec.takeIf { it.isNotBlank() }?.let { add(it.uppercase(Locale.ROOT)) }
             if (state.media.audioSampleRate > 0) add("${state.media.audioSampleRate / 1000} kHz")
             if (state.media.audioChannels > 0) {
-                add(if (state.media.audioChannels == 2) "立体声" else "${state.media.audioChannels} 声道")
+                add(
+                    if (state.media.audioChannels == 2) {
+                        I18nCatalog.tr(language, "立体声")
+                    } else {
+                        I18nCatalog.format(language, "{0} 声道", state.media.audioChannels)
+                    },
+                )
             }
         }.joinToString(" · ")
     }
@@ -834,7 +857,7 @@ private fun PreviewErrorOverlay(
                     if (onRetry != null) {
                         PreviewOverlayActionButton(
                             icon = Icons.Default.Refresh,
-                            label = "重试",
+                            label = tr("重试"),
                             accent = true,
                             onClick = onRetry,
                         )
@@ -842,7 +865,7 @@ private fun PreviewErrorOverlay(
                     if (onDownload != null) {
                         PreviewOverlayActionButton(
                             icon = Icons.Default.Download,
-                            label = if (isDownloading) "队列中" else "下载到本地",
+                            label = if (isDownloading) tr("队列中") else tr("下载到本地"),
                             accent = false,
                             onClick = onDownload,
                             enabled = !isDownloading,

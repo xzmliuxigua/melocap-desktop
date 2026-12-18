@@ -79,6 +79,9 @@ import com.liverec.desktop.translate.LocalAsrProbeResult
 import com.liverec.desktop.translate.ModelImportResult
 import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.SubtitleService
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -158,6 +161,7 @@ internal fun SubtitleAsrPicker(
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val language = LocalAppLanguage.current
     val cloudSpecs = EngineCatalog.CLOUD_ASR_ENGINES
     val rootDir = remember { BuiltInSubtitleRuntime.root() }
 
@@ -229,12 +233,12 @@ internal fun SubtitleAsrPicker(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubtitleSubPageHeader(
-            title = "语音识别 (ASR) 配置",
-            subtitle = "安装包不预装模型 · 支持 6 种本地架构按需导入与云端 API",
+            title = tr("语音识别 (ASR) 配置"),
+            subtitle = tr("安装包不预装模型 · 支持 6 种本地架构按需导入与云端 API"),
             onBack = onBack,
             trailing = {
                 SubtitlePillBadge(
-                    text = if (modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL) "本地离线" else "云端 API",
+                    text = if (modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL) tr("本地离线") else tr("云端 API"),
                     tint = AppleColors.SystemGreen,
                 )
             },
@@ -244,7 +248,11 @@ internal fun SubtitleAsrPicker(
             options = listOf(0, 1),
             selected = asrTab,
             labelFor = { tab ->
-                if (tab == 0) "本地开源模型 (${localPresets.size})" else "云端 API (${cloudSpecs.size})"
+                if (tab == 0) {
+                    I18nCatalog.format(language, "本地开源模型 ({0})", localPresets.size)
+                } else {
+                    I18nCatalog.format(language, "云端 API ({0})", cloudSpecs.size)
+                }
             },
             onSelect = { asrTab = it },
             fillWidth = true,
@@ -253,7 +261,7 @@ internal fun SubtitleAsrPicker(
         if (asrTab == 0) {
             if (catalogLoaded && runtimes.isEmpty()) {
                 SubtitleNoticeBanner(
-                    text = "尚未导入本地离线推理引擎（如 sherpa-onnx-offline.exe 或 whisper-cli.exe）。可点击下方「导入离线引擎 (.exe)」添加，或切换至「云端 API」。",
+                    text = tr("尚未导入本地离线推理引擎（如 sherpa-onnx-offline.exe 或 whisper-cli.exe）。可点击下方「导入离线引擎 (.exe)」添加，或切换至「云端 API」。"),
                     tone = SubtitleBannerTone.WARNING,
                 )
             }
@@ -271,9 +279,9 @@ internal fun SubtitleAsrPicker(
                 val inUse = modelConfig.asrEngine == AsrEngine.SENSEVOICE_LOCAL &&
                     modelConfig.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID } == preset.id
                 SubtitleEngineTile(
-                    title = preset.shortName,
-                    miniSub = preset.supportedLangs.joinToString("/"),
-                    badge = if (preset.sizeMb > 0) "约 ${preset.sizeMb}MB" else preset.badge,
+                    title = tr(preset.shortName),
+                    miniSub = preset.supportedLangs.joinToString("/") { I18nCatalog.tr(language, it) },
+                    badge = if (preset.sizeMb > 0) tr("约 {0}MB", preset.sizeMb) else tr(preset.badge),
                     brandColor = Color(preset.brandColorLong),
                     avatarLetter = preset.badgeText,
                     selected = selectedLocalId == preset.id,
@@ -285,11 +293,11 @@ internal fun SubtitleAsrPicker(
                     modifier = tileMod,
                     statusPill = {
                         val statusText = when {
-                            !catalogLoaded -> "检测中…"
-                            !ready -> "未导入"
-                            hasCompatRt -> "已就绪"
-                            runtimes.isEmpty() -> "缺引擎(.exe)"
-                            else -> "缺 ${neededRt.removeSuffix(".exe")}"
+                            !catalogLoaded -> tr("检测中…")
+                            !ready -> tr("未导入")
+                            hasCompatRt -> tr("已就绪")
+                            runtimes.isEmpty() -> tr("缺引擎(.exe)")
+                            else -> tr("缺 {0}", neededRt.removeSuffix(".exe"))
                         }
                         val statusTint = when {
                             !catalogLoaded || !ready -> AppleColors.LabelSecondary
@@ -334,16 +342,16 @@ internal fun SubtitleAsrPicker(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = selectedPreset.shortName,
+                                text = tr(selectedPreset.shortName),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AppleColors.LabelPrimary,
                             )
                             val detailStatusText = when {
-                                !catalogLoaded -> "检测中…"
-                                !isReady -> "待导入权重"
-                                hasCompatibleRuntime -> "模型已就绪"
-                                else -> "权重已导入 · 缺 $requiredRuntime"
+                                !catalogLoaded -> tr("检测中…")
+                                !isReady -> tr("待导入权重")
+                                hasCompatibleRuntime -> tr("模型已就绪")
+                                else -> tr("权重已导入 · 缺 {0}", requiredRuntime)
                             }
                             val detailStatusTint = when {
                                 !catalogLoaded -> AppleColors.LabelSecondary
@@ -355,9 +363,13 @@ internal fun SubtitleAsrPicker(
                                 tint = detailStatusTint,
                             )
                         }
+                        val langsText = selectedPreset.supportedLangs.joinToString("/") { I18nCatalog.tr(language, it) }
                         Text(
-                            text = "语种：${selectedPreset.supportedLangs.joinToString("/")} · 架构：${selectedPreset.architecture.name}" +
-                                if (selectedPreset.sizeMb > 0) " · 约 ${selectedPreset.sizeMb}MB" else "",
+                            text = if (selectedPreset.sizeMb > 0) {
+                                tr("语种：{0} · 架构：{1} · 约 {2}MB", langsText, selectedPreset.architecture.name, selectedPreset.sizeMb)
+                            } else {
+                                tr("语种：{0} · 架构：{1}", langsText, selectedPreset.architecture.name)
+                            },
                             fontSize = 12.sp,
                             color = AppleColors.LabelSecondary,
                             style = TabularNumberStyle,
@@ -366,12 +378,12 @@ internal fun SubtitleAsrPicker(
                 }
 
                 Text(
-                    text = selectedPreset.description,
+                    text = tr(selectedPreset.description),
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = AppleColors.LabelSecondary,
                 )
-                SubtitleNoticeBanner(text = selectedPreset.hint, tone = SubtitleBannerTone.INFO)
+                SubtitleNoticeBanner(text = tr(selectedPreset.hint), tone = SubtitleBannerTone.INFO)
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -381,10 +393,10 @@ internal fun SubtitleAsrPicker(
                         enabled = !isImporting,
                         onClick = {
                             val chooser = JFileChooser().apply {
-                                dialogTitle = "选择离线模型压缩包 (.zip / .tar.gz / .tgz)"
+                                dialogTitle = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tgz)")
                                 fileSelectionMode = JFileChooser.FILES_ONLY
                                 fileFilter = FileNameExtensionFilter(
-                                    "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar)",
+                                    I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar)"),
                                     "zip", "gz", "tgz", "tar",
                                 )
                             }
@@ -393,12 +405,12 @@ internal fun SubtitleAsrPicker(
                                 scope.launch {
                                     isImporting = true
                                     try {
-                                        localBanner = SubtitleBannerTone.INFO to "正在解析压缩包权重文件…"
+                                        localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "正在解析压缩包权重文件…")
                                         val result = LocalAsrArchiveImporter.importFromArchive(
                                             archiveFile = chosen,
                                             rootDir = rootDir,
                                             targetModelId = selectedLocalId,
-                                            onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to msg },
+                                            onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, msg) },
                                         )
                                         when (result) {
                                             is ModelImportResult.Success -> {
@@ -417,18 +429,30 @@ internal fun SubtitleAsrPicker(
                                                     probedFiles = freshProbe.files,
                                                 ) != null
                                                 val mb = String.format(Locale.US, "%.1f", result.totalBytes / (1024f * 1024f))
+                                                val localizedModelName = I18nCatalog.tr(language, result.modelName)
                                                 if (hasRt) {
                                                     onSelectLocalAsr(result.modelId)
-                                                    localBanner = SubtitleBannerTone.SUCCESS to
-                                                        "已导入「${result.modelName}」（${result.fileCount} 个文件 / ${mb}MB）并自动启用"
+                                                    localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(
+                                                        language,
+                                                        "已导入「{0}」（{1} 个文件 / {2}MB）并自动启用",
+                                                        localizedModelName,
+                                                        result.fileCount,
+                                                        mb,
+                                                    )
                                                 } else {
                                                     val needRt = BuiltInSubtitleRuntime.requiredRuntimeHint(freshPreset.architecture, freshProbe.files)
-                                                    localBanner = SubtitleBannerTone.WARNING to
-                                                        "已导入「${result.modelName}」权重（${result.fileCount} 个文件 / ${mb}MB），但缺少 $needRt；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用"
+                                                    localBanner = SubtitleBannerTone.WARNING to I18nCatalog.format(
+                                                        language,
+                                                        "已导入「{0}」权重（{1} 个文件 / {2}MB），但缺少 {3}；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用",
+                                                        localizedModelName,
+                                                        result.fileCount,
+                                                        mb,
+                                                        needRt,
+                                                    )
                                                 }
                                             }
                                             is ModelImportResult.Failure -> {
-                                                localBanner = SubtitleBannerTone.ERROR to result.reason
+                                                localBanner = SubtitleBannerTone.ERROR to I18nCatalog.tr(language, result.reason)
                                             }
                                         }
                                     } catch (e: CancellationException) {
@@ -440,15 +464,15 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text(if (isImporting) "正在解压导入…" else "导入压缩包 (.zip/.tar.gz)", fontSize = 12.sp)
+                        Text(if (isImporting) tr("正在解压导入…") else tr("导入压缩包 (.zip/.tar.gz)"), fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         enabled = !isImporting,
                         onClick = {
                             val chooser = JFileChooser().apply {
-                                dialogTitle = "选择离线识别引擎 (.exe) 或引擎目录"
+                                dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe) 或引擎目录")
                                 fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                                fileFilter = FileNameExtensionFilter("可执行程序 (*.exe) 或引擎目录", "exe")
+                                fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "可执行程序 (*.exe) 或引擎目录"), "exe")
                             }
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                                 val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
@@ -459,11 +483,11 @@ internal fun SubtitleAsrPicker(
                                             BuiltInSubtitleRuntime.importRuntime(chosen, rootDir)
                                         }
                                         reloadLocalCatalog()
-                                        localBanner = SubtitleBannerTone.SUCCESS to "已导入离线引擎：${dst.name}"
+                                        localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已导入离线引擎：{0}", dst.name)
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        localBanner = SubtitleBannerTone.ERROR to "导入引擎失败：${e.message}"
+                                        localBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "导入引擎失败：{0}", e.message.orEmpty())
                                     } finally {
                                         isImporting = false
                                     }
@@ -471,13 +495,13 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text("导入离线引擎 (.exe)", fontSize = 12.sp)
+                        Text(tr("导入离线引擎 (.exe)"), fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         enabled = !isImporting,
                         onClick = {
                             val chooser = JFileChooser().apply {
-                                dialogTitle = "选择本地模型文件或目录"
+                                dialogTitle = I18nCatalog.tr(language, "选择本地模型文件或目录")
                                 fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
                             }
                             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
@@ -518,19 +542,27 @@ internal fun SubtitleAsrPicker(
                                         val requiredExe = needRt as String
                                         reloadLocalCatalog()
                                         localBanner = when {
-                                            !isUsable -> SubtitleBannerTone.WARNING to
-                                                "已复制「${importedFile.name}」，但与当前「${selectedPreset.shortName}」不匹配或权重尚不完整，未切换现有识别配置"
+                                            !isUsable -> SubtitleBannerTone.WARNING to I18nCatalog.format(
+                                                language,
+                                                "已复制「{0}」，但与当前「{1}」不匹配或权重尚不完整，未切换现有识别配置",
+                                                importedFile.name,
+                                                I18nCatalog.tr(language, selectedPreset.shortName),
+                                            )
                                             hasCompatible -> {
                                                 onSelectLocalAsr(selectedPreset.id)
-                                                SubtitleBannerTone.SUCCESS to "已导入模型：${importedFile.name} 并自动启用"
+                                                SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已导入模型：{0} 并自动启用", importedFile.name)
                                             }
-                                            else -> SubtitleBannerTone.WARNING to
-                                                "已导入模型「${importedFile.name}」，但缺少 $requiredExe；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用"
+                                            else -> SubtitleBannerTone.WARNING to I18nCatalog.format(
+                                                language,
+                                                "已导入模型「{0}」，但缺少 {1}；未覆盖当前正在使用的识别方式，请先导入离线引擎后再启用",
+                                                importedFile.name,
+                                                requiredExe,
+                                            )
                                         }
                                     } catch (e: CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        localBanner = SubtitleBannerTone.ERROR to "导入模型失败：${e.message}"
+                                        localBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "导入模型失败：{0}", e.message.orEmpty())
                                     } finally {
                                         isImporting = false
                                     }
@@ -538,61 +570,61 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                     ) {
-                        Text("导入模型文件/目录", fontSize = 12.sp)
+                        Text(tr("导入模型文件/目录"), fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = { DesktopUtils.openDirectory(rootDir, createIfMissing = true) },
                     ) {
-                        Text("打开组件目录", fontSize = 12.sp)
+                        Text(tr("打开组件目录"), fontSize = 12.sp)
                     }
                     if (selectedPreset.domesticDownloadUrl.isNotBlank()) {
                         DesktopSecondaryButton(
                             onClick = { DesktopUtils.openUrl(selectedPreset.domesticDownloadUrl) },
                         ) {
-                            Text("魔搭下载", fontSize = 12.sp)
+                            Text(tr("魔搭下载"), fontSize = 12.sp)
                         }
                     }
                     if (selectedPreset.mirrorUrl.isNotBlank()) {
                         DesktopSecondaryButton(
                             onClick = { DesktopUtils.openUrl(selectedPreset.mirrorUrl) },
                         ) {
-                            Text("HF 镜像", fontSize = 12.sp)
+                            Text(tr("HF 镜像"), fontSize = 12.sp)
                         }
                     }
                     DesktopSecondaryButton(
                         onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) },
                     ) {
-                        Text("夸克全量包", fontSize = 12.sp)
+                        Text(tr("夸克全量包"), fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = {
                             copyToClipboard(LocalAsrModelCatalog.BACKUP_BAIDU_PWD)
                             DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_BAIDU_URL)
-                            localBanner = SubtitleBannerTone.INFO to "已复制提取码 ${LocalAsrModelCatalog.BACKUP_BAIDU_PWD} 并打开网盘"
+                            localBanner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "已复制提取码 {0} 并打开网盘", LocalAsrModelCatalog.BACKUP_BAIDU_PWD)
                         },
                     ) {
-                        Text("百度盘(码:${LocalAsrModelCatalog.BACKUP_BAIDU_PWD})", fontSize = 12.sp)
+                        Text(tr("百度盘(码:{0})", LocalAsrModelCatalog.BACKUP_BAIDU_PWD), fontSize = 12.sp)
                     }
                     DesktopSecondaryButton(
                         onClick = {
                             refreshLocalCatalog()
-                            localBanner = SubtitleBannerTone.INFO to "已重新扫描本地 models/asr 目录"
+                            localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "已重新扫描本地 models/asr 目录")
                         },
                     ) {
-                        Text("刷新检测", fontSize = 12.sp)
+                        Text(tr("刷新检测"), fontSize = 12.sp)
                     }
                 }
 
                 if (catalogLoaded && isReady && !hasCompatibleRuntime) {
                     SubtitleNoticeBanner(
-                        text = "当前仅导入了模型权重，仍需导入 $requiredRuntime（支持导入包含配套 .dll 的引擎目录）才能启用并生成字幕。",
+                        text = tr("当前仅导入了模型权重，仍需导入 {0}（支持导入包含配套 .dll 的引擎目录）才能启用并生成字幕。", requiredRuntime),
                         tone = SubtitleBannerTone.WARNING,
                     )
                 }
 
                 if (isReady) {
                     SubtitleActionPair(
-                        secondaryLabel = "删除本地模型",
+                        secondaryLabel = tr("删除本地模型"),
                         secondaryDanger = true,
                         secondaryEnabled = !isImporting,
                         onSecondary = {
@@ -611,9 +643,9 @@ internal fun SubtitleAsrPicker(
                                         onSelectLocalAsr(LocalAsrModelCatalog.DEFAULT_MODEL_ID)
                                     }
                                     localBanner = if (deleted) {
-                                        SubtitleBannerTone.INFO to "已删除 ${selectedPreset.shortName} 模型文件并释放空间"
+                                        SubtitleBannerTone.INFO to I18nCatalog.format(language, "已删除 {0} 模型文件并释放空间", I18nCatalog.tr(language, selectedPreset.shortName))
                                     } else {
-                                        SubtitleBannerTone.ERROR to "未找到可删除的权重文件"
+                                        SubtitleBannerTone.ERROR to I18nCatalog.tr(language, "未找到可删除的权重文件")
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
@@ -623,17 +655,17 @@ internal fun SubtitleAsrPicker(
                             }
                         },
                         primaryLabel = when {
-                            isActive && hasCompatibleRuntime -> "当前正在使用"
-                            isActive -> "当前已选中（缺 $requiredRuntime）"
-                            !catalogLoaded -> "检测引擎中…"
-                            hasCompatibleRuntime -> "切换并启用此模型"
-                            else -> "需先导入 $requiredRuntime"
+                            isActive && hasCompatibleRuntime -> tr("当前正在使用")
+                            isActive -> tr("当前已选中（缺 {0}）", requiredRuntime)
+                            !catalogLoaded -> tr("检测引擎中…")
+                            hasCompatibleRuntime -> tr("切换并启用此模型")
+                            else -> tr("需先导入 {0}", requiredRuntime)
                         },
                         primaryEnabled = !isImporting && catalogLoaded && hasCompatibleRuntime && !isActive,
                         onPrimary = {
                             if (hasCompatibleRuntime) {
                                 onSelectLocalAsr(selectedPreset.id)
-                                localBanner = SubtitleBannerTone.SUCCESS to "已切换本地 ASR 模型为：${selectedPreset.shortName}"
+                                localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已切换本地 ASR 模型为：{0}", I18nCatalog.tr(language, selectedPreset.shortName))
                             }
                         },
                     )
@@ -671,9 +703,9 @@ internal fun SubtitleAsrPicker(
 
             SubtitleTwoColumnGrid(items = cloudSpecs) { spec, tileMod ->
                 SubtitleEngineTile(
-                    title = spec.shortName,
-                    miniSub = spec.developer,
-                    badge = spec.categoryBadge,
+                    title = tr(spec.shortName),
+                    miniSub = tr(spec.developer),
+                    badge = tr(spec.categoryBadge),
                     brandColor = Color(spec.brandColorLong),
                     avatarLetter = spec.badgeText,
                     selected = selectedEngine == spec.engine,
@@ -701,15 +733,15 @@ internal fun SubtitleAsrPicker(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = selectedSpec.name,
+                                text = tr(selectedSpec.name),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AppleColors.LabelPrimary,
                             )
-                            SubtitlePillBadge(text = selectedSpec.developer, tint = brandColor)
+                            SubtitlePillBadge(text = tr(selectedSpec.developer), tint = brandColor)
                         }
                         Text(
-                            text = selectedSpec.highlight,
+                            text = tr(selectedSpec.highlight),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = AppleColors.Accent,
@@ -718,18 +750,18 @@ internal fun SubtitleAsrPicker(
                 }
 
                 Text(
-                    text = selectedSpec.detailText,
+                    text = tr(selectedSpec.detailText),
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = AppleColors.LabelSecondary,
                 )
                 Text(
-                    text = "适用场景：${selectedSpec.suitableScenarios}",
+                    text = tr("适用场景：{0}", tr(selectedSpec.suitableScenarios)),
                     fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 )
                 Text(
-                    text = "资费成本：${selectedSpec.costDesc}",
+                    text = tr("资费成本：{0}", tr(selectedSpec.costDesc)),
                     fontSize = 12.sp,
                     color = AppleColors.LabelPrimary,
                 )
@@ -740,17 +772,17 @@ internal fun SubtitleAsrPicker(
                     SubtitleLabeledField(
                         value = draftAppId,
                         onValueChange = { draftAppId = it },
-                        label = "火山引擎 AppID",
-                        placeholder = "输入语音技术控制台 AppID",
+                        label = tr("火山引擎 AppID"),
+                        placeholder = tr("输入语音技术控制台 AppID"),
                     )
                 }
 
                 SubtitleSecretField(
                     value = draftKey,
                     onValueChange = { draftKey = it },
-                    label = if (selectedSpec.needsAppId) "Access Token (独立保存)" else "ASR API Key (按引擎独立保存)",
-                    placeholder = if (selectedEngine == AsrEngine.WHISPER_API) "自建局域网 Whisper 可留空" else "输入 API Key…",
-                    actionLabel = if (selectedSpec.keyUrl.isNotBlank()) "官网获取 Key" else null,
+                    label = if (selectedSpec.needsAppId) tr("Access Token (独立保存)") else tr("ASR API Key (按引擎独立保存)"),
+                    placeholder = if (selectedEngine == AsrEngine.WHISPER_API) tr("自建局域网 Whisper 可留空") else tr("输入 API Key…"),
+                    actionLabel = if (selectedSpec.keyUrl.isNotBlank()) tr("官网获取 Key") else null,
                     onActionClick = { DesktopUtils.openUrl(selectedSpec.keyUrl) },
                 )
 
@@ -758,12 +790,12 @@ internal fun SubtitleAsrPicker(
                     SubtitleLabeledField(
                         value = draftWorkspaceId,
                         onValueChange = { draftWorkspaceId = it },
-                        label = "阿里云百炼 Workspace ID（仅 Qwen-Audio 需填，默认留空）",
-                        placeholder = "ws-xxxxxxxx（可选）",
+                        label = tr("阿里云百炼 Workspace ID（仅 Qwen-Audio 需填，默认留空）"),
+                        placeholder = tr("ws-xxxxxxxx（可选）"),
                     )
                 }
 
-                SubtitleFieldHeader(label = "识别模型预设")
+                SubtitleFieldHeader(label = tr("识别模型预设"))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -780,21 +812,21 @@ internal fun SubtitleAsrPicker(
                 SubtitleLabeledField(
                     value = draftModel,
                     onValueChange = { draftModel = it },
-                    label = "模型 ID",
+                    label = tr("模型 ID"),
                     placeholder = selectedSpec.defaultModel,
                 )
 
                 SubtitleLabeledField(
                     value = draftEndpoint,
                     onValueChange = { draftEndpoint = it },
-                    label = "接口地址 (Endpoint)",
+                    label = tr("接口地址 (Endpoint)"),
                     placeholder = selectedSpec.defaultEndpoint,
-                    actionLabel = "恢复默认",
+                    actionLabel = tr("恢复默认"),
                     onActionClick = { draftEndpoint = selectedSpec.defaultEndpoint },
                 )
 
                 SubtitleActionPair(
-                    secondaryLabel = "仅保存配置",
+                    secondaryLabel = tr("仅保存配置"),
                     onSecondary = {
                         onSaveCloudAsr(
                             selectedEngine,
@@ -804,14 +836,14 @@ internal fun SubtitleAsrPicker(
                             draftWorkspaceId,
                             draftAppId,
                         )
-                        apiBanner = SubtitleBannerTone.SUCCESS to "已保存并启用 ${selectedSpec.shortName}"
+                        apiBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已保存并启用 {0}", I18nCatalog.tr(language, selectedSpec.shortName))
                     },
-                    primaryLabel = "保存并测试连接",
+                    primaryLabel = tr("保存并测试连接"),
                     primaryLoading = isTestingApi,
                     onPrimary = {
                         scope.launch {
                             isTestingApi = true
-                            apiBanner = SubtitleBannerTone.INFO to "正在测试 ${selectedSpec.shortName} 语音握手…"
+                            apiBanner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "正在测试 {0} 语音握手…", I18nCatalog.tr(language, selectedSpec.shortName))
                             val res = withContext(Dispatchers.IO) {
                                 CloudAsrClient.testConnection(
                                     engine = selectedEngine,
@@ -832,9 +864,9 @@ internal fun SubtitleAsrPicker(
                                     draftWorkspaceId,
                                     draftAppId,
                                 )
-                                apiBanner = SubtitleBannerTone.SUCCESS to msg
+                                apiBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.tr(language, msg)
                             }.onFailure { err ->
-                                apiBanner = SubtitleBannerTone.ERROR to (err.message ?: "连接失败")
+                                apiBanner = SubtitleBannerTone.ERROR to I18nCatalog.tr(language, err.message ?: "连接失败")
                             }
                         }
                     },
@@ -863,7 +895,7 @@ internal fun SubtitleAsrPicker(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "${selectedSpec.shortName} 配置指引",
+                                    text = tr("{0} 配置指引", tr(selectedSpec.shortName)),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = AppleColors.LabelPrimary,
@@ -882,7 +914,7 @@ internal fun SubtitleAsrPicker(
                                 ) {
                                     selectedSpec.guideSteps.forEachIndexed { idx, step ->
                                         Text(
-                                            text = "${idx + 1}. $step",
+                                            text = "${idx + 1}. ${tr(step)}",
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp,
                                             color = AppleColors.LabelSecondary,
@@ -897,7 +929,7 @@ internal fun SubtitleAsrPicker(
         }
 
         // 共享底部 VAD 参数卡片
-        SubtitleSectionLabel("VAD 语音活动检测 & 分句参数")
+        SubtitleSectionLabel(tr("VAD 语音活动检测 & 分句参数"))
         SubtitleDetailCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -905,15 +937,15 @@ internal fun SubtitleAsrPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "最小静音停顿切分时长",
+                    text = tr("最小静音停顿切分时长"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
                 )
                 VadEditableReadout(
-                    displayText = String.format(Locale.US, "%.2f 秒", vadMinSilence),
+                    displayText = tr("{0} 秒", String.format(Locale.US, "%.2f", vadMinSilence)),
                     initialEditText = String.format(Locale.US, "%.2f", vadMinSilence),
-                    suffix = "秒",
+                    suffix = tr("秒"),
                     allowDecimal = true,
                     readoutTag = "vad-min-silence-readout",
                     inputTag = "vad-min-silence-input",
@@ -942,7 +974,7 @@ internal fun SubtitleAsrPicker(
                 ),
             )
             Text(
-                text = "越小分句越碎实时性越强；越大句子更完整，避免半截断句（范围 0.10 ~ 1.50 秒，点右上角数值可直输）",
+                text = tr("越小分句越碎实时性越强；越大句子更完整，避免半截断句（范围 0.10 ~ 1.50 秒，点右上角数值可直输）"),
                 fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )
@@ -955,15 +987,15 @@ internal fun SubtitleAsrPicker(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "单句最长强制截断上限",
+                    text = tr("单句最长强制截断上限"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = AppleColors.LabelPrimary,
                 )
                 VadEditableReadout(
-                    displayText = "$vadMaxSpeech 秒",
+                    displayText = tr("{0} 秒", vadMaxSpeech),
                     initialEditText = vadMaxSpeech.toString(),
-                    suffix = "秒",
+                    suffix = tr("秒"),
                     allowDecimal = false,
                     readoutTag = "vad-max-speech-readout",
                     inputTag = "vad-max-speech-input",
@@ -991,7 +1023,7 @@ internal fun SubtitleAsrPicker(
                 ),
             )
             Text(
-                text = "主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰（范围 1 ~ 15 秒，点右上角数值可直输）。",
+                text = tr("主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰（范围 1 ~ 15 秒，点右上角数值可直输）。"),
                 fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
             )

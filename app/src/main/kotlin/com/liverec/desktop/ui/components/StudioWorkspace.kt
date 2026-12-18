@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
@@ -39,7 +40,7 @@ fun StudioWorkspace(
 
 @Composable
 fun StudioBreadcrumb(section: String) {
-    Text("工作空间 / $section", fontSize = 11.sp, color = AppleColors.LabelTertiary)
+    Text(tr("工作空间 / {0}", section), fontSize = 11.sp, color = AppleColors.LabelTertiary)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

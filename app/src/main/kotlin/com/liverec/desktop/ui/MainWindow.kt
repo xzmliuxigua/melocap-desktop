@@ -104,7 +104,18 @@ import com.liverec.desktop.ui.components.DesktopDropOverlay
 import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.InstallWindowDropTarget
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalWindowInfo
+import com.liverec.desktop.ui.components.LocalCardAmbientPhase
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
+import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalThemeTransitionController
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
@@ -127,6 +138,7 @@ import com.liverec.desktop.ui.i18n.appStringsFor
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.PlayerScreen
 import com.liverec.desktop.ui.screens.*
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
@@ -348,6 +360,24 @@ fun MainWindow(
                 modifier = frameModifier,
             ) {
                 WindowResizeFreezeHost(modifier = Modifier.fillMaxSize()) {
+                val windowAmbientResizing = LocalIsWindowResizing.current
+                val windowAmbientFocused = LocalWindowInfo.current.isWindowFocused
+                val windowAmbientSystemOk = rememberRecordingPulseAllowed()
+                val windowAmbientPhase: State<Float> = if (!windowAmbientResizing && windowAmbientFocused && windowAmbientSystemOk) {
+                    val ambientTransition = rememberInfiniteTransition(label = "window_card_ambient")
+                    ambientTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 7200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "window_card_ambient_phase",
+                    )
+                } else {
+                    remember { mutableFloatStateOf(0f) }
+                }
+                CompositionLocalProvider(LocalCardAmbientPhase provides windowAmbientPhase) {
                 val shellFocusRequester = remember { FocusRequester() }
                 LaunchedEffect(onboardingVisible) {
                     if (!onboardingVisible) runCatching { shellFocusRequester.requestFocus() }
@@ -479,13 +509,13 @@ fun MainWindow(
                         ) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(AppleColors.Accent))
                             Text(
-                                text = if (showcasePreview) "示例预览" else "新版对比",
+                                text = if (showcasePreview) tr("示例预览") else tr("新版对比"),
                                 color = AppleColors.Accent,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                             )
                             Text(
-                                text = if (showcasePreview) "示例内容保存在独立目录，主播与录制操作不会连接平台。" else "与原版共用设置和录像，修改会同步生效。",
+                                text = if (showcasePreview) tr("示例内容保存在独立目录，主播与录制操作不会连接平台。") else tr("与原版共用设置和录像，修改会同步生效。"),
                                 modifier = Modifier.weight(1f),
                                 color = AppleColors.LabelSecondary,
                                 fontSize = 12.sp,
@@ -494,7 +524,7 @@ fun MainWindow(
                             )
                             if (onExitComparison != null) {
                                 DesktopGhostButton(onClick = { confirmExitComparison = true }, hoverWash = true) {
-                                    Text("退出对比", color = AppleColors.LabelPrimary, fontSize = 12.sp)
+                                    Text(tr("退出对比"), color = AppleColors.LabelPrimary, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -662,10 +692,10 @@ fun MainWindow(
                 if (confirmExitComparison && onExitComparison != null) {
                     DesktopConfirmDialog(
                         onDismissRequest = { confirmExitComparison = false },
-                        title = "退出新版对比？",
-                        message = "退出会停止正在进行的录制和转码。已保存的设置会保留，退出后就可以打开原版。",
-                        confirmText = "退出对比",
-                        dismissText = "继续查看",
+                        title = tr("退出新版对比？"),
+                        message = tr("退出会停止正在进行的录制和转码。已保存的设置会保留，退出后就可以打开原版。"),
+                        confirmText = tr("退出对比"),
+                        dismissText = tr("继续查看"),
                         onConfirm = onExitComparison,
                     )
                 }
@@ -764,6 +794,7 @@ fun MainWindow(
                 )
                 }
                 }
+                }
             }
         }
     }
@@ -773,7 +804,7 @@ internal fun formatReplaySavedToastMessage(
     event: ReplaySaveEvent.Saved,
     strings: AppStrings = appStringsFor(AppLanguage.ZH_CN),
 ): String {
-    val durationText = Format.formatDuration(event.durationMillis)
+    val durationText = Format.formatDuration(event.durationMillis, strings.language)
     val reasonSuffix = event.triggerReason?.trim()?.takeIf { it.isNotEmpty() }?.let(strings.replayReasonSuffix).orEmpty()
     return if (event.autoTriggered) {
         strings.replaySavedAuto(event.label, durationText, reasonSuffix)

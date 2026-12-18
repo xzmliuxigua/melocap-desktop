@@ -50,6 +50,7 @@ import com.liverec.desktop.translate.calculateSubtitleBoxX
 import com.liverec.desktop.translate.calculateSubtitleBoxY
 import com.liverec.desktop.ui.player.fitVideoRect
 import com.liverec.desktop.ui.theme.DesktopFontFamily
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.EditorColors
 import kotlin.math.roundToInt
 
@@ -75,7 +76,7 @@ fun SubtitleOverlay(
     val track = remember(cues) { SubtitleTrack(cues) }
     val cue = track.at(positionMillis)
         ?: if (adjusting || onPositionChange != null) {
-            SubtitleCue(0L, Long.MAX_VALUE, "字幕预览（鼠标按住可拖动位置）", "Subtitle Preview")
+            SubtitleCue(0L, Long.MAX_VALUE, tr("字幕预览（鼠标按住可拖动位置）"), "Subtitle Preview")
         } else {
             null
         }

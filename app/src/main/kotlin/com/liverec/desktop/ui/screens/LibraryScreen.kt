@@ -145,11 +145,15 @@ import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
+import com.liverec.desktop.ui.components.ambientPhaseOffsetOf
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.applyVisibleSubsetOrder
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.drawAmbientCrystalMotion
 import com.liverec.desktop.ui.components.isDrillForwardTransition
+import com.liverec.desktop.ui.components.luminous3dCard
+import com.liverec.desktop.ui.components.rememberCardAmbientPhase
 import com.liverec.desktop.ui.components.roomCardBackdrop
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.rememberStreamerAvatarVisual
@@ -177,6 +181,9 @@ import java.io.File
 import java.io.IOException
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private val libraryMediaLoadSemaphore = Semaphore(3)
 
@@ -1560,6 +1567,8 @@ internal fun RoomGroupRow(
     val avatarColor = avatarVisual.dominantColor
 
     val hoverMotionEnabled = allowMotion && !suppressHover
+    val ambientPhase = rememberCardAmbientPhase(enabled = hoverMotionEnabled)
+    val ambientOffset = remember(group.key) { ambientPhaseOffsetOf(group.key) }
     var pointerHovered by remember { mutableStateOf(false) }
     val pointerPosState = remember { mutableStateOf(Offset.Zero) }
     val hoverAlphaState = animateFloatAsState(
@@ -1605,36 +1614,88 @@ internal fun RoomGroupRow(
                     }
                     .graphicsLayer {
                         val hover = if (hoverMotionEnabled) hoverAlphaState.value else 0f
-                        if (hover > 0.002f) {
-                            translationY = -hover * 2.dp.toPx()
+                        val idleW = if (hoverMotionEnabled) (1f - hover).coerceIn(0f, 1f) else 0f
+                        val hoverActive = hover > 0.002f
+                        if (hoverActive || idleW > 0.002f) {
+                            var rx = 0f
+                            var ry = 0f
+                            var ty = 0f
+                            if (hoverActive) {
+                                val cursor = pointerPosState.value
+                                val nx = if (size.width > 1f) ((cursor.x / size.width) * 2f - 1f).coerceIn(-1f, 1f) else 0f
+                                val ny = if (size.height > 1f) ((cursor.y / size.height) * 2f - 1f).coerceIn(-1f, 1f) else 0f
+                                rx = -ny * 7.5f * hover
+                                ry = nx * 9.5f * hover
+                                ty = -hover * 5.dp.toPx()
+                            }
+                            if (idleW > 0.002f) {
+                                val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
+                                val a = phase * 2f * PI.toFloat()
+                                rx += cos(a) * 0.90f * idleW
+                                ry += sin(a) * 1.40f * idleW
+                                ty += -((sin(a) + 1f) * 0.5f) * 1.1.dp.toPx() * idleW
+                            }
+                            rotationX = rx
+                            rotationY = ry
+                            translationY = ty
+                            if (hoverActive) {
+                                scaleX = 1f + 0.022f * hover
+                                scaleY = 1f + 0.022f * hover
+                            }
+                            cameraDistance = 8.5f * density
                         }
                     }
                     .let { mod ->
-                        if (!isDark) {
-                            val shadowAccent = lerp(Color(0xFF0F172A), platformAccent, 0.20f)
+                        val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
+                        if (isDark) {
+                            val darkGlow = lerp(haloColor, avatarColor, 0.25f)
                             mod.softCardShadow(
                                 shape = LibraryRoomCardShape,
-                                ambientColor = shadowAccent.copy(alpha = if (isLive) 0.072f else 0.052f),
-                                ambientBlur = 5.2.dp,
-                                ambientOffsetY = 3.0.dp,
-                                contactColor = Color(0xFF0F172A).copy(alpha = 0.055f),
-                                contactBlur = 1.3.dp,
-                                contactOffsetY = 1.0.dp,
+                                ambientColor = darkGlow.copy(alpha = if (isLive) 0.46f else 0.30f),
+                                ambientBlur = 14.dp,
+                                ambientOffsetY = 5.5.dp,
+                                contactColor = Color.Black.copy(alpha = 0.76f),
+                                contactBlur = 5.2.dp,
+                                contactOffsetY = 5.0.dp,
                             )
-                        } else mod
+                        } else {
+                            val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.56f)
+                            mod.softCardShadow(
+                                shape = LibraryRoomCardShape,
+                                ambientColor = shadowAccent.copy(alpha = if (isLive) 0.28f else 0.19f),
+                                ambientBlur = 13.dp,
+                                ambientOffsetY = 7.0.dp,
+                                contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.15f),
+                                contactBlur = 2.6.dp,
+                                contactOffsetY = 2.6.dp,
+                            )
+                        }
                     }
                     .clip(LibraryRoomCardShape)
                     .background(AppleColors.CardBackground)
                     .border(
-                        width = if (isDark) {
-                            if (isLive) 1.0.dp else 0.8.dp
+                        width = if (isLive) 1.35.dp else 1.05.dp,
+                        brush = if (isDark) {
+                            val lead = if (isLive) lerp(Color.White, AppleColors.SystemRed, 0.55f).copy(alpha = 0.82f)
+                            else lerp(Color.White, avatarColor, 0.38f).copy(alpha = 0.46f)
+                            val tail = if (isLive) AppleColors.SystemRed.copy(alpha = 0.68f)
+                            else (platformSecondary ?: platformAccent).copy(alpha = 0.54f)
+                            Brush.linearGradient(
+                                0.0f to lead,
+                                0.45f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = if (isLive) 0.56f else 0.30f),
+                                1.0f to tail,
+                            )
                         } else {
-                            if (isLive) 1.15.dp else 0.95.dp
-                        },
-                        color = when {
-                            isLive -> AppleColors.SystemRed.copy(alpha = if (isDark) 0.42f else 0.56f)
-                            isDark -> AppleColors.HairlineBorder
-                            else -> lerp(Color(0xFFC2CCDC), platformAccent, 0.18f)
+                            val edgeAccent = if (isLive) AppleColors.SystemRed else platformAccent
+                            val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.68f)
+                            else lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
+                            val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.58f)
+                            else lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.44f)
+                            Brush.linearGradient(
+                                0.0f to topEdge,
+                                0.55f to lerp(topEdge, bottomEdge, 0.5f),
+                                1.0f to bottomEdge,
+                            )
                         },
                         shape = LibraryRoomCardShape,
                     )
@@ -1738,65 +1799,193 @@ internal fun RoomGroupRow(
                         .fillMaxSize()
                         .drawWithCache {
                             val cornerPx = AppDimens.RoomCardRadius.toPx()
-                            val outerBorderPx = (if (isDark) {
-                                if (isLive) 1.0.dp else 0.8.dp
-                            } else {
-                                if (isLive) 1.15.dp else 0.95.dp
-                            }).toPx()
-                            val rimStroke = Stroke(width = 1.dp.toPx())
+                            val outerBorderPx = (if (isLive) 1.35.dp else 1.05.dp).toPx()
+                            val rimStroke = Stroke(width = 1.1.dp.toPx())
                             val rimInset = outerBorderPx + rimStroke.width * 0.5f
-                            val innerRadius = CornerRadius((cornerPx - rimInset).coerceAtLeast(1f), (cornerPx - rimInset).coerceAtLeast(1f))
-                            val rimBrush = Brush.verticalGradient(
-                                0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.76f),
-                                0.38f to Color.Transparent,
+                            val innerSize = androidx.compose.ui.geometry.Size(
+                                (size.width - rimInset * 2f).coerceAtLeast(1f),
+                                (size.height - rimInset * 2f).coerceAtLeast(1f),
                             )
-                            val glowStroke = Stroke(width = (if (isDark) 1.5.dp else 1.35.dp).toPx())
+                            val innerRadius = CornerRadius((cornerPx - rimInset).coerceAtLeast(1f), (cornerPx - rimInset).coerceAtLeast(1f))
+                            val rimBrush = Brush.linearGradient(
+                                0.00f to Color.White.copy(alpha = if (isDark) 0.42f else 0.90f),
+                                0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.24f else 0.45f),
+                                0.62f to Color.Transparent,
+                                1.00f to endColor.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                start = Offset(size.width * 0.15f, 0f),
+                                end = Offset(size.width * 0.85f, size.height),
+                            )
+                            val staticGlassSheen = Brush.linearGradient(
+                                0.00f to Color.Transparent,
+                                0.34f to Color.Transparent,
+                                0.48f to Color.White.copy(alpha = if (isDark) 0.085f else 0.28f),
+                                0.56f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = if (isDark) 0.065f else 0.12f),
+                                0.68f to Color.Transparent,
+                                0.84f to endColor.copy(alpha = if (isDark) 0.07f else 0.06f),
+                                1.00f to Color.Transparent,
+                                start = Offset(size.width * 0.24f, 0f),
+                                end = Offset(size.width * 1.02f, size.height),
+                            )
+                            val bottomThickness = Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.82f to Color.Transparent,
+                                0.96f to if (isDark) Color.Black.copy(alpha = 0.42f) else lerp(Color(0xFF0F172A), platformAccent, 0.30f).copy(alpha = 0.10f),
+                                1.0f to if (isDark) Color.Black.copy(alpha = 0.60f) else lerp(Color(0xFF0F172A), platformAccent, 0.35f).copy(alpha = 0.16f),
+                            )
+                            val rimY = rimInset
+                            val bandL = size.width * 0.44f
+                            val bandR = (size.width - cornerPx * 0.7f).coerceAtLeast(bandL + 24f)
+                            val topRibbon = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
+                                0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
+                                0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                1.00f to Color.Transparent,
+                                startX = bandL,
+                                endX = bandR,
+                            )
+                            val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
+                            val starY = rimY + 0.6.dp.toPx()
+                            val starCoreR = 4.0.dp.toPx()
+                            val starArmH = 9.dp.toPx()
+                            val starArmV = 5.dp.toPx()
+                            val starCoreBrush = Brush.radialGradient(
+                                0.0f to Color.White.copy(alpha = if (isDark) 0.96f else 0.98f),
+                                0.45f to lerp(Color.White, platformAccent, 0.40f).copy(alpha = if (isDark) 0.42f else 0.34f),
+                                1.0f to Color.Transparent,
+                                center = Offset(starX, starY),
+                                radius = starCoreR,
+                            )
+                            val glowStroke = Stroke(width = (if (isDark) 2.0.dp else 1.65.dp).toPx())
+                            val auraStroke = Stroke(width = (if (isDark) 4.4.dp else 3.4.dp).toPx())
                             val glowInset = outerBorderPx + glowStroke.width * 0.5f
                             val glowTopLeft = Offset(glowInset, glowInset)
+                            val glowSize = androidx.compose.ui.geometry.Size(
+                                (size.width - glowInset * 2f).coerceAtLeast(1f),
+                                (size.height - glowInset * 2f).coerceAtLeast(1f),
+                            )
                             val glowRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(1f), (cornerPx - glowInset).coerceAtLeast(1f))
-                            val sheenRadius = 190.dp.toPx()
+                            val sheenRadius = 215.dp.toPx()
                             onDrawBehind {
+                                drawRect(brush = staticGlassSheen)
+                                drawRect(brush = bottomThickness)
                                 drawRoundRect(
                                     brush = rimBrush,
                                     topLeft = Offset(rimInset, rimInset),
-                                    size = androidx.compose.ui.geometry.Size(
-                                        (size.width - rimInset * 2f).coerceAtLeast(1f),
-                                        (size.height - rimInset * 2f).coerceAtLeast(1f),
-                                    ),
+                                    size = innerSize,
                                     cornerRadius = innerRadius,
                                     style = rimStroke,
                                 )
-                                val hover = hoverAlphaState.value
+                                drawLine(
+                                    brush = topRibbon,
+                                    start = Offset(bandL, rimY),
+                                    end = Offset(bandR, rimY),
+                                    strokeWidth = 1.5.dp.toPx(),
+                                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                )
+                                val hover = if (hoverMotionEnabled) hoverAlphaState.value else 0f
+                                if (hoverMotionEnabled) {
+                                    drawAmbientCrystalMotion(
+                                        rawPhase = ambientPhase.value,
+                                        phaseOffset = ambientOffset,
+                                        idleWeight = (1f - hover).coerceIn(0f, 1f),
+                                        isDark = isDark,
+                                        primary = platformAccent,
+                                        secondary = endColor,
+                                        rimTopLeft = glowTopLeft,
+                                        rimSize = glowSize,
+                                        rimCornerRadius = glowRadius,
+                                        rimStroke = glowStroke,
+                                        auraStroke = auraStroke,
+                                        bevelStartX = bandL,
+                                        bevelEndX = bandR,
+                                        bevelY = rimY,
+                                        starCenter = Offset(starX, starY),
+                                        starCoreR = starCoreR,
+                                        starArmH = starArmH,
+                                        starArmV = starArmV,
+                                        starStrokePx = 1.05.dp.toPx(),
+                                    )
+                                } else {
+                                    drawCircle(brush = starCoreBrush, radius = starCoreR, center = Offset(starX, starY))
+                                    drawLine(
+                                        brush = Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.5f to Color.White.copy(alpha = if (isDark) 0.88f else 0.94f),
+                                            1f to Color.Transparent,
+                                            startX = starX - starArmH,
+                                            endX = starX + starArmH,
+                                        ),
+                                        start = Offset(starX - starArmH, starY),
+                                        end = Offset(starX + starArmH, starY),
+                                        strokeWidth = 1.05.dp.toPx(),
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                    )
+                                    drawLine(
+                                        brush = Brush.verticalGradient(
+                                            0f to Color.Transparent,
+                                            0.5f to Color.White.copy(alpha = if (isDark) 0.72f else 0.80f),
+                                            1f to Color.Transparent,
+                                            startY = starY - starArmV * 0.5f,
+                                            endY = starY + starArmV,
+                                        ),
+                                        start = Offset(starX, starY - starArmV * 0.5f),
+                                        end = Offset(starX, starY + starArmV),
+                                        strokeWidth = 0.85.dp.toPx(),
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                    )
+                                }
                                 if (hover > 0.01f) {
                                     val cursor = pointerPosState.value
-                                    val sheenColor = if (isDark) Color.White.copy(alpha = 0.11f * hover) else Color.White.copy(alpha = 0.36f * hover)
-                                    val haloColor = platformAccent.copy(alpha = (if (isDark) 0.15f else 0.06f) * hover)
+                                    val nx = if (size.width > 1f) ((cursor.x / size.width) * 2f - 1f).coerceIn(-1f, 1f) else 0f
+                                    val ny = if (size.height > 1f) ((cursor.y / size.height) * 2f - 1f).coerceIn(-1f, 1f) else 0f
+                                    val shift = nx * size.width * 0.28f + ny * size.height * 0.12f
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            0.00f to Color.Transparent,
+                                            0.28f to avatarColor.copy(alpha = (if (isDark) 0.13f else 0.08f) * hover),
+                                            0.46f to Color.White.copy(alpha = (if (isDark) 0.22f else 0.42f) * hover),
+                                            0.62f to endColor.copy(alpha = (if (isDark) 0.18f else 0.11f) * hover),
+                                            1.00f to Color.Transparent,
+                                            start = Offset(size.width * 0.18f + shift, 0f),
+                                            end = Offset(size.width * 0.86f + shift, size.height),
+                                        ),
+                                    )
+                                    val sheenColor = if (isDark) Color.White.copy(alpha = 0.24f * hover) else Color.White.copy(alpha = 0.46f * hover)
+                                    val haloColor = platformAccent.copy(alpha = (if (isDark) 0.26f else 0.12f) * hover)
                                     drawRect(
                                         brush = Brush.radialGradient(
                                             0.0f to sheenColor,
-                                            0.42f to haloColor,
+                                            0.38f to haloColor,
                                             1.0f to Color.Transparent,
                                             center = cursor,
                                             radius = sheenRadius,
                                         ),
                                     )
-                                    val borderPeakWhite = if (isDark) 0.80f else 0.42f
-                                    val borderAvatarAlpha = if (isDark) 0.92f else 0.48f
-                                    val borderAccentAlpha = if (isDark) 0.88f else 0.48f
                                     drawRoundRect(
                                         brush = Brush.radialGradient(
-                                            0.0f to Color.White.copy(alpha = borderPeakWhite * hover),
-                                            0.28f to avatarColor.copy(alpha = borderAvatarAlpha * hover),
-                                            0.60f to endColor.copy(alpha = borderAccentAlpha * hover),
+                                            0.0f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = (if (isDark) 0.44f else 0.28f) * hover),
+                                            0.55f to endColor.copy(alpha = (if (isDark) 0.24f else 0.14f) * hover),
                                             1.0f to Color.Transparent,
                                             center = cursor,
                                             radius = sheenRadius,
                                         ),
                                         topLeft = glowTopLeft,
-                                        size = androidx.compose.ui.geometry.Size(
-                                            (size.width - glowInset * 2f).coerceAtLeast(1f),
-                                            (size.height - glowInset * 2f).coerceAtLeast(1f),
+                                        size = glowSize,
+                                        cornerRadius = glowRadius,
+                                        style = auraStroke,
+                                    )
+                                    drawRoundRect(
+                                        brush = Brush.radialGradient(
+                                            0.0f to Color.White.copy(alpha = (if (isDark) 0.96f else 0.90f) * hover),
+                                            0.28f to avatarColor.copy(alpha = (if (isDark) 0.95f else 0.72f) * hover),
+                                            0.60f to endColor.copy(alpha = (if (isDark) 0.92f else 0.48f) * hover),
+                                            1.0f to Color.Transparent,
+                                            center = cursor,
+                                            radius = sheenRadius,
                                         ),
+                                        topLeft = glowTopLeft,
+                                        size = glowSize,
                                         cornerRadius = glowRadius,
                                         style = glowStroke,
                                     )
@@ -2391,16 +2580,22 @@ private fun SessionGridCard(
                 modifier = Modifier.focusRequester(focusRequester),
             )
         } else {
+            val sessionPlatform = summary.meta?.platform
+            val sessionAccent = sessionPlatform?.let { PlatformBrand.accentBarOf(it, isDark) }
+                ?: if (isRecording) StatusColors.Recording else AppleColors.Accent
+            val sessionSecondary = sessionPlatform?.let { PlatformBrand.secondaryAccentOf(it, isDark) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
                     .desktopPressScale(cardInteraction, targetScale = 0.985f)
-                    .appleCardSurface(AppDimens.RadiusCard)
-                    .border(
-                        width = if (selected) 1.5.dp else 0.9.dp,
-                        color = cardBorderColor,
+                    .luminous3dCard(
                         shape = AppDimens.RadiusCard,
+                        accentColor = sessionAccent,
+                        secondaryAccent = sessionSecondary,
+                        selected = selected,
+                        allowMotion = allowMotion,
+                        ambientSeed = summary.dir.absolutePath,
                     )
                     .hoverable(cardInteraction)
                     .pointerHoverIcon(PointerIcon.Hand)

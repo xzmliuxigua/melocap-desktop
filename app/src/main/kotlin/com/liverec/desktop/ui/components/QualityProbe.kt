@@ -3,6 +3,10 @@ package com.liverec.desktop.ui.components
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.QUALITY_AUTO
+import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.monitorStringsFor
+import com.liverec.desktop.ui.screens.localizeQualityLabel
 
 /**
  * 「这个房间**现在**到底给到哪一档」。
@@ -92,31 +96,57 @@ internal fun qualityProbeText(
     requested: Int,
     requestedLabel: String,
     probe: QualityProbe,
-): String = when (probe) {
-    is QualityProbe.Failed ->
-        "没测成：${probe.reason}。这不代表你的设置有问题，过一会儿再试一次。"
+    language: AppLanguage = AppLanguage.ZH_CN,
+): String {
+    val ms = monitorStringsFor(language)
+    val locReq = localizeQualityLabel(requestedLabel, ms)
+    return when (probe) {
+        is QualityProbe.Failed -> {
+            val localizedReason = if (probe.reason == "被平台限流了，过一阵再试") {
+                I18nCatalog.tr(language, "被平台限流了，过一阵再试")
+            } else {
+                probe.reason
+            }
+            I18nCatalog.format(
+                language,
+                "没测成：{0}。这不代表你的设置有问题，过一会儿再试一次。",
+                localizedReason,
+            )
+        }
 
-    QualityProbe.Offline ->
-        "这个房间现在没在播 —— 等它开播了再测。"
+        QualityProbe.Offline ->
+            I18nCatalog.tr(language, "这个房间现在没在播 —— 等它开播了再测。")
 
-    is QualityProbe.Ok -> when {
-        // 「不知道」必须说成不知道。默认成成功的话，用户会拿着一个没验证过的
-        // 结论去录一整场
-        probe.achievedLabel == null ->
-            "测通了，但平台这次没回报画质档位，看不出实际给到哪一档。"
+        is QualityProbe.Ok -> {
+            val achieved = probe.achievedLabel
+            val locAchieved = achieved?.let { localizeQualityLabel(it, ms) }
+            when {
+                // 「不知道」必须说成不知道。默认成成功的话，用户会拿着一个没验证过的
+                // 结论去录一整场
+                locAchieved == null ->
+                    I18nCatalog.tr(language, "测通了，但平台这次没回报画质档位，看不出实际给到哪一档。")
 
-        // 选「自动」就没有「你要的那一档」可言，拿到什么都是对的 ——
-        // 这时候报「没达到预期」是凭空造一个预期出来
-        requested == QUALITY_AUTO ->
-            "自动：这个房间现在给到「${probe.achievedLabel}」—— 这是它当前愿意给的最高一档。"
+                // 选「自动」就没有「你要的那一档」可言，拿到什么都是对的 ——
+                // 这时候报「没达到预期」是凭空造一个预期出来
+                requested == QUALITY_AUTO ->
+                    I18nCatalog.format(
+                        language,
+                        "自动：这个房间现在给到「{0}」—— 这是它当前愿意给的最高一档。",
+                        locAchieved,
+                    )
 
-        probe.achievedLabel == requestedLabel ->
-            "已按你选的给到「${probe.achievedLabel}」。"
+                achieved == requestedLabel ->
+                    I18nCatalog.format(language, "已按你选的给到「{0}」。", locAchieved)
 
-        // 归因只说这一条：给哪一档是房间公布的那几档决定的，这里选什么都改不了它
-        else ->
-            "你要「$requestedLabel」，这个房间现在只有「${probe.achievedLabel}」—— " +
-                "给哪一档由房间自己公布的那几档决定，跟这里选什么无关。" +
-                "想要更高的话只能换房间，或者接受这一档。"
+                // 归因只说这一条：给哪一档是房间公布的那几档决定的，这里选什么都改不了它
+                else ->
+                    I18nCatalog.format(
+                        language,
+                        "你要「{0}」，这个房间现在只有「{1}」—— 给哪一档由房间自己公布的那几档决定，跟这里选什么无关。想要更高的话只能换房间，或者接受这一档。",
+                        locReq,
+                        locAchieved,
+                    )
+            }
+        }
     }
 }

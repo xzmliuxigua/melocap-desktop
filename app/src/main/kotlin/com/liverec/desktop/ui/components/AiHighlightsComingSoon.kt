@@ -7,14 +7,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 
 @Composable
 fun AiHighlightsComingSoon(modifier: Modifier = Modifier) {
     DesktopEmptyState(
         icon = Icons.Default.AutoAwesome,
-        title = "敬请期待",
-        subtitle = "AI 爆点分析将在后续版本开放",
+        title = tr("敬请期待"),
+        subtitle = tr("AI 爆点分析将在后续版本开放"),
         modifier = modifier,
     )
 }
@@ -31,17 +32,17 @@ internal fun AiHighlightsComingSoonPanel(onDismiss: () -> Unit, docked: Boolean,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
-                Text("AI 爆点", style = MaterialTheme.typography.titleMedium, color = AppleColors.LabelPrimary)
-                DesktopGhostButton(onClick = onDismiss) { Text("收起") }
+                Text(tr("AI 爆点"), style = MaterialTheme.typography.titleMedium, color = AppleColors.LabelPrimary)
+                DesktopGhostButton(onClick = onDismiss) { Text(tr("收起")) }
             }
             AiHighlightsComingSoon()
         }
     } else {
         DesktopModalDialog(
             onDismissRequest = onDismiss,
-            title = "AI 爆点",
+            title = tr("AI 爆点"),
             width = 420.dp,
-            confirmButton = { DesktopSecondaryButton(onClick = onDismiss) { Text("关闭") } },
+            confirmButton = { DesktopSecondaryButton(onClick = onDismiss) { Text(tr("关闭")) } },
         ) {
             AiHighlightsComingSoon(Modifier.fillMaxWidth())
         }

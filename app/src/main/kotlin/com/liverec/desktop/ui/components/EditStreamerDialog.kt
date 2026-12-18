@@ -23,6 +23,11 @@ import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.labelOf
+import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
+import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
+import com.liverec.desktop.ui.screens.localizeQualityLabel
 import com.liverec.desktop.ui.theme.AppleColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,6 +89,8 @@ fun EditStreamerDialog(
     globalConfig: MonitorConfig? = null,
     onSave: ((Streamer) -> Unit)? = null,
 ) {
+    val language = LocalAppLanguage.current
+    val ms = LocalAppStrings.current.monitor
     val initialGlobal = remember(streamer.id, globalConfig) { globalConfig ?: MonitorHost.config.value }
     var displayName by remember(streamer.id) { mutableStateOf(streamer.displayName) }
     var liveMode by remember(streamer.id) { mutableStateOf(streamer.liveMode) }
@@ -133,8 +140,8 @@ fun EditStreamerDialog(
 
     DesktopModalDialog(
         onDismissRequest = onDismissRequest,
-        title = "配置主播设置",
-        subtitle = "${streamer.platform.displayName} · 房间 ${streamer.roomId}",
+        title = tr("配置主播设置"),
+        subtitle = tr("{0} · 房间 {1}", streamer.platform.localizedName(ms), streamer.roomId),
         width = 520.dp,
         confirmButton = {
             DesktopPrimaryButton(
@@ -185,12 +192,12 @@ fun EditStreamerDialog(
                     onDismissRequest()
                 },
             ) {
-                Text("保存")
+                Text(tr("保存"))
             }
         },
         dismissButton = {
             DesktopSecondaryButton(onClick = onDismissRequest) {
-                Text("取消")
+                Text(tr("取消"))
             }
         },
     ) {
@@ -214,7 +221,7 @@ fun EditStreamerDialog(
                 ) {
                     PlatformBadge(streamer.platform)
                     Text(
-                        text = "房间 ${streamer.roomId}",
+                        text = tr("房间 {0}", streamer.roomId),
                         fontSize = 12.sp,
                         color = AppleColors.LabelSecondary,
                     )
@@ -224,8 +231,8 @@ fun EditStreamerDialog(
                 DesktopTextField(
                     value = displayName,
                     onValueChange = { displayName = it },
-                    label = "主播备注名称",
-                    placeholder = "输入自定义昵称，留空显示房间原名",
+                    label = tr("主播备注名称"),
+                    placeholder = tr("输入自定义昵称，留空显示房间原名"),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -233,7 +240,7 @@ fun EditStreamerDialog(
                 // 画质偏好
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "录制画质偏好",
+                        text = tr("录制画质偏好"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppleColors.LabelSecondary,
@@ -242,8 +249,8 @@ fun EditStreamerDialog(
                         options = qualityChoices,
                         selected = selectedQuality,
                         labelFor = { code ->
-                            qualityOptions.firstOrNull { it.code == code }?.label
-                                ?: if (code == QUALITY_AUTO) "最高画质 (默认)" else "档位 $code"
+                            qualityOptions.firstOrNull { it.code == code }?.label?.let { localizeQualityLabel(it, ms) }
+                                ?: if (code == QUALITY_AUTO) I18nCatalog.tr(language, "最高画质 (默认)") else I18nCatalog.format(language, "档位 {0}", code)
                         },
                         onSelect = { selectedQuality = it },
                         modifier = Modifier.fillMaxWidth(),
@@ -269,7 +276,7 @@ fun EditStreamerDialog(
                     modifier = Modifier.fillMaxWidth().height(34.dp),
                 ) {
                     Text(
-                        if (probing) "正在问平台…" else "测一下这个房间现在给什么画质",
+                        if (probing) tr("正在问平台…") else tr("测一下这个房间现在给什么画质"),
                         fontSize = 12.sp,
                         color = AppleColors.LabelPrimary,
                     )
@@ -286,6 +293,7 @@ fun EditStreamerDialog(
                                 requested = selectedQuality,
                                 requestedLabel = qualityOptions.labelOf(selectedQuality),
                                 probe = result,
+                                language = language,
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = when (result) {
@@ -347,8 +355,8 @@ fun EditStreamerDialog(
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StreamerToggleRow(
-                                label = "录制礼物消息",
-                                hint = "是否将送礼消息记录进弹幕文件",
+                                label = tr("录制礼物消息"),
+                                hint = tr("是否将送礼消息记录进弹幕文件"),
                                 checked = recordDanmakuGift,
                                 onCheckedChange = {
                                     recordDanmakuGift = it
@@ -356,8 +364,8 @@ fun EditStreamerDialog(
                                 },
                             )
                             StreamerToggleRow(
-                                label = "录制醒目留言 (SC)",
-                                hint = "是否录制观众醒目留言/打赏留言",
+                                label = tr("录制醒目留言 (SC)"),
+                                hint = tr("是否录制观众醒目留言/打赏留言"),
                                 checked = recordDanmakuSuperChat,
                                 onCheckedChange = {
                                     recordDanmakuSuperChat = it
@@ -370,10 +378,10 @@ fun EditStreamerDialog(
 
                 if (liveMode == LiveTriggerMode.FULL_RECORD) {
                     HorizontalDivider(color = AppleColors.HairlineBorder)
-                    Text("录制后处理", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(tr("录制后处理"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                     StreamerToggleRow(
-                        label = "录完自动转封装 MP4",
-                        hint = "FLV 无损转成 MP4，不重新编码",
+                        label = tr("录完自动转封装 MP4"),
+                        hint = tr("FLV 无损转成 MP4，不重新编码"),
                         checked = autoConvertToMp4,
                         onCheckedChange = {
                             autoConvertToMp4 = it
@@ -381,8 +389,8 @@ fun EditStreamerDialog(
                         },
                     )
                     StreamerToggleRow(
-                        label = "转完删掉 FLV 源文件",
-                        hint = "只在转封装成功后才删，节省磁盘",
+                        label = tr("转完删掉 FLV 源文件"),
+                        hint = tr("只在转封装成功后才删，节省磁盘"),
                         checked = deleteSourceAfterConvert,
                         onCheckedChange = {
                             deleteSourceAfterConvert = it
@@ -391,8 +399,8 @@ fun EditStreamerDialog(
                     )
                 }
                 StreamerToggleRow(
-                    label = "免清理保护 / 永久保留",
-                    hint = "开启后，磁盘自动清理策略（按容量或按天数）将永久豁免本主播的录像，绝不自动删除",
+                    label = tr("免清理保护 / 永久保留"),
+                    hint = tr("开启后，磁盘自动清理策略（按容量或按天数）将永久豁免本主播的录像，绝不自动删除"),
                     checked = keepForever,
                     onCheckedChange = { keepForever = it },
                 )
