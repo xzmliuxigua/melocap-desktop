@@ -194,9 +194,11 @@ fun SettingsScreen(
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var failureMessage by remember { mutableStateOf<FeedbackMessage?>(null) }
-    fun showFailure(text: String) {
-        snackbarMessage = null
-        failureMessage = FeedbackMessage(DesktopFeedbackTone.Error, text, persistent = true)
+    val showFailure = remember {
+        { text: String ->
+            snackbarMessage = null
+            failureMessage = FeedbackMessage(DesktopFeedbackTone.Error, text, persistent = true)
+        }
     }
 
     val updateChecker = remember { UpdateChecker() }
@@ -211,251 +213,128 @@ fun SettingsScreen(
         }
     }
 
+    val latestConfig by rememberUpdatedState(config)
+    val latestLanguage by rememberUpdatedState(language)
+    val onSelectTab = remember(initialTab) {
+        { tab: SettingsTab ->
+            pendingScrollToReplayCleanup = false
+            selectedTab = tab
+        }
+    }
+    val onDismissFailure = remember { { failureMessage = null } }
+    val onOpenReplayGuide = remember { { showReplayGuideDialog = true } }
+    val onOpenStorageTabForReplayCleanup = remember(initialTab) {
+        {
+            pendingScrollToReplayCleanup = true
+            selectedTab = SettingsTab.STORAGE
+        }
+    }
+    val onSnackbar = remember {
+        { message: String ->
+            failureMessage = null
+            snackbarMessage = message
+        }
+    }
+    val onConsumedScrollToReplayCleanup = remember { { pendingScrollToReplayCleanup = false } }
+    val onShowBilibiliQr = remember { { showBilibiliQrDialog = true } }
+    val onShowManualCookie = remember {
+        { platform: PlatformId ->
+            manualCookieText = Credentials.cookieFor(platform) ?: ""
+            showManualCookieDialog = platform
+        }
+    }
+    val onProbeGpu = remember(coroutineScope) {
+        {
+            coroutineScope.launch {
+                val lang = latestLanguage
+                val ffmpegConfigPath = latestConfig.ffmpegPath
+                probingGpu = true
+                try {
+                    val enc = withContext(Dispatchers.IO) {
+                        FFmpegEngine.detectEncoder(FFmpegEngine.resolveFfmpegPath(ffmpegConfigPath))
+                    }
+                    detectedEncoder = enc
+                    failureMessage = null
+                    snackbarMessage = I18nCatalog.format(lang, "检测完成：{0} ({1})", enc.displayName, enc.codecName)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    showFailure(
+                        I18nCatalog.format(
+                            lang,
+                            "硬件检测失败：{0}",
+                            error.message ?: I18nCatalog.tr(lang, "请检查 FFmpeg 路径后重试"),
+                        ),
+                    )
+                } finally {
+                    probingGpu = false
+                }
+            }
+            Unit
+        }
+    }
+    val onCheckUpdate = remember(coroutineScope, updateChecker) {
+        {
+            coroutineScope.launch {
+                val lang = latestLanguage
+                isCheckingUpdate = true
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                    }
+                    when (result) {
+                        is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
+                        is UpdateCheckResult.AlreadyLatest -> {
+                            failureMessage = null
+                            snackbarMessage = I18nCatalog.format(lang, "当前已是最新版本 ({0})", AppVersion.NAME)
+                        }
+                        is UpdateCheckResult.Failed -> showFailure(
+                            I18nCatalog.format(lang, "检查更新失败：{0}。请稍后重试。", result.reason),
+                        )
+                    }
+                } finally {
+                    isCheckingUpdate = false
+                }
+            }
+            Unit
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AppleColors.WindowBackground),
     ) {
+        // 离散断点跳过边界：窗口在同一宽窄分桶内连续拉伸时仅计算 compactSettings，完整跳过设置正文与各表单重组。
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compactSettings = maxWidth < 680.dp
-            val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
-            val activeTab = selectedTab
-            val tabDescription = when (activeTab) {
-                SettingsTab.RECORDING -> tr("录制调度、分段、并发与即时回放")
-                SettingsTab.DANMAKU -> tr("弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则")
-                SettingsTab.SUBTITLE -> tr("内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存")
-                SettingsTab.AI -> tr("AI 爆点分析 · 敬请期待")
-                SettingsTab.STORAGE -> tr("管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速")
-                SettingsTab.PLATFORMS -> tr("管理直播平台登录凭据与跨端数据备份同步")
-                SettingsTab.GENERAL -> tr("播放器联动、桌面系统托盘行为、界面主题与实时运行日志")
-            }
-
-            Column(Modifier.fillMaxSize()) {
-                DesktopTopBar(
-                    title = tr("系统设置"),
-                    subtitle = "${tr(activeTab.title)} · $tabDescription",
-                )
-
-                // 居中单行胶囊分类条（宽度收拢至 780dp，保证整洁平铺不换行）
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = scrollBarPadding, vertical = 12.dp),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-                        if (compactSettings) {
-                            SettingsCategoryPicker(
-                                selected = selectedTab,
-                                onSelect = {
-                                    pendingScrollToReplayCleanup = false
-                                    selectedTab = it
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            val trackShape = RoundedCornerShape(11.dp)
-                            val pillShape = RoundedCornerShape(8.dp)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(trackShape)
-                                    .background(AppleColors.SidebarBackground)
-                                    .border(0.8.dp, AppleColors.HairlineBorder, trackShape)
-                                    .padding(4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SettingsTab.entries.forEach { tab ->
-                                        val isSelected = selectedTab == tab
-                                        val interaction = remember { MutableInteractionSource() }
-                                        val hovered by interaction.collectIsHoveredAsState()
-                                        val bg = if (isSelected) AppleColors.CardBackground else Color.Transparent
-                                        val ink by animateColorAsState(
-                                            targetValue = when {
-                                                isSelected -> AppleColors.Accent
-                                                hovered -> AppleColors.LabelPrimary
-                                                else -> AppleColors.LabelSecondary
-                                            },
-                                            animationSpec = tween(AppMotion.QuickDurationMs),
-                                            label = "settings_pill_ink_${tab.name}",
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .desktopPressScale(interaction, targetScale = 0.97f)
-                                                .let { mod ->
-                                                    if (isSelected && !AppleColors.isDark) {
-                                                        mod.shadow(
-                                                            elevation = 1.dp,
-                                                            shape = pillShape,
-                                                            ambientColor = Color.Black.copy(alpha = 0.05f),
-                                                            spotColor = Color.Black.copy(alpha = 0.07f),
-                                                        )
-                                                    } else mod
-                                                }
-                                                .clip(pillShape)
-                                                .background(bg)
-                                                .then(
-                                                    if (isSelected) Modifier.border(0.6.dp, AppleColors.HairlineBorder, pillShape)
-                                                    else Modifier,
-                                                )
-                                                .hoverable(interaction)
-                                                .pointerHoverIcon(PointerIcon.Hand)
-                                                .clickable(
-                                                    interactionSource = interaction,
-                                                    indication = null,
-                                                    onClick = {
-                                                        pendingScrollToReplayCleanup = false
-                                                        selectedTab = tab
-                                                    },
-                                                )
-                                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = tr(tab.title),
-                                                fontSize = 12.sp,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = ink,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-                // 居中分组内容滚动区
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rightScrollState)
-                            .desktopSmoothWheelScroll(rightScrollState, pass = PointerEventPass.Main)
-                            .padding(horizontal = scrollBarPadding, vertical = 20.dp),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        AnimatedContent(
-                            targetState = activeTab,
-                            transitionSpec = {
-                                AppMotion.tabFadeSpec(
-                                    direction = targetState.ordinal.compareTo(initialState.ordinal),
-                                )
-                            },
-                            label = "settings_tab_transition",
-                        ) { tab ->
-                            Column(
-                                modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                failureMessage?.let { SettingsFeedbackPanel(it, { failureMessage = null }) }
-
-                                when (tab) {
-                                    SettingsTab.RECORDING -> {
-                                        RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
-                                        InstantReplaySettings(
-                                            config = config,
-                                            hotkeyStatusFlow = hotkeyStatusFlow,
-                                            streamersFlow = streamersFlow,
-                                            onOpenGuide = { showReplayGuideDialog = true },
-                                            onOpenStorageTab = {
-                                                pendingScrollToReplayCleanup = true
-                                                selectedTab = SettingsTab.STORAGE
-                                            },
-                                            onUpdateConfig = onUpdateConfig,
-                                        )
-                                    }
-                                    SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
-                                    SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
-                                    SettingsTab.AI -> com.liverec.desktop.ui.components.AiModelSettings()
-                                    SettingsTab.STORAGE -> StorageSettingsTab(
-                                config = config,
-                                detectedEncoder = detectedEncoder,
-                                probingGpu = probingGpu,
-                                onProbeGpu = {
-                                    coroutineScope.launch {
-                                        probingGpu = true
-                                        try {
-                                            val enc = withContext(Dispatchers.IO) {
-                                                FFmpegEngine.detectEncoder(FFmpegEngine.resolveFfmpegPath(config.ffmpegPath))
-                                            }
-                                            detectedEncoder = enc
-                                            failureMessage = null
-                                            snackbarMessage = I18nCatalog.format(language, "检测完成：{0} ({1})", enc.displayName, enc.codecName)
-                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                            throw cancelled
-                                        } catch (error: Exception) {
-                                            showFailure(
-                                                I18nCatalog.format(
-                                                    language,
-                                                    "硬件检测失败：{0}",
-                                                    error.message ?: I18nCatalog.tr(language, "请检查 FFmpeg 路径后重试"),
-                                                ),
-                                            )
-                                        } finally { probingGpu = false }
-                                    }
-                                },
-                                onSnackbar = { failureMessage = null; snackbarMessage = it },
-                                onError = ::showFailure,
-                                scrollState = rightScrollState,
-                                scrollToReplayCleanup = pendingScrollToReplayCleanup,
-                                onConsumedScrollToReplayCleanup = { pendingScrollToReplayCleanup = false },
-                            )
-                            SettingsTab.PLATFORMS -> PlatformsSettingsTab(
-                                config = config,
-                                onShowBilibiliQr = { showBilibiliQrDialog = true },
-                                onShowManualCookie = {
-                                    manualCookieText = Credentials.cookieFor(it) ?: ""
-                                    showManualCookieDialog = it
-                                },
-                                onSnackbar = { failureMessage = null; snackbarMessage = it },
-                                onError = ::showFailure,
-                            )
-                            SettingsTab.GENERAL -> GeneralSettingsTab(
-                                config = config,
-                                onOpenUsage = onOpenUsage,
-                                isCheckingUpdate = isCheckingUpdate,
-                                onCheckUpdate = {
-                                    coroutineScope.launch {
-                                        isCheckingUpdate = true
-                                        try {
-                                            val result = withContext(Dispatchers.IO) {
-                                                updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
-                                            }
-                                            when (result) {
-                                                is UpdateCheckResult.HasUpdate -> manualUpdateInfo = result.info
-                                                is UpdateCheckResult.AlreadyLatest -> {
-                                                    failureMessage = null
-                                                    snackbarMessage = I18nCatalog.format(language, "当前已是最新版本 ({0})", AppVersion.NAME)
-                                                }
-                                                is UpdateCheckResult.Failed -> showFailure(
-                                                    I18nCatalog.format(language, "检查更新失败：{0}。请稍后重试。", result.reason),
-                                                )
-                                            }
-                                        } finally { isCheckingUpdate = false }
-                                    }
-                                    },
-                                    onSnackbar = { failureMessage = null; snackbarMessage = it },
-                                )
-                            }
-                        }
-                    }
-                }
-                AppVerticalScrollbar(
-                    scrollState = rightScrollState,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                )
-            }
-        }
+            SettingsScreenBody(
+                compactSettings = compactSettings,
+                selectedTab = selectedTab,
+                config = config,
+                credentialRevision = credentialRevision,
+                streamersFlow = streamersFlow,
+                hotkeyStatusFlow = hotkeyStatusFlow,
+                onUpdateConfig = onUpdateConfig,
+                onOpenUsage = onOpenUsage,
+                detectedEncoder = detectedEncoder,
+                probingGpu = probingGpu,
+                isCheckingUpdate = isCheckingUpdate,
+                failureMessage = failureMessage,
+                rightScrollState = rightScrollState,
+                pendingScrollToReplayCleanup = pendingScrollToReplayCleanup,
+                onSelectTab = onSelectTab,
+                onDismissFailure = onDismissFailure,
+                onOpenReplayGuide = onOpenReplayGuide,
+                onOpenStorageTabForReplayCleanup = onOpenStorageTabForReplayCleanup,
+                onProbeGpu = onProbeGpu,
+                onSnackbar = onSnackbar,
+                onError = showFailure,
+                onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
+                onShowBilibiliQr = onShowBilibiliQr,
+                onShowManualCookie = onShowManualCookie,
+                onCheckUpdate = onCheckUpdate,
+            )
         }
 
 // 扫码弹窗
@@ -527,6 +406,222 @@ fun SettingsScreen(
         onDismiss = { snackbarMessage = null },
         modifier = Modifier.align(Alignment.BottomCenter),
     )
+    }
+}
+
+@Composable
+private fun SettingsScreenBody(
+    compactSettings: Boolean,
+    selectedTab: SettingsTab,
+    config: MonitorConfig,
+    credentialRevision: Int,
+    streamersFlow: StateFlow<List<Streamer>>?,
+    hotkeyStatusFlow: StateFlow<HotkeyStatus>?,
+    onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)?,
+    onOpenUsage: () -> Unit,
+    detectedEncoder: GpuEncoder?,
+    probingGpu: Boolean,
+    isCheckingUpdate: Boolean,
+    failureMessage: FeedbackMessage?,
+    rightScrollState: ScrollState,
+    pendingScrollToReplayCleanup: Boolean,
+    onSelectTab: (SettingsTab) -> Unit,
+    onDismissFailure: () -> Unit,
+    onOpenReplayGuide: () -> Unit,
+    onOpenStorageTabForReplayCleanup: () -> Unit,
+    onProbeGpu: () -> Unit,
+    onSnackbar: (String) -> Unit,
+    onError: (String) -> Unit,
+    onConsumedScrollToReplayCleanup: () -> Unit,
+    onShowBilibiliQr: () -> Unit,
+    onShowManualCookie: (PlatformId) -> Unit,
+    onCheckUpdate: () -> Unit,
+) {
+    val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
+    val activeTab = selectedTab
+    val tabDescription = when (activeTab) {
+        SettingsTab.RECORDING -> tr("录制调度、分段、并发与即时回放")
+        SettingsTab.DANMAKU -> tr("弹幕录制、样式比例（预览与烧录 1:1）及智能过滤规则")
+        SettingsTab.SUBTITLE -> tr("内置离线 / 在线语音识别与翻译，支持一键卸载释放存储与内存")
+        SettingsTab.AI -> tr("AI 爆点分析 · 敬请期待")
+        SettingsTab.STORAGE -> tr("管理视频与弹幕存储路径、自动防爆盘清理与 GPU 硬件加速")
+        SettingsTab.PLATFORMS -> tr("管理直播平台登录凭据与跨端数据备份同步")
+        SettingsTab.GENERAL -> tr("播放器联动、桌面系统托盘行为、界面主题与实时运行日志")
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        DesktopTopBar(
+            title = tr("系统设置"),
+            subtitle = "${tr(activeTab.title)} · $tabDescription",
+        )
+
+        // 居中单行胶囊分类条（宽度收拢至 780dp，保证整洁平铺不换行）
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = scrollBarPadding, vertical = 12.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+                if (compactSettings) {
+                    SettingsCategoryPicker(
+                        selected = selectedTab,
+                        onSelect = onSelectTab,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    val trackShape = RoundedCornerShape(11.dp)
+                    val pillShape = RoundedCornerShape(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(trackShape)
+                            .background(AppleColors.SidebarBackground)
+                            .border(0.8.dp, AppleColors.HairlineBorder, trackShape)
+                            .padding(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingsTab.entries.forEach { tab ->
+                                val isSelected = selectedTab == tab
+                                val interaction = remember { MutableInteractionSource() }
+                                val hovered by interaction.collectIsHoveredAsState()
+                                val bg = if (isSelected) AppleColors.CardBackground else Color.Transparent
+                                val ink by animateColorAsState(
+                                    targetValue = when {
+                                        isSelected -> AppleColors.Accent
+                                        hovered -> AppleColors.LabelPrimary
+                                        else -> AppleColors.LabelSecondary
+                                    },
+                                    animationSpec = tween(AppMotion.QuickDurationMs),
+                                    label = "settings_pill_ink_${tab.name}",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .desktopPressScale(interaction, targetScale = 0.97f)
+                                        .let { mod ->
+                                            if (isSelected && !AppleColors.isDark) {
+                                                mod.shadow(
+                                                    elevation = 1.dp,
+                                                    shape = pillShape,
+                                                    ambientColor = Color.Black.copy(alpha = 0.05f),
+                                                    spotColor = Color.Black.copy(alpha = 0.07f),
+                                                )
+                                            } else mod
+                                        }
+                                        .clip(pillShape)
+                                        .background(bg)
+                                        .then(
+                                            if (isSelected) Modifier.border(0.6.dp, AppleColors.HairlineBorder, pillShape)
+                                            else Modifier,
+                                        )
+                                        .hoverable(interaction)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = null,
+                                            onClick = { onSelectTab(tab) },
+                                        )
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tr(tab.title),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = ink,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        // 居中分组内容滚动区
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rightScrollState)
+                    .desktopSmoothWheelScroll(rightScrollState, pass = PointerEventPass.Main)
+                    .padding(horizontal = scrollBarPadding, vertical = 20.dp),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        AppMotion.tabFadeSpec(
+                            direction = targetState.ordinal.compareTo(initialState.ordinal),
+                        )
+                    },
+                    label = "settings_tab_transition",
+                ) { tab ->
+                    Column(
+                        modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        failureMessage?.let { SettingsFeedbackPanel(it, onDismissFailure) }
+
+                        when (tab) {
+                            SettingsTab.RECORDING -> {
+                                RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
+                                InstantReplaySettings(
+                                    config = config,
+                                    hotkeyStatusFlow = hotkeyStatusFlow,
+                                    streamersFlow = streamersFlow,
+                                    onOpenGuide = onOpenReplayGuide,
+                                    onOpenStorageTab = onOpenStorageTabForReplayCleanup,
+                                    onUpdateConfig = onUpdateConfig,
+                                )
+                            }
+                            SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
+                            SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
+                            SettingsTab.AI -> com.liverec.desktop.ui.components.AiModelSettings()
+                            SettingsTab.STORAGE -> StorageSettingsTab(
+                                config = config,
+                                detectedEncoder = detectedEncoder,
+                                probingGpu = probingGpu,
+                                onProbeGpu = onProbeGpu,
+                                onSnackbar = onSnackbar,
+                                onError = onError,
+                                scrollState = rightScrollState,
+                                scrollToReplayCleanup = pendingScrollToReplayCleanup,
+                                onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
+                            )
+                            SettingsTab.PLATFORMS -> PlatformsSettingsTab(
+                                config = config,
+                                credentialRevision = credentialRevision,
+                                onShowBilibiliQr = onShowBilibiliQr,
+                                onShowManualCookie = onShowManualCookie,
+                                onSnackbar = onSnackbar,
+                                onError = onError,
+                            )
+                            SettingsTab.GENERAL -> GeneralSettingsTab(
+                                config = config,
+                                onOpenUsage = onOpenUsage,
+                                isCheckingUpdate = isCheckingUpdate,
+                                onCheckUpdate = onCheckUpdate,
+                                onSnackbar = onSnackbar,
+                            )
+                        }
+                    }
+                }
+            }
+            AppVerticalScrollbar(
+                scrollState = rightScrollState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        }
     }
 }
 
@@ -2382,6 +2477,23 @@ internal fun DanmakuSettingsTab(
                         )
                     }
                 }
+                val latestUpdateStyle by rememberUpdatedState(updateStyle)
+                val previewPlayheadProvider = remember { { previewPlayheadMs } }
+                val onPreviewChatStyle = remember(safeStyle) { { next: DanmakuStyleConfig -> previewDraftStyle = next.sanitized() } }
+                val onCommitChatStyle = remember(safeStyle) {
+                    { next: DanmakuStyleConfig ->
+                        val clean = next.sanitized()
+                        previewDraftStyle = clean
+                        latestUpdateStyle(clean)
+                    }
+                }
+                val onResetChatStyle = remember(safeStyle) {
+                    {
+                        val reset = previewDraftStyle.resetChatLayout()
+                        previewDraftStyle = reset
+                        latestUpdateStyle(reset)
+                    }
+                }
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2399,35 +2511,17 @@ internal fun DanmakuSettingsTab(
                         }
                         .testTag("settings-danmaku-chat-preview-stage"),
                 ) {
-                    val wPx = constraints.maxWidth.toFloat()
-                    val hPx = constraints.maxHeight.toFloat()
-                    if (wPx > 1f && hPx > 1f) {
-                        val stageRect = androidx.compose.ui.geometry.Rect(0f, 0f, wPx, hPx)
-                        com.liverec.desktop.ui.components.DanmakuChatOverlay(
-                            items = emptyList(),
-                            playheadMsProvider = { previewPlayheadMs },
-                            viewportRect = stageRect,
-                            style = previewDraftStyle,
-                            showSampleWhenEmpty = true,
-                        )
-                        com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay(
-                            viewportRect = stageRect,
-                            style = previewDraftStyle,
-                            onStylePreview = { previewDraftStyle = it.sanitized() },
-                            onStyleCommit = { next ->
-                                val clean = next.sanitized()
-                                previewDraftStyle = clean
-                                updateStyle(clean)
-                            },
-                            onReset = {
-                                val reset = previewDraftStyle.resetChatLayout()
-                                previewDraftStyle = reset
-                                updateStyle(reset)
-                            },
-                            showToolbar = false,
-                            compact = true,
-                        )
-                    }
+                    val stageW = constraints.maxWidth
+                    val stageH = constraints.maxHeight
+                    DanmakuChatPreviewStageContent(
+                        stageWidthPx = stageW,
+                        stageHeightPx = stageH,
+                        playheadMsProvider = previewPlayheadProvider,
+                        style = previewDraftStyle,
+                        onStylePreview = onPreviewChatStyle,
+                        onStyleCommit = onCommitChatStyle,
+                        onReset = onResetChatStyle,
+                    )
                 }
             }
 
@@ -4111,13 +4205,50 @@ private fun ReplayCleanupSettingsSection(
 }
 
 @Composable
+private fun DanmakuChatPreviewStageContent(
+    stageWidthPx: Int,
+    stageHeightPx: Int,
+    playheadMsProvider: () -> Long,
+    style: DanmakuStyleConfig,
+    onStylePreview: (DanmakuStyleConfig) -> Unit,
+    onStyleCommit: (DanmakuStyleConfig) -> Unit,
+    onReset: () -> Unit,
+) {
+    val wPx = stageWidthPx.toFloat()
+    val hPx = stageHeightPx.toFloat()
+    if (wPx <= 1f || hPx <= 1f) return
+    val stageRect = remember(stageWidthPx, stageHeightPx) {
+        androidx.compose.ui.geometry.Rect(0f, 0f, wPx, hPx)
+    }
+    com.liverec.desktop.ui.components.DanmakuChatOverlay(
+        items = emptyList(),
+        playheadMsProvider = playheadMsProvider,
+        viewportRect = stageRect,
+        style = style,
+        showSampleWhenEmpty = true,
+    )
+    com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay(
+        viewportRect = stageRect,
+        style = style,
+        onStylePreview = onStylePreview,
+        onStyleCommit = onStyleCommit,
+        onReset = onReset,
+        showToolbar = false,
+        compact = true,
+    )
+}
+
+@Composable
 private fun PlatformsSettingsTab(
     config: MonitorConfig,
+    credentialRevision: Int,
     onShowBilibiliQr: () -> Unit,
     onShowManualCookie: (PlatformId) -> Unit,
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
+    // 显式读取凭据修订号，确保登录态变化时始终刷新凭据文案，而窗口拉伸期继续完整跳过重组。
+    val currentCredentialRevision = credentialRevision
     val coroutineScope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     var pendingImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
@@ -4132,7 +4263,7 @@ private fun PlatformsSettingsTab(
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(tr("哔哩哔哩 (Bilibili)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    val masked = Credentials.maskedFor(PlatformId.BILIBILI)
+                    val masked = remember(currentCredentialRevision) { Credentials.maskedFor(PlatformId.BILIBILI) }
                     if (masked != null) {
                         Text(tr("已配置 ({0})", masked), style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
                     } else {

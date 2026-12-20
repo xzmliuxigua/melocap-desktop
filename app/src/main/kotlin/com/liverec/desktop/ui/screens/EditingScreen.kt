@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -76,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -226,6 +228,22 @@ fun EditingScreen(
     )
     val showSearchBar = projects.size >= 6 || searchQuery.isNotEmpty()
     val isWindowResizing = LocalIsWindowResizing.current
+    val latestOnOpenEditor by rememberUpdatedState(onOpenEditor)
+    val onOpenProject = remember {
+        { id: String ->
+            if (!deletingBusy && !renamingBusy) latestOnOpenEditor(id)
+        }
+    }
+    val onRenameProject = remember {
+        { entry: ClipProjectEntry ->
+            if (!deletingBusy && !renamingBusy) renaming = entry
+        }
+    }
+    val onDeleteProject = remember {
+        { entry: ClipProjectEntry ->
+            if (!deletingBusy && !renamingBusy) deletingProject = entry
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -364,45 +382,21 @@ fun EditingScreen(
                             }
                         }
                         EditingLoadState.Ready -> {
+                            // 离散列数跳过边界：同列数分桶内拉伸窗口时仅计算 columns，完整跳过草稿网格重组。
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                                 val columns = if (maxWidth >= 560.dp) 2 else 1
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(columns),
-                                    state = gridState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .desktopSmoothWheelScroll(gridState),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
-                                ) {
-                                    items(filteredProjects, key = { it.id }) { entry ->
-                                        val projectJob = latestExportJobFor(jobs, entry.id)
-                                        val isExporting = projectJob?.phase == ExportPhase.RUNNING
-                                        Box(
-                                            modifier = Modifier.animateItem(
-                                                fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
-                                                placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
-                                                fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
-                                            ),
-                                        ) {
-                                            EditingProjectCard(
-                                                entry = entry,
-                                                exporting = isExporting,
-                                                exportJob = projectJob,
-                                                projectsRootKey = projectsRootKey,
-                                                onOpen = { if (!deletingBusy && !renamingBusy) onOpenEditor(entry.id) },
-                                                onRename = { if (!deletingBusy && !renamingBusy) renaming = entry },
-                                                onDelete = { if (!deletingBusy && !renamingBusy) deletingProject = entry },
-                                                onNavigateToExports = onNavigateToExports,
-                                                onNavigateToQueue = onNavigateToQueue,
-                                            )
-                                        }
-                                    }
-                                }
-                                AppVerticalScrollbar(
+                                EditingProjectsGridBody(
+                                    columns = columns,
+                                    filteredProjects = filteredProjects,
+                                    jobs = jobs,
+                                    projectsRootKey = projectsRootKey,
                                     gridState = gridState,
-                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
+                                    isWindowResizing = isWindowResizing,
+                                    onOpenProject = onOpenProject,
+                                    onRenameProject = onRenameProject,
+                                    onDeleteProject = onDeleteProject,
+                                    onNavigateToExports = onNavigateToExports,
+                                    onNavigateToQueue = onNavigateToQueue,
                                 )
                             }
                         }
@@ -579,6 +573,63 @@ fun EditingScreen(
                     }
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun EditingProjectsGridBody(
+    columns: Int,
+    filteredProjects: List<ClipProjectEntry>,
+    jobs: List<ExportJob>,
+    projectsRootKey: String,
+    gridState: LazyGridState,
+    isWindowResizing: Boolean,
+    onOpenProject: (String) -> Unit,
+    onRenameProject: (ClipProjectEntry) -> Unit,
+    onDeleteProject: (ClipProjectEntry) -> Unit,
+    onNavigateToExports: () -> Unit,
+    onNavigateToQueue: () -> Unit,
+) {
+    val gridCells = remember(columns) { GridCells.Fixed(columns) }
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = gridCells,
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .desktopSmoothWheelScroll(gridState),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
+        ) {
+            items(filteredProjects, key = { it.id }) { entry ->
+                val projectJob = latestExportJobFor(jobs, entry.id)
+                val isExporting = projectJob?.phase == ExportPhase.RUNNING
+                Box(
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                        placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
+                        fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
+                    ),
+                ) {
+                    EditingProjectCard(
+                        entry = entry,
+                        exporting = isExporting,
+                        exportJob = projectJob,
+                        projectsRootKey = projectsRootKey,
+                        onOpen = { onOpenProject(entry.id) },
+                        onRename = { onRenameProject(entry) },
+                        onDelete = { onDeleteProject(entry) },
+                        onNavigateToExports = onNavigateToExports,
+                        onNavigateToQueue = onNavigateToQueue,
+                    )
+                }
+            }
+        }
+        AppVerticalScrollbar(
+            gridState = gridState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
         )
     }
 }

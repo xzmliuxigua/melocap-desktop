@@ -17,6 +17,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -581,10 +582,6 @@ internal fun MonitorWorkbench(
         }
         filterMonitorRows(scope, query = searchQuery, platform = null, status = null)
     }
-    fun sessionFor(row: MonitorRowModel): RecordingSession? =
-        sessionsByKey[row.streamer.sessionKey] ?: sessionsByKey[row.streamer.legacyMonitorSessionKey]
-    fun replayFor(row: MonitorRowModel): ReplaySession? =
-        replaySessionsByKey[row.streamer.sessionKey]?.takeUnless { row.activeRecording && it.phase == ReplayPhase.STOPPING }
 
     val attention = remember(rows) {
         rows.filter { it.uiStatus in monitorAttentionStatuses }
@@ -606,34 +603,226 @@ internal fun MonitorWorkbench(
         selectHotkeyTarget(replaySessions, pinnedReplayKey, selectedReplayKey)?.key
     }
     val hotkeyLabel = (hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
-    fun openRoom(id: String, wide: Boolean) {
-        selectedId = id
-        if (wide) showInspector = true else overlay = MonitorOverlay.Room(id)
+    val onViewChange = remember(viewState) { { next: MediaViewMode -> viewState.value = next } }
+    val onSelectFilter = remember { { next: MonitorFilterKind -> filterKind = next } }
+    val onSearchQueryChange = remember { { next: String -> searchQuery = next } }
+    val onClearFilters = remember {
+        {
+            filterKind = MonitorFilterKind.ALL
+            searchQuery = ""
+        }
     }
-    fun dismissOverlay() {
-        restoreFocusTo = overlay
-        if (overlay is MonitorOverlay.Room) selectedId = null
-        overlay = null
+    val onToggleInspector = remember {
+        {
+            if (showInspector) {
+                showInspector = false
+                selectedId = null
+                inspectorPinnedOverview = false
+            } else {
+                inspectorPinnedOverview = true
+                showInspector = true
+            }
+        }
     }
+    val onAutoHideInspectorWhenNarrow = remember {
+        {
+            if (!inspectorPinnedOverview) {
+                showInspector = false
+            }
+        }
+    }
+    val onOpenAttention = remember {
+        { isWide: Boolean ->
+            selectedId = null
+            if (isWide) {
+                inspectorPinnedOverview = true
+                showInspector = true
+            } else {
+                overlay = MonitorOverlay.Attention
+            }
+        }
+    }
+    val onOpenRoom = remember {
+        { id: String, isWide: Boolean ->
+            selectedId = id
+            if (isWide) showInspector = true else overlay = MonitorOverlay.Room(id)
+        }
+    }
+    val onCloseInspectorDetail = remember {
+        {
+            val closingId = selectedId
+            selectedId = null
+            if (!inspectorPinnedOverview) {
+                showInspector = false
+                if (closingId != null) {
+                    restoreFocusTo = MonitorOverlay.Room(closingId)
+                }
+            }
+        }
+    }
+    val onDismissOverlay = remember {
+        {
+            restoreFocusTo = overlay
+            if (overlay is MonitorOverlay.Room) selectedId = null
+            overlay = null
+        }
+    }
+    val onRestoreFocusCleared = remember { { restoreFocusTo = null } }
     LaunchedEffect(overlayRoomId, overlayRow != null) {
-        if (overlayRoomId != null && overlayRow == null) dismissOverlay()
+        if (overlayRoomId != null && overlayRow == null) onDismissOverlay()
     }
     val restoreRoomId = (restoreFocusTo as? MonitorOverlay.Room)?.streamerId
     val restoreIndex = if (restoreRoomId != null) visibleRows.indexOfFirst { it.streamer.id == restoreRoomId } else -1
+    val compact = viewMode == MediaViewMode.List
 
+    // 离散断点跳过边界：窗口连续拉伸且停留在同一宽窄/列数分桶内时，仅执行此薄包装，正文完整跳过重组。
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= wideThreshold
-        LaunchedEffect(restoreFocusTo, restoreIndex, streamers.isEmpty()) {
-            if (restoreFocusTo == null) return@LaunchedEffect
-            if (restoreIndex < 0) {
-                // The room could have been removed or filtered out by a phase update while the dialog was open.
-                withFrameNanos { }
-                if (streamers.isEmpty()) addFocus.requestFocus() else attentionFocus.requestFocus()
-                restoreFocusTo = null
-            } else if (gridState.layoutInfo.visibleItemsInfo.none { it.key == restoreRoomId }) {
-                gridState.scrollToItem(restoreIndex)
-            }
+        val settledReservedEndDp = if (wide && showInspector) 252.8.dp else 0.dp
+        val settledGridWidth = maxWidth - 48.dp - settledReservedEndDp
+        val colCount = when {
+            compact || settledGridWidth < 516.dp -> 1
+            settledGridWidth >= 1230.dp -> (settledGridWidth / 410.dp).toInt()
+            else -> 2
         }
+        MonitorWorkbenchBody(
+            wide = wide,
+            colCount = colCount,
+            compact = compact,
+            ms = ms,
+            streamers = streamers,
+            statuses = statuses,
+            activeSessions = activeSessions,
+            directory = directory,
+            config = config,
+            isMonitoring = isMonitoring,
+            allowRecordingPulse = allowRecordingPulse,
+            rows = rows,
+            visibleRows = visibleRows,
+            attention = attention,
+            sessionsByKey = sessionsByKey,
+            replaySessionsByKey = replaySessionsByKey,
+            bufferingReplayKeys = bufferingReplayKeys,
+            viewMode = viewMode,
+            filterKind = filterKind,
+            searchQuery = searchQuery,
+            selectedId = selectedId,
+            showInspector = showInspector,
+            overlay = overlay,
+            overlayRow = overlayRow,
+            restoreFocusTo = restoreFocusTo,
+            restoreRoomId = restoreRoomId,
+            restoreIndex = restoreIndex,
+            hotkeyTargetKey = hotkeyTargetKey,
+            hotkeyLabel = hotkeyLabel,
+            pinnedReplayKey = pinnedReplayKey,
+            gridState = gridState,
+            attentionFocus = attentionFocus,
+            addFocus = addFocus,
+            onAdd = onAdd,
+            onBatchCheck = onBatchCheck,
+            onManualRecord = onManualRecord,
+            onSniffer = onSniffer,
+            onToggleScheduling = onToggleScheduling,
+            onRoomAction = onRoomAction,
+            onOpenSettings = onOpenSettings,
+            onAddMarker = onAddMarker,
+            onRenameMarker = onRenameMarker,
+            onRemoveMarker = onRemoveMarker,
+            onSplitSegment = onSplitSegment,
+            onReorderStreamers = onReorderStreamers,
+            onViewChange = onViewChange,
+            onSelectFilter = onSelectFilter,
+            onSearchQueryChange = onSearchQueryChange,
+            onClearFilters = onClearFilters,
+            onToggleInspector = onToggleInspector,
+            onAutoHideInspectorWhenNarrow = onAutoHideInspectorWhenNarrow,
+            onOpenAttention = onOpenAttention,
+            onOpenRoom = onOpenRoom,
+            onCloseInspectorDetail = onCloseInspectorDetail,
+            onDismissOverlay = onDismissOverlay,
+            onRestoreFocusCleared = onRestoreFocusCleared,
+        )
+    }
+}
+
+@Composable
+private fun MonitorWorkbenchBody(
+    wide: Boolean,
+    colCount: Int,
+    compact: Boolean,
+    ms: MonitorStrings,
+    streamers: List<Streamer>,
+    statuses: Map<String, RoomStatus>,
+    activeSessions: List<RecordingSession>,
+    directory: Map<String, RoomDirectory.Entry>,
+    config: MonitorConfig,
+    isMonitoring: Boolean,
+    allowRecordingPulse: Boolean,
+    rows: List<MonitorRowModel>,
+    visibleRows: List<MonitorRowModel>,
+    attention: List<MonitorRowModel>,
+    sessionsByKey: Map<String, RecordingSession>,
+    replaySessionsByKey: Map<String, ReplaySession>,
+    bufferingReplayKeys: Set<String>,
+    viewMode: MediaViewMode,
+    filterKind: MonitorFilterKind,
+    searchQuery: String,
+    selectedId: String?,
+    showInspector: Boolean,
+    overlay: MonitorOverlay?,
+    overlayRow: MonitorRowModel?,
+    restoreFocusTo: MonitorOverlay?,
+    restoreRoomId: String?,
+    restoreIndex: Int,
+    hotkeyTargetKey: String?,
+    hotkeyLabel: String?,
+    pinnedReplayKey: String?,
+    gridState: LazyGridState,
+    attentionFocus: FocusRequester,
+    addFocus: FocusRequester,
+    onAdd: () -> Unit,
+    onBatchCheck: () -> Unit,
+    onManualRecord: () -> Unit,
+    onSniffer: () -> Unit,
+    onToggleScheduling: () -> Unit,
+    onRoomAction: (Streamer, MonitorRoomAction) -> Unit,
+    onOpenSettings: () -> Unit,
+    onAddMarker: (RecordingSession) -> Unit,
+    onRenameMarker: (RecordingSession, String, String) -> Unit,
+    onRemoveMarker: (RecordingSession, String) -> Unit,
+    onSplitSegment: (RecordingSession) -> Unit,
+    onReorderStreamers: (List<String>) -> Unit,
+    onViewChange: (MediaViewMode) -> Unit,
+    onSelectFilter: (MonitorFilterKind) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onClearFilters: () -> Unit,
+    onToggleInspector: () -> Unit,
+    onAutoHideInspectorWhenNarrow: () -> Unit,
+    onOpenAttention: (Boolean) -> Unit,
+    onOpenRoom: (String, Boolean) -> Unit,
+    onCloseInspectorDetail: () -> Unit,
+    onDismissOverlay: () -> Unit,
+    onRestoreFocusCleared: () -> Unit,
+) {
+    fun sessionFor(row: MonitorRowModel): RecordingSession? =
+        sessionsByKey[row.streamer.sessionKey] ?: sessionsByKey[row.streamer.legacyMonitorSessionKey]
+    fun replayFor(row: MonitorRowModel): ReplaySession? =
+        replaySessionsByKey[row.streamer.sessionKey]?.takeUnless { row.activeRecording && it.phase == ReplayPhase.STOPPING }
+
+    LaunchedEffect(restoreFocusTo, restoreIndex, streamers.isEmpty()) {
+        if (restoreFocusTo == null) return@LaunchedEffect
+        if (restoreIndex < 0) {
+            // The room could have been removed or filtered out by a phase update while the dialog was open.
+            withFrameNanos { }
+            if (streamers.isEmpty()) addFocus.requestFocus() else attentionFocus.requestFocus()
+            onRestoreFocusCleared()
+        } else if (gridState.layoutInfo.visibleItemsInfo.none { it.key == restoreRoomId }) {
+            gridState.scrollToItem(restoreIndex)
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             DesktopTopBar(
                 title = ms.topBarTitle,
@@ -672,16 +861,7 @@ internal fun MonitorWorkbench(
                     if (wide) {
                         AppTooltip(if (showInspector) ms.inspectorHideTooltip else ms.inspectorShowTooltip) {
                             DesktopGhostButton(
-                                onClick = {
-                                    if (showInspector) {
-                                        showInspector = false
-                                        selectedId = null
-                                        inspectorPinnedOverview = false
-                                    } else {
-                                        inspectorPinnedOverview = true
-                                        showInspector = true
-                                    }
-                                },
+                                onClick = onToggleInspector,
                                 hoverWash = true,
                             ) {
                                 Icon(
@@ -702,8 +882,8 @@ internal fun MonitorWorkbench(
             val inspectorTotalSlotWidth = 252.8.dp
             val isWindowResizing = LocalIsWindowResizing.current
             LaunchedEffect(wide) {
-                if (!wide && !inspectorPinnedOverview) {
-                    showInspector = false
+                if (!wide) {
+                    onAutoHideInspectorWhenNarrow()
                 }
             }
             // 收起动画期间冻结最近展示的抽屉 ID，避免 selectedId 置空后中途闪切为总览面板。
@@ -732,7 +912,6 @@ internal fun MonitorWorkbench(
             }
             val drawerProgress = if (wide) drawerAnim.value.coerceIn(0f, 1f) else 0f
             val animatedReservedEndDp = inspectorTotalSlotWidth * drawerProgress
-            val settledReservedEndDp = if (inspectorTargetVisible) inspectorTotalSlotWidth else 0.dp
             var drawerWasVisible by remember { mutableStateOf(inspectorTargetVisible) }
             SideEffect { drawerWasVisible = inspectorTargetVisible }
 
@@ -756,18 +935,10 @@ internal fun MonitorWorkbench(
                         allowRecordingPulse = allowRecordingPulse,
                         attentionFocus = attentionFocus,
                         viewMode = viewMode,
-                        onViewChange = { viewMode = it },
-                        onSelectFilter = { filterKind = it },
-                        onSearchQueryChange = { searchQuery = it },
-                        onAttentionClick = {
-                            selectedId = null
-                            if (wide) {
-                                inspectorPinnedOverview = true
-                                showInspector = true
-                            } else {
-                                overlay = MonitorOverlay.Attention
-                            }
-                        },
+                        onViewChange = onViewChange,
+                        onSelectFilter = onSelectFilter,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onAttentionClick = { onOpenAttention(wide) },
                         ms = ms,
                     )
 
@@ -787,23 +958,10 @@ internal fun MonitorWorkbench(
                             action = if (emptyConfig) {
                                 { AddRoomButton(onAdd, Modifier.focusRequester(addFocus).height(36.dp)) }
                             } else {
-                                {
-                                    MonitorButton(ms.clearFiltersLabel, {
-                                        filterKind = MonitorFilterKind.ALL
-                                        searchQuery = ""
-                                    }, tonal = true)
-                                }
+                                { MonitorButton(ms.clearFiltersLabel, onClearFilters, tonal = true) }
                             },
                         )
                     } else {
-                        // 按终态可用宽度锁定列数，避免侧栏推开途中发生 2 列 ↔ 1 列整表坍塌跳动
-                        val settledGridWidth = this@BoxWithConstraints.maxWidth - 48.dp - settledReservedEndDp
-                        val compact = viewMode == MediaViewMode.List
-                        val colCount = when {
-                            compact || settledGridWidth < 516.dp -> 1
-                            settledGridWidth >= 1230.dp -> (settledGridWidth / 410.dp).toInt()
-                            else -> 2
-                        }
                         val isDark = AppleColors.isDark
                         DraggableCardGrid(
                             items = visibleRows,
@@ -843,8 +1001,8 @@ internal fun MonitorWorkbench(
                                 allowMotion = allowRecordingPulse,
                                 selected = wide && showInspector && streamer.id == selectedId,
                                 restoreFocus = restoreRoomId == streamer.id,
-                                onFocusRestored = { restoreFocusTo = null },
-                                onDetails = { openRoom(streamer.id, wide) },
+                                onFocusRestored = onRestoreFocusCleared,
+                                onDetails = { onOpenRoom(streamer.id, wide) },
                                 onAction = { action ->
                                     when (action) {
                                         MonitorRoomAction.Mark -> activeSession?.let(onAddMarker)
@@ -1001,16 +1159,7 @@ internal fun MonitorWorkbench(
                                         directory = directory,
                                         session = sessionFor(inspectorRow),
                                         onAction = { onRoomAction(streamer, it) },
-                                        onClose = {
-                                            val closingId = selectedId
-                                            selectedId = null
-                                            if (!inspectorPinnedOverview) {
-                                                showInspector = false
-                                                if (closingId != null) {
-                                                    restoreFocusTo = MonitorOverlay.Room(closingId)
-                                                }
-                                            }
-                                        },
+                                        onClose = onCloseInspectorDetail,
                                         modifier = panelModifier,
                                         onAddMarker = onAddMarker,
                                         onRenameMarker = onRenameMarker,
@@ -1031,7 +1180,7 @@ internal fun MonitorWorkbench(
             }
         }
         when (overlay) {
-            MonitorOverlay.Attention -> MonitorDetailDialog(ms.overviewTitle, ::dismissOverlay) {
+            MonitorOverlay.Attention -> MonitorDetailDialog(ms.overviewTitle, onDismissOverlay) {
                 MonitorContextPanel(
                     rows, attention, config, onRoomAction, onOpenSettings,
                     Modifier.fillMaxWidth().weight(1f),
@@ -1043,7 +1192,7 @@ internal fun MonitorWorkbench(
             }
             is MonitorOverlay.Room -> if (overlayRow != null) {
                 val streamer = overlayRow.streamer
-                MonitorDetailDialog(ms.detailDialogTitle, ::dismissOverlay) {
+                MonitorDetailDialog(ms.detailDialogTitle, onDismissOverlay) {
                     MonitorRoomDetail(
                         row = overlayRow,
                         directory = directory,
@@ -1251,10 +1400,11 @@ private fun MonitorFilterSearchBar(
                     },
                     modifier = Modifier.testTag("monitor-kpi-recording"),
                     leading = {
+                        val isWindowResizing = LocalIsWindowResizing.current
                         PulsingDot(
                             color = StatusColors.Recording,
                             size = 5.5.dp,
-                            pulsing = recordingCount > 0 && allowRecordingPulse,
+                            pulsing = recordingCount > 0 && allowRecordingPulse && !isWindowResizing,
                         )
                     },
                 )
@@ -1276,10 +1426,11 @@ private fun MonitorFilterSearchBar(
                     },
                     modifier = Modifier.testTag("monitor-kpi-replay"),
                     leading = {
+                        val isWindowResizing = LocalIsWindowResizing.current
                         PulsingDot(
                             color = StatusColors.Info,
                             size = 5.5.dp,
-                            pulsing = replayCount > 0 && allowRecordingPulse,
+                            pulsing = replayCount > 0 && allowRecordingPulse && !isWindowResizing,
                         )
                     },
                 )

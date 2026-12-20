@@ -210,6 +210,10 @@ fun main(args: Array<String>) {
     if (System.getProperty("skiko.renderApi").isNullOrBlank()) {
         System.setProperty("skiko.renderApi", "DIRECT3D")
     }
+    // 禁用 Windows AWT 原生 GDI 背景擦除（WM_ERASEBKGND），消除窗口拉伸时的白/灰底闪烁。
+    if (System.getProperty("sun.awt.noerasebackground").isNullOrBlank()) {
+        System.setProperty("sun.awt.noerasebackground", "true")
+    }
 
     // 日志先落盘再干别的：下面任何一步都可能崩，而崩了之后没有文件就查不到现场。
     // 和 MonitorStore 的配置放在同一个 `~/.liverec/` 下，用户找日志时不用猜地方

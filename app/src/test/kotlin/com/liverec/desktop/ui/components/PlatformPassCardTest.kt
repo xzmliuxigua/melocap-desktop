@@ -15,13 +15,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
@@ -1137,4 +1141,316 @@ class PlatformPassCardTest {
         bmp.installPixels(bytes)
         return bmp.asComposeImageBitmap()
     }
+
+    @Test
+    fun `resize mode disables 3D tilt, ambient motion, and pulsing while keeping clean rendering and restoring on settle`() {
+        val streamer = Streamer(
+            id = "resize-opt-1",
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            roomId = "21919321",
+            displayName = "HiiroVTuber",
+        )
+        val syntheticAvatar = createSyntheticPortraitBitmap()
+        val row = MonitorRowModel(
+            streamer = streamer,
+            roomStatus = RoomStatus(streamer.id, MonitorPhase.RECORDING),
+            uiStatus = MonitorUiStatus.Recording,
+            activeRecording = true,
+            searchableText = streamer.displayName,
+        )
+        val session = RecordingSession(
+            key = streamer.sessionKey,
+            platform = PlatformId.BILIBILI,
+            roomInput = "21919321",
+            phase = Phase.RECORDING,
+            qualityLabel = "原画",
+            stats = RecorderStats(outputDurationMillis = 5_058_000L, kbps = 8400, bytesTotal = 4_200_000_000L),
+        )
+
+        // Simplified backdrop must emit only the primary diagonal brush while settled mode preserves full layered aura.
+        assertEquals(
+            1,
+            roomCardBackdrop(Size(420f, 174f), 160f, Color(0xFF42A5F5), Color(0xFFFB7299), Color(0xFFFB7299), dark = true, simplified = true).size,
+        )
+        assertEquals(
+            5,
+            roomCardBackdrop(Size(420f, 174f), 160f, Color(0xFF42A5F5), Color(0xFFFB7299), Color(0xFFFB7299), dark = true, simplified = false).size,
+        )
+        assertEquals(
+            1,
+            roomCardBackdrop(Size(420f, 174f), 160f, Color(0xFF42A5F5), Color(0xFFFB7299), Color(0xFFFB7299), dark = false, simplified = true).size,
+        )
+        assertEquals(
+            4,
+            roomCardBackdrop(Size(420f, 174f), 160f, Color(0xFF42A5F5), Color(0xFFFB7299), Color(0xFFFB7299), dark = false, simplified = false).size,
+        )
+
+        for (dark in listOf(false, true)) {
+            val resizingState = mutableStateOf(true)
+            val widthState = mutableStateOf(440.dp)
+            lateinit var scene: ImageComposeScene
+            SwingUtilities.invokeAndWait {
+                scene = ImageComposeScene(480, 210, Density(1f)) {
+                    LiveRecDesktopTheme(isDark = dark) {
+                        CompositionLocalProvider(LocalIsWindowResizing provides resizingState.value) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(AppleColors.WindowBackground)
+                                    .padding(12.dp),
+                            ) {
+                                PlatformPassCard(
+                                    row = row,
+                                    label = streamer.displayName,
+                                    entry = RoomDirectory.Entry("深夜歌回", streamer.displayName, fetchedAtMillis = System.currentTimeMillis()),
+                                    session = session,
+                                    allowMotion = true,
+                                    selected = false,
+                                    restoreFocus = false,
+                                    onFocusRestored = {},
+                                    onDetails = {},
+                                    onAction = {},
+                                    allowDiskAvatarLookup = false,
+                                    previewBitmap = syntheticAvatar,
+                                    modifier = Modifier.width(widthState.value),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            fun frame(timeNanos: Long): IntArray {
+                lateinit var pixels: IntArray
+                SwingUtilities.invokeAndWait {
+                    scene.render(timeNanos).use { image ->
+                        image.encodeToData()!!.use { data ->
+                            val bitmap = ImageIO.read(data.bytes.inputStream())
+                            pixels = bitmap.getRGB(0, 0, 480, 210, null, 0, 480)
+                        }
+                    }
+                }
+                return pixels
+            }
+            try {
+                // 1. Under LocalIsWindowResizing=true: idle frames & recording pulse stay pixel-static.
+                var t = 1_000_000_000L
+                frame(t)
+                t += 200_000_000L
+                val resizeIdleA = frame(t)
+                t += 1_800_000_000L
+                val resizeIdleB = frame(t)
+                assertArrayEquals(
+                    "dark=$dark: resize mode must pause ambient card motion and recording pulsing",
+                    resizeIdleA,
+                    resizeIdleB,
+                )
+
+                // 2. Under LocalIsWindowResizing=true: pointer glide must NOT trigger 3D tilt or hover glow.
+                SwingUtilities.invokeAndWait {
+                    scene.sendPointerEvent(PointerEventType.Enter, Offset(65f, 40f))
+                    scene.sendPointerEvent(PointerEventType.Move, Offset(65f, 40f))
+                }
+                repeat(8) { t += 32_000_000L; frame(t) }
+                t += 32_000_000L
+                val resizeLeftHover = frame(t)
+
+                SwingUtilities.invokeAndWait {
+                    scene.sendPointerEvent(PointerEventType.Move, Offset(310f, 40f))
+                }
+                repeat(8) { t += 32_000_000L; frame(t) }
+                t += 32_000_000L
+                val resizeRightHover = frame(t)
+                assertArrayEquals(
+                    "dark=$dark: resize mode must bypass 3D tilt and hover glow on pointer glide",
+                    resizeLeftHover,
+                    resizeRightHover,
+                )
+
+                // 3. Rapid width sweeps during resize render cleanly without throwing.
+                for (w in listOf(420.dp, 380.dp, 340.dp, 300.dp, 440.dp)) {
+                    SwingUtilities.invokeAndWait { widthState.value = w }
+                    t += 16_000_000L
+                    val sweepPixels = frame(t)
+                    assertEquals(480 * 210, sweepPixels.size)
+                }
+
+                // 4. Settling resize (LocalIsWindowResizing -> false) immediately restores full motion.
+                SwingUtilities.invokeAndWait {
+                    scene.sendPointerEvent(PointerEventType.Exit, Offset(479f, 209f))
+                    resizingState.value = false
+                }
+                t += 32_000_000L
+                frame(t)
+                t += 200_000_000L
+                val settledA = frame(t)
+                t += 1_800_000_000L
+                val settledB = frame(t)
+                assertFalse(
+                    "dark=$dark: settling resize must restore idle ambient motion and recording pulse",
+                    settledA.contentEquals(settledB),
+                )
+            } finally {
+                SwingUtilities.invokeAndWait { scene.close() }
+            }
+        }
+    }
+
+    @Test
+    fun `pulsing dot and desktop card surfaces pause animations during window resize`() {
+        val resizingState = mutableStateOf(true)
+        lateinit var scene: ImageComposeScene
+        SwingUtilities.invokeAndWait {
+            scene = ImageComposeScene(320, 180, Density(1f)) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalIsWindowResizing provides resizingState.value) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AppleColors.WindowBackground)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(64.dp)
+                                    .luminous3dCard(allowMotion = true)
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PulsingDot(color = AppleColors.SystemRed, pulsing = true)
+                                Text("3D Card")
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .appleCardSurface()
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                Text("Settings Card")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fun frame(timeNanos: Long): IntArray {
+            lateinit var pixels: IntArray
+            SwingUtilities.invokeAndWait {
+                scene.render(timeNanos).use { image ->
+                    image.encodeToData()!!.use { data ->
+                        val bitmap = ImageIO.read(data.bytes.inputStream())
+                        pixels = bitmap.getRGB(0, 0, 320, 180, null, 0, 320)
+                    }
+                }
+            }
+            return pixels
+        }
+        try {
+            var t = 1_000_000_000L
+            frame(t)
+            t += 200_000_000L
+            val f1 = frame(t)
+            t += 900_000_000L
+            val f2 = frame(t)
+            assertArrayEquals("PulsingDot, luminous3dCard, and appleCardSurface must stay static during resize", f1, f2)
+
+            SwingUtilities.invokeAndWait { resizingState.value = false }
+            t += 32_000_000L
+            frame(t)
+            t += 200_000_000L
+            val s1 = frame(t)
+            t += 900_000_000L
+            val s2 = frame(t)
+            assertFalse("Settling resize must restore PulsingDot and luminous3dCard animations", s1.contentEquals(s2))
+        } finally {
+            SwingUtilities.invokeAndWait { scene.close() }
+        }
+    }
+
+    @Test
+    fun `closed DesktopDropdown avoids recomposing during width resize and adopts latest width on open`() {
+        val options = listOf("原画", "蓝光", "超清")
+        val widthState = mutableStateOf(200.dp)
+        var labelEvaluations = 0
+        val labelFor: (String) -> String = { item ->
+            labelEvaluations++
+            item
+        }
+        val onSelect: (String) -> Unit = {}
+
+        lateinit var scene: ImageComposeScene
+        SwingUtilities.invokeAndWait {
+            scene = ImageComposeScene(420, 220, Density(1f)) {
+                LiveRecDesktopTheme(isDark = false) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AppleColors.WindowBackground)
+                            .padding(12.dp),
+                    ) {
+                        Box(modifier = Modifier.width(widthState.value)) {
+                            DropdownResizeProbeSlot(
+                                options = options,
+                                selected = "原画",
+                                labelFor = labelFor,
+                                onSelect = onSelect,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            var t = 1_000_000_000L
+            SwingUtilities.invokeAndWait { scene.render(t).close() }
+            val baselineCount = labelEvaluations
+            assertTrue("Initial composition must render selected label once", baselineCount > 0)
+
+            for (nextWidth in listOf(240.dp, 280.dp, 320.dp, 360.dp)) {
+                SwingUtilities.invokeAndWait { widthState.value = nextWidth }
+                t += 16_000_000L
+                SwingUtilities.invokeAndWait { scene.render(t).close() }
+            }
+            assertEquals(
+                "Resizing a closed DesktopDropdown must not trigger recompositions",
+                baselineCount,
+                labelEvaluations,
+            )
+
+            // Clicking the trigger must open the menu cleanly using the latest resized width (360dp).
+            SwingUtilities.invokeAndWait {
+                scene.sendPointerEvent(PointerEventType.Press, Offset(60f, 28f))
+                scene.sendPointerEvent(PointerEventType.Release, Offset(60f, 28f))
+            }
+            t += 32_000_000L
+            SwingUtilities.invokeAndWait { scene.render(t).close() }
+            assertTrue(
+                "Opening DesktopDropdown after resize must compose menu options",
+                labelEvaluations > baselineCount,
+            )
+        } finally {
+            SwingUtilities.invokeAndWait { scene.close() }
+        }
+    }
+}
+
+@Composable
+private fun DropdownResizeProbeSlot(
+    options: List<String>,
+    selected: String,
+    labelFor: (String) -> String,
+    onSelect: (String) -> Unit,
+) {
+    DesktopDropdown(
+        options = options,
+        selected = selected,
+        labelFor = labelFor,
+        onSelect = onSelect,
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

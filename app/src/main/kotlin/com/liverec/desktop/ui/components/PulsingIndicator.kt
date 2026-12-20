@@ -31,7 +31,8 @@ fun PulsingDot(
     pulsing: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    if (pulsing) {
+    val activePulsing = pulsing && !LocalIsWindowResizing.current && !LocalIsWindowDragging.current
+    if (activePulsing) {
         val infiniteTransition = rememberInfiniteTransition(label = "apple_pulsing")
         val progressState = infiniteTransition.animateFloat(
             initialValue = 0f,

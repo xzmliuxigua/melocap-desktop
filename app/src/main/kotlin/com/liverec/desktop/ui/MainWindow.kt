@@ -71,9 +71,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.zIndex
@@ -104,16 +106,11 @@ import com.liverec.desktop.ui.components.DesktopDropOverlay
 import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.InstallWindowDropTarget
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.runtime.State
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.platform.LocalWindowInfo
 import com.liverec.desktop.ui.components.LocalCardAmbientPhase
+import com.liverec.desktop.ui.components.LocalIsWindowDragging
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
@@ -275,6 +272,14 @@ fun MainWindow(
                 },
                 onClose = { onCloseWindow?.invoke() },
                 minimizeToTrayOnClose = minimizeToTrayOnClose,
+                onRestoreToBounds = { bounds ->
+                    windowState.placement = WindowPlacement.Floating
+                    windowState.size = DpSize(bounds.width.dp, bounds.height.dp)
+                    windowState.position = WindowPosition(bounds.x.dp, bounds.y.dp)
+                    val w = windowScope.window
+                    (w as? androidx.compose.ui.awt.ComposeWindow)?.placement = WindowPlacement.Floating
+                    w.setBounds(bounds.x, bounds.y, bounds.width, bounds.height)
+                },
             )
         }
     }
@@ -360,24 +365,7 @@ fun MainWindow(
                 modifier = frameModifier,
             ) {
                 WindowResizeFreezeHost(modifier = Modifier.fillMaxSize()) {
-                val windowAmbientResizing = LocalIsWindowResizing.current
-                val windowAmbientFocused = LocalWindowInfo.current.isWindowFocused
-                val windowAmbientSystemOk = rememberRecordingPulseAllowed()
-                val windowAmbientPhase: State<Float> = if (!windowAmbientResizing && windowAmbientFocused && windowAmbientSystemOk) {
-                    val ambientTransition = rememberInfiniteTransition(label = "window_card_ambient")
-                    ambientTransition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = 7200, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart,
-                        ),
-                        label = "window_card_ambient_phase",
-                    )
-                } else {
-                    remember { mutableFloatStateOf(0f) }
-                }
-                CompositionLocalProvider(LocalCardAmbientPhase provides windowAmbientPhase) {
+                WindowAmbientPhaseHost {
                 val shellFocusRequester = remember { FocusRequester() }
                 LaunchedEffect(onboardingVisible) {
                     if (!onboardingVisible) runCatching { shellFocusRequester.requestFocus() }
@@ -795,6 +783,57 @@ fun MainWindow(
                 }
                 }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 窗口级 3D 卡片常驻流光相位宿主：
+ * 仅向 `staticCompositionLocalOf` ([LocalCardAmbientPhase]) 提供一次永久稳定的 [MutableFloatState]，
+ * 并由独立的零 UI 叶子驱动器 [WindowAmbientPhaseDriver] 在帧循环中推进或原地冻结相位，
+ * 彻底消除缩放/拖拽/失焦时更换 `staticCompositionLocalOf` 实例引发的整窗重组风暴与 3D 角度回零跳变。
+ */
+@Composable
+internal fun WindowAmbientPhaseHost(
+    systemAnimationAllowed: Boolean? = null,
+    content: @Composable () -> Unit,
+) {
+    val windowAmbientPhase = remember { mutableFloatStateOf(0f) }
+    WindowAmbientPhaseDriver(
+        phaseState = windowAmbientPhase,
+        systemAnimationAllowed = systemAnimationAllowed,
+    )
+    CompositionLocalProvider(
+        LocalCardAmbientPhase provides windowAmbientPhase,
+        content = content,
+    )
+}
+
+@Composable
+private fun WindowAmbientPhaseDriver(
+    phaseState: MutableFloatState,
+    systemAnimationAllowed: Boolean? = null,
+) {
+    val windowAmbientResizing = LocalIsWindowResizing.current
+    val windowAmbientDragging = LocalIsWindowDragging.current
+    val windowAmbientFocused = LocalWindowInfo.current.isWindowFocused
+    val windowAmbientSystemOk = systemAnimationAllowed ?: rememberRecordingPulseAllowed()
+    val shouldAnimateAmbient = !windowAmbientResizing &&
+        !windowAmbientDragging &&
+        windowAmbientFocused &&
+        windowAmbientSystemOk
+
+    LaunchedEffect(shouldAnimateAmbient) {
+        if (!shouldAnimateAmbient) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phaseState.floatValue = (phaseState.floatValue + dtSec / 7.2f) % 1f
+                }
+                lastFrameNanos = frameNanos
             }
         }
     }
@@ -1617,6 +1656,9 @@ private fun SidebarActivityContent(
     totalKbps: Int,
 ) {
     val strings = LocalAppStrings.current
+    val isWindowResizing = LocalIsWindowResizing.current
+    val isWindowDragging = LocalIsWindowDragging.current
+    val pulseAllowed = rememberRecordingPulseAllowed()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1632,7 +1674,11 @@ private fun SidebarActivityContent(
                 recordingBadge > 0 -> strings.sidebarRecordingFormat(recordingBadge, speedText)
                 else -> strings.sidebarReplayFormat(replayBadge, speedText)
             }
-            PulsingDot(color = dotColor, size = 5.dp, pulsing = true)
+            PulsingDot(
+                color = dotColor,
+                size = 5.dp,
+                pulsing = pulseAllowed && !isWindowResizing && !isWindowDragging,
+            )
             Text(
                 text = activityText,
                 fontSize = 12.sp,
