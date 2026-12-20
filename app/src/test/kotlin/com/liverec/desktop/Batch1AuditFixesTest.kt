@@ -394,7 +394,8 @@ class Batch1AuditFixesTest {
 
     @Test
     fun `RecordingCleaner matches canonical paths credentials survive IO errors and update URL is desktop-scoped`() {
-        assertTrue(UpdateChecker.DEFAULT_UPDATE_URL.contains("/liverec-desktop/version.json"))
+        assertTrue(UpdateChecker.DEFAULT_UPDATE_URL.contains(UpdateChecker.DEFAULT_GITHUB_REPO))
+        assertFalse(UpdateChecker.DEFAULT_UPDATE_URL.contains("/liverec/version.json"))
 
         val sessionDir = tempFolder.newFolder("CleanerCase")
         val altPath = File(sessionDir, ".").absolutePath

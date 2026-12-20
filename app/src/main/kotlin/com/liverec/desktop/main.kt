@@ -389,13 +389,21 @@ fun main(args: Array<String>) {
             kotlinx.coroutines.delay(5_000)
             val result = runCatching {
                 com.liverec.desktop.core.UpdateChecker()
-                    .checkForUpdate(currentVersionCode = AppVersion.CODE)
+                    .checkForUpdate(
+                        currentVersionCode = AppVersion.CODE,
+                        currentVersionName = AppVersion.NAME,
+                    )
             }.getOrNull()
             if (result is com.liverec.desktop.core.UpdateCheckResult.HasUpdate) {
+                val notifyCode = if (result.info.versionCode > 0) {
+                    result.info.versionCode
+                } else {
+                    com.liverec.desktop.core.semVerToNotificationCode(result.info.versionName)
+                }
                 val seen = MonitorHost.store.lastNotifiedUpdateCode.value
-                if (result.info.forceUpdate || result.info.versionCode > seen) {
-                    if (!result.info.forceUpdate) {
-                        MonitorHost.store.markUpdateNotified(result.info.versionCode)
+                if (result.info.forceUpdate || (notifyCode > 0 && notifyCode > seen)) {
+                    if (!result.info.forceUpdate && notifyCode > 0) {
+                        MonitorHost.store.markUpdateNotified(notifyCode)
                     }
                     pendingUpdateInfo = result.info
                 }

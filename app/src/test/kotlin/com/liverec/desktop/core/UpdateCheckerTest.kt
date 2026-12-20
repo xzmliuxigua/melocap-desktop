@@ -139,4 +139,98 @@ class UpdateCheckerTest {
         )
         assertEquals(UpdateCheckResult.Failed("网络请求失败"), resIo)
     }
+
+    @Test
+    fun `GitHub API 返回 403 限流时自动回退免限流发布页接口并识别新版本`() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val fallbackClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    requestedUrls += url
+                    when {
+                        url == UpdateChecker.GITHUB_API_LATEST_URL -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(403)
+                            .message("Forbidden")
+                            .body("""{"message":"API rate limit exceeded"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                        url == UpdateChecker.GITHUB_WEB_LATEST_URL -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"id":487803004,"tag_name":"v1.0.1"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                        else -> error("Unexpected URL: $url")
+                    }
+                },
+            )
+            .build()
+
+        val result = UpdateChecker(fallbackClient).checkForUpdate(
+            currentVersionCode = 1,
+            currentVersionName = "1.0.0",
+        )
+        assertEquals(
+            listOf(UpdateChecker.GITHUB_API_LATEST_URL, UpdateChecker.GITHUB_WEB_LATEST_URL),
+            requestedUrls,
+        )
+        assertTrue(result is UpdateCheckResult.HasUpdate)
+        val info = (result as UpdateCheckResult.HasUpdate).info
+        assertEquals("v1.0.1", info.versionName)
+        assertTrue(info.isDownloadAction)
+        assertEquals("https://github.com/xzmliuxigua/melocap-desktop/releases/tag/v1.0.1", info.primaryUrl)
+    }
+
+    @Test
+    fun `GitHub 发布页回退接口返回当前版本时判定为 AlreadyLatest`() = runTest {
+        val sameClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    if (url == UpdateChecker.GITHUB_API_LATEST_URL) {
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(403)
+                            .message("Forbidden")
+                            .body("".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    } else {
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"id":487803004,"tag_name":"v1.0.0"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                },
+            )
+            .build()
+
+        val result = UpdateChecker(sameClient).checkForUpdate(
+            currentVersionCode = 1,
+            currentVersionName = "1.0.0",
+        )
+        assertEquals(UpdateCheckResult.AlreadyLatest, result)
+    }
+
+    @Test
+    fun `GitHub Release 语义版本比较与通知去重编码准确`() {
+        val remoteNew = RemoteUpdateInfo(
+            versionCode = 0,
+            versionName = "v1.2.0",
+            downloadUrl = "https://github.com/xzmliuxigua/melocap-desktop/releases/tag/v1.2.0",
+        )
+        assertTrue(checker.evaluateUpdate(remoteNew, currentVersionCode = 1, currentVersionName = "1.0.9") is UpdateCheckResult.HasUpdate)
+        assertEquals(
+            UpdateCheckResult.AlreadyLatest,
+            checker.evaluateUpdate(remoteNew, currentVersionCode = 1, currentVersionName = "1.2.0"),
+        )
+        assertTrue(semVerToNotificationCode("v1.0.1") > semVerToNotificationCode("v1.0.0"))
+        assertTrue(semVerToNotificationCode("v1.2.0") > semVerToNotificationCode("v1.0.9"))
+    }
 }

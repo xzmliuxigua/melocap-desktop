@@ -104,7 +104,10 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
         statusIsError = false
         coroutineScope.launch {
             val result = withContext(Dispatchers.IO) {
-                updateChecker.checkForUpdate(currentVersionCode = AppVersion.CODE)
+                updateChecker.checkForUpdate(
+                    currentVersionCode = AppVersion.CODE,
+                    currentVersionName = AppVersion.NAME,
+                )
             }
             isCheckingUpdate = false
             when (result) {
@@ -327,6 +330,70 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                         tint = AppleColors.LabelTertiary,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+
+                HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+                // GitHub 开源主页与发布页入口
+                val githubInteraction = remember { MutableInteractionSource() }
+                val githubHovered by githubInteraction.collectIsHoveredAsState()
+                val githubBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = githubHovered)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .desktopPressScale(githubInteraction, targetScale = 0.99f)
+                        .background(githubBg)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = githubInteraction, indication = null) {
+                            DesktopUtils.openUrl(UpdateChecker.GITHUB_RELEASES_PAGE)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            tint = AppleColors.LabelSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column {
+                            Text(
+                                text = tr("GitHub 开源主页与发布页"),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleColors.LabelPrimary,
+                            )
+                            Text(
+                                text = "github.com/xzmliuxigua/melocap-desktop/releases",
+                                fontSize = 12.sp,
+                                style = TabularNumberStyle,
+                                color = AppleColors.LabelSecondary,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = tr("前往发布页"),
+                            fontSize = 12.sp,
+                            color = AppleColors.Accent,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            tint = AppleColors.Accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
 

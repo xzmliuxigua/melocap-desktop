@@ -6,31 +6,54 @@
 
 **面向 Windows 的多平台直播自动录制、即时回放缓冲、双模式弹幕与内置剪辑桌面端**
 
+[![Release](https://img.shields.io/github/v/release/xzmliuxigua/melocap-desktop?label=Release&color=20B438)](https://github.com/xzmliuxigua/melocap-desktop/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/xzmliuxigua/melocap-desktop/total?label=Downloads&color=0078D6)](https://github.com/xzmliuxigua/melocap-desktop/releases)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Compose Desktop](https://img.shields.io/badge/Compose%20Desktop-1.7.0-4285F4?logo=jetpackcompose&logoColor=white)](https://www.jetbrains.com/lp/compose-multiplatform/)
-[![Platform](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)](#快速开始)
+[![Platform](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)](#下载安装推荐)
 [![Platforms](https://img.shields.io/badge/直播平台-8%20大主流平台-20B438)](#支持平台)
 [![Languages](https://img.shields.io/badge/多语言-9%20国语言-FF453A)](#桌面端体验)
 
-[界面预览](#界面预览) · [核心功能](#核心功能) · [支持平台](#支持平台) · [快速开始](#快速开始) · [项目架构](#项目架构)
+[下载安装](#下载安装推荐) · [界面预览](#界面预览) · [核心功能](#核心功能) · [支持平台](#支持平台) · [从源码构建](#从源码构建与发布) · [项目架构](#项目架构)
 
 </div>
 
 ---
 
+## 下载安装（推荐）
+
+普通用户无需安装 Java 或 FFmpeg，直接下载 **Windows 单文件安装包**即可开箱即用：
+
+> **[⬇ 前往 GitHub Releases 下载最新安装包（Windows x64）](https://github.com/xzmliuxigua/melocap-desktop/releases/latest)**
+
+- **零依赖开箱即用**：安装包已内置 **Java 21 运行时** 与 **FFmpeg / ffprobe**。
+- **自选安装路径**：安装向导支持自定义安装目录（`MeloCap-Setup-x.y.z-x64.exe`），升级或卸载不会删除 `.liverec` 配置与录制素材。
+- **完整校验**：每次发布同步提供 `.sha256` 校验文件，下载后可用 PowerShell `Get-FileHash` 核对完整性。
+- **软件内检查更新**：在应用「关于」页或启动后可自动检测 GitHub Releases 新版本（遇到共享 IP API 限流时自动回退免限流发布页接口）。
+
+---
+
 ## 界面预览
 
-> 截图自动跟随你的 GitHub 深色 / 浅色主题切换。
+> 监控台与设置页截图自动跟随你的 GitHub 深色 / 浅色主题切换。
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/monitor-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/monitor-light.png" />
-    <img src="docs/assets/monitor-dark.png" alt="西瓜录制 主播监控工作台" width="100%" />
+    <img src="docs/assets/monitor-dark.png" alt="西瓜录制 主播监控工作台（3D 发光晶透卡片）" width="100%" />
   </picture>
 </p>
 
 <details open>
+<summary><b>内置播放器与右侧真实头像聊天流（6 种出场动效 · 独立调参侧栏 · 不遮挡画面）</b></summary>
+<br />
+<p align="center">
+  <img src="docs/assets/player-chat-sidebar.png" alt="内置播放器与右侧真实头像聊天流及独立调参侧栏" width="100%" />
+</p>
+</details>
+
+<details>
 <summary><b>剪辑工作台（剪口播 · 弹幕密度高能波形 · 礼物标记 · SuperChat）</b></summary>
 <br />
 <p align="center">
@@ -69,7 +92,7 @@
 
 ### 3. 双模式弹幕引擎与可视化调位
 - **流式采集与多格式输出**：独立 WebSocket / TCP 管道持续追加 `.jsonl`（录制异常与弹幕互不牵连），支持自动导出 `.ass` 软字幕、B 站标准 `.xml`，完整保留普通弹幕、SuperChat、礼物/大航海与表情包。
-- **传统滚动 / 右侧悬浮聊天流**：可按需切换顶部滚动弹幕或右侧悬浮聊天流（融合礼物与大航海卡片、顶部渐隐）；支持在**播放器、剪辑预览与系统设置**中直接**鼠标拖拽移位、八手柄缩放**，并保证压制与切片导出所见即所得。
+- **传统滚动 / 右侧悬浮聊天流**：可按需切换顶部滚动弹幕或右侧悬浮聊天流（支持 **B 站 / 斗鱼等真实发弹幕者头像**、粉丝勋章、礼物与大航海卡片、顶部渐隐以及 **6 种出场动效**）；播放器右侧配备**独立不遮挡调参侧栏**，并支持在**播放器、剪辑预览与系统设置**中直接**鼠标拖拽移位、八手柄缩放**，压制与切片导出所见即所得。
 - **弹幕延迟补偿与刷屏去重**：支持手动微调弹幕前后时间偏移，弹幕密度波形图实时联动。
 
 ### 4. 内置播放器、剪辑工作台与硬件加速后处理
@@ -79,9 +102,10 @@
 - **可卸载内置语音字幕框架**：应用内完成 16kHz 音频提取、本地引擎（`whisper-cli` / `sherpa-onnx`）或兼容 API 识别与可选双语翻译；安装包不预装模型权重，设置页支持一键卸载并彻底释放空间与内存。
 
 ### 5. 桌面端体验
-- **9 国语言界面**：内置简体中文、繁体中文、English、日本語、한국어、Español、Français、Deutsch、Русский。
-- **深浅双色主题 & 现代桌面交互**：自适应高质感深色 / 浅色界面、动态呼吸录制指示、等宽数字防抖、右键菜单与全图标悬浮提示。
-- **Windows 原生常驻**：最小化至系统托盘、托盘实时状态提示、开播桌面通知、防休眠与单实例互斥锁。
+- **9 国语言全量覆盖**：内置简体中文、繁体中文、English、日本語、한국어、Español、Français、Deutsch、Русский（含主界面、播放器、剪辑工作台、资源嗅探与系统设置）。
+- **3D 发光晶透卡片 & 静置微动效**：自适应深浅双色主题，全站卡片与开播提醒弹窗配备 3D 晶透光晕与错峰呼吸微动效；动态数字采用等宽字体防抖，整体字号与对比度清晰易读。
+- **Win32 原生平滑拖拽与流畅拉伸**：无边框标题栏走 Windows 原生拖拽并支持最大化向下拖出还原；四边拉伸采用物理像素锚定与动态降载，告别卡顿、白边闪烁与边缘漂移。
+- **Windows 原生常驻与更新检查**：最小化至系统托盘、托盘实时状态提示、开播悬浮提醒、防休眠、单实例互斥锁，以及内置 GitHub Releases 自动检查更新（含免 API 限流兜底）。
 - **跨端配置互通**：与移动端共用标准 JSON 协议导入导出主播与录制配置，导出时自动剥离 API 密钥与私密凭据。
 
 ---
@@ -101,11 +125,11 @@
 
 ---
 
-## 快速开始
+## 从源码构建与发布
 
 ### 环境要求
 - **操作系统**：Windows 10 / Windows 11 (x64)
-- **JDK**：JDK 21（构建与运行需要）
+- **JDK**：JDK 21（构建与开发调试需要）
 - **FFmpeg**（推荐）：用于 MP4/MKV 转封装、弹幕压制、即时回放合成与剪辑导出，软件可自动探测系统 `PATH` 或在设置页手动指定路径。
 
 ### 常用命令
@@ -117,19 +141,27 @@
 # 2. 运行单元测试套件
 .\gradlew.bat :app:test
 
-# 3. 打包独立 UberJar（输出至 app/build/compose/jars/MeloCap-windows-x64-1.0.0.jar）
+# 3. 打包独立 UberJar（输出至 app/build/compose/jars/）
 .\gradlew.bat :app:packageUberJarForCurrentOS
+
+# 4. 打包 Windows 单文件安装包（自动读取并校验版本号，支持重复构建清理）
+.\packaging\build-installer.ps1
+
+# 5. 一键发布预演（校验版本、可选跑测试/打包、生成发布说明并预览 gh 命令）
+.\packaging\publish-release.ps1 -DryRun
 ```
 
 仓库根目录同时提供了开箱即用的 Windows 批处理脚本：
 - `启动西瓜录制.bat`：后台启动独立桌面应用。
 - `运行调试.bat`：带控制台窗口启动，便于查看实时拉流、切段与弹幕日志。
 - `打包编译.bat`：快速编译并生成可运行 JAR。
+- `打包安装包.bat`：调用 `packaging\build-installer.ps1` 构建单文件安装程序并输出校验文件。
 - `打开 UI 体验.bat`：打开演示对比模式（默认暂停自动调度，避免影响正在运行的录制）。
 
 > **说明**：
 > - 主线发布版中「AI 爆点分析」入口目前为「敬请期待」状态，普通弹幕密度波形、直播打点、剪辑与语音字幕均可正常使用。
-> - 独立 JAR 不内置 JVM，运行时需安装 Java 21；如需免环境分发，可通过 `packaging/build-installer.ps1` 构建独立安装包或便携包。
+> - 独立 JAR 不内置 JVM；普通用户请直接从 [GitHub Releases](https://github.com/xzmliuxigua/melocap-desktop/releases/latest) 下载内置运行时的单文件安装包。
+> - 打包脚本 `packaging/build-installer.ps1`、`packaging/publish-release.ps1` 与 `packaging/MeloCap.iss` 需保持 **UTF-8 with BOM** 编码，供 Windows PowerShell 5.1 与 Inno Setup 正确读取中文。
 
 ---
 

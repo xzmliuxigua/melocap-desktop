@@ -15,13 +15,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
-import java.awt.Desktop
-import java.net.URI
 
 /**
  * 发现新版本时的引流弹窗（统一毛玻璃悬浮面板）。
@@ -46,16 +45,19 @@ fun UpdateDialog(
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
-                    val targetUrl = updateInfo.videoUrl
+                    val targetUrl = updateInfo.primaryUrl
                     if (targetUrl.isNotBlank()) {
-                        runCatching { Desktop.getDesktop().browse(URI(targetUrl)) }
+                        runCatching { DesktopUtils.openUrl(targetUrl) }
                     }
                     if (!updateInfo.forceUpdate) {
                         onDismiss()
                     }
                 },
             ) {
-                Text(tr("去看看新视频"), fontFamily = DesktopFontFamily)
+                Text(
+                    if (updateInfo.isDownloadAction) tr("前往下载新版本") else tr("去看看新视频"),
+                    fontFamily = DesktopFontFamily,
+                )
             }
         },
         dismissButton = if (!updateInfo.forceUpdate) {
@@ -90,7 +92,11 @@ fun UpdateDialog(
         }
         Text(
             text = updateInfo.message.ifBlank {
-                tr("发现新版本，快去看看最新介绍视频和获取方式吧！")
+                if (updateInfo.isDownloadAction) {
+                    tr("发现新版本，前往 GitHub 发布页查看更新内容并下载最新安装包。")
+                } else {
+                    tr("发现新版本，快去看看最新介绍视频和获取方式吧！")
+                }
             },
             fontFamily = DesktopFontFamily,
             fontSize = 13.sp,

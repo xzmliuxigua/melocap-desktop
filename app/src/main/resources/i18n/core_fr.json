@@ -276,5 +276,9 @@
   "需要处理": "À traiter",
   "项目 ID：{0}": "ID du projet : {0}",
   "默认的「自动」：让平台给它能给的最高档。绝大多数情况选这个就够了。": "Le mode « Auto » par défaut sélectionne la plus haute qualité fournie par la plateforme. C'est le choix idéal dans presque tous les cas.",
-  "（{0} 句）": " ({0} lignes)"
+  "（{0} 句）": " ({0} lignes)",
+  "前往下载新版本": "Télécharger la nouvelle version",
+  "发现新版本，前往 GitHub 发布页查看更新内容并下载最新安装包。": "Une nouvelle version est disponible. Rendez-vous sur la page des versions GitHub pour consulter les notes et télécharger l'installateur.",
+  "GitHub 开源主页与发布页": "Dépôt et versions GitHub",
+  "前往发布页": "Voir les versions"
 }

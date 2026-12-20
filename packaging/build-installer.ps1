@@ -2,11 +2,12 @@
 # 本文件必须保存为 UTF-8 with BOM，供 Windows PowerShell 5.1 正确读取中文。
 [CmdletBinding()]
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "",
     [string]$JavaHome = "E:\AI\toolchain\jdk",
     [string]$InnoCompiler = "E:\AI\toolchain\inno-setup\ISCC.exe",
     [string]$FfmpegSourceDir = "",
     [switch]$SkipGradleBuild,
+    [switch]$SkipVersionCheck,
     [string]$WorkDir = "E:\AI\toolchain\_melocap_build"
 )
 
@@ -57,7 +58,76 @@ function Get-GitValue {
     return ($Lines -join "`n").Trim()
 }
 
+function Get-AppVersionInfo {
+    param([string]$Root)
+    $AppVersionFile = Join-Path $Root "app\src\main\kotlin\com\liverec\desktop\core\AppVersion.kt"
+    $GradleFile = Join-Path $Root "app\build.gradle.kts"
+    Assert-RequiredFile -Path $AppVersionFile -Label "AppVersion.kt"
+    Assert-RequiredFile -Path $GradleFile -Label "app/build.gradle.kts"
+
+    $AppVersionContent = [System.IO.File]::ReadAllText($AppVersionFile, [System.Text.Encoding]::UTF8)
+    $AppMatch = [regex]::Match($AppVersionContent, 'const\s+val\s+NAME\s*=\s*"([^"]+)"')
+    if (-not $AppMatch.Success) {
+        throw "无法从 AppVersion.kt 解析 const val NAME：$AppVersionFile"
+    }
+
+    $GradleContent = [System.IO.File]::ReadAllText($GradleFile, [System.Text.Encoding]::UTF8)
+    $GradleMatch = [regex]::Match($GradleContent, 'packageVersion\s*=\s*"([^"]+)"')
+    if (-not $GradleMatch.Success) {
+        throw "无法从 app/build.gradle.kts 解析 packageVersion：$GradleFile"
+    }
+
+    return [pscustomobject]@{
+        AppVersionName = $AppMatch.Groups[1].Value.Trim()
+        GradleVersion  = $GradleMatch.Groups[1].Value.Trim()
+    }
+}
+
+function Remove-WorkDirectorySafe {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        return
+    }
+    $RootInfo = New-Object System.IO.DirectoryInfo($Path)
+    if ($RootInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        throw "待清理目录本身不能是符号链接或目录联接：$Path"
+    }
+
+    $ClearMask = [System.IO.FileAttributes]::ReadOnly -bor [System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System
+    $Stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $Stack.Push($RootInfo)
+    while ($Stack.Count -gt 0) {
+        $DirInfo = $Stack.Pop()
+        if ($DirInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "待清理目录内发现符号链接或目录联接，已中止删除：$($DirInfo.FullName)"
+        }
+        $NewDirAttrs = $DirInfo.Attributes -band (-bnot $ClearMask)
+        if ($NewDirAttrs -ne $DirInfo.Attributes) {
+            $DirInfo.Attributes = $NewDirAttrs
+        }
+        foreach ($FileInfo in $DirInfo.EnumerateFiles()) {
+            if ($FileInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "待清理目录内发现文件符号链接，已中止删除：$($FileInfo.FullName)"
+            }
+            if ($FileInfo.Attributes -band $ClearMask) {
+                [System.IO.File]::SetAttributes($FileInfo.FullName, [System.IO.FileAttributes]::Normal)
+            }
+        }
+        foreach ($SubDir in $DirInfo.EnumerateDirectories()) {
+            if ($SubDir.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "待清理目录内发现符号链接或目录联接，已中止删除：$($SubDir.FullName)"
+            }
+            $Stack.Push($SubDir)
+        }
+    }
+    [System.IO.Directory]::Delete($Path, $true)
+}
+
 try {
+    $VersionInfo = Get-AppVersionInfo -Root $ProjectRoot
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = $VersionInfo.AppVersionName
+    }
     # Inno Setup 的四段数字版本中，每段都必须在 0..65535 范围内。
     $VersionError = "Version 必须是三段数字版本号，每段不超过 65535，例如 1.0.0。"
     if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z') {
@@ -66,6 +136,11 @@ try {
     foreach ($Part in $Version.Split('.')) {
         if ([int]$Part -gt 65535) {
             throw $VersionError
+        }
+    }
+    if (-not $SkipVersionCheck) {
+        if ($Version -ne $VersionInfo.AppVersionName -or $Version -ne $VersionInfo.GradleVersion) {
+            throw ("版本号不一致！目标版本={0}，AppVersion.NAME={1}，app/build.gradle.kts packageVersion={2}。请先统一版本号，或传入 -SkipVersionCheck。" -f $Version, $VersionInfo.AppVersionName, $VersionInfo.GradleVersion)
         }
     }
     $InstallerName = "MeloCap-Setup-$Version-x64.exe"
@@ -155,9 +230,11 @@ try {
     if (-not $SkipGradleBuild) {
         Assert-RequiredFile -Path (Join-Path $ProjectRoot "gradlew.bat") -Label "Gradle 启动脚本"
         $PreviousJavaHome = $env:JAVA_HOME
+        $PreviousJavaToolOptions = $env:JAVA_TOOL_OPTIONS
         Push-Location -LiteralPath $ProjectRoot
         try {
             $env:JAVA_HOME = $JavaHome
+            $env:JAVA_TOOL_OPTIONS = ""
             Write-Host "正在构建 MeloCap UberJar……"
             & .\gradlew.bat :app:packageUberJarForCurrentOS --console=plain
             if ($LASTEXITCODE -ne 0) {
@@ -166,6 +243,7 @@ try {
         }
         finally {
             $env:JAVA_HOME = $PreviousJavaHome
+            $env:JAVA_TOOL_OPTIONS = $PreviousJavaToolOptions
             Pop-Location
         }
     }
@@ -176,11 +254,11 @@ try {
     $GitHead = Get-GitValue -Arguments @("rev-parse", "HEAD")
     $GitStatus = Get-GitValue -Arguments @("status", "--porcelain")
 
-    # 仅清理列出的子目录；Directory.Delete 不递归进入其中的重解析点。
+    # 仅清理列出的子目录；先移除只读/隐藏/系统属性并拒绝任何重解析点。
     Write-Host ("正在重建打包工作目录：{0}" -f $WorkDir)
     foreach ($Dir in $WorkSubdirs) {
         if (Test-Path -LiteralPath $Dir -PathType Container) {
-            [System.IO.Directory]::Delete($Dir, $true)
+            Remove-WorkDirectorySafe -Path $Dir
         }
         # jlink 要求 --output 不存在，由它自行创建 runtime。
         if ($Dir -ne $RuntimeDir) {
@@ -212,8 +290,10 @@ try {
     )
 
     # 直接传参；原生打包工具的工作目录和文件参数均使用 ASCII 路径。
+    $PreviousToolOptsPack = $env:JAVA_TOOL_OPTIONS
     Push-Location -LiteralPath $WorkDir
     try {
+        $env:JAVA_TOOL_OPTIONS = ""
         Write-Host "正在生成 Java 运行时……"
         & "$JavaHome\bin\jlink.exe" @JlinkArgs
         if ($LASTEXITCODE -ne 0) {
@@ -262,6 +342,7 @@ try {
         Assert-RequiredFile -Path $WorkInstallerPath -Label "安装包输出文件"
     }
     finally {
+        $env:JAVA_TOOL_OPTIONS = $PreviousToolOptsPack
         Pop-Location
     }
 

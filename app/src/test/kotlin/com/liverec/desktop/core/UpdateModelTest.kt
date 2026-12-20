@@ -66,4 +66,69 @@ class UpdateModelTest {
         assertNull(parseRemoteUpdateInfo("""{"versionCode": 0}"""))
         assertNull(parseRemoteUpdateInfo("""{"versionCode": -1}"""))
     }
+
+    @Test
+    fun `parseSemVer 与 compareSemVer 正确处理前缀、补零与预发布后缀`() {
+        assertEquals(listOf(1, 0, 1), parseSemVer("v1.0.1"))
+        assertEquals(listOf(2, 3, 4), parseSemVer(" V2.3.4-beta.1+build7 "))
+        assertNull(parseSemVer("invalid"))
+        assertNull(parseSemVer("v1.a.0"))
+        assertTrue(compareSemVer("v1.0.1", "1.0.0")!! > 0)
+        assertTrue(compareSemVer("1.2.0", "1.0.9")!! > 0)
+        assertEquals(0, compareSemVer("v1.0.0", "1.0"))
+        assertTrue(compareSemVer("v0.9.9", "1.0.0")!! < 0)
+    }
+
+    @Test
+    fun `parseGitHubReleaseApi 提取标题、正文摘要、页面地址与 exe 安装包链接并忽略草稿或预发布`() {
+        val raw = """
+            {
+              "tag_name": "v1.0.2",
+              "name": "MeloCap v1.0.2 (Windows x64)",
+              "html_url": "https://github.com/xzmliuxigua/melocap-desktop/releases/tag/v1.0.2",
+              "draft": false,
+              "prerelease": false,
+              "body": "## 更新内容\n\n- **窗口拖拽**更丝滑\n- 新增 `GitHub` 检查更新",
+              "assets": [
+                {
+                  "name": "MeloCap-Setup-1.0.2-x64.exe.sha256",
+                  "browser_download_url": "https://example.com/setup.exe.sha256"
+                },
+                {
+                  "name": "MeloCap-Setup-1.0.2-x64.exe",
+                  "browser_download_url": "https://example.com/MeloCap-Setup-1.0.2-x64.exe"
+                }
+              ]
+            }
+        """.trimIndent()
+        val info = parseGitHubReleaseApi(raw)
+        assertNotNull(info)
+        requireNotNull(info)
+        assertEquals(0, info.versionCode)
+        assertEquals("v1.0.2", info.versionName)
+        assertEquals("MeloCap v1.0.2 (Windows x64)", info.title)
+        assertEquals("https://github.com/xzmliuxigua/melocap-desktop/releases/tag/v1.0.2", info.downloadUrl)
+        assertEquals("https://example.com/MeloCap-Setup-1.0.2-x64.exe", info.assetDownloadUrl)
+        assertTrue(info.isDownloadAction)
+        assertFalse(info.message.contains("##"))
+        assertFalse(info.message.contains("**"))
+        assertTrue(info.message.contains("窗口拖拽"))
+
+        val draft = raw.replace("\"draft\": false", "\"draft\": true")
+        assertNull(parseGitHubReleaseApi(draft))
+        val pre = raw.replace("\"prerelease\": false", "\"prerelease\": true")
+        assertNull(parseGitHubReleaseApi(pre))
+    }
+
+    @Test
+    fun `parseGitHubLatestWebJson 解析免限流 JSON 并拼接发布页地址`() {
+        val raw = """{"id":487803004,"tag_name":"v1.0.3"}"""
+        val info = parseGitHubLatestWebJson(raw)
+        assertNotNull(info)
+        requireNotNull(info)
+        assertEquals("v1.0.3", info.versionName)
+        assertEquals("https://github.com/xzmliuxigua/melocap-desktop/releases/tag/v1.0.3", info.downloadUrl)
+        assertTrue(info.isDownloadAction)
+        assertNull(parseGitHubLatestWebJson("""{"id":1,"tag_name":"nightly"}"""))
+    }
 }

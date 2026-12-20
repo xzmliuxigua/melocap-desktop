@@ -276,5 +276,9 @@
   "需要处理": "Needs Attention",
   "项目 ID：{0}": "Project ID: {0}",
   "默认的「自动」：让平台给它能给的最高档。绝大多数情况选这个就够了。": "Default \"Auto\": lets the platform deliver the highest available quality tier. Recommended for almost every room.",
-  "（{0} 句）": " ({0} cues)"
+  "（{0} 句）": " ({0} cues)",
+  "前往下载新版本": "Download New Version",
+  "发现新版本，前往 GitHub 发布页查看更新内容并下载最新安装包。": "A new version is available. Visit the GitHub Releases page to view release notes and download the latest installer.",
+  "GitHub 开源主页与发布页": "GitHub Repository & Releases",
+  "前往发布页": "Open Releases"
 }
