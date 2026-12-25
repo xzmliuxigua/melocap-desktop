@@ -2,6 +2,9 @@ package com.liverec.desktop.platform.huya
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.data.sanitizeHttpCookieHeader
+import com.liverec.desktop.platform.CredentialCheck
 import com.liverec.desktop.platform.HttpStatusException
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
@@ -21,16 +24,29 @@ import org.json.JSONObject
 import java.io.IOException
 
 /**
- * 虎牙直播取流。
+ * 虎牙直播取流：优先走 WUP (`huyaliveui.getLivingInfo` + `liveui.getCdnTokenInfoEx`)
+ * 获取完整档位表与长租约稳流签名，并在常规非赛事 `HS` 线路安全剥离 `-imgplus` 以直拉真原画；
+ * WUP 不可用时优雅降级回退 `mp.huya.com` 并避开不可重签的 `t=103` 线路。
  */
 class HuyaPlatform(
     private val client: OkHttpClient = Http.client,
+    private val cookieProvider: () -> String? = { Credentials.cookieFor(PlatformId.HUYA) },
+    private val nowMillisProvider: () -> Long = System::currentTimeMillis,
 ) : LivePlatform {
+
+    private val wupClient = HuyaWupClient(
+        client = client,
+        cookieProvider = { cookieHeader() },
+    )
 
     override val id: PlatformId = PlatformId.HUYA
 
     override val qualityOptions: List<QualityOption> = listOf(
         QualityOption(QUALITY_AUTO, "自动（最高可用）"),
+        QualityOption(HUYA_QUALITY_ORIGIN, "原画"),
+        QualityOption(20000, "蓝光20M"),
+        QualityOption(HUYA_RATIO_2K_HDR, "2K HDR"),
+        QualityOption(HUYA_RATIO_2K, "2K"),
         QualityOption(10000, "蓝光10M"),
         QualityOption(8000, "蓝光8M"),
         QualityOption(4000, "蓝光4M"),
@@ -60,6 +76,8 @@ class HuyaPlatform(
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
         try {
             parseLiveStatus(fetchRoom(roomId))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: HttpStatusException) {
             if (e.code == 429) LiveState.RateLimited() else LiveState.Failure("HTTP ${e.code}", e)
         } catch (e: IOException) {
@@ -88,40 +106,72 @@ class HuyaPlatform(
                 is LiveState.Failure -> throw IOException(state.reason, state.cause)
             }
 
-            val flv = json.optJSONObject("data")?.optJSONObject("stream")?.optJSONObject("flv")
-            val line = pickStreamLine(flv)
-                ?: throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
-            val rawUrl = line.optString("url")
-
             val uid = parsePresenterUid(json)
                 ?: throw IOException("响应里没有主播 uid，无法计算签名")
 
-            val signed = buildAnticodeQuery(rawUrl, uid, System.currentTimeMillis())
-            val url = if (signed != null) {
-                rawUrl.substringBefore('?') + "?" + signed
-            } else {
-                AppLog.w(TAG, "算不出签名，退回平台原始地址（该地址实测只能拉 4–8 秒）")
-                rawUrl
+            // 1. 优先调 WUP getLivingInfo 补全真实档位表（含 iBitRate=0、20M、2K HDR、HDR 10M）与线路
+            val wupLiving = tryFetchWupLivingInfo(uid)
+            val usableWup = wupLiving?.takeIf {
+                it.isLiving && (it.streams.isNotEmpty() || it.bitRates.isNotEmpty())
             }
 
-            val availableQualities = parseQualityOptions(json)
-            val code = qualityCodeFor(availableQualities, quality)
-            val finalUrl = if (code != null) {
-                val sep = if ('?' in url) '&' else '?'
-                "$url${sep}ratio=$code"
-            } else {
-                url
+            val wupTiers = usableWup?.let { parseWupQualityTiers(it.bitRates, it.settingBitRate) }.orEmpty()
+            val mpTiers = parseMpQualityTiers(json)
+            val availableTiers = wupTiers.ifEmpty { mpTiers }
+
+            val qualitySelection = selectHuyaQuality(
+                available = availableTiers,
+                requested = quality,
+                fallbackLabelOf = { code ->
+                    qualityOptions.firstOrNull { it.code == code }?.label
+                        ?: huyaDefaultQualityLabel(code)
+                },
+            )
+
+            // 2. 合并 WUP 与 mp.huya.com 的 CDN 线路（常规房 HS 线路常仅出现在 mp 列表中）
+            val wupCandidates = usableWup?.let { wupStreamsToCandidates(it.streams) }.orEmpty()
+            val mpCandidates = parseMpStreamCandidates(json)
+            val mergedCandidates = mergeStreamCandidates(wupCandidates, mpCandidates)
+            if (mergedCandidates.isEmpty()) {
+                throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
             }
-            val qualityLabel = code?.let { c ->
-                availableQualities.firstOrNull { it.code == c }?.label
-                    ?: qualityOptions.firstOrNull { it.code == c }?.label
-            } ?: availableQualities.firstOrNull()?.label
+
+            val wupAvailable = usableWup != null
+            val initialChoice = selectHuyaStreamLine(
+                candidates = mergedCandidates,
+                selection = qualitySelection,
+                preferLocallyResignable = !wupAvailable,
+            ) ?: throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
+
+            // 3. 签流：优先 WUP getCdnTokenInfoEx（对实际拉流 streamName，含剥离 -imgplus 后的流名）
+            val nowMillis = nowMillisProvider()
+            val resolved = signSelectedLine(
+                initialChoice = initialChoice,
+                allCandidates = mergedCandidates,
+                selection = qualitySelection,
+                presenterUid = uid,
+                nowMillis = nowMillis,
+            )
+
+            val codecParam = if (qualitySelection.requiresHevc) "265" else null
+            val finalUrl = appendStreamQueryParams(
+                url = resolved.signedUrl,
+                ratio = qualitySelection.ratio,
+                codec = codecParam,
+            )
+
+            val qualityLabel = qualitySelection.label
+                ?: availableTiers.firstOrNull()?.label
+                ?: huyaDefaultQualityLabel(HUYA_QUALITY_ORIGIN)
 
             AppLog.i(
                 TAG,
-                "取流成功：线路 ${line.optString("cdnType")}（优先级 ${line.optInt("webPriorityRate")}）" +
-                    "，签名${if (signed != null) "已重算" else "未重算"}，" +
-                    "档位码 ${code ?: "未指定"}",
+                "取流成功：cdnType=${resolved.cdnType}，" +
+                    "streamName=${resolved.effectiveStreamName}（${if (resolved.imgplusStripped) "已剥离 -imgplus" else "保留原流名"}），" +
+                    "ratio=${qualitySelection.ratio?.toString() ?: "未指定(原画)"}，" +
+                    "codec=${codecParam ?: "默认"}，" +
+                    "qualityLabel=${qualityLabel ?: "未知"}，" +
+                    "签流=${resolved.signSource}",
             )
 
             StreamInfo(
@@ -130,10 +180,25 @@ class HuyaPlatform(
                 headers = streamHeaders(),
                 expiresAtMillis = parseExpiry(queryValue(finalUrl, "wsTime")),
                 qualityLabel = qualityLabel,
-                roomTitle = parseRoomTitle(json),
-                anchorName = parseAnchorName(json),
+                roomTitle = parseRoomTitle(json) ?: usableWup?.roomTitle,
+                anchorName = parseAnchorName(json) ?: usableWup?.nick,
             )
         }
+
+    override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
+        if (cookieHeader() == null) return@withContext CredentialCheck.NotSet
+        try {
+            parseHuyaCheckLoginResponse(getJson(HUYA_CHECK_LOGIN_URL, Http.DESKTOP_UA))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpStatusException) {
+            CredentialCheck.Failed("HTTP ${e.code}")
+        } catch (e: IOException) {
+            CredentialCheck.Failed("网络异常：${e.message ?: e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            CredentialCheck.Failed("验证失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
 
     override suspend fun roomInfo(roomId: String): RoomInfo? = withContext(Dispatchers.IO) {
         try {
@@ -150,20 +215,136 @@ class HuyaPlatform(
         }
     }
 
-    private fun streamHeaders(): Map<String, String> = mapOf(
+    private data class SignedStreamResult(
+        val signedUrl: String,
+        val cdnType: String,
+        val effectiveStreamName: String,
+        val imgplusStripped: Boolean,
+        val signSource: String,
+    )
+
+    private fun tryFetchWupLivingInfo(presenterUid: Long): HuyaLivingInfo? = try {
+        wupClient.getLivingInfo(presenterUid)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w(TAG, "WUP getLivingInfo 失败，降级回退 mp.huya.com：${e.message}")
+        null
+    }
+
+    private fun tryFetchWupCdnToken(streamName: String, flvUrl: String): HuyaCdnTokenEx? = try {
+        wupClient.getCdnTokenInfoEx(streamName = streamName, flvUrl = flvUrl)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.w(TAG, "WUP getCdnTokenInfoEx 失败，回退本地重签：${e.message}")
+        null
+    }
+
+    private fun signSelectedLine(
+        initialChoice: HuyaLineChoice,
+        allCandidates: List<HuyaStreamCandidate>,
+        selection: HuyaQualitySelection,
+        presenterUid: Long,
+        nowMillis: Long,
+    ): SignedStreamResult {
+        val primary = initialChoice.candidate
+        val primaryStreamName = initialChoice.effectiveStreamName
+
+        // 1. 优先用 WUP getCdnTokenInfoEx 对实际流名（若已去 -imgplus 则为剥离后流名）签长租约 token
+        val wupToken = tryFetchWupCdnToken(primaryStreamName, primary.flvUrl)
+        if (wupToken != null) {
+            val wupSigned = buildAnticodeFromParams(
+                antiCode = wupToken.flvToken,
+                streamName = primaryStreamName,
+                presenterUid = presenterUid,
+                nowMillis = nowMillis,
+            )
+            if (wupSigned != null) {
+                return SignedStreamResult(
+                    signedUrl = "${primary.baseFlvPath(primaryStreamName)}?$wupSigned",
+                    cdnType = primary.cdnType,
+                    effectiveStreamName = primaryStreamName,
+                    imgplusStripped = initialChoice.imgplusStripped,
+                    signSource = "WUP(huya_pc_exe)",
+                )
+            }
+        }
+
+        // 2. WUP 失败时尝试对首选线路本地重签（同样支持已去 -imgplus 的常规 HS 线路）
+        val localPrimary = buildAnticodeFromParams(
+            antiCode = primary.flvAntiCode,
+            streamName = primaryStreamName,
+            presenterUid = presenterUid,
+            nowMillis = nowMillis,
+        )
+        if (localPrimary != null) {
+            return SignedStreamResult(
+                signedUrl = "${primary.baseFlvPath(primaryStreamName)}?$localPrimary",
+                cdnType = primary.cdnType,
+                effectiveStreamName = primaryStreamName,
+                imgplusStripped = initialChoice.imgplusStripped,
+                signSource = "本地重算",
+            )
+        }
+
+        // 3. 若首选线路不可本地重签（例如 t=103），在候选线路中改挑最优可重签线路
+        val fallbackChoice = selectHuyaStreamLine(
+            candidates = allCandidates,
+            selection = selection,
+            preferLocallyResignable = true,
+        )
+        if (fallbackChoice != null && fallbackChoice.candidate !== primary) {
+            val fb = fallbackChoice.candidate
+            val fbStream = fallbackChoice.effectiveStreamName
+            val localFallback = buildAnticodeFromParams(
+                antiCode = fb.flvAntiCode,
+                streamName = fbStream,
+                presenterUid = presenterUid,
+                nowMillis = nowMillis,
+            )
+            if (localFallback != null) {
+                return SignedStreamResult(
+                    signedUrl = "${fb.baseFlvPath(fbStream)}?$localFallback",
+                    cdnType = fb.cdnType,
+                    effectiveStreamName = fbStream,
+                    imgplusStripped = fallbackChoice.imgplusStripped,
+                    signSource = "本地重算(避让不可重签线)",
+                )
+            }
+        }
+
+        // 4. 全部不可重签时退回原始地址（保留原流名，避免破坏服务端原始签名）
+        AppLog.w(TAG, "无法通过 WUP 或本地重算签名，退回平台原始地址（可能短租约断流）")
+        return SignedStreamResult(
+            signedUrl = primary.fallbackRawUrl(),
+            cdnType = primary.cdnType,
+            effectiveStreamName = primary.streamName,
+            imgplusStripped = false,
+            signSource = "原始地址",
+        )
+    }
+
+    /**
+     * CDN 拉流请求头：严格不携带账号 Cookie，仅保留 UA 与防盗链 Referer。
+     */
+    internal fun streamHeaders(): Map<String, String> = mapOf(
         "User-Agent" to Http.MOBILE_UA,
         "Referer" to HUYA_WEB_BASE,
     )
+
+    private fun cookieHeader(): String? =
+        cookieProvider()?.let(::sanitizeHttpCookieHeader)
 
     private fun fetchRoom(roomId: String): JSONObject {
         if (roomId.isEmpty() || !roomId.all(Char::isDigit)) {
             throw IOException("房间号必须是纯数字，实际是「$roomId」")
         }
-        return getJson(HUYA_PROFILE_ROOM_URL + roomId)
+        return getJson(HUYA_PROFILE_ROOM_URL + roomId, Http.MOBILE_UA)
     }
 
-    private fun getJson(url: String): JSONObject {
-        val text = getText(url, Http.MOBILE_UA)
+    private fun getJson(url: String, userAgent: String): JSONObject {
+        val text = getText(url, userAgent)
         return try {
             JSONObject(text)
         } catch (e: Exception) {
@@ -172,14 +353,14 @@ class HuyaPlatform(
     }
 
     private fun getText(url: String, userAgent: String): String {
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Referer", HUYA_WEB_BASE)
             .header("Accept", "application/json, text/plain, */*")
-            .build()
+        cookieHeader()?.let { builder.header("Cookie", it) }
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw HttpStatusException(response.code, url)
             return response.body?.string().orEmpty()
         }

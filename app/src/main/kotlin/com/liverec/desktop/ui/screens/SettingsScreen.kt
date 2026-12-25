@@ -115,7 +115,7 @@ import com.liverec.desktop.postprocess.GpuEncoder
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.replay.ReplayRamPool
 import com.liverec.desktop.ui.Format
-import com.liverec.desktop.ui.components.BilibiliQrDialog
+import com.liverec.desktop.ui.components.PlatformAccountsSection
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
@@ -184,10 +184,7 @@ fun SettingsScreen(
 
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
 
-    var showBilibiliQrDialog by remember { mutableStateOf(false) }
     var showReplayGuideDialog by remember { mutableStateOf(false) }
-    var showManualCookieDialog by remember { mutableStateOf<PlatformId?>(null) }
-    var manualCookieText by remember { mutableStateOf("") }
 
     var detectedEncoder by remember { mutableStateOf<GpuEncoder?>(null) }
     var probingGpu by remember { mutableStateOf(false) }
@@ -236,13 +233,6 @@ fun SettingsScreen(
         }
     }
     val onConsumedScrollToReplayCleanup = remember { { pendingScrollToReplayCleanup = false } }
-    val onShowBilibiliQr = remember { { showBilibiliQrDialog = true } }
-    val onShowManualCookie = remember {
-        { platform: PlatformId ->
-            manualCookieText = Credentials.cookieFor(platform) ?: ""
-            showManualCookieDialog = platform
-        }
-    }
     val onProbeGpu = remember(coroutineScope) {
         {
             coroutineScope.launch {
@@ -331,58 +321,9 @@ fun SettingsScreen(
                 onSnackbar = onSnackbar,
                 onError = showFailure,
                 onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
-                onShowBilibiliQr = onShowBilibiliQr,
-                onShowManualCookie = onShowManualCookie,
                 onCheckUpdate = onCheckUpdate,
             )
         }
-
-// 扫码弹窗
-    if (showBilibiliQrDialog) {
-        BilibiliQrDialog(
-            onDismissRequest = { showBilibiliQrDialog = false },
-            onSuccess = { cookie ->
-                Credentials.set(PlatformId.BILIBILI, cookie)
-                showBilibiliQrDialog = false
-                snackbarMessage = I18nCatalog.tr(language, "Bilibili 扫码登录成功！")
-            },
-        )
-    }
-
-    // 手工设置 Cookie 弹窗
-    showManualCookieDialog?.let { platform ->
-        val platformName = tr(platform.displayName)
-        DesktopModalDialog(
-            onDismissRequest = { showManualCookieDialog = null },
-            title = tr("设置 {0} 凭据 / Cookie", platformName),
-            width = 480.dp,
-            showCloseButton = false,
-            confirmButton = {
-                DesktopPrimaryButton(
-                    onClick = {
-                        val trimmed = manualCookieText.trim()
-                        if (trimmed.isNotEmpty()) {
-                            Credentials.set(platform, trimmed)
-                        } else {
-                            Credentials.clear(platform)
-                        }
-                        showManualCookieDialog = null
-                        snackbarMessage = I18nCatalog.format(language, "已保存 {0} 凭据", I18nCatalog.tr(language, platform.displayName))
-                    },
-                ) {
-                    Text(tr("保存"))
-                }
-            },
-            dismissButton = {
-                DesktopSecondaryButton(onClick = { showManualCookieDialog = null }) {
-                    Text(tr("取消"))
-                }
-            },
-        ) {
-            Text(tr("请直接粘贴完整 Cookie 字符串："), fontSize = 12.sp, color = AppleColors.LabelSecondary)
-            SettingsCredentialInput(manualCookieText, { manualCookieText = it })
-        }
-    }
 
     if (showReplayGuideDialog) {
         InstantReplayGuideDialog(
@@ -433,8 +374,6 @@ private fun SettingsScreenBody(
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
     onConsumedScrollToReplayCleanup: () -> Unit,
-    onShowBilibiliQr: () -> Unit,
-    onShowManualCookie: (PlatformId) -> Unit,
     onCheckUpdate: () -> Unit,
 ) {
     val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
@@ -601,8 +540,6 @@ private fun SettingsScreenBody(
                             SettingsTab.PLATFORMS -> PlatformsSettingsTab(
                                 config = config,
                                 credentialRevision = credentialRevision,
-                                onShowBilibiliQr = onShowBilibiliQr,
-                                onShowManualCookie = onShowManualCookie,
                                 onSnackbar = onSnackbar,
                                 onError = onError,
                             )
@@ -4242,106 +4179,18 @@ private fun DanmakuChatPreviewStageContent(
 private fun PlatformsSettingsTab(
     config: MonitorConfig,
     credentialRevision: Int,
-    onShowBilibiliQr: () -> Unit,
-    onShowManualCookie: (PlatformId) -> Unit,
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
 ) {
-    // 显式读取凭据修订号，确保登录态变化时始终刷新凭据文案，而窗口拉伸期继续完整跳过重组。
-    val currentCredentialRevision = credentialRevision
     val coroutineScope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     var pendingImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
 
-    SettingsSection(title = tr("直播平台登录与凭据管理"), icon = Icons.Default.VpnKey) {
-        // Bilibili
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("哔哩哔哩 (Bilibili)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    val masked = remember(currentCredentialRevision) { Credentials.maskedFor(PlatformId.BILIBILI) }
-                    if (masked != null) {
-                        Text(tr("已配置 ({0})", masked), style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
-                    } else {
-                        Text(tr("未登录 (默认仅能录制常规画质)"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
-                    }
-                }
-                Text(
-                    tr("登录后解锁原画 4K/1080P60 高码率直播流解析及大会员专属画质"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DesktopPrimaryButton(
-                    onClick = { onShowBilibiliQr() },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                ) {
-                    Icon(imageVector = Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(tr("扫码登录"))
-                }
-
-                if (Credentials.has(PlatformId.BILIBILI)) {
-                    DesktopSecondaryButton(
-                        danger = true,
-                        onClick = {
-                            Credentials.clear(PlatformId.BILIBILI)
-                            onSnackbar(I18nCatalog.tr(language, "已清除 Bilibili 登录凭据"))
-                        },
-                    ) {
-                        Text(tr("清除凭据"))
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-        // 抖音 Cookie
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr("抖音 (Douyin)"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    val masked = Credentials.maskedFor(PlatformId.DOUYIN)
-                    if (masked != null) {
-                        Text(tr("已配置 ({0})", masked), style = MaterialTheme.typography.bodySmall, color = AppleColors.Accent)
-                    } else {
-                        Text(tr("免登录可用"), style = MaterialTheme.typography.bodySmall, color = AppleColors.LabelSecondary)
-                    }
-                }
-                Text(
-                    tr("抖音通常支持内置免登录直接拉流；如遇特定直播间要求登录可配置 Cookie"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AppleColors.LabelSecondary,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DesktopSecondaryButton(onClick = { onShowManualCookie(PlatformId.DOUYIN) }) {
-                    Text(tr("设置 Cookie"))
-                }
-
-                if (Credentials.has(PlatformId.DOUYIN)) {
-                    DesktopSecondaryButton(
-                        danger = true,
-                        onClick = { Credentials.clear(PlatformId.DOUYIN) },
-                    ) {
-                        Text(tr("清除"))
-                    }
-                }
-            }
-        }
-    }
+    PlatformAccountsSection(
+        credentialRevision = credentialRevision,
+        onSnackbar = onSnackbar,
+        onError = onError,
+    )
 
     SettingsSection(title = tr("移动端与跨设备数据互通 (备份与同步)"), icon = Icons.Default.SwapHoriz) {
         Row(

@@ -3,6 +3,11 @@ package com.liverec.desktop.platform.bilibili
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
 import com.liverec.desktop.platform.HttpStatusException
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.QrLoginClient
+import com.liverec.desktop.platform.QrPayload
+import com.liverec.desktop.platform.QrPollState as PlatformQrPollState
+import com.liverec.desktop.platform.executeCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,25 +20,28 @@ import java.io.IOException
 /**
  * B站 扫码登录客户端。
  */
-class BilibiliQrLogin(
-    private val client: OkHttpClient = Http.client,
+class BilibiliQrLogin internal constructor(
+    private val client: OkHttpClient,
+    private val generateUrl: String,
+    private val pollUrl: String,
 ) {
+    constructor(client: OkHttpClient = Http.client) : this(client, GENERATE_URL, POLL_URL)
 
     suspend fun generate(): QrTicket = withContext(Dispatchers.IO) {
-        val body = execute(GENERATE_URL).use(::jsonOf)
+        val body = execute(generateUrl).use(::jsonOf)
         parseQrGenerate(body)
             ?: throw IOException("B站 没有返回二维码内容（code=${body.optInt("code", -1)}）")
     }
 
     suspend fun poll(key: String): QrPollOutcome = withContext(Dispatchers.IO) {
-        val url = POLL_URL.toHttpUrl().newBuilder()
+        val url = pollUrl.toHttpUrl().newBuilder()
             .addQueryParameter("qrcode_key", key)
             .build()
         execute(url.toString()).use { response ->
             val setCookies = response.headers("Set-Cookie")
             val state = parseQrPoll(jsonOf(response))
-            val cookie = if (state is QrPollState.Confirmed) sessdataFromSetCookie(setCookies) else null
-            if (state is QrPollState.Confirmed) {
+            val cookie = if (state is PlatformQrPollState.Confirmed) sessdataFromSetCookie(setCookies) else null
+            if (state is PlatformQrPollState.Confirmed) {
                 if (cookie == null) {
                     AppLog.w(
                         TAG,
@@ -48,7 +56,7 @@ class BilibiliQrLogin(
         }
     }
 
-    private fun execute(url: String): Response {
+    private suspend fun execute(url: String): Response {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", Http.DESKTOP_UA)
@@ -56,7 +64,7 @@ class BilibiliQrLogin(
             .header("Accept", "application/json, text/plain, */*")
             .build()
 
-        val response = client.newCall(request).execute()
+        val response = client.executeCancellable(request)
         if (!response.isSuccessful) {
             val code = response.code
             response.close()
@@ -81,6 +89,32 @@ class BilibiliQrLogin(
     }
 }
 
+/**
+ * 将既有 [BilibiliQrLogin] 适配为统一多平台 [QrLoginClient] 契约。
+ */
+class BilibiliQrLoginClient(
+    private val delegate: BilibiliQrLogin = BilibiliQrLogin(),
+) : QrLoginClient {
+
+    constructor(client: OkHttpClient) : this(BilibiliQrLogin(client))
+
+    override val platform: PlatformId = PlatformId.BILIBILI
+    override val pollIntervalMillis: Long = POLL_INTERVAL_MILLIS
+
+    override suspend fun generate(): com.liverec.desktop.platform.QrTicket {
+        val legacy = delegate.generate()
+        return com.liverec.desktop.platform.QrTicket(
+            sessionKey = legacy.key,
+            payload = QrPayload.Text(legacy.url),
+        )
+    }
+
+    override suspend fun poll(ticket: com.liverec.desktop.platform.QrTicket): QrPollOutcome =
+        delegate.poll(ticket.sessionKey)
+}
+
+fun BilibiliQrLogin.asQrLoginClient(): QrLoginClient = BilibiliQrLoginClient(this)
+
 fun cookieNamesOf(headers: List<String>): String =
     headers.mapNotNull { header ->
         header.substringBefore(';').substringBefore('=', "").trim().takeIf { it.isNotEmpty() }
@@ -90,15 +124,8 @@ const val POLL_INTERVAL_MILLIS = 2_000L
 
 data class QrTicket(val key: String, val url: String)
 
-sealed interface QrPollState {
-    data object Waiting : QrPollState
-    data object Scanned : QrPollState
-    data object Expired : QrPollState
-    data object Confirmed : QrPollState
-    data class Failed(val code: Int, val message: String) : QrPollState
-}
-
-data class QrPollOutcome(val state: QrPollState, val cookie: String?)
+typealias QrPollState = com.liverec.desktop.platform.QrPollState
+typealias QrPollOutcome = com.liverec.desktop.platform.QrPollOutcome
 
 fun parseQrGenerate(body: JSONObject): QrTicket? {
     if (body.optInt("code", -1) != 0) return null
@@ -113,16 +140,16 @@ fun parseQrGenerate(body: JSONObject): QrTicket? {
 fun parseQrPoll(body: JSONObject): QrPollState {
     val outer = body.optInt("code", -1)
     if (outer != 0) {
-        return QrPollState.Failed(outer, body.optString("message").ifBlank { "接口返回 code=$outer" })
+        return PlatformQrPollState.Failed(outer, body.optString("message").ifBlank { "接口返回 code=$outer" })
     }
     val data = body.optJSONObject("data")
-        ?: return QrPollState.Failed(outer, "响应里没有 data")
+        ?: return PlatformQrPollState.Failed(outer, "响应里没有 data")
     return when (val code = data.optInt("code", -1)) {
-        0 -> QrPollState.Confirmed
-        86_101 -> QrPollState.Waiting
-        86_090 -> QrPollState.Scanned
-        86_038 -> QrPollState.Expired
-        else -> QrPollState.Failed(code, data.optString("message").ifBlank { "未知状态码 $code" })
+        0 -> PlatformQrPollState.Confirmed
+        86_101 -> PlatformQrPollState.Waiting
+        86_090 -> PlatformQrPollState.Scanned
+        86_038 -> PlatformQrPollState.Expired
+        else -> PlatformQrPollState.Failed(code, data.optString("message").ifBlank { "未知状态码 $code" })
     }
 }
 

@@ -94,9 +94,45 @@ internal fun masked(cookie: String): String {
     return if (value.length <= 4) MASK else MASK + value.takeLast(4)
 }
 
+internal fun sanitizeHttpCookieHeader(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val sb = StringBuilder(trimmed.length)
+    var i = 0
+    while (i < trimmed.length) {
+        val cp = trimmed.codePointAt(i)
+        val charCount = Character.charCount(cp)
+        when {
+            cp == '\r'.code || cp == '\n'.code -> {
+                // 多行粘贴 Cookie 时将换行合并为分隔空格，避免 OkHttp Headers.checkValue 抛 IllegalArgumentException
+                if (sb.isNotEmpty() && sb[sb.length - 1] != ' ') sb.append(' ')
+            }
+            cp == '\t'.code -> sb.append('\t')
+            cp < 0x20 || cp == 0x7F -> {
+                // 丢弃不可见控制字符
+            }
+            cp <= 0x7E -> sb.append(cp.toChar())
+            else -> {
+                val utf8 = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8)
+                for (b in utf8) {
+                    val v = b.toInt() and 0xFF
+                    sb.append('%')
+                    sb.append(HEX_UPPER[v ushr 4])
+                    sb.append(HEX_UPPER[v and 0x0F])
+                }
+            }
+        }
+        i += charCount
+    }
+    return sb.toString().trim().takeIf { it.isNotEmpty() }
+}
+
+private val HEX_UPPER = charArrayOf(
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+)
+
 internal fun normalizeCookie(platform: PlatformId, raw: String): String? {
-    val text = raw.trim()
-    if (text.isEmpty()) return null
+    val text = sanitizeHttpCookieHeader(raw) ?: return null
     if (text.contains('=')) return text
     val field = when (platform) {
         PlatformId.BILIBILI -> "SESSDATA"
@@ -189,7 +225,7 @@ internal class CredentialStore(private val file: File) {
             cookies = buildMap {
                 map.keys().forEach { key ->
                     val platform = PlatformId.fromKey(key) ?: return@forEach
-                    val value = map.optString(key).takeIf { it.isNotBlank() } ?: return@forEach
+                    val value = normalizeCookie(platform, map.optString(key)) ?: return@forEach
                     put(platform, value)
                 }
             }

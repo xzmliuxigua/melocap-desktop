@@ -282,5 +282,13 @@
   "GitHub 开源主页与发布页": "GitHub Repository & Releases",
   "前往发布页": "Open Releases",
   "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Auto: This room currently delivers \"{0}\". You are not logged in — sign in under Settings to unlock higher quality.",
-  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "You requested \"{0}\", and this room currently delivers \"{1}\". You are not logged in — sign in under Settings to unlock higher quality."
+  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "You requested \"{0}\", and this room currently delivers \"{1}\". You are not logged in — sign in under Settings to unlock higher quality.",
+  "{0} 扫码登录": "{0} QR Login",
+  "凭据仅保存在本机，用于解锁更高画质与稳定拉流": "Credentials stay local only to unlock higher quality and stable streams",
+  "等待扫描中，请打开手机「{0}」App 扫一扫": "Waiting for scan — open the {0} mobile app to scan",
+  "1. 打开手机「{0}」App\n2. 点击「扫一扫」扫描上方二维码\n3. 在手机端确认登录后自动生效": "1. Open the {0} mobile app\n2. Tap Scan and scan the QR code above\n3. Confirm login on your phone to apply automatically",
+  "登录确认成功，但未解析到有效凭据，请重试或改用手动粘贴 Cookie。": "Login confirmed, but no valid credentials were returned. Please retry or paste Cookie manually.",
+  "改用手动粘贴 Cookie": "Paste Cookie Manually",
+  "该平台暂不支持应用内扫码，请改用手动粘贴 Cookie。": "In-app QR login is not supported for this platform. Please paste your Cookie manually.",
+  "二维码已过期": "QR Code Expired"
 }

@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.components
 import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
+import com.liverec.desktop.platform.PlatformAuthRegistry
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.ui.i18n.AppLanguage
@@ -11,12 +12,18 @@ import com.liverec.desktop.ui.i18n.monitorStringsFor
 import com.liverec.desktop.ui.screens.localizeQualityLabel
 
 /**
- * 当前在系统设置中提供登录/Cookie 凭据配置的平台集合。
+ * 当前支持登录解锁更高画质的平台集合（由 [PlatformAuthRegistry] 统一派生）。
  * 未登录时这些平台可能对高画质（原画/蓝光/2K/4K 等）降档限流。
  */
-internal val LOGIN_SUPPORTED_PLATFORMS: Set<PlatformId> = setOf(
-    PlatformId.BILIBILI,
-    PlatformId.DOUYIN,
+internal val LOGIN_SUPPORTED_PLATFORMS: Set<PlatformId>
+    get() = PlatformAuthRegistry.qualityUnlockPlatforms
+
+/**
+ * 未登录时会被平台硬封在 4M 蓝光档位（rank = 50）的平台集合。
+ * 自动档仅拿到 <= 50 时也应提示用户登录解锁更高画质。
+ */
+private val ANONYMOUS_BLUERAY_CAPPED_PLATFORMS: Set<PlatformId> = setOf(
+    PlatformId.DOUYU,
 )
 
 private const val QUALITY_RANK_DOLBY = 90
@@ -24,6 +31,7 @@ private const val QUALITY_RANK_HDR = 85
 private const val QUALITY_RANK_4K = 80
 private const val QUALITY_RANK_2K = 70
 private const val QUALITY_RANK_ORIGIN = 60
+private const val QUALITY_RANK_BLUERAY_HIGH = 55
 private const val QUALITY_RANK_BLUERAY = 50
 private const val QUALITY_RANK_UHD = 40
 private const val QUALITY_RANK_HD = 30
@@ -33,13 +41,19 @@ private const val QUALITY_RANK_SMOOTH = 10
 internal fun qualityLabelTierRank(label: String): Int {
     val s = label.trim().lowercase()
     if (s.isEmpty()) return -1
+    val isBlueRay = "蓝光" in s || "藍光" in s || "bluray" in s || "blue_ray" in s
+    val isHighBitrateBlueRay = isBlueRay && (
+        "20m" in s || "10m" in s || "8m" in s || "质臻" in s || "質臻" in s
+    )
     return when {
         "杜比" in s || "dolby" in s -> QUALITY_RANK_DOLBY
         "hdr" in s || "真彩" in s -> QUALITY_RANK_HDR
         "4k" in s || "2160" in s -> QUALITY_RANK_4K
         "2k" in s || "1440" in s || "wqhd" in s -> QUALITY_RANK_2K
-        "原画" in s || "原畫" in s || "origin" in s || "source" in s || "20m" in s -> QUALITY_RANK_ORIGIN
-        "蓝光" in s || "藍光" in s || "bluray" in s || "blue_ray" in s || "1080" in s || "fhd" in s || "质臻" in s ->
+        "原画" in s || "原畫" in s || "origin" in s || "source" in s -> QUALITY_RANK_ORIGIN
+        isHighBitrateBlueRay -> QUALITY_RANK_BLUERAY_HIGH
+        "20m" in s -> QUALITY_RANK_ORIGIN
+        isBlueRay || "1080" in s || "fhd" in s || "质臻" in s || "質臻" in s ->
             QUALITY_RANK_BLUERAY
         "超清" in s || "uhd" in s || "720" in s -> QUALITY_RANK_UHD
         "高清" in s || "540" in s || s == "hd" -> QUALITY_RANK_HD
@@ -58,15 +72,20 @@ internal fun shouldSuggestLoginForDowngrade(
 ): Boolean {
     if (platform == null || platform !in LOGIN_SUPPORTED_PLATFORMS || hasLoginCookie) return false
     val achievedRank = qualityLabelTierRank(achievedLabel)
+    val autoLowCap = if (platform in ANONYMOUS_BLUERAY_CAPPED_PLATFORMS) {
+        QUALITY_RANK_BLUERAY
+    } else {
+        QUALITY_RANK_UHD
+    }
     if (requested == QUALITY_AUTO) {
-        return achievedRank in 1..QUALITY_RANK_UHD
+        return achievedRank in 1..autoLowCap
     }
     if (achievedLabel == requestedLabel) return false
     val requestedRank = qualityLabelTierRank(requestedLabel)
     return if (requestedRank > 0 && achievedRank > 0) {
         achievedRank < requestedRank
     } else {
-        achievedRank in 1..QUALITY_RANK_UHD
+        achievedRank in 1..autoLowCap
     }
 }
 

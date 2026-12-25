@@ -282,5 +282,13 @@
   "GitHub 开源主页与发布页": "GitHub-Repository & Releases",
   "前往发布页": "Releases öffnen",
   "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Auto: Dieser Raum liefert aktuell „{0}“. Du bist nicht angemeldet — melde dich in den Einstellungen an, um höhere Qualität freizuschalten.",
-  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Angefordert: „{0}“, dieser Raum liefert aktuell nur „{1}“. Du bist nicht angemeldet — melde dich in den Einstellungen an, um höhere Qualität freizuschalten."
+  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Angefordert: „{0}“, dieser Raum liefert aktuell nur „{1}“. Du bist nicht angemeldet — melde dich in den Einstellungen an, um höhere Qualität freizuschalten.",
+  "{0} 扫码登录": "{0} QR-Anmeldung",
+  "凭据仅保存在本机，用于解锁更高画质与稳定拉流": "Zugangsdaten werden nur lokal gespeichert, um höhere Qualität und stabile Streams freizuschalten",
+  "等待扫描中，请打开手机「{0}」App 扫一扫": "Warte auf Scan — öffne die {0}-Mobil-App zum Scannen",
+  "1. 打开手机「{0}」App\n2. 点击「扫一扫」扫描上方二维码\n3. 在手机端确认登录后自动生效": "1. Öffne die {0}-Mobil-App\n2. Tippe auf Scannen und erfasse den QR-Code oben\n3. Bestätige die Anmeldung auf deinem Smartphone",
+  "登录确认成功，但未解析到有效凭据，请重试或改用手动粘贴 Cookie。": "Anmeldung bestätigt, aber es wurden keine gültigen Zugangsdaten empfangen. Bitte erneut versuchen oder Cookie manuell einfügen.",
+  "改用手动粘贴 Cookie": "Cookie manuell einfügen",
+  "该平台暂不支持应用内扫码，请改用手动粘贴 Cookie。": "QR-Anmeldung wird für diese Plattform nicht unterstützt. Bitte füge dein Cookie manuell ein.",
+  "二维码已过期": "QR-Code abgelaufen"
 }

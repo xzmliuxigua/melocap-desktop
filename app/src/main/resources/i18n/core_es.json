@@ -282,5 +282,13 @@
   "GitHub 开源主页与发布页": "Repositorio y lanzamientos en GitHub",
   "前往发布页": "Ver lanzamientos",
   "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Auto: esta sala entrega actualmente \"{0}\". No has iniciado sesión; inicia sesión en Configuración para desbloquear mayor calidad.",
-  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Solicitaste \"{0}\", pero esta sala actualmente entrega \"{1}\". No has iniciado sesión; inicia sesión en Configuración para desbloquear mayor calidad."
+  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Solicitaste \"{0}\", pero esta sala actualmente entrega \"{1}\". No has iniciado sesión; inicia sesión en Configuración para desbloquear mayor calidad.",
+  "{0} 扫码登录": "Inicio de sesión QR de {0}",
+  "凭据仅保存在本机，用于解锁更高画质与稳定拉流": "Las credenciales solo se guardan localmente para desbloquear mayor calidad y estabilidad",
+  "等待扫描中，请打开手机「{0}」App 扫一扫": "Esperando escaneo — abre la app móvil de {0} para escanear",
+  "1. 打开手机「{0}」App\n2. 点击「扫一扫」扫描上方二维码\n3. 在手机端确认登录后自动生效": "1. Abre la app móvil de {0}\n2. Toca Escanear y apunta al código QR de arriba\n3. Confirma el inicio de sesión en tu teléfono",
+  "登录确认成功，但未解析到有效凭据，请重试或改用手动粘贴 Cookie。": "Inicio de sesión confirmado, pero no se obtuvieron credenciales válidas. Reintenta o pega la Cookie manualmente.",
+  "改用手动粘贴 Cookie": "Pegar Cookie manualmente",
+  "该平台暂不支持应用内扫码，请改用手动粘贴 Cookie。": "Esta plataforma no admite inicio QR integrado. Pega tu Cookie manualmente.",
+  "二维码已过期": "Código QR caducado"
 }

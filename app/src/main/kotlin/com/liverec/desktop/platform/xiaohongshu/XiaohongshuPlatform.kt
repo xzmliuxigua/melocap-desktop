@@ -2,16 +2,20 @@ package com.liverec.desktop.platform.xiaohongshu
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.data.sanitizeHttpCookieHeader
 import com.liverec.desktop.platform.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.IOException
 
 class XiaohongshuPlatform(
     private val client: OkHttpClient = Http.client,
+    private val cookieProvider: () -> String? = { Credentials.cookieFor(PlatformId.XIAOHONGSHU) },
 ) : LivePlatform {
 
     override val id: PlatformId = PlatformId.XIAOHONGSHU
@@ -123,13 +127,14 @@ class XiaohongshuPlatform(
             "https://www.xiaohongshu.com/livestream/$pageUrl"
         }
 
-        val req = Request.Builder()
-            .url(finalUrl)
-            .header("User-Agent", XHS_MOBILE_UA)
-            .header("Accept", "text/html,application/xhtml+xml")
-            .build()
-
         return try {
+            val reqBuilder = Request.Builder()
+                .url(finalUrl)
+                .header("User-Agent", XHS_MOBILE_UA)
+                .header("Accept", "text/html,application/xhtml+xml")
+            cookieHeader()?.let { reqBuilder.header("Cookie", it) }
+            val req = reqBuilder.build()
+
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 429) {
                     AppLog.w(TAG, "小红书直播页限流 HTTP 429")
@@ -151,6 +156,9 @@ class XiaohongshuPlatform(
         } catch (e: IOException) {
             AppLog.w(TAG, "抓小红书直播页失败：${e.message}")
             PageFetch.Failed("抓小红书直播页失败：${e.message}", e)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "抓小红书直播页异常：${e.message}")
+            PageFetch.Failed("抓小红书直播页异常：${e.message}", e)
         }
     }
 
@@ -183,13 +191,57 @@ class XiaohongshuPlatform(
                 }
                 val stream = parseXhsPageStream(res.body, roomId, quality)
                     ?: throw StreamNotAvailableException("小红书主播当前未开播或房间已失效")
+                val safeStream = stream.copy(
+                    headers = stream.headers.filterKeys { !it.equals("Cookie", ignoreCase = true) },
+                )
                 AppLog.i(
                     TAG,
                     "取流成功：房间 $roomId，请求档位 ${quality ?: "自动"}，" +
-                        "实际画质 ${stream.qualityLabel ?: "未知"}（${stream.format}）",
+                        "实际画质 ${safeStream.qualityLabel ?: "未知"}（${safeStream.format}）",
                 )
-                stream
+                safeStream
             }
+        }
+    }
+
+    override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
+        val cookie = cookieHeader() ?: return@withContext CredentialCheck.NotSet
+        if (extractXhsCookieValue(cookie, "web_session") == null) {
+            return@withContext CredentialCheck.NotLoggedIn
+        }
+        try {
+            val req = Request.Builder()
+                .url(XHS_VERIFY_URL)
+                .header("User-Agent", Http.DESKTOP_UA)
+                .header("Referer", "https://www.xiaohongshu.com/")
+                .header("Origin", "https://www.xiaohongshu.com")
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cookie", cookie)
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 401) return@withContext CredentialCheck.NotLoggedIn
+                if (resp.code == 406 || resp.code == 461) {
+                    return@withContext CredentialCheck.Valid(
+                        who = null,
+                        note = "已检测到 web_session（接口需前端签名，已完成字段校验）",
+                    )
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext CredentialCheck.Failed("HTTP ${resp.code}")
+                }
+                val body = resp.body?.string().orEmpty()
+                parseXhsVerifyResponse(body)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpStatusException) {
+            if (e.code == 401) CredentialCheck.NotLoggedIn
+            else CredentialCheck.Failed("HTTP ${e.code}")
+        } catch (e: IOException) {
+            CredentialCheck.Failed("网络异常：${e.message ?: e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            CredentialCheck.Failed("验证失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -207,7 +259,54 @@ class XiaohongshuPlatform(
         }
     }
 
+    private fun cookieHeader(): String? =
+        cookieProvider()?.let(::sanitizeHttpCookieHeader)
+
     private companion object {
         const val TAG = "XiaohongshuPlatform"
+        const val XHS_VERIFY_URL = "https://edith.xiaohongshu.com/api/sns/web/v2/user/me"
     }
+}
+
+internal fun extractXhsCookieValue(cookie: String?, key: String): String? {
+    val text = cookie?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    for (segment in text.split(';')) {
+        val eq = segment.indexOf('=')
+        if (eq <= 0) continue
+        if (!segment.substring(0, eq).trim().equals(key, ignoreCase = true)) continue
+        val v = segment.substring(eq + 1).trim().removeSurrounding("\"").trim()
+        if (v.isNotEmpty()) return v
+    }
+    return null
+}
+
+internal fun parseXhsVerifyResponse(text: String): CredentialCheck {
+    val json = runCatching { JSONObject(text) }.getOrNull()
+        ?: return CredentialCheck.Failed("小红书响应非 JSON（可能被拦截）")
+
+    val code = json.optInt("code", -1)
+    val success = json.optBoolean("success", false)
+    val msg = json.optString("msg").ifBlank { json.optString("message") }.trim()
+
+    if (code == -100 || code == -101 || code == 401 || "登录" in msg || "失效" in msg || "过期" in msg) {
+        return CredentialCheck.NotLoggedIn
+    }
+
+    if (success || code == 0) {
+        val data = json.optJSONObject("data")
+        if (data?.optBoolean("guest", false) == true) {
+            return CredentialCheck.NotLoggedIn
+        }
+        val who = data?.optString("nickname")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: data?.optString("red_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: data?.optString("user_id")?.trim()?.takeIf { it.isNotEmpty() }
+        return CredentialCheck.Valid(who = who)
+    }
+
+    return CredentialCheck.Failed(
+        buildString {
+            append("小红书返回 code=").append(code)
+            if (msg.isNotEmpty()) append("：").append(msg)
+        },
+    )
 }

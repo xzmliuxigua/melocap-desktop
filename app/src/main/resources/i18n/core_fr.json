@@ -282,5 +282,13 @@
   "GitHub 开源主页与发布页": "Dépôt et versions GitHub",
   "前往发布页": "Voir les versions",
   "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Auto : ce salon fournit actuellement « {0} ». Vous n'êtes pas connecté : connectez-vous dans les Paramètres pour débloquer une qualité supérieure.",
-  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Vous avez demandé « {0} », mais ce salon fournit actuellement « {1} ». Vous n'êtes pas connecté : connectez-vous dans les Paramètres pour débloquer une qualité supérieure."
+  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Vous avez demandé « {0} », mais ce salon fournit actuellement « {1} ». Vous n'êtes pas connecté : connectez-vous dans les Paramètres pour débloquer une qualité supérieure.",
+  "{0} 扫码登录": "Connexion QR {0}",
+  "凭据仅保存在本机，用于解锁更高画质与稳定拉流": "Identifiants stockés localement uniquement pour débloquer la haute qualité et la stabilité",
+  "等待扫描中，请打开手机「{0}」App 扫一扫": "En attente de scan — ouvrez l’application mobile {0} pour scanner",
+  "1. 打开手机「{0}」App\n2. 点击「扫一扫」扫描上方二维码\n3. 在手机端确认登录后自动生效": "1. Ouvrez l’application mobile {0}\n2. Appuyez sur Scanner et visez le QR code ci-dessus\n3. Confirmez la connexion sur votre téléphone",
+  "登录确认成功，但未解析到有效凭据，请重试或改用手动粘贴 Cookie。": "Connexion confirmée, mais aucun identifiant valide n’a été reçu. Réessayez ou collez le Cookie manuellement.",
+  "改用手动粘贴 Cookie": "Coller le Cookie manuellement",
+  "该平台暂不支持应用内扫码，请改用手动粘贴 Cookie。": "La connexion QR intégrée n’est pas prise en charge sur cette plateforme. Collez votre Cookie manuellement.",
+  "二维码已过期": "QR code expiré"
 }

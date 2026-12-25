@@ -2,6 +2,8 @@ package com.liverec.desktop.platform.douyin
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.data.sanitizeHttpCookieHeader
+import com.liverec.desktop.platform.CredentialCheck
 import com.liverec.desktop.platform.HttpStatusException
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
@@ -21,6 +23,7 @@ import okio.Buffer
 import okio.ForwardingSource
 import okio.Source
 import okio.buffer
+import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -338,6 +341,55 @@ class DouyinPlatform internal constructor(
         return null
     }
 
+    override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
+        val cookie = cookieProvider()?.let(::sanitizeHttpCookieHeader)
+            ?: return@withContext CredentialCheck.NotSet
+
+        if (!hasDouyinLoginSessionCookie(cookie)) {
+            if (cookieContainsTtwid(cookie)) {
+                AppLog.i(
+                    DOUYIN_LOG_TAG,
+                    "抖音 Cookie 仅含匿名 ttwid，缺少登录会话字段（sessionid/sessionid_ss/sid_tt），判定为未登录",
+                )
+            } else {
+                AppLog.i(
+                    DOUYIN_LOG_TAG,
+                    "抖音 Cookie 缺少登录会话字段（sessionid/sessionid_ss/sid_tt），判定为未登录",
+                )
+            }
+            return@withContext CredentialCheck.NotLoggedIn
+        }
+
+        try {
+            val request = Request.Builder()
+                .url(DOUYIN_VERIFY_URL)
+                .header("User-Agent", DOUYIN_UA)
+                .header("Referer", DOUYIN_REFERER)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Cookie", cookie)
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) return@withContext CredentialCheck.NotLoggedIn
+                if (!response.isSuccessful) return@withContext CredentialCheck.Failed("HTTP ${response.code}")
+                val body = response.body?.string().orEmpty()
+                if (body.isEmpty()) {
+                    return@withContext CredentialCheck.Failed("抖音返回空响应（可能触发风控）")
+                }
+                parseDouyinVerifyResponse(body)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpStatusException) {
+            if (e.code == 401) CredentialCheck.NotLoggedIn
+            else CredentialCheck.Failed("HTTP ${e.code}")
+        } catch (e: IOException) {
+            CredentialCheck.Failed("网络异常：${e.message ?: e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            CredentialCheck.Failed("验证失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
     override suspend fun roomInfo(roomId: String): RoomInfo? = withContext(Dispatchers.IO) {
         try {
             roomOf(roomId)?.let { RoomInfo(title = it.title, anchorName = it.nickname, avatarUrl = it.avatarUrl) }
@@ -362,3 +414,67 @@ class DouyinPlatform internal constructor(
  * 风控：`HTTP 200` + 空 body。
  */
 internal class DouyinBlockedException(message: String) : IOException(message)
+
+private const val DOUYIN_VERIFY_URL = "$DOUYIN_LIVE_BASE/webcast/user/me/?aid=6383&live_id=1"
+
+private val DOUYIN_LOGIN_SESSION_KEYS = setOf(
+    "sessionid",
+    "sessionid_ss",
+    "sid_tt",
+    "sid_guard",
+    "uid_tt",
+)
+
+internal fun hasDouyinLoginSessionCookie(cookie: String?): Boolean {
+    val text = cookie?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    for (segment in text.split(';')) {
+        val eq = segment.indexOf('=')
+        if (eq <= 0) continue
+        val key = segment.substring(0, eq).trim().lowercase()
+        if (key !in DOUYIN_LOGIN_SESSION_KEYS) continue
+        val value = segment.substring(eq + 1).trim().removeSurrounding("\"").trim()
+        if (value.isNotEmpty()) return true
+    }
+    return false
+}
+
+internal fun parseDouyinVerifyResponse(text: String): CredentialCheck {
+    val json = runCatching { JSONObject(text) }.getOrNull()
+        ?: return CredentialCheck.Failed("抖音响应非 JSON（可能被拦截）")
+
+    val statusCode = when {
+        json.has("status_code") && !json.isNull("status_code") -> json.optInt("status_code", -1)
+        json.has("code") && !json.isNull("code") -> json.optInt("code", -1)
+        else -> -1
+    }
+    val data = json.optJSONObject("data")
+    val msg = data?.optString("prompts")?.takeIf { it.isNotBlank() }
+        ?: data?.optString("message")?.takeIf { it.isNotBlank() }
+        ?: json.optString("message").trim()
+
+    if (statusCode == 0) {
+        val user = data?.optJSONObject("user") ?: data
+        val who = user?.optString("nickname")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: user?.optString("screen_name")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: user?.optString("display_id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: user?.optString("id_str")?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+            ?: user?.optLong("id", 0L)?.takeIf { it > 0L }?.let { "UID $it" }
+        if (who == null && ("login" in msg.lowercase() || "登录" in msg)) {
+            return CredentialCheck.NotLoggedIn
+        }
+        return CredentialCheck.Valid(who = who)
+    }
+
+    if (statusCode == 20003 || statusCode == 8 || statusCode == 401 ||
+        "login" in msg.lowercase() || "登录" in msg
+    ) {
+        return CredentialCheck.NotLoggedIn
+    }
+
+    return CredentialCheck.Failed(
+        buildString {
+            append("抖音返回 status_code=").append(statusCode)
+            if (msg.isNotEmpty()) append("：").append(msg)
+        },
+    )
+}

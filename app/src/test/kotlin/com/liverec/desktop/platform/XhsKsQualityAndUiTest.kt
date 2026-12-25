@@ -445,7 +445,28 @@ class XhsKsQualityAndUiTest {
         )
         assertFalse("Should not suggest login when achieved > requested: $biliHigherThanTarget", expectedHint in biliHigherThanTarget)
 
-        // 6. 不支持登录的平台（如快手/小红书）未配置 Cookie 降档 -> 不提示去系统设置登录
+        // 6. 登录不解锁更高画质的平台（如猫耳FM / 虎牙）未配置 Cookie 降档 -> 不提示去系统设置登录；
+        //    而快手与斗鱼已接入登录解锁高画质，未登录降档时应给出登录提示
+        val missevanDowngraded = qualityProbeText(
+            requested = 250,
+            requestedLabel = "2K",
+            probe = QualityProbe.Ok("超清"),
+            language = AppLanguage.ZH_CN,
+            platform = PlatformId.MISSEVAN,
+            hasLoginCookie = false,
+        )
+        assertFalse("Missevan should not show login hint: $missevanDowngraded", expectedHint in missevanDowngraded)
+
+        val huyaDowngraded = qualityProbeText(
+            requested = 20000,
+            requestedLabel = "蓝光20M",
+            probe = QualityProbe.Ok("蓝光4M"),
+            language = AppLanguage.ZH_CN,
+            platform = PlatformId.HUYA,
+            hasLoginCookie = false,
+        )
+        assertFalse("Huya should not show login hint: $huyaDowngraded", expectedHint in huyaDowngraded)
+
         val ksDowngraded = qualityProbeText(
             requested = 250,
             requestedLabel = "2K",
@@ -454,7 +475,17 @@ class XhsKsQualityAndUiTest {
             platform = PlatformId.KUAISHOU,
             hasLoginCookie = false,
         )
-        assertFalse("Kuaishou should not show login hint: $ksDowngraded", expectedHint in ksDowngraded)
+        assertTrue("Kuaishou should show login hint when downgraded without cookie: $ksDowngraded", expectedHint in ksDowngraded)
+
+        val douyuDowngraded = qualityProbeText(
+            requested = 8,
+            requestedLabel = "蓝光8M",
+            probe = QualityProbe.Ok("蓝光4M"),
+            language = AppLanguage.ZH_CN,
+            platform = PlatformId.DOUYU,
+            hasLoginCookie = false,
+        )
+        assertTrue("Douyu should show login hint when downgraded to 4M without cookie: $douyuDowngraded", expectedHint in douyuDowngraded)
 
         // 7. 杜比(90) > 真彩HDR(85) > 4K(80)：请求杜比实得真彩HDR时正确识别为降档
         assertEquals(90, qualityLabelTierRank("杜比"))
