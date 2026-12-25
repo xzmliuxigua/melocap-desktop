@@ -41,6 +41,7 @@ import java.io.IOException
 class BilibiliPlatform(
     private val client: OkHttpClient = Http.client,
     private val canDecode: (String) -> Boolean = { true }, // 桌面端默认具备解码能力 (FFmpeg/硬件加速)
+    private val cookieProvider: () -> String? = { Credentials.cookieFor(PlatformId.BILIBILI) },
 ) : LivePlatform {
 
     override val id: PlatformId = PlatformId.BILIBILI
@@ -48,6 +49,7 @@ class BilibiliPlatform(
     override val qualityOptions: List<QualityOption> = listOf(
         QualityOption(QUALITY_AUTO, "自动（最高可用）"),
         QualityOption(30000, "杜比"),
+        QualityOption(25000, "真彩HDR"),
         QualityOption(20000, "4K"),
         QualityOption(15000, "2K"),
         QualityOption(10000, "原画"),
@@ -136,45 +138,130 @@ class BilibiliPlatform(
             }
 
             val requestedExplicitQn = quality?.takeIf { it > 0 }
-            val queryQn = requestedExplicitQn ?: ORIGINAL_QN
-            val body = getJson(
-                "$PLAY_INFO_URL?room_id=$realRoomId&protocol=0,1&format=0,1,2&codec=0,1" +
-                    "&qn=$queryQn&platform=web&ptype=8&dolby=5&panorama=1"
+            val queryQn = requestedExplicitQn ?: AUTO_MAX_QN
+            val firstPlay = fetchPlayInfo(realRoomId, roomId, queryQn)
+            var finalPlay = firstPlay
+            var finalSelection = selectBilibiliStreamDetailed(
+                streams = firstPlay.streams,
+                canDecode = canDecode,
+                requestedQnCap = requestedExplicitQn,
             )
-            val playCode = body.optInt("code", -1)
-            if (playCode != 0) {
-                val msg = body.optString("message")
-                if (playCode == 60004) throw StreamNotAvailableException("房间 $roomId 不存在：$msg")
-                throw IOException("getRoomPlayInfo 失败 code=$playCode${if (msg.isBlank()) "" else "：$msg"}")
+            var finalMaxAcceptQn = maxCompatibleAcceptQn(
+                streams = firstPlay.streams,
+                canDecode = canDecode,
+                requestedQnCap = requestedExplicitQn,
+            )
+
+            // 自动档默认首查 30000（杜比）；若房间未开 30000 而回退到低档，
+            // 或存在比实际拿到更高的兼容 accept_qn，补查一次该最高 qn（手选档同样只在不超上限时补查一次）
+            val retryQn = finalMaxAcceptQn?.takeIf { candidateQn ->
+                candidateQn != queryQn &&
+                    (finalSelection == null || candidateQn > finalSelection.candidate.achievedQn)
             }
-            val data = body.optJSONObject("data") ?: throw IOException("响应缺少 data")
-            val title = data.optJSONObject("room_info")?.optString("title")?.takeIf { it.isNotBlank() }
-
-            val streams = data.optJSONObject("playurl_info")
-                ?.optJSONObject("playurl")
-                ?.optJSONArray("stream")
-                ?: throw StreamNotAvailableException("响应缺少 stream 列表（房间未开播）")
-
-            for (tier in BILIBILI_STREAM_TIERS) {
-                pickStream(
-                    streams = streams,
-                    tier = tier,
-                    expectedQn = queryQn,
-                    requestedQnCap = requestedExplicitQn,
-                )?.let { picked ->
-                    AppLog.i(TAG, "取到 ${tier.logLabel} 流（${picked.codecName} ${picked.label}），长度 ${picked.url.length}")
-                    return@withContext StreamInfo(
-                        url = picked.url,
-                        format = tier.outputFormat,
-                        headers = streamHeaders(),
-                        expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
-                        qualityLabel = picked.label,
-                        roomTitle = title,
+            if (retryQn != null) {
+                val secondPlay = try {
+                    fetchPlayInfo(realRoomId, roomId, retryQn)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (finalSelection != null) {
+                        AppLog.w(TAG, "按 accept_qn 补查 qn=$retryQn 失败，保留首次查询结果：${e.message}")
+                        null
+                    } else {
+                        throw e
+                    }
+                }
+                if (secondPlay != null) {
+                    val secondSelection = selectBilibiliStreamDetailed(
+                        streams = secondPlay.streams,
+                        canDecode = canDecode,
+                        requestedQnCap = requestedExplicitQn,
                     )
+                    if (secondSelection != null) {
+                        val current = finalSelection
+                        val chosen = if (current == null) {
+                            secondSelection
+                        } else {
+                            selectBestTieredCandidate(
+                                candidates = listOf(current, secondSelection),
+                                canDecode = canDecode,
+                                requestedQnCap = requestedExplicitQn,
+                            ) ?: current
+                        }
+                        if (chosen === secondSelection) {
+                            finalPlay = secondPlay
+                            finalSelection = secondSelection
+                            finalMaxAcceptQn = maxCompatibleAcceptQn(
+                                streams = secondPlay.streams,
+                                canDecode = canDecode,
+                                requestedQnCap = requestedExplicitQn,
+                            ) ?: finalMaxAcceptQn
+                        }
+                    }
                 }
             }
-            throw StreamNotAvailableException("没有可用的 FLV / TS / fMP4(AVC/HEVC) 流（可能只有 AV1 或需要登录）")
+
+            val picked = finalSelection
+                ?: throw StreamNotAvailableException("没有可用的 FLV / TS / fMP4(AVC/HEVC) 流（可能只有 AV1 或需要登录）")
+
+            val expectedQn = requestedExplicitQn ?: finalMaxAcceptQn ?: ORIGINAL_QN
+            if (picked.candidate.achievedQn > 0 && picked.candidate.achievedQn < expectedQn) {
+                AppLog.w(
+                    TAG,
+                    "请求 ${qnLabel(expectedQn)}（qn=$expectedQn），" +
+                        "服务端只给了 ${qnLabel(picked.candidate.achievedQn)}（qn=${picked.candidate.achievedQn}）。" +
+                        "在设置页设置 SESSDATA 后可获取更高画质",
+                )
+            }
+            val allCandidates = collectCompatibleCandidates(finalPlay.streams)
+            if (allCandidates.size > 1) {
+                AppLog.i(
+                    TAG,
+                    "房间提供 ${allCandidates.size} 条兼容流，选定 ${picked.tier.logLabel}/${picked.candidate.codecName}" +
+                        "（${picked.candidate.label} ${picked.candidate.achievedQn}）：" +
+                        allCandidates.joinToString("，") {
+                            "${it.tier.logLabel}/${it.candidate.codecName}=${it.candidate.achievedQn}"
+                        },
+                )
+            }
+            AppLog.i(
+                TAG,
+                "取到 ${picked.tier.logLabel} 流（${picked.candidate.codecName} ${picked.candidate.label}），长度 ${picked.candidate.url.length}",
+            )
+            StreamInfo(
+                url = picked.candidate.url,
+                format = picked.tier.outputFormat,
+                headers = streamHeaders(),
+                expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
+                qualityLabel = picked.candidate.label,
+                roomTitle = finalPlay.title ?: firstPlay.title,
+            )
         }
+
+    private data class PlayInfoPayload(
+        val title: String?,
+        val streams: JSONArray,
+    )
+
+    private fun fetchPlayInfo(realRoomId: Long, roomId: String, qn: Int): PlayInfoPayload {
+        val body = getJson(
+            "$PLAY_INFO_URL?room_id=$realRoomId&protocol=0,1&format=0,1,2&codec=0,1" +
+                "&qn=$qn&platform=web&ptype=8&dolby=5&panorama=1"
+        )
+        val playCode = body.optInt("code", -1)
+        if (playCode != 0) {
+            val msg = body.optString("message")
+            if (playCode == 60004) throw StreamNotAvailableException("房间 $roomId 不存在：$msg")
+            throw IOException("getRoomPlayInfo 失败 code=$playCode${if (msg.isBlank()) "" else "：$msg"}")
+        }
+        val data = body.optJSONObject("data") ?: throw IOException("响应缺少 data")
+        val title = data.optJSONObject("room_info")?.optString("title")?.takeIf { it.isNotBlank() }
+        val streams = data.optJSONObject("playurl_info")
+            ?.optJSONObject("playurl")
+            ?.optJSONArray("stream")
+            ?: throw StreamNotAvailableException("响应缺少 stream 列表（房间未开播）")
+        return PlayInfoPayload(title = title, streams = streams)
+    }
 
     override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
         if (cookieHeader() == null) return@withContext CredentialCheck.NotSet
@@ -187,34 +274,6 @@ class BilibiliPlatform(
         } catch (e: Exception) {
             CredentialCheck.Failed("验证失败：${e.message ?: e.javaClass.simpleName}")
         }
-    }
-
-    private fun pickStream(
-        streams: JSONArray,
-        tier: BilibiliStreamTier,
-        expectedQn: Int,
-        requestedQnCap: Int?,
-    ): StreamCandidate? {
-        val candidates = tierCandidatesIn(streams, tier)
-        val best = pickBestCandidate(candidates, canDecode, requestedQnCap) ?: return null
-
-        if (best.achievedQn > 0 && best.achievedQn < expectedQn) {
-            AppLog.w(
-                TAG,
-                "请求 ${qnLabel(expectedQn)}（qn=$expectedQn），" +
-                    "服务端只给了 ${qnLabel(best.achievedQn)}（qn=${best.achievedQn}）。" +
-                    "在设置页设置 SESSDATA 后可获取更高画质",
-            )
-        }
-        if (candidates.size > 1) {
-            AppLog.i(
-                TAG,
-                "房间提供 ${candidates.size} 条编码，选定 ${best.codecName}" +
-                    "（${best.label} ${best.achievedQn}）：" +
-                    candidates.joinToString("，") { "${it.codecName}=${it.achievedQn}" },
-            )
-        }
-        return best
     }
 
     override suspend fun roomInfo(roomId: String): RoomInfo? = withContext(Dispatchers.IO) {
@@ -258,14 +317,17 @@ class BilibiliPlatform(
     }
 
     private fun cookieHeader(): String? =
-        Credentials.cookieFor(PlatformId.BILIBILI)?.takeIf { it.isNotBlank() }
+        cookieProvider()?.takeIf { it.isNotBlank() }
 
-    private fun streamHeaders(): Map<String, String> = buildMap {
-        put("User-Agent", Http.DESKTOP_UA)
-        put("Referer", "https://live.bilibili.com/")
-        put("Origin", "https://live.bilibili.com")
-        cookieHeader()?.let { put("Cookie", it) }
-    }
+    /**
+     * 拉取第三方 CDN 视频流的请求头：仅保留防盗链所需头，严格剥离账号 Cookie，
+     * 避免向非 B站 API 域名泄漏 SESSDATA。
+     */
+    internal fun streamHeaders(): Map<String, String> = mapOf(
+        "User-Agent" to Http.DESKTOP_UA,
+        "Referer" to "https://live.bilibili.com/",
+        "Origin" to "https://live.bilibili.com",
+    )
 
     private companion object {
         const val TAG = "Bilibili"
@@ -277,6 +339,7 @@ class BilibiliPlatform(
         const val PLAY_INFO_URL =
             "https://api.live.bilibili.com/xlive/web-room/v2/index/getRoomPlayInfo"
         const val NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
+        const val AUTO_MAX_QN = 30000
         const val ORIGINAL_QN = 10000
         const val STREAM_TTL_MILLIS = 45L * 60 * 1000
     }
@@ -329,6 +392,7 @@ fun normalizeStreamUrl(raw: String): String = when {
 
 fun qnLabel(qn: Int): String = when (qn) {
     30000 -> "杜比"
+    25000 -> "真彩HDR"
     20000 -> "4K"
     15000 -> "2K"
     10000 -> "原画"
@@ -344,39 +408,134 @@ data class StreamCandidate(
     val label: String,
     val achievedQn: Int,
     val codecName: String,
+    val acceptQn: List<Int> = emptyList(),
 )
 
 internal fun isFlvMuxCompatibleCodec(codecName: String): Boolean =
     codecName.equals("avc", ignoreCase = true) || codecName.equals("hevc", ignoreCase = true)
 
-private data class BilibiliStreamTier(
+internal data class BilibiliStreamTier(
     val protocolName: String,
     val formatName: String,
     val outputFormat: StreamFormat,
     val logLabel: String,
-    val codecFilter: (String) -> Boolean = { true },
+    val priority: Int,
+    val codecFilter: (String) -> Boolean = ::isFlvMuxCompatibleCodec,
+)
+
+internal data class TieredStreamCandidate(
+    val tier: BilibiliStreamTier,
+    val candidate: StreamCandidate,
 )
 
 private val BILIBILI_STREAM_TIERS = listOf(
-    BilibiliStreamTier("http_stream", "flv", StreamFormat.FLV, "FLV"),
-    BilibiliStreamTier("http_hls", "ts", StreamFormat.TS, "HLS/TS"),
-    BilibiliStreamTier("http_hls", "fmp4", StreamFormat.TS, "HLS/fMP4", ::isFlvMuxCompatibleCodec),
+    BilibiliStreamTier("http_stream", "flv", StreamFormat.FLV, "FLV", priority = 0),
+    BilibiliStreamTier("http_hls", "ts", StreamFormat.TS, "HLS/TS", priority = 1),
+    BilibiliStreamTier("http_hls", "fmp4", StreamFormat.TS, "HLS/fMP4", priority = 2),
+)
+
+private val TIERED_CANDIDATE_COMPARATOR = compareBy<TieredStreamCandidate>(
+    { it.candidate.achievedQn },
+    { -it.tier.priority },
+    { -compatibilityRank(it.candidate.codecName) },
 )
 
 private fun tierCandidatesIn(streams: JSONArray, tier: BilibiliStreamTier): List<StreamCandidate> =
     streamCandidatesIn(streams, tier.protocolName, tier.formatName)
         .filter { tier.codecFilter(it.codecName) }
 
+private fun collectCompatibleCandidates(streams: JSONArray): List<TieredStreamCandidate> =
+    BILIBILI_STREAM_TIERS.flatMap { tier ->
+        tierCandidatesIn(streams, tier).map { candidate ->
+            TieredStreamCandidate(tier = tier, candidate = candidate)
+        }
+    }
+
+private fun selectBestTieredCandidate(
+    candidates: List<TieredStreamCandidate>,
+    canDecode: (String) -> Boolean,
+    requestedQnCap: Int? = null,
+): TieredStreamCandidate? {
+    if (candidates.isEmpty()) return null
+    val decodable = candidates.filter { canDecode(it.candidate.codecName) }
+    val basePool = decodable.ifEmpty { candidates }
+    val pool = if (requestedQnCap != null && requestedQnCap > 0) {
+        val withinCap = basePool.filter { it.candidate.achievedQn in 1..requestedQnCap }
+        if (withinCap.isNotEmpty()) {
+            withinCap
+        } else {
+            val minQn = basePool.asSequence()
+                .map { it.candidate.achievedQn }
+                .filter { it > 0 }
+                .minOrNull()
+            if (minQn != null) basePool.filter { it.candidate.achievedQn == minQn } else basePool
+        }
+    } else {
+        basePool
+    }
+    return pool.maxWithOrNull(TIERED_CANDIDATE_COMPARATOR)
+}
+
+internal fun selectBilibiliStreamDetailed(
+    streams: JSONArray,
+    canDecode: (String) -> Boolean,
+    requestedQnCap: Int? = null,
+): TieredStreamCandidate? =
+    selectBestTieredCandidate(
+        candidates = collectCompatibleCandidates(streams),
+        canDecode = canDecode,
+        requestedQnCap = requestedQnCap,
+    )
+
 internal fun selectBilibiliStream(
     streams: JSONArray,
     canDecode: (String) -> Boolean,
     requestedQnCap: Int? = null,
-): Pair<StreamFormat, StreamCandidate>? {
-    for (tier in BILIBILI_STREAM_TIERS) {
-        val picked = pickBestCandidate(tierCandidatesIn(streams, tier), canDecode, requestedQnCap)
-        if (picked != null) return tier.outputFormat to picked
+): Pair<StreamFormat, StreamCandidate>? =
+    selectBilibiliStreamDetailed(streams, canDecode, requestedQnCap)?.let {
+        it.tier.outputFormat to it.candidate
     }
-    return null
+
+private fun parseAcceptQn(array: JSONArray?): List<Int> {
+    if (array == null || array.length() == 0) return emptyList()
+    val out = ArrayList<Int>(array.length())
+    for (i in 0 until array.length()) {
+        val qn = array.optInt(i, 0)
+        if (qn > 0) out += qn
+    }
+    return out
+}
+
+internal fun maxCompatibleAcceptQn(
+    streams: JSONArray,
+    canDecode: (String) -> Boolean = { true },
+    requestedQnCap: Int? = null,
+): Int? {
+    val entries = mutableListOf<Pair<String, List<Int>>>()
+    for (tier in BILIBILI_STREAM_TIERS) {
+        for (i in 0 until streams.length()) {
+            val stream = streams.optJSONObject(i) ?: continue
+            if (stream.optString("protocol_name") != tier.protocolName) continue
+            val formats = stream.optJSONArray("format") ?: continue
+            for (j in 0 until formats.length()) {
+                val format = formats.optJSONObject(j) ?: continue
+                if (format.optString("format_name") != tier.formatName) continue
+                val codecs = format.optJSONArray("codec") ?: continue
+                for (k in 0 until codecs.length()) {
+                    val codec = codecs.optJSONObject(k) ?: continue
+                    val codecName = codec.optString("codec_name")
+                    if (!tier.codecFilter(codecName)) continue
+                    entries += codecName to parseAcceptQn(codec.optJSONArray("accept_qn"))
+                }
+            }
+        }
+    }
+    if (entries.isEmpty()) return null
+    val pool = entries.filter { canDecode(it.first) }.ifEmpty { entries }
+    return pool.asSequence()
+        .flatMap { it.second.asSequence() }
+        .filter { qn -> qn > 0 && (requestedQnCap == null || qn <= requestedQnCap) }
+        .maxOrNull()
 }
 
 fun streamCandidatesIn(
@@ -431,6 +590,7 @@ fun streamCandidatesIn(
                     label = achievedQn.takeIf { it > 0 }?.let(::qnLabel) ?: formatName,
                     achievedQn = achievedQn,
                     codecName = codec.optString("codec_name"),
+                    acceptQn = parseAcceptQn(codec.optJSONArray("accept_qn")),
                 )
             }
         }
@@ -451,8 +611,8 @@ fun pickBestCandidate(
         if (withinCap.isNotEmpty()) {
             withinCap
         } else {
-            val minKnown = basePool.filter { it.achievedQn > 0 }.minByOrNull { it.achievedQn }
-            if (minKnown != null) listOf(minKnown) else basePool
+            val minQn = basePool.asSequence().map { it.achievedQn }.filter { it > 0 }.minOrNull()
+            if (minQn != null) basePool.filter { it.achievedQn == minQn } else basePool
         }
     } else {
         basePool

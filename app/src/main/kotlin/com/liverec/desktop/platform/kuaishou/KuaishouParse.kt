@@ -1,6 +1,7 @@
 package com.liverec.desktop.platform.kuaishou
 
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.QualityOption
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +26,8 @@ internal fun kuaishouQualityLabel(code: Int): String? =
 internal const val ERROR_TYPE_RATE_LIMITED = 2
 
 private const val H264 = "h264"
+private const val HEVC = "hevc"
+private const val AV1 = "av1"
 private const val PLAY_URLS = "playUrls"
 
 internal const val INITIAL_STATE_MARKER = "window.__INITIAL_STATE__"
@@ -98,7 +101,31 @@ internal data class KuaishouRepresentation(
     val url: String,
     val bitrate: Int,
     val hidden: Boolean,
+    val codec: String = H264,
+    val name: String? = null,
 )
+
+internal val KUAISHOU_REP_ORDER: Comparator<KuaishouRepresentation> =
+    compareByDescending<KuaishouRepresentation> { it.level }
+        .thenByDescending { it.bitrate }
+        .thenByDescending { kuaishouCodecPriority(it.codec) }
+
+private fun normalizeKuaishouCodec(raw: String?): String {
+    val value = raw?.trim()?.lowercase().orEmpty()
+    return when {
+        value.isEmpty() -> H264
+        "hevc" in value || "265" in value || "hvc1" in value || "hev1" in value -> HEVC
+        "av1" in value || "av01" in value -> AV1
+        "264" in value || "avc" in value -> H264
+        else -> value
+    }
+}
+
+private fun kuaishouCodecPriority(codec: String): Int = when (normalizeKuaishouCodec(codec)) {
+    H264 -> 2
+    HEVC -> 1
+    else -> 0
+}
 
 internal data class KuaishouWebSocketInfo(
     val token: String?,
@@ -177,7 +204,7 @@ private fun parsePlayEntry(play: JSONObject): KuaishouRoom {
     return KuaishouRoom.Living(
         roomId = roomId,
         authorName = authorName,
-        qualities = qualities.sortedByDescending { it.level },
+        qualities = qualities.sortedWith(KUAISHOU_REP_ORDER),
         needLoginToWatchHd = play.optJSONObject("config")?.optBoolean("needLoginToWatchHD", false) == true,
         webSocket = parseWebSocketInfo(play.optJSONObject("websocketInfo")),
         avatarUrl = avatarUrl,
@@ -189,38 +216,67 @@ internal fun extractRepresentations(liveStream: JSONObject?): List<KuaishouRepre
     val playUrls = liveStream?.opt(PLAY_URLS) ?: return emptyList()
     if (playUrls === JSONObject.NULL) return emptyList()
 
-    val candidates = when (playUrls) {
-        is JSONObject -> buildList {
-            playUrls.optJSONObject(H264)?.let(::add)
+    val containers = ArrayList<Pair<String?, JSONObject>>()
+    when (playUrls) {
+        is JSONObject -> {
+            playUrls.optJSONObject(H264)?.let { containers += H264 to it }
             for (key in playUrls.keys()) {
                 if (key == H264) continue
-                playUrls.optJSONObject(key)?.let(::add)
+                playUrls.optJSONObject(key)?.let { containers += key to it }
             }
         }
-        is JSONArray -> (0 until playUrls.length()).mapNotNull { playUrls.optJSONObject(it) }
-        else -> emptyList()
+        is JSONArray -> {
+            for (i in 0 until playUrls.length()) {
+                val entry = playUrls.optJSONObject(i) ?: continue
+                if (entry.has("adaptationSet")) {
+                    val codecHint = entry.optString("codec").ifBlank { entry.optString("type") }.ifBlank { null }
+                    containers += codecHint to entry
+                } else {
+                    for (key in entry.keys()) {
+                        entry.optJSONObject(key)?.let { containers += key to it }
+                    }
+                }
+            }
+        }
+        else -> return emptyList()
     }
 
-    for (container in candidates) {
-        val reps = container.optJSONObject("adaptationSet")
-            ?.optJSONArray("representation")
-            ?: continue
-        val out = ArrayList<KuaishouRepresentation>(reps.length())
-        for (i in 0 until reps.length()) {
-            val o = reps.optJSONObject(i) ?: continue
-            val level = o.optInt("level", -1)
-            val url = o.optString("url")
-            if (level < 0 || url.isEmpty()) continue
-            out += KuaishouRepresentation(
-                level = level,
-                url = url,
-                bitrate = o.optInt("bitrate", 0),
-                hidden = o.optBoolean("hidden", false),
-            )
+    val out = ArrayList<KuaishouRepresentation>()
+    for ((containerCodecKey, container) in containers) {
+        val containerCodec = normalizeKuaishouCodec(
+            containerCodecKey
+                ?: container.optString("codec").ifBlank { container.optString("type") },
+        )
+        if (containerCodec == AV1) continue
+
+        val adaptationSets: List<JSONObject> = when (val rawSet = container.opt("adaptationSet")) {
+            is JSONObject -> listOf(rawSet)
+            is JSONArray -> (0 until rawSet.length()).mapNotNull { rawSet.optJSONObject(it) }
+            else -> emptyList()
         }
-        if (out.isNotEmpty()) return out
+        for (setObj in adaptationSets) {
+            val reps = setObj.optJSONArray("representation") ?: continue
+            for (i in 0 until reps.length()) {
+                val o = reps.optJSONObject(i) ?: continue
+                val level = o.optInt("level", -1)
+                val url = o.optString("url").ifBlank { o.optString("backupUrl") }
+                if (level < 0 || url.isEmpty()) continue
+                val itemCodec = normalizeKuaishouCodec(
+                    o.optString("codec").ifBlank { o.optString("videoCodec") }.ifBlank { containerCodec },
+                )
+                if (itemCodec == AV1) continue
+                out += KuaishouRepresentation(
+                    level = level,
+                    url = url,
+                    bitrate = o.optInt("bitrate", 0).coerceAtLeast(0),
+                    hidden = o.optBoolean("hidden", false),
+                    codec = itemCodec,
+                    name = o.optString("name").takeIf { it.isNotBlank() },
+                )
+            }
+        }
     }
-    return emptyList()
+    return out.sortedWith(KUAISHOU_REP_ORDER).distinctBy { it.url }
 }
 
 private fun parseWebSocketInfo(json: JSONObject?): KuaishouWebSocketInfo? {
@@ -253,15 +309,42 @@ internal fun kuaishouQualityFor(available: List<Int>, requested: Int?): Int? {
         ?: available.minOrNull()
 }
 
+/**
+ * 快手选档策略：
+ * - 自动档（`requested == null` 或 `QUALITY_AUTO`）：优先非隐藏档（若全部隐藏则回退全量），
+ *   按 `(level, bitrate)` 联合降序择优，仅当两者完全相同时优先 `h264 > hevc`。
+ * - 指定档位（`requested > 0`）：先在非隐藏档找精确匹配；若仅隐藏档提供该精确档位且其
+ *   `(level, bitrate)` 严格高于可见档最优值（或无可见档），允许命中该指定隐藏档；
+ *   否则在可见池（无可见则全量）中按不高于目标的最高档回退，并在该档内按 `(bitrate, h264 > hevc)` 择优。
+ */
 internal fun pickKuaishouRepresentation(
     qualities: List<KuaishouRepresentation>,
     requested: Int?,
 ): KuaishouRepresentation? {
     if (qualities.isEmpty()) return null
-    val pool = qualities.filter { !it.hidden }.ifEmpty { qualities }
-    val code = kuaishouQualityFor(pool.map { it.level }, requested)
-    return if (code == null) pool.maxByOrNull { it.level }
-    else pool.firstOrNull { it.level == code }
+    val visible = qualities.filter { !it.hidden }
+    val pool = visible.ifEmpty { qualities }
+
+    val want = requested?.takeIf { it != QUALITY_AUTO && it > 0 }
+        ?: return pool.sortedWith(KUAISHOU_REP_ORDER).firstOrNull()
+
+    val visibleExact = visible.filter { it.level == want }
+    if (visibleExact.isNotEmpty()) {
+        return visibleExact.sortedWith(KUAISHOU_REP_ORDER).first()
+    }
+
+    val hiddenExact = qualities.filter { it.hidden && it.level == want }
+    if (hiddenExact.isNotEmpty()) {
+        val bestHidden = hiddenExact.sortedWith(KUAISHOU_REP_ORDER).first()
+        val bestVisible = visible.sortedWith(KUAISHOU_REP_ORDER).firstOrNull()
+        val hiddenIsStrictlyHigher = bestVisible == null ||
+            bestHidden.level > bestVisible.level ||
+            (bestHidden.level == bestVisible.level && bestHidden.bitrate > bestVisible.bitrate)
+        if (hiddenIsStrictlyHigher) return bestHidden
+    }
+
+    val code = kuaishouQualityFor(pool.map { it.level }.distinct(), want) ?: return null
+    return pool.filter { it.level == code }.sortedWith(KUAISHOU_REP_ORDER).firstOrNull()
 }
 
 // ───────────────────────── 小工具 ─────────────────────────

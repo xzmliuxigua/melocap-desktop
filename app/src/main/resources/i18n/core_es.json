@@ -280,5 +280,7 @@
   "前往下载新版本": "Descargar nueva versión",
   "发现新版本，前往 GitHub 发布页查看更新内容并下载最新安装包。": "Hay una nueva versión disponible. Visita la página de lanzamientos en GitHub para ver las notas y descargar el instalador.",
   "GitHub 开源主页与发布页": "Repositorio y lanzamientos en GitHub",
-  "前往发布页": "Ver lanzamientos"
+  "前往发布页": "Ver lanzamientos",
+  "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Auto: esta sala entrega actualmente \"{0}\". No has iniciado sesión; inicia sesión en Configuración para desbloquear mayor calidad.",
+  "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。": "Solicitaste \"{0}\", pero esta sala actualmente entrega \"{1}\". No has iniciado sesión; inicia sesión en Configuración para desbloquear mayor calidad."
 }

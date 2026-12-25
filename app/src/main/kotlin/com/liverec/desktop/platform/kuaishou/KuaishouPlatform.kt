@@ -65,13 +65,13 @@ class KuaishouPlatform(
                 is KuaishouRoom.Living -> {
                     val picked = pickKuaishouRepresentation(room.qualities, quality)
                         ?: throw StreamNotAvailableException("房间 $roomId 没有可用的档位")
+                    val resolvedLabel = kuaishouQualityLabel(picked.level) ?: picked.name
 
                     AppLog.i(
                         TAG,
                         "取流成功：房间 $roomId，请求档位 ${quality ?: "自动"}，" +
-                            "实际 level=${picked.level}" +
-                            "（${kuaishouQualityLabel(picked.level) ?: "未收录的档位码"}），" +
-                            "房间共 ${room.qualities.size} 档",
+                            "实际 level=${picked.level}（${resolvedLabel ?: "未收录的档位码"}），" +
+                            "codec=${picked.codec}，bitrate=${picked.bitrate}，房间共 ${room.qualities.size} 档",
                     )
                     if (room.needLoginToWatchHd) {
                         AppLog.w(TAG, "房间 $roomId 标记 needLoginToWatchHD=true —— 本机无此样本，不拦截")
@@ -85,7 +85,7 @@ class KuaishouPlatform(
                         format = StreamFormat.FLV,
                         headers = mapOf("User-Agent" to KUAISHOU_UA),
                         expiresAtMillis = parseKuaishouExpiresAtMillis(picked.url),
-                        qualityLabel = kuaishouQualityLabel(picked.level),
+                        qualityLabel = resolvedLabel,
                         roomTitle = room.authorName,
                         anchorName = room.authorName,
                     )

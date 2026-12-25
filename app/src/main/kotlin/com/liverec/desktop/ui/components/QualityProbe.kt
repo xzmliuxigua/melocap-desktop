@@ -1,12 +1,74 @@
 package com.liverec.desktop.ui.components
 
+import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.monitorStringsFor
 import com.liverec.desktop.ui.screens.localizeQualityLabel
+
+/**
+ * 当前在系统设置中提供登录/Cookie 凭据配置的平台集合。
+ * 未登录时这些平台可能对高画质（原画/蓝光/2K/4K 等）降档限流。
+ */
+internal val LOGIN_SUPPORTED_PLATFORMS: Set<PlatformId> = setOf(
+    PlatformId.BILIBILI,
+    PlatformId.DOUYIN,
+)
+
+private const val QUALITY_RANK_DOLBY = 90
+private const val QUALITY_RANK_HDR = 85
+private const val QUALITY_RANK_4K = 80
+private const val QUALITY_RANK_2K = 70
+private const val QUALITY_RANK_ORIGIN = 60
+private const val QUALITY_RANK_BLUERAY = 50
+private const val QUALITY_RANK_UHD = 40
+private const val QUALITY_RANK_HD = 30
+private const val QUALITY_RANK_SD = 20
+private const val QUALITY_RANK_SMOOTH = 10
+
+internal fun qualityLabelTierRank(label: String): Int {
+    val s = label.trim().lowercase()
+    if (s.isEmpty()) return -1
+    return when {
+        "杜比" in s || "dolby" in s -> QUALITY_RANK_DOLBY
+        "hdr" in s || "真彩" in s -> QUALITY_RANK_HDR
+        "4k" in s || "2160" in s -> QUALITY_RANK_4K
+        "2k" in s || "1440" in s || "wqhd" in s -> QUALITY_RANK_2K
+        "原画" in s || "原畫" in s || "origin" in s || "source" in s || "20m" in s -> QUALITY_RANK_ORIGIN
+        "蓝光" in s || "藍光" in s || "bluray" in s || "blue_ray" in s || "1080" in s || "fhd" in s || "质臻" in s ->
+            QUALITY_RANK_BLUERAY
+        "超清" in s || "uhd" in s || "720" in s -> QUALITY_RANK_UHD
+        "高清" in s || "540" in s || s == "hd" -> QUALITY_RANK_HD
+        "标清" in s || "標清" in s || "480" in s || s == "sd" -> QUALITY_RANK_SD
+        "流畅" in s || "流暢" in s || "360" in s || "smooth" in s || s == "ld" -> QUALITY_RANK_SMOOTH
+        else -> -1
+    }
+}
+
+internal fun shouldSuggestLoginForDowngrade(
+    platform: PlatformId?,
+    hasLoginCookie: Boolean,
+    requested: Int,
+    requestedLabel: String,
+    achievedLabel: String,
+): Boolean {
+    if (platform == null || platform !in LOGIN_SUPPORTED_PLATFORMS || hasLoginCookie) return false
+    val achievedRank = qualityLabelTierRank(achievedLabel)
+    if (requested == QUALITY_AUTO) {
+        return achievedRank in 1..QUALITY_RANK_UHD
+    }
+    if (achievedLabel == requestedLabel) return false
+    val requestedRank = qualityLabelTierRank(requestedLabel)
+    return if (requestedRank > 0 && achievedRank > 0) {
+        achievedRank < requestedRank
+    } else {
+        achievedRank in 1..QUALITY_RANK_UHD
+    }
+}
 
 /**
  * 「这个房间**现在**到底给到哪一档」。
@@ -83,20 +145,20 @@ internal suspend fun probeQuality(
 /**
  * 探测结果 → 界面文案。
  *
- * ## 为什么不归因到「你没登录」
- *
- * 实测确认给哪一档由房间公布的 `accept_qn` 决定。
- * 指使没登录的用户去填凭据，而那个人房间本来就只有超清；
- * 他填完、再测、发现还是超清，于是**从此不再相信**任何一句关于凭据的提示。
- * 归因错了比不归因更糟，所以现在只说探测到的事实。
+ * 当平台支持登录（如 B站 / 抖音）且当前未配置登录 Cookie，同时实测画质明显低于目标时，
+ * 主动提示用户前往系统设置登录账号以解锁更高画质；否则仅如实说明探测到的房间档位事实。
  *
  * @param requested 用户选的档位码（[QUALITY_AUTO] 表示不指定）
+ * @param platform 所属平台（用于判断是否支持登录及读取登录状态）
+ * @param hasLoginCookie 当前是否已配置该平台的登录 Cookie（默认读取 [Credentials.cookieFor]）
  */
 internal fun qualityProbeText(
     requested: Int,
     requestedLabel: String,
     probe: QualityProbe,
     language: AppLanguage = AppLanguage.ZH_CN,
+    platform: PlatformId? = null,
+    hasLoginCookie: Boolean = platform != null && !Credentials.cookieFor(platform).isNullOrBlank(),
 ): String {
     val ms = monitorStringsFor(language)
     val locReq = localizeQualityLabel(requestedLabel, ms)
@@ -120,11 +182,26 @@ internal fun qualityProbeText(
         is QualityProbe.Ok -> {
             val achieved = probe.achievedLabel
             val locAchieved = achieved?.let { localizeQualityLabel(it, ms) }
+            val suggestLogin = achieved != null && shouldSuggestLoginForDowngrade(
+                platform = platform,
+                hasLoginCookie = hasLoginCookie,
+                requested = requested,
+                requestedLabel = requestedLabel,
+                achievedLabel = achieved,
+            )
             when {
                 // 「不知道」必须说成不知道。默认成成功的话，用户会拿着一个没验证过的
                 // 结论去录一整场
                 locAchieved == null ->
                     I18nCatalog.tr(language, "测通了，但平台这次没回报画质档位，看不出实际给到哪一档。")
+
+                // 自动档：若支持登录的平台未登录且只给到偏低档位，提示登录解锁更高画质
+                requested == QUALITY_AUTO && suggestLogin ->
+                    I18nCatalog.format(
+                        language,
+                        "自动：这个房间目前给到「{0}」。当前未登录，可前往系统设置登录账号以解锁更高画质。",
+                        locAchieved,
+                    )
 
                 // 选「自动」就没有「你要的那一档」可言，拿到什么都是对的 ——
                 // 这时候报「没达到预期」是凭空造一个预期出来
@@ -138,7 +215,15 @@ internal fun qualityProbeText(
                 achieved == requestedLabel ->
                     I18nCatalog.format(language, "已按你选的给到「{0}」。", locAchieved)
 
-                // 归因只说这一条：给哪一档是房间公布的那几档决定的，这里选什么都改不了它
+                suggestLogin ->
+                    I18nCatalog.format(
+                        language,
+                        "你要「{0}」，这个房间目前只给到「{1}」。当前未登录，可前往系统设置登录账号以解锁更高画质。",
+                        locReq,
+                        locAchieved,
+                    )
+
+                // 已登录或平台不支持登录时：给哪一档由房间公布的那几档决定
                 else ->
                     I18nCatalog.format(
                         language,

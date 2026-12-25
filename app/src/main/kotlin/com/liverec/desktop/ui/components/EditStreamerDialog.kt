@@ -22,6 +22,7 @@ import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
+import com.liverec.desktop.platform.QualityOption
 import com.liverec.desktop.platform.labelOf
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -82,6 +83,9 @@ internal fun StreamerDanmakuToggle(
     )
 }
 
+internal fun buildQualityChoices(qualityOptions: List<QualityOption>): List<Int> =
+    (listOf(QUALITY_AUTO) + qualityOptions.map { it.code }).distinct()
+
 @Composable
 fun EditStreamerDialog(
     streamer: Streamer,
@@ -129,7 +133,7 @@ fun EditStreamerDialog(
 
     val platform = Platforms.get(streamer.platform)
     val qualityOptions = platform.qualityOptions
-    val qualityChoices = remember(qualityOptions) { listOf(QUALITY_AUTO) + qualityOptions.map { it.code } }
+    val qualityChoices = remember(qualityOptions) { buildQualityChoices(qualityOptions) }
     val scrollState = rememberScrollState()
 
     val scope = rememberCoroutineScope()
@@ -294,6 +298,7 @@ fun EditStreamerDialog(
                                 requestedLabel = qualityOptions.labelOf(selectedQuality),
                                 probe = result,
                                 language = language,
+                                platform = streamer.platform,
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = when (result) {

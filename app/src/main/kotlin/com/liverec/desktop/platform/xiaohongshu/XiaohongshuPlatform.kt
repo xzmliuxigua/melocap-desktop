@@ -16,9 +16,8 @@ class XiaohongshuPlatform(
 
     override val id: PlatformId = PlatformId.XIAOHONGSHU
 
-    override val qualityOptions: List<QualityOption> = listOf(
-        QualityOption(QUALITY_AUTO, "原画（默认）"),
-    )
+    override val qualityOptions: List<QualityOption> =
+        listOf(QualityOption(QUALITY_AUTO, "自动（最高可用）")) + XHS_QUALITY_LADDER
 
     /**
      * 房间标识可能是三种形式：
@@ -182,8 +181,14 @@ class XiaohongshuPlatform(
                 if (root == null || root.optJSONObject("liveStream") == null) {
                     throw IOException("小红书页面未返回直播状态（可能被拦截）")
                 }
-                parseXhsPageStream(res.body, roomId)
+                val stream = parseXhsPageStream(res.body, roomId, quality)
                     ?: throw StreamNotAvailableException("小红书主播当前未开播或房间已失效")
+                AppLog.i(
+                    TAG,
+                    "取流成功：房间 $roomId，请求档位 ${quality ?: "自动"}，" +
+                        "实际画质 ${stream.qualityLabel ?: "未知"}（${stream.format}）",
+                )
+                stream
             }
         }
     }
