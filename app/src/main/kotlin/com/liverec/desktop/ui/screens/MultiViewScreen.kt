@@ -65,6 +65,7 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -122,7 +123,8 @@ fun MultiViewScreen(
 ) {
     val language = LocalAppLanguage.current
     val mvState by MultiViewController.state.collectAsState()
-    val streamers by MonitorHost.streamers.collectAsState()
+    val streamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> = remember { multiViewStreamersFlow() }
+    val streamers by streamersFlow.collectAsState()
     val statuses by MonitorHost.statuses.collectAsState()
     val recSessions by RecordingController.sessions.collectAsState()
     val replaySessions by ReplayController.sessions.collectAsState()
@@ -355,41 +357,51 @@ fun MultiViewScreen(
     }
 
     if (!isPopoutWindow && mvState.poppedOut) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(AppleColors.WindowBackground),
-            contentAlignment = Alignment.Center,
         ) {
-            Column(
+            DesktopTopBar(
+                title = LocalAppStrings.current.navMultiView,
+                subtitle = tr("监控室已在独立窗口中运行"),
+            )
+            Box(
                 modifier = Modifier
-                    .widthIn(max = 420.dp)
-                    .appleCardSurface(AppDimens.RadiusCard)
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
-                    contentDescription = null,
-                    tint = AppleColors.Accent,
-                    modifier = Modifier.size(32.dp),
-                )
-                Text(
-                    text = tr("监控室已在独立窗口中运行"),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AppleColors.LabelPrimary,
-                )
-                Text(
-                    text = tr("主窗口已自动暂停重复解码，关闭独立窗口或点击下方按钮即可召回主界面。"),
-                    fontSize = 12.5.sp,
-                    color = AppleColors.LabelSecondary,
-                )
-                DesktopPrimaryButton(onClick = { MultiViewController.setPoppedOut(false) }) {
-                    Icon(Icons.AutoMirrored.Filled.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(tr("召回到主窗口"))
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .appleCardSurface(AppDimens.RadiusCard)
+                        .padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = null,
+                        tint = AppleColors.Accent,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                        text = tr("监控室已在独立窗口中运行"),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleColors.LabelPrimary,
+                    )
+                    Text(
+                        text = tr("主窗口已自动暂停重复解码，关闭独立窗口或点击下方按钮即可召回主界面。"),
+                        fontSize = 12.5.sp,
+                        color = AppleColors.LabelSecondary,
+                    )
+                    DesktopPrimaryButton(onClick = { MultiViewController.setPoppedOut(false) }) {
+                        Icon(Icons.AutoMirrored.Filled.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("召回到主窗口"))
+                    }
                 }
             }
         }
@@ -810,225 +822,353 @@ private fun BroadcastToolbar(
     onExitFocus: () -> Unit,
 ) {
     val language = LocalAppLanguage.current
+    val chromeActions = if (!isPopoutWindow && !isFullscreen) LocalWindowChromeActions.current else null
+    val barHeight = if (!isPopoutWindow && !isFullscreen) 56.dp else 42.dp
+    val endPadding = when {
+        chromeActions == null -> 10.dp
+        chromeActions.isMaximized -> 6.dp
+        else -> 14.dp
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
-            .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f))
-            .border(0.7.dp, AppleColors.HairlineBorder)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f)),
     ) {
-        // 左侧控制区支持小屏/欧洲长文案水平滚动，确保右侧音频与窗口操作永不被裁切
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        BroadcastToolbarChromeHost(
+            draggable = !isPopoutWindow && !isFullscreen,
+            barHeight = barHeight,
+            onDoubleClick = chromeActions?.onToggleMaximize,
         ) {
-            if (mvState.focusedSlotIndex != null) {
-                ToolbarCompactChip(
-                    text = tr("退出聚焦 (Esc)"),
-                    icon = Icons.Default.FullscreenExit,
-                    active = true,
-                    onClick = onExitFocus,
-                )
-            }
-
-            // 图形化微缩布局切换组
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(AppleColors.SurfaceElevated)
-                    .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
-                    .padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MultiViewLayout.entries.forEach { preset ->
-                    val selected = preset == mvState.layout && mvState.focusedSlotIndex == null
-                    val tip = when (preset) {
-                        MultiViewLayout.SINGLE -> "1"
-                        MultiViewLayout.DUAL -> "1×2"
-                        MultiViewLayout.ONE_PLUS_TWO -> "1+2"
-                        MultiViewLayout.GRID_2X2 -> "2×2"
-                        MultiViewLayout.ONE_PLUS_FIVE -> "1+5"
-                        MultiViewLayout.GRID_3X3 -> "3×3"
-                    }
-                    AppTooltip(tip) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 26.dp, height = 22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (selected) AppleColors.Accent else Color.Transparent)
-                                .clickable {
-                                    if (mvState.focusedSlotIndex != null) onExitFocus()
-                                    onSelectLayout(preset)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            LayoutMiniGlyph(
-                                layout = preset,
-                                color = if (selected) Color.White else AppleColors.LabelSecondary,
-                                modifier = Modifier.size(16.dp, 12.dp),
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val compactLeft = maxWidth < 920.dp
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 10.dp, end = endPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                // 左侧控制区在窄屏（如 980dp 主窗 / 784dp 内容宽）自动切换次级控制为紧凑图标键，
+                // 杜绝裁切与消失并留出充足顶栏拖拽空白区；超长欧洲文案下仍保留水平滚动兜底。
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val leftScroll = rememberScrollState()
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(leftScroll, enabled = leftScroll.maxValue > 0),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                    if (mvState.focusedSlotIndex != null) {
+                        if (compactLeft) {
+                            ToolbarCompactIconButton(
+                                icon = Icons.Default.FullscreenExit,
+                                tooltip = tr("退出聚焦 (Esc)"),
+                                active = true,
+                                onClick = onExitFocus,
+                            )
+                        } else {
+                            ToolbarCompactChip(
+                                text = tr("退出聚焦 (Esc)"),
+                                icon = Icons.Default.FullscreenExit,
+                                active = true,
+                                onClick = onExitFocus,
                             )
                         }
                     }
-                }
-            }
 
-            // 场景预设下拉
-            Box {
-                ToolbarCompactChip(
-                    text = tr("场景"),
-                    icon = Icons.Outlined.Bookmarks,
-                    active = scenesMenuOpen,
-                    onClick = { onScenesMenuOpenChange(true) },
-                )
-                DropdownMenu(
-                    expanded = scenesMenuOpen,
-                    onDismissRequest = { onScenesMenuOpenChange(false) },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(tr("保存当前场景…"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium) },
-                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            onScenesMenuOpenChange(false)
-                            onOpenSaveScene()
-                        },
-                    )
-                    if (mvState.scenes.isNotEmpty()) {
-                        HorizontalDivider(color = AppleColors.HairlineBorder)
-                        mvState.scenes.forEach { sc ->
+                    // 图形化微缩布局切换组
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(AppleColors.SurfaceElevated)
+                            .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MultiViewLayout.entries.forEach { preset ->
+                            val selected = preset == mvState.layout && mvState.focusedSlotIndex == null
+                            val tip = when (preset) {
+                                MultiViewLayout.SINGLE -> "1"
+                                MultiViewLayout.DUAL -> "1×2"
+                                MultiViewLayout.ONE_PLUS_TWO -> "1+2"
+                                MultiViewLayout.GRID_2X2 -> "2×2"
+                                MultiViewLayout.ONE_PLUS_FIVE -> "1+5"
+                                MultiViewLayout.GRID_3X3 -> "3×3"
+                            }
+                            AppTooltip(tip) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 26.dp, height = 22.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (selected) AppleColors.Accent else Color.Transparent)
+                                        .clickable {
+                                            if (mvState.focusedSlotIndex != null) onExitFocus()
+                                            onSelectLayout(preset)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    LayoutMiniGlyph(
+                                        layout = preset,
+                                        color = if (selected) Color.White else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp, 12.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 场景预设下拉
+                    Box {
+                        if (compactLeft) {
+                            ToolbarCompactIconButton(
+                                icon = Icons.Outlined.Bookmarks,
+                                tooltip = tr("场景"),
+                                active = scenesMenuOpen,
+                                onClick = { onScenesMenuOpenChange(true) },
+                            )
+                        } else {
+                            ToolbarCompactChip(
+                                text = tr("场景"),
+                                icon = Icons.Outlined.Bookmarks,
+                                active = scenesMenuOpen,
+                                onClick = { onScenesMenuOpenChange(true) },
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = scenesMenuOpen,
+                            onDismissRequest = { onScenesMenuOpenChange(false) },
+                        ) {
                             DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(sc.name, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-                                        IconButton(
-                                            onClick = { onDeleteScene(sc.id) },
-                                            modifier = Modifier.size(20.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Default.DeleteOutline,
-                                                contentDescription = tr("删除"),
-                                                tint = AppleColors.LabelTertiary,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                        }
-                                    }
-                                },
+                                text = { Text(tr("保存当前场景…"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                 onClick = {
                                     onScenesMenuOpenChange(false)
-                                    onApplyScene(sc)
+                                    onOpenSaveScene()
                                 },
                             )
+                            if (mvState.scenes.isNotEmpty()) {
+                                HorizontalDivider(color = AppleColors.HairlineBorder)
+                                mvState.scenes.forEach { sc ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(sc.name, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                                                IconButton(
+                                                    onClick = { onDeleteScene(sc.id) },
+                                                    modifier = Modifier.size(20.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.DeleteOutline,
+                                                        contentDescription = tr("删除"),
+                                                        tint = AppleColors.LabelTertiary,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            onScenesMenuOpenChange(false)
+                                            onApplyScene(sc)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            // 画质减负档位（循环切换紧凑胶囊，省空间不挤爆顶栏）
-            val qualityLabel = when (mvState.qualityPreset) {
-                MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
-                MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
-                MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
-            }
-            AppTooltip(tr("点击切换画质档位（省资源 / 均衡 / 高清）")) {
-                ToolbarCompactChip(
-                    text = qualityLabel,
-                    icon = Icons.Outlined.HighQuality,
-                    active = mvState.qualityPreset == MultiViewQualityPreset.HIGH,
-                    onClick = {
+                    // 画质减负档位（循环切换紧凑胶囊，窄屏自动折叠为图标按钮）
+                    val qualityLabel = when (mvState.qualityPreset) {
+                        MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
+                        MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
+                        MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
+                    }
+                    val qualityTip = tr("点击切换画质档位（省资源 / 均衡 / 高清）")
+                    val onCycleQuality: () -> Unit = {
                         val next = when (mvState.qualityPreset) {
                             MultiViewQualityPreset.ECO -> MultiViewQualityPreset.BALANCED
                             MultiViewQualityPreset.BALANCED -> MultiViewQualityPreset.HIGH
                             MultiViewQualityPreset.HIGH -> MultiViewQualityPreset.ECO
                         }
                         onSelectQuality(next)
-                    },
-                )
+                    }
+                    if (compactLeft) {
+                        ToolbarCompactIconButton(
+                            icon = Icons.Outlined.HighQuality,
+                            tooltip = "$qualityLabel · $qualityTip",
+                            active = mvState.qualityPreset == MultiViewQualityPreset.HIGH,
+                            onClick = onCycleQuality,
+                        )
+                    } else {
+                        AppTooltip(qualityTip) {
+                            ToolbarCompactChip(
+                                text = qualityLabel,
+                                icon = Icons.Outlined.HighQuality,
+                                active = mvState.qualityPreset == MultiViewQualityPreset.HIGH,
+                                onClick = onCycleQuality,
+                            )
+                        }
+                    }
+
+                    // 全局适应/裁切铺满切换（消除竖屏黑边；使用独立词条避免与播放器拉伸词条语义冲突）
+                    val isCover = mvState.scaleMode == MultiViewScaleMode.COVER
+                    val scaleTip = if (isCover) tr("当前铺满裁切，点击切回完整适应") else tr("当前完整适应，点击铺满消除竖屏黑边")
+                    if (compactLeft) {
+                        ToolbarCompactIconButton(
+                            icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
+                            tooltip = scaleTip,
+                            active = isCover,
+                            onClick = onToggleScaleMode,
+                        )
+                    } else {
+                        AppTooltip(scaleTip) {
+                            ToolbarCompactChip(
+                                text = if (isCover) tr("裁切铺满") else tr("适应"),
+                                icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
+                                active = isCover,
+                                onClick = onToggleScaleMode,
+                            )
+                        }
+                    }
+
+                    val fillLabel = tr("填充在播 ({0})", liveCount)
+                    if (compactLeft) {
+                        ToolbarCompactIconButton(
+                            icon = Icons.Default.AutoFixHigh,
+                            tooltip = fillLabel,
+                            active = false,
+                            onClick = onFillLive,
+                        )
+                    } else {
+                        ToolbarCompactChip(
+                            text = fillLabel,
+                            icon = Icons.Default.AutoFixHigh,
+                            active = false,
+                            onClick = onFillLive,
+                        )
+                    }
+
+                    if (compactLeft) {
+                        ToolbarCompactIconButton(
+                            icon = Icons.Default.Autorenew,
+                            tooltip = tr("自动补入"),
+                            active = mvState.autoFillLive,
+                            onClick = onToggleAutoFill,
+                        )
+                    } else {
+                        ToolbarCompactChip(
+                            text = tr("自动补入"),
+                            icon = null,
+                            active = mvState.autoFillLive,
+                            onClick = onToggleAutoFill,
+                        )
+                    }
+                    }
+                }
+
+                // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切）
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ToolbarCompactChip(
+                        text = if (mvState.soloMode) tr("单路发声") else tr("多路混听"),
+                        icon = null,
+                        active = !mvState.soloMode,
+                        onClick = { onSetSoloMode(!mvState.soloMode) },
+                    )
+
+                    ToolbarIconAction(
+                        icon = if (mvState.globalMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        tooltip = if (mvState.globalMuted) tr("取消全局静音") else tr("全局静音"),
+                        tint = if (mvState.globalMuted) AppleColors.DangerText else AppleColors.LabelPrimary,
+                        onClick = onToggleGlobalMute,
+                    )
+                    ToolbarIconAction(
+                        icon = Icons.Outlined.ClearAll,
+                        tooltip = tr("清空全部格位"),
+                        tint = AppleColors.LabelSecondary,
+                        onClick = onClearAll,
+                    )
+                    ToolbarIconAction(
+                        icon = Icons.AutoMirrored.Filled.ViewSidebar,
+                        tooltip = tr("在播主播列表"),
+                        tint = if (drawerOpen) AppleColors.Accent else AppleColors.LabelPrimary,
+                        onClick = onToggleDrawer,
+                    )
+                    if (isPopoutWindow) {
+                        ToolbarIconAction(
+                            icon = Icons.Default.PushPin,
+                            tooltip = if (mvState.popoutAlwaysOnTop) tr("取消窗口置顶") else tr("窗口置顶"),
+                            tint = if (mvState.popoutAlwaysOnTop) AppleColors.Accent else AppleColors.LabelSecondary,
+                            onClick = onToggleAlwaysOnTop,
+                        )
+                        if (onToggleFullscreen != null) {
+                            ToolbarIconAction(
+                                icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                tooltip = if (isFullscreen) tr("退出全屏 (F11)") else tr("真全屏监控 (F11)"),
+                                tint = if (isFullscreen) AppleColors.Accent else AppleColors.LabelPrimary,
+                                onClick = onToggleFullscreen,
+                            )
+                        }
+                    }
+                    ToolbarIconAction(
+                        icon = if (isPopoutWindow) Icons.AutoMirrored.Filled.CallReceived else Icons.AutoMirrored.Outlined.OpenInNew,
+                        tooltip = if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开"),
+                        tint = AppleColors.LabelPrimary,
+                        onClick = onTogglePopout,
+                    )
+                    if (chromeActions != null) {
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .width(0.8.dp)
+                                .height(16.dp)
+                                .background(AppleColors.HairlineBorderLight.copy(alpha = 0.7f)),
+                        )
+                        WindowCaptionButtons()
+                    }
+                }
+                }
             }
-
-            // 全局适应/裁切铺满切换（消除竖屏黑边；使用独立词条避免与播放器拉伸词条语义冲突）
-            val isCover = mvState.scaleMode == MultiViewScaleMode.COVER
-            AppTooltip(if (isCover) tr("当前铺满裁切，点击切回完整适应") else tr("当前完整适应，点击铺满消除竖屏黑边")) {
-                ToolbarCompactChip(
-                    text = if (isCover) tr("裁切铺满") else tr("适应"),
-                    icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
-                    active = isCover,
-                    onClick = onToggleScaleMode,
-                )
-            }
-
-            ToolbarCompactChip(
-                text = tr("填充在播 ({0})", liveCount),
-                icon = Icons.Default.AutoFixHigh,
-                active = false,
-                onClick = onFillLive,
-            )
-
-            ToolbarCompactChip(
-                text = tr("自动补入"),
-                icon = null,
-                active = mvState.autoFillLive,
-                onClick = onToggleAutoFill,
-            )
         }
+        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
+    }
+}
 
-        // 右侧音频与窗口控制集群（固定贴右）
-        ToolbarCompactChip(
-            text = if (mvState.soloMode) tr("单路发声") else tr("多路混听"),
-            icon = null,
-            active = !mvState.soloMode,
-            onClick = { onSetSoloMode(!mvState.soloMode) },
+@Composable
+private fun BroadcastToolbarChromeHost(
+    draggable: Boolean,
+    barHeight: androidx.compose.ui.unit.Dp,
+    onDoubleClick: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    if (draggable) {
+        WindowDragHandleArea(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(barHeight)
+                .testTag("multiview-window-drag-bar"),
+            onDoubleClick = onDoubleClick,
+            content = content,
         )
-
-        ToolbarIconAction(
-            icon = if (mvState.globalMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            tooltip = if (mvState.globalMuted) tr("取消全局静音") else tr("全局静音"),
-            tint = if (mvState.globalMuted) AppleColors.DangerText else AppleColors.LabelPrimary,
-            onClick = onToggleGlobalMute,
-        )
-        ToolbarIconAction(
-            icon = Icons.Outlined.ClearAll,
-            tooltip = tr("清空全部格位"),
-            tint = AppleColors.LabelSecondary,
-            onClick = onClearAll,
-        )
-        ToolbarIconAction(
-            icon = Icons.AutoMirrored.Filled.ViewSidebar,
-            tooltip = tr("在播主播列表"),
-            tint = if (drawerOpen) AppleColors.Accent else AppleColors.LabelPrimary,
-            onClick = onToggleDrawer,
-        )
-        if (isPopoutWindow) {
-            ToolbarIconAction(
-                icon = Icons.Default.PushPin,
-                tooltip = if (mvState.popoutAlwaysOnTop) tr("取消窗口置顶") else tr("窗口置顶"),
-                tint = if (mvState.popoutAlwaysOnTop) AppleColors.Accent else AppleColors.LabelSecondary,
-                onClick = onToggleAlwaysOnTop,
-            )
-            if (onToggleFullscreen != null) {
-                ToolbarIconAction(
-                    icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    tooltip = if (isFullscreen) tr("退出全屏 (F11)") else tr("真全屏监控 (F11)"),
-                    tint = if (isFullscreen) AppleColors.Accent else AppleColors.LabelPrimary,
-                    onClick = onToggleFullscreen,
-                )
-            }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(barHeight),
+        ) {
+            content()
         }
-        ToolbarIconAction(
-            icon = if (isPopoutWindow) Icons.AutoMirrored.Filled.CallReceived else Icons.AutoMirrored.Outlined.OpenInNew,
-            tooltip = if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开"),
-            tint = AppleColors.LabelPrimary,
-            onClick = onTogglePopout,
-        )
     }
 }
 
@@ -1070,6 +1210,37 @@ private fun ToolbarCompactChip(
             style = TabularNumberStyle,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun ToolbarCompactIconButton(
+    icon: ImageVector,
+    tooltip: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    AppTooltip(tooltip) {
+        Box(
+            modifier = Modifier
+                .size(width = 28.dp, height = 26.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated)
+                .border(
+                    0.7.dp,
+                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                    RoundedCornerShape(6.dp),
+                )
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = tooltip,
+                tint = if (active) AppleColors.Accent else AppleColors.LabelPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
     }
 }
 
@@ -1274,85 +1445,91 @@ private fun MultiViewTileCell(
     }
     val shape = RoundedCornerShape(7.dp)
 
-    ContextMenuArea(
-        items = {
-            if (streamer == null) {
-                listOf(ContextMenuItem(I18nCatalog.tr(language, "选择主播上墙")) { onPickStreamer() })
-            } else {
-                buildList {
-                    add(ContextMenuItem(I18nCatalog.tr(language, "设为发声格")) { onSelectAudio() })
-                    add(
-                        ContextMenuItem(
-                            if (isFocused) I18nCatalog.tr(language, "退出单格聚焦") else I18nCatalog.tr(language, "单格放大聚焦"),
-                        ) { onToggleFocus() },
-                    )
-                    add(
-                        ContextMenuItem(
-                            if (tile.scaleMode == MultiViewScaleMode.COVER) {
-                                I18nCatalog.tr(language, "画面切换为完整适应")
-                            } else {
-                                I18nCatalog.tr(language, "画面铺满裁切（去黑边）")
-                            },
-                        ) { onToggleScaleMode() },
-                    )
-                    if (tile.slotIndex > 0 && slotCount > 1) {
-                        add(ContextMenuItem(I18nCatalog.tr(language, "移至主画面（第 1 格）")) { onPromoteToHero() })
-                    }
-                    add(ContextMenuItem(I18nCatalog.tr(language, "更换该格主播")) { onPickStreamer() })
-                    if (danmakuSupported) {
+    // 必须把来自 RowScope/ColumnScope 的 modifier（包含 weight）放在最外层直接子节点 Box 上，
+    // 不能放进 ContextMenuArea 内部——否则 ContextMenuArea 内部包裹层会吞掉 ParentData，导致多格比例完全坍塌。
+    Box(
+        modifier = modifier.testTag("multiview-tile-${tile.slotIndex}"),
+    ) {
+        ContextMenuArea(
+            items = {
+                if (streamer == null) {
+                    listOf(ContextMenuItem(I18nCatalog.tr(language, "选择主播上墙")) { onPickStreamer() })
+                } else {
+                    buildList {
+                        add(ContextMenuItem(I18nCatalog.tr(language, "设为发声格")) { onSelectAudio() })
                         add(
                             ContextMenuItem(
-                                if (tile.danmakuEnabled) I18nCatalog.tr(language, "关闭实时弹幕") else I18nCatalog.tr(language, "开启实时弹幕"),
-                            ) { onToggleDanmaku() },
+                                if (isFocused) I18nCatalog.tr(language, "退出单格聚焦") else I18nCatalog.tr(language, "单格放大聚焦"),
+                            ) { onToggleFocus() },
                         )
+                        add(
+                            ContextMenuItem(
+                                if (tile.scaleMode == MultiViewScaleMode.COVER) {
+                                    I18nCatalog.tr(language, "画面切换为完整适应")
+                                } else {
+                                    I18nCatalog.tr(language, "画面铺满裁切（去黑边）")
+                                },
+                            ) { onToggleScaleMode() },
+                        )
+                        if (tile.slotIndex > 0 && slotCount > 1) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "移至主画面（第 1 格）")) { onPromoteToHero() })
+                        }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "更换该格主播")) { onPickStreamer() })
+                        if (danmakuSupported) {
+                            add(
+                                ContextMenuItem(
+                                    if (tile.danmakuEnabled) I18nCatalog.tr(language, "关闭实时弹幕") else I18nCatalog.tr(language, "开启实时弹幕"),
+                                ) { onToggleDanmaku() },
+                            )
+                        }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "刷新直播流")) { onRefresh() })
+                        add(ContextMenuItem(I18nCatalog.tr(language, "移出格位")) { onRemove() })
                     }
-                    add(ContextMenuItem(I18nCatalog.tr(language, "刷新直播流")) { onRefresh() })
-                    add(ContextMenuItem(I18nCatalog.tr(language, "移出格位")) { onRemove() })
                 }
-            }
-        },
-    ) {
-        Box(
-            modifier = modifier
-                .onGloballyPositioned { coords ->
-                    val rect = coords.boundsInRoot()
-                    myBounds = rect
-                    onBoundsChanged(rect)
-                }
-                .alpha(if (isDraggingSource) 0.52f else 1f)
-                .clip(shape)
-                .background(if (streamer == null) Color(0xFF0D0F14) else Color.Black)
-                .border(borderWidth, borderColor, shape)
-                .hoverable(interaction)
-                .onPointerEvent(PointerEventType.Scroll) { ev ->
-                    if (streamer != null) {
-                        val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                        if (dy != 0f) {
-                            onWheelVolumeDelta(if (dy < 0f) 0.05f else -0.05f)
+            },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val rect = coords.boundsInRoot()
+                        myBounds = rect
+                        onBoundsChanged(rect)
+                    }
+                    .alpha(if (isDraggingSource) 0.52f else 1f)
+                    .clip(shape)
+                    .background(if (streamer == null) Color(0xFF0D0F14) else Color.Black)
+                    .border(borderWidth, borderColor, shape)
+                    .hoverable(interaction)
+                    .onPointerEvent(PointerEventType.Scroll) { ev ->
+                        if (streamer != null) {
+                            val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                            if (dy != 0f) {
+                                onWheelVolumeDelta(if (dy < 0f) 0.05f else -0.05f)
+                            }
                         }
                     }
-                }
-                .pointerInput(tile.slotIndex, streamer != null, isFocused, slotCount) {
-                    if (streamer == null || isFocused || slotCount <= 1) return@pointerInput
-                    try {
-                        detectDragGestures(
-                            onDragStart = { onDragStart() },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                onDragPosition(myBounds.topLeft + change.position)
-                            },
-                            onDragEnd = { onDragFinish() },
-                            onDragCancel = { onDragCancel() },
-                        )
-                    } finally {
-                        onDragCancel()
+                    .pointerInput(tile.slotIndex, streamer != null, isFocused, slotCount) {
+                        if (streamer == null || isFocused || slotCount <= 1) return@pointerInput
+                        try {
+                            detectDragGestures(
+                                onDragStart = { onDragStart() },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    onDragPosition(myBounds.topLeft + change.position)
+                                },
+                                onDragEnd = { onDragFinish() },
+                                onDragCancel = { onDragCancel() },
+                            )
+                        } finally {
+                            onDragCancel()
+                        }
                     }
-                }
-                .combinedClickable(
-                    onClick = { if (streamer == null) onPickStreamer() else onSelectAudio() },
-                    onDoubleClick = { if (streamer != null) onToggleFocus() },
-                ),
-        ) {
+                    .combinedClickable(
+                        onClick = { if (streamer == null) onPickStreamer() else onSelectAudio() },
+                        onDoubleClick = { if (streamer != null) onToggleFocus() },
+                    ),
+            ) {
             if (streamer == null) {
                 Box(
                     modifier = Modifier
@@ -1704,6 +1881,7 @@ private fun MultiViewTileCell(
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
+            }
             }
         }
     }
@@ -2114,6 +2292,13 @@ private fun MultiViewStreamerPickerDialog(
         }
     }
 }
+
+private val EmptyStreamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> =
+    kotlinx.coroutines.flow.MutableStateFlow<List<Streamer>>(emptyList())
+
+/** MonitorHost 尚未 init（无头 UI 单测）时回退到空列表，避免整屏崩溃。 */
+private fun multiViewStreamersFlow(): kotlinx.coroutines.flow.StateFlow<List<Streamer>> =
+    if (MonitorHost.currentConfigOrNull() != null) MonitorHost.streamers else EmptyStreamersFlow
 
 private fun isMonitorLivePhase(phase: MonitorPhase?): Boolean =
     phase == MonitorPhase.RECORDING ||
