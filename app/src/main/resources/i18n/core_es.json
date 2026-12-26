@@ -356,5 +356,22 @@
   "直播中": "EN VIVO",
   "主播上墙": "Canales",
   "主窗口已自动暂停重复解码，关闭独立窗口或点击下方按钮即可召回主界面。": "La decodificación en la ventana principal está pausada. Cierra la ventana flotante o pulsa abajo para devolverla.",
-  "自动补入": "Auto-relleno"
+  "自动补入": "Auto-relleno",
+  "西瓜录制": "MeloCap",
+  "录制 {0} 路": "Grab. {0}",
+  "回放 {0} 路": "Rep. {0}",
+  "监控中": "Activo",
+  "监控 {0} 位主播 · {1} 位在线": "{0} monitoreados · {1} en vivo",
+  "监控 {0} 位主播 · 待机": "{0} monitoreados · En espera",
+  "正在录制 ({0})": "Grabando ({0})",
+  "查看": "Ver",
+  "还有 {0} 路正在录制…": "{0} grabaciones más…",
+  "隐藏到托盘": "Ocultar en bandeja",
+  "多画面监控室": "Estudio Multivista",
+  "独立窗": "Ventana",
+  "运行中": "Activo",
+  "立即检测全部主播": "Comprobar todos ahora",
+  "打开录制目录": "Abrir carpeta de grabaciones",
+  "打开设置": "Abrir configuración",
+  "含 {0} 路录制": "{0} grabando"
 }

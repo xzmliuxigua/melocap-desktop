@@ -86,6 +86,7 @@ fun PlatformAccountsSection(
 
     val specs = remember { PlatformAuthRegistry.entries }
     var qrDialogPlatform by remember { mutableStateOf<PlatformId?>(null) }
+    var browserLoginPlatform by remember { mutableStateOf<PlatformId?>(null) }
     var manualCookiePlatform by remember { mutableStateOf<PlatformId?>(null) }
     var manualCookieText by remember { mutableStateOf("") }
 
@@ -179,7 +180,13 @@ fun PlatformAccountsSection(
                 verifying = verifying,
                 verifyState = verifyState,
                 language = language,
-                onQrLogin = { qrDialogPlatform = platform },
+                onQrLogin = {
+                    if (spec.supportsQrLogin) {
+                        qrDialogPlatform = platform
+                    } else if (spec.supportsBrowserLogin) {
+                        browserLoginPlatform = platform
+                    }
+                },
                 onEditCookie = {
                     manualCookieText = Credentials.cookieFor(platform) ?: ""
                     manualCookiePlatform = platform
@@ -272,7 +279,7 @@ fun PlatformAccountsSection(
         }
     }
 
-    // 多平台扫码弹窗
+    // 多平台扫码弹窗（纯 HTTP 原生扫码）
     qrDialogPlatform?.let { platform ->
         val platformName = platform.localizedName(ms)
         PlatformQrLoginDialog(
@@ -286,6 +293,26 @@ fun PlatformAccountsSection(
             },
             onSwitchToManualCookie = {
                 qrDialogPlatform = null
+                manualCookieText = Credentials.cookieFor(platform) ?: ""
+                manualCookiePlatform = platform
+            },
+        )
+    }
+
+    // 独立官方窗口扫码弹窗（抖音 / 小红书，自动回传 Cookie）
+    browserLoginPlatform?.let { platform ->
+        val platformName = platform.localizedName(ms)
+        PlatformBrowserLoginDialog(
+            platform = platform,
+            onDismissRequest = { browserLoginPlatform = null },
+            onSuccess = { cookie ->
+                invalidateVerification(platform)
+                Credentials.set(platform, cookie)
+                browserLoginPlatform = null
+                onSnackbar(I18nCatalog.format(language, "{0} 扫码登录成功！", platformName))
+            },
+            onSwitchToManualCookie = {
+                browserLoginPlatform = null
                 manualCookieText = Credentials.cookieFor(platform) ?: ""
                 manualCookiePlatform = platform
             },
@@ -448,32 +475,39 @@ private fun PlatformAccountRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (spec.supportsQrLogin) {
-                if (!hasCookie) {
-                    DesktopPrimaryButton(
-                        onClick = onQrLogin,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCode,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("扫码登录"))
-                    }
+            if (spec.supportsInteractiveQrLogin) {
+                val qrTooltip = if (spec.supportsBrowserLogin && !spec.supportsQrLogin) {
+                    tr("打开独立官方登录窗口扫码，登录完成后自动回传凭据")
                 } else {
-                    DesktopTonalButton(
-                        onClick = onQrLogin,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCode,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("扫码登录"))
+                    tr("使用手机 App 扫描二维码快速登录")
+                }
+                AppTooltip(text = qrTooltip) {
+                    if (!hasCookie) {
+                        DesktopPrimaryButton(
+                            onClick = onQrLogin,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("扫码登录"))
+                        }
+                    } else {
+                        DesktopTonalButton(
+                            onClick = onQrLogin,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("扫码登录"))
+                        }
                     }
                 }
             }
@@ -611,11 +645,11 @@ private fun platformAccountDescription(platform: PlatformId, language: AppLangua
     )
     PlatformId.DOUYIN -> I18nCatalog.tr(
         language,
-        "抖音通常支持内置免登录直接拉流；如遇特定直播间要求登录可配置 Cookie",
+        "支持窗口扫码一键登录自动获取凭据，也支持免登录拉流或手动配置 Cookie",
     )
     PlatformId.XIAOHONGSHU -> I18nCatalog.tr(
         language,
-        "支持网页登录后粘贴 Cookie，用于需要登录态的直播间解析",
+        "支持窗口扫码一键登录自动获取凭据，用于需要登录态的直播间解析",
     )
     else -> I18nCatalog.tr(language, "免登录可用")
 }

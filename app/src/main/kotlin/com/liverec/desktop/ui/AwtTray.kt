@@ -7,6 +7,8 @@ import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
+import java.awt.FontMetrics
+import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GraphicsDevice
@@ -17,6 +19,7 @@ import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.RenderingHints
+import java.awt.Shape
 import java.awt.SystemTray
 import java.awt.Toolkit
 import java.awt.TrayIcon
@@ -28,7 +31,11 @@ import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
 import java.awt.geom.AffineTransform
 import java.awt.geom.Arc2D
+import java.awt.geom.Area
 import java.awt.geom.Ellipse2D
+import java.awt.geom.Line2D
+import java.awt.geom.Path2D
+import java.awt.geom.Rectangle2D
 import java.awt.geom.RoundRectangle2D
 import java.awt.image.BaseMultiResolutionImage
 import java.awt.image.BufferedImage
@@ -39,11 +46,55 @@ import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import kotlin.math.ceil
 
+internal enum class TrayIconBadge {
+    NONE,
+    RECORDING,
+    REPLAY,
+    PAUSED,
+}
+
+internal enum class TrayMenuIcon {
+    NONE,
+    WINDOW,
+    MULTIVIEW,
+    PAUSE,
+    PLAY,
+    REFRESH,
+    REPLAY,
+    RECORDING_DOT,
+    FOLDER,
+    SETTINGS,
+    POWER,
+}
+
+internal enum class TrayBadgeTone {
+    NEUTRAL,
+    ACCENT,
+    RECORDING,
+    LIVE,
+    WARNING,
+}
+
+internal data class TrayHeaderInfo(
+    val appName: String = "西瓜录制",
+    val subtitle: String = "",
+    val statusBadge: String = "",
+    val statusColor: Color = Color(0x8E, 0x8E, 0x93),
+)
+
 internal sealed interface TrayMenuEntry {
     data class Action(
         val label: String,
+        val icon: TrayMenuIcon = TrayMenuIcon.NONE,
+        val badgeText: String? = null,
+        val badgeTone: TrayBadgeTone = TrayBadgeTone.NEUTRAL,
         val danger: Boolean = false,
+        val enabled: Boolean = true,
         val onClick: () -> Unit,
+    ) : TrayMenuEntry
+
+    data class SectionHeader(
+        val title: String,
     ) : TrayMenuEntry
 
     data object Separator : TrayMenuEntry
@@ -84,8 +135,9 @@ internal fun computeTrayPopupLocation(
 /**
  * 基于自绘半透明圆角 Swing 浮窗的系统托盘控制器。
  *
- * 彻底取代 Win32 原生 PopupMenu（中文 tofu 方块）与经典 JPopupMenu（左侧 38px 空白图标槽与生硬直角白框），
- * 对齐桌面端 Apple macOS / Windows 11 视觉语言：无左侧空白槽、支持浅/深色切换、顶部运行状态条与多分辨率图标。
+ * 彻底取代 Win32 原生 PopupMenu（中文 tofu 方块）与经典 JPopupMenu（左侧空白槽与生硬直角白框），
+ * 对齐桌面端 Windows 11 / macOS 视觉语言：品牌状态头栏、统一矢量图标、右侧状态/热键胶囊、
+ * 键盘方向键导航、动态录制红点角标以及深/浅双色主题。
  */
 internal class AwtTray(
     private val iconImage: Image,
@@ -96,10 +148,22 @@ internal class AwtTray(
     @Volatile
     private var trayIcon: TrayIcon? = null
 
-    private var statusText: String = "正在启动…"
-    private var statusColor: Color = Color(0x8E, 0x8E, 0x93)
+    private var header: TrayHeaderInfo = TrayHeaderInfo(subtitle = "")
     private var isDark: Boolean = true
+    private var iconBadge: TrayIconBadge = TrayIconBadge.NONE
     private var entries: List<TrayMenuEntry> = emptyList()
+    private var lastFocusDismissedAtMs: Long = 0L
+    private var suppressNextRightRelease: Boolean = false
+    private var lastPopupAnchor: Point? = null
+
+    private val badgedIcons: Map<TrayIconBadge, Image> by lazy {
+        mapOf(
+            TrayIconBadge.NONE to iconImage,
+            TrayIconBadge.RECORDING to watermelonMultiResolutionIcon(TrayIconBadge.RECORDING),
+            TrayIconBadge.REPLAY to watermelonMultiResolutionIcon(TrayIconBadge.REPLAY),
+            TrayIconBadge.PAUSED to watermelonMultiResolutionIcon(TrayIconBadge.PAUSED),
+        )
+    }
 
     private val popupDialog: JDialog
     private val menuPanel: TrayMenuSurfacePanel
@@ -116,7 +180,7 @@ internal class AwtTray(
         menuPanel = TrayMenuSurfacePanel(
             supportsTranslucency = supportsTranslucency,
             onInvoke = { action ->
-                dismissMenu()
+                dismissMenu(fromFocusLost = false)
                 action()
             },
         )
@@ -131,14 +195,34 @@ internal class AwtTray(
             }
             contentPane = menuPanel
             rootPane.registerKeyboardAction(
-                { dismissMenu() },
+                { dismissMenu(fromFocusLost = false) },
                 KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW,
+            )
+            rootPane.registerKeyboardAction(
+                { menuPanel.moveSelection(-1) },
+                KeyStroke.getKeyStroke(KeyEvent.VK_UP, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW,
+            )
+            rootPane.registerKeyboardAction(
+                { menuPanel.moveSelection(1) },
+                KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW,
+            )
+            rootPane.registerKeyboardAction(
+                { menuPanel.invokeSelected() },
+                KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0),
+                JComponent.WHEN_IN_FOCUSED_WINDOW,
+            )
+            rootPane.registerKeyboardAction(
+                { menuPanel.invokeSelected() },
+                KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0),
                 JComponent.WHEN_IN_FOCUSED_WINDOW,
             )
             addWindowFocusListener(object : WindowFocusListener {
                 override fun windowGainedFocus(e: WindowEvent) {}
                 override fun windowLostFocus(e: WindowEvent) {
-                    dismissMenu()
+                    dismissMenu(fromFocusLost = true)
                 }
             })
         }
@@ -150,9 +234,9 @@ internal class AwtTray(
     ) {
         update(
             tooltip = tooltip,
-            statusText = statusText,
-            statusColor = statusColor,
+            header = header,
             isDark = isDark,
+            iconBadge = iconBadge,
             items = items.map { entry ->
                 if (entry == null) TrayMenuEntry.Separator
                 else TrayMenuEntry.Action(
@@ -171,16 +255,41 @@ internal class AwtTray(
         isDark: Boolean,
         items: List<TrayMenuEntry>,
     ) {
+        update(
+            tooltip = tooltip,
+            header = TrayHeaderInfo(
+                appName = "西瓜录制",
+                subtitle = statusText,
+                statusBadge = "",
+                statusColor = statusColor,
+            ),
+            isDark = isDark,
+            iconBadge = TrayIconBadge.NONE,
+            items = items,
+        )
+    }
+
+    fun update(
+        tooltip: String,
+        header: TrayHeaderInfo,
+        isDark: Boolean,
+        iconBadge: TrayIconBadge = TrayIconBadge.NONE,
+        items: List<TrayMenuEntry>,
+    ) {
         val task = Runnable {
             val tray = ensureTrayIcon() ?: return@Runnable
             tray.toolTip = tooltip
-            this.statusText = statusText
-            this.statusColor = statusColor
+            if (this.iconBadge != iconBadge) {
+                this.iconBadge = iconBadge
+                runCatching { tray.image = badgedIcons[iconBadge] ?: iconImage }
+            }
+            this.header = header
             this.isDark = isDark
             this.entries = items
-            menuPanel.updateState(statusText, statusColor, isDark, items)
+            menuPanel.updateState(header, isDark, items)
             if (popupDialog.isVisible) {
                 popupDialog.pack()
+                lastPopupAnchor?.let { repositionPopupOnEdt(it) }
             }
         }
 
@@ -202,11 +311,28 @@ internal class AwtTray(
         val created = TrayIcon(iconImage, tooltip).apply {
             isImageAutoSize = true
             addMouseListener(object : MouseAdapter() {
+                override fun mousePressed(e: MouseEvent) {
+                    if (e.isPopupTrigger || e.button == MouseEvent.BUTTON3) {
+                        // 右键按下瞬间窗口会立即失焦触发 dismissMenu；在此刻记账，即使长按 >220ms 再松手也不重弹
+                        suppressNextRightRelease = popupDialog.isVisible ||
+                            (System.currentTimeMillis() - lastFocusDismissedAtMs < 260L)
+                        if (popupDialog.isVisible) {
+                            dismissMenu(fromFocusLost = false)
+                        }
+                    }
+                }
+
                 override fun mouseReleased(e: MouseEvent) {
                     if (e.isPopupTrigger || e.button == MouseEvent.BUTTON3) {
-                        showMenu()
+                        if (suppressNextRightRelease) {
+                            suppressNextRightRelease = false
+                            lastFocusDismissedAtMs = 0L
+                            return
+                        }
+                        toggleMenu()
                     } else if (e.button == MouseEvent.BUTTON1) {
-                        dismissMenu()
+                        suppressNextRightRelease = false
+                        dismissMenu(fromFocusLost = false)
                         onActivate()
                     }
                 }
@@ -223,40 +349,61 @@ internal class AwtTray(
         }
     }
 
-    private fun showMenu() {
+    private fun toggleMenu() {
         SwingUtilities.invokeLater {
-            menuPanel.updateState(statusText, statusColor, isDark, entries)
-            menuPanel.clearHover()
-            popupDialog.pack()
-
-            val anchor = MouseInfo.getPointerInfo()?.location ?: Point(0, 0)
-            val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
-            val config = ge.screenDevices
-                .map { it.defaultConfiguration }
-                .firstOrNull { it.bounds.contains(anchor) }
-                ?: ge.defaultScreenDevice.defaultConfiguration
-            val bounds = config.bounds
-            val insets = runCatching { Toolkit.getDefaultToolkit().getScreenInsets(config) }
-                .getOrElse { Insets(0, 0, 48, 0) }
-
-            val loc = computeTrayPopupLocation(
-                anchor = anchor,
-                popupSize = popupDialog.size,
-                screenBounds = bounds,
-                screenInsets = insets,
-            )
-            popupDialog.location = loc
-            popupDialog.isVisible = true
-            popupDialog.toFront()
-            popupDialog.requestFocus()
+            // 若浮窗正打开或刚因右键点击托盘失焦收起（220ms 内），二次右键直接收起不闪烁重弹
+            if (popupDialog.isVisible) {
+                dismissMenu(fromFocusLost = false)
+                return@invokeLater
+            }
+            if (System.currentTimeMillis() - lastFocusDismissedAtMs < 220L) {
+                lastFocusDismissedAtMs = 0L
+                return@invokeLater
+            }
+            showMenuOnEdt()
         }
     }
 
-    private fun dismissMenu() {
+    private fun showMenuOnEdt() {
+        menuPanel.updateState(header, isDark, entries)
+        menuPanel.clearInteraction()
+        popupDialog.pack()
+
+        val anchor = MouseInfo.getPointerInfo()?.location ?: Point(0, 0)
+        lastPopupAnchor = anchor
+        repositionPopupOnEdt(anchor)
+        popupDialog.isVisible = true
+        popupDialog.toFront()
+        popupDialog.requestFocus()
+    }
+
+    private fun repositionPopupOnEdt(anchor: Point) {
+        val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
+        val config = ge.screenDevices
+            .map { it.defaultConfiguration }
+            .firstOrNull { it.bounds.contains(anchor) }
+            ?: ge.defaultScreenDevice.defaultConfiguration
+        val bounds = config.bounds
+        val insets = runCatching { Toolkit.getDefaultToolkit().getScreenInsets(config) }
+            .getOrElse { Insets(0, 0, 48, 0) }
+
+        val loc = computeTrayPopupLocation(
+            anchor = anchor,
+            popupSize = popupDialog.size,
+            screenBounds = bounds,
+            screenInsets = insets,
+        )
+        popupDialog.location = loc
+    }
+
+    private fun dismissMenu(fromFocusLost: Boolean) {
         if (popupDialog.isVisible) {
             popupDialog.isVisible = false
+            if (fromFocusLost) {
+                lastFocusDismissedAtMs = System.currentTimeMillis()
+            }
         }
-        menuPanel.clearHover()
+        menuPanel.clearInteraction()
     }
 
     fun notify(title: String, message: String) {
@@ -270,7 +417,7 @@ internal class AwtTray(
 
     fun remove() {
         val task = Runnable {
-            dismissMenu()
+            dismissMenu(fromFocusLost = false)
             runCatching { popupDialog.dispose() }
             val tray = trayIcon ?: return@Runnable
             trayIcon = null
@@ -282,23 +429,31 @@ internal class AwtTray(
     companion object {
         private const val TAG = "AwtTray"
 
-        internal fun resolveMenuFont(size: Float): Font {
-            val pt = size.toInt().coerceAtLeast(11)
-            for (name in listOf("Microsoft YaHei UI", "Microsoft YaHei", "SimHei", Font.DIALOG)) {
-                val f = Font(name, Font.PLAIN, pt).deriveFont(size)
-                if (f.canDisplayUpTo("显示主窗口暂停监控启动监控退出程序正在录制自动调度中已暂停") == -1) {
+        private const val DEFAULT_FONT_PROBE =
+            "西瓜录制显示主窗口隐藏到托盘暂停监控恢复监控退出程序正在录制自动调度中多画面监控室打开设置"
+
+        internal fun resolveMenuFont(
+            size: Float,
+            style: Int = Font.PLAIN,
+            sampleText: String = DEFAULT_FONT_PROBE,
+        ): Font {
+            val pt = size.toInt().coerceAtLeast(10)
+            val probe = sampleText.ifBlank { DEFAULT_FONT_PROBE }
+            for (name in listOf("Microsoft YaHei UI", "Malgun Gothic", "Yu Gothic UI", "Segoe UI", Font.DIALOG)) {
+                val f = Font(name, style, pt).deriveFont(style, size)
+                if (f.canDisplayUpTo(probe) == -1) {
                     return f
                 }
             }
-            return Font(Font.DIALOG, Font.PLAIN, pt).deriveFont(size)
+            return Font(Font.DIALOG, style, pt).deriveFont(style, size)
         }
 
-        fun watermelonMultiResolutionIcon(): Image {
-            val images = listOf(16, 20, 24, 32, 48, 64).map { watermelonIcon(it) }
+        fun watermelonMultiResolutionIcon(badge: TrayIconBadge = TrayIconBadge.NONE): Image {
+            val images = listOf(16, 20, 24, 32, 48, 64).map { watermelonIcon(it, badge) }
             return BaseMultiResolutionImage(*images.toTypedArray())
         }
 
-        fun watermelonIcon(size: Int): Image {
+        fun watermelonIcon(size: Int, badge: TrayIconBadge = TrayIconBadge.NONE): Image {
             val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
             val g = img.createGraphics()
             try {
@@ -335,6 +490,31 @@ internal class AwtTray(
                     g.fill(Ellipse2D.Double(cx - 2.3, cy - 3.4, 4.6, 6.8))
                 }
                 g.transform = savedTransform
+
+                // 动态状态角标（录制红点 / 回放蓝点 / 暂停琥珀点）
+                if (badge != TrayIconBadge.NONE) {
+                    val dotColor = when (badge) {
+                        TrayIconBadge.RECORDING -> Color(0xFF, 0x3B, 0x30)
+                        TrayIconBadge.REPLAY -> Color(0x0A, 0x84, 0xFF)
+                        TrayIconBadge.PAUSED -> Color(0xFF, 0x9F, 0x0A)
+                        TrayIconBadge.NONE -> Color.WHITE
+                    }
+                    val dotD = (s * 0.30).coerceAtLeast(4.8)
+                    val ringPad = (s * 0.06).coerceAtLeast(1.1)
+                    val cx = s - dotD / 2.0 - ringPad
+                    val cy = s - dotD / 2.0 - ringPad
+                    g.color = Color(0x14, 0x15, 0x1B)
+                    g.fill(
+                        Ellipse2D.Double(
+                            cx - dotD / 2.0 - ringPad,
+                            cy - dotD / 2.0 - ringPad,
+                            dotD + ringPad * 2.0,
+                            dotD + ringPad * 2.0,
+                        ),
+                    )
+                    g.color = dotColor
+                    g.fill(Ellipse2D.Double(cx - dotD / 2.0, cy - dotD / 2.0, dotD, dotD))
+                }
             } finally {
                 g.dispose()
             }
@@ -344,7 +524,7 @@ internal class AwtTray(
 }
 
 /**
- * 自绘系统托盘浮层内容面板（支持直接离屏光栅化与交互，无任何 Win32 左侧空白图标槽）。
+ * 自绘系统托盘浮层内容面板（品牌头栏 + 矢量图标 + 胶囊徽标 + 键盘导航 + 双主题精绘）。
  */
 internal class TrayMenuSurfacePanel(
     private val supportsTranslucency: Boolean = true,
@@ -356,40 +536,71 @@ internal class TrayMenuSurfacePanel(
         val entry: TrayMenuEntry,
     )
 
-    private var statusText: String = ""
-    private var statusColor: Color = Color(0x8E, 0x8E, 0x93)
+    private var header: TrayHeaderInfo = TrayHeaderInfo()
     private var isDark: Boolean = true
     private var entries: List<TrayMenuEntry> = emptyList()
     private var rows: List<LayoutRow> = emptyList()
-    private var hoveredIndex: Int = -1
+    private var activeIndex: Int = -1
+    private var pressedIndex: Int = -1
+    private var hasAnyIcon: Boolean = false
 
-    private val itemFont = AwtTray.resolveMenuFont(13f)
-    private val statusFont = AwtTray.resolveMenuFont(11.5f)
+    private var titleFont = AwtTray.resolveMenuFont(13f, Font.BOLD)
+    private var subtitleFont = AwtTray.resolveMenuFont(11f, Font.PLAIN)
+    private var statusBadgeFont = AwtTray.resolveMenuFont(10.5f, Font.BOLD)
+    private var sectionFont = AwtTray.resolveMenuFont(10.5f, Font.BOLD)
+    private var itemFont = AwtTray.resolveMenuFont(12.5f, Font.PLAIN)
+    private var itemBadgeFont = AwtTray.resolveMenuFont(10.5f, Font.PLAIN)
+    private var activeFontFamily: String = titleFont.family
 
-    private val halo = if (supportsTranslucency) 8 else 0
-    private val cardRadius = if (supportsTranslucency) 10.0 else 0.0
-    private val headerHeight = 28
-    private val actionHeight = 32
-    private val sepHeight = 9
-    private val outerPadV = 5
-    private val cardInsetH = 12
-    private val hoverInsetH = 5
+    private val brandIconImage: Image by lazy { AwtTray.watermelonIcon(48) }
+
+    private val halo = if (supportsTranslucency) 10 else 0
+    private val cardRadius = if (supportsTranslucency) 12.0 else 0.0
+    private val headerHeight = 54
+    private val actionHeight = 34
+    private val sectionHeight = 22
+    private val sepHeight = 11
+    private val bodyPadTop = 6
+    private val bodyPadBottom = 7
+    private val cardInsetH = 14
+    private val hoverInsetH = 6
+    private val iconBoxSize = 15
+    private val iconGap = 10
+    private val minCardWidth = 256
+    private val maxCardWidth = 340
 
     init {
         isOpaque = !supportsTranslucency
         val mouseAdapter = object : MouseAdapter() {
             override fun mouseMoved(e: MouseEvent) {
-                updateHover(findActionIndex(e.point))
+                updateActive(findEnabledActionIndex(e.point))
             }
 
             override fun mouseExited(e: MouseEvent) {
-                updateHover(-1)
+                pressedIndex = -1
+                updateActive(-1)
+            }
+
+            override fun mousePressed(e: MouseEvent) {
+                if (!SwingUtilities.isLeftMouseButton(e)) return
+                val idx = findEnabledActionIndex(e.point)
+                pressedIndex = idx
+                updateActive(idx)
+                repaint()
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                val idx = findActionIndex(e.point)
-                val row = rows.getOrNull(idx)?.entry as? TrayMenuEntry.Action ?: return
-                onInvoke(row.onClick)
+                if (!SwingUtilities.isLeftMouseButton(e)) return
+                val idx = findEnabledActionIndex(e.point)
+                val wasPressed = pressedIndex
+                pressedIndex = -1
+                repaint()
+                if (idx >= 0 && wasPressed == idx) {
+                    val action = rows.getOrNull(idx)?.entry as? TrayMenuEntry.Action ?: return
+                    if (action.enabled) {
+                        onInvoke(action.onClick)
+                    }
+                }
             }
         }
         addMouseListener(mouseAdapter)
@@ -402,51 +613,166 @@ internal class TrayMenuSurfacePanel(
         isDark: Boolean,
         items: List<TrayMenuEntry>,
     ) {
-        this.statusText = statusText
-        this.statusColor = statusColor
+        updateState(
+            header = TrayHeaderInfo(
+                appName = "西瓜录制",
+                subtitle = statusText,
+                statusBadge = "",
+                statusColor = statusColor,
+            ),
+            isDark = isDark,
+            items = items,
+        )
+    }
+
+    fun updateState(
+        header: TrayHeaderInfo,
+        isDark: Boolean,
+        items: List<TrayMenuEntry>,
+    ) {
+        val previouslySelectedLabel = (entries.getOrNull(activeIndex) as? TrayMenuEntry.Action)?.label
+        this.header = header
         this.isDark = isDark
         this.entries = items
+        this.hasAnyIcon = items.any { it is TrayMenuEntry.Action && it.icon != TrayMenuIcon.NONE }
+        refreshFontsForCurrentText(header, items)
+        activeIndex = if (previouslySelectedLabel != null) {
+            items.indexOfFirst { it is TrayMenuEntry.Action && it.enabled && it.label == previouslySelectedLabel }
+        } else {
+            -1
+        }
+        pressedIndex = -1
         recomputeLayout()
         revalidate()
         repaint()
     }
 
-    fun clearHover() {
-        updateHover(-1)
+    internal fun activeFontFamilyForTest(): String = activeFontFamily
+
+    private fun refreshFontsForCurrentText(header: TrayHeaderInfo, items: List<TrayMenuEntry>) {
+        val sample = buildString {
+            append(header.appName)
+            append(header.subtitle)
+            append(header.statusBadge)
+            for (entry in items) {
+                when (entry) {
+                    is TrayMenuEntry.Action -> {
+                        append(entry.label)
+                        if (!entry.badgeText.isNullOrBlank()) append(entry.badgeText)
+                    }
+                    is TrayMenuEntry.SectionHeader -> append(entry.title)
+                    TrayMenuEntry.Separator -> Unit
+                }
+            }
+        }
+        val probe = sample.ifBlank { "MeloCap" }
+        if (itemFont.canDisplayUpTo(probe) == -1) return
+        val resolvedTitle = AwtTray.resolveMenuFont(13f, Font.BOLD, probe)
+        activeFontFamily = resolvedTitle.family
+        titleFont = resolvedTitle
+        subtitleFont = AwtTray.resolveMenuFont(11f, Font.PLAIN, probe)
+        statusBadgeFont = AwtTray.resolveMenuFont(10.5f, Font.BOLD, probe)
+        sectionFont = AwtTray.resolveMenuFont(10.5f, Font.BOLD, probe)
+        itemFont = AwtTray.resolveMenuFont(12.5f, Font.PLAIN, probe)
+        itemBadgeFont = AwtTray.resolveMenuFont(10.5f, Font.PLAIN, probe)
     }
 
-    private fun updateHover(next: Int) {
-        if (hoveredIndex == next) return
-        hoveredIndex = next
+    fun clearHover() = clearInteraction()
+
+    fun clearInteraction() {
+        pressedIndex = -1
+        updateActive(-1)
+    }
+
+    internal fun activeActionIndexForTest(): Int = activeIndex
+
+    internal fun moveSelection(delta: Int) {
+        val enabledIndices = rows.mapIndexedNotNull { idx, row ->
+            val act = row.entry as? TrayMenuEntry.Action
+            if (act != null && act.enabled) idx else null
+        }
+        if (enabledIndices.isEmpty()) return
+        val currentPos = enabledIndices.indexOf(activeIndex)
+        val nextIdx = when {
+            currentPos < 0 -> if (delta >= 0) enabledIndices.first() else enabledIndices.last()
+            else -> enabledIndices[(currentPos + delta).mod(enabledIndices.size)]
+        }
+        pressedIndex = -1
+        updateActive(nextIdx)
+    }
+
+    internal fun invokeSelected(): Boolean {
+        val action = rows.getOrNull(activeIndex)?.entry as? TrayMenuEntry.Action ?: return false
+        if (!action.enabled) return false
+        onInvoke(action.onClick)
+        return true
+    }
+
+    private fun updateActive(next: Int) {
+        if (activeIndex == next) return
+        activeIndex = next
         cursor = if (next >= 0) Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) else Cursor.getDefaultCursor()
         repaint()
     }
 
-    private fun findActionIndex(p: Point): Int =
-        rows.indexOfFirst { row -> row.entry is TrayMenuEntry.Action && row.rect.contains(p) }
+    private fun findEnabledActionIndex(p: Point): Int =
+        rows.indexOfFirst { row ->
+            val act = row.entry as? TrayMenuEntry.Action
+            act != null && act.enabled && row.rect.contains(p)
+        }
+
+    private fun hasHeader(): Boolean =
+        header.appName.isNotBlank() || header.subtitle.isNotBlank() || header.statusBadge.isNotBlank()
 
     private fun recomputeLayout(): Dimension {
-        val statusFm = getFontMetrics(statusFont)
+        val titleFm = getFontMetrics(titleFont)
+        val subFm = getFontMetrics(subtitleFont)
+        val statusFm = getFontMetrics(statusBadgeFont)
         val itemFm = getFontMetrics(itemFont)
-        val headerContentWidth = if (statusText.isNotBlank()) statusFm.stringWidth(statusText) + 14 + cardInsetH * 2 else 0
-        val maxActionWidth = entries.filterIsInstance<TrayMenuEntry.Action>()
-            .maxOfOrNull { itemFm.stringWidth(it.label) + cardInsetH * 2 } ?: 0
-        val cardWidth = maxOf(188, headerContentWidth, maxActionWidth)
+        val badgeFm = getFontMetrics(itemBadgeFont)
 
-        var y = halo + outerPadV
-        if (statusText.isNotBlank()) {
+        val statusPillWidth = if (header.statusBadge.isNotBlank()) {
+            statusFm.stringWidth(header.statusBadge) + 28
+        } else {
+            0
+        }
+        val titleLineWidth = titleFm.stringWidth(header.appName) + (if (statusPillWidth > 0) statusPillWidth + 14 else 0)
+        val subLineWidth = if (header.subtitle.isNotBlank()) subFm.stringWidth(header.subtitle) else 0
+        val headerContentWidth = if (hasHeader()) {
+            cardInsetH * 2 + 26 + 10 + maxOf(titleLineWidth, subLineWidth)
+        } else {
+            0
+        }
+
+        val iconReserve = if (hasAnyIcon) iconBoxSize + iconGap else 0
+        val maxActionWidth = entries.filterIsInstance<TrayMenuEntry.Action>().maxOfOrNull { act ->
+            val labelW = itemFm.stringWidth(act.label)
+            val badgeW = act.badgeText?.takeIf { it.isNotBlank() }?.let { badgeFm.stringWidth(it) + 24 } ?: 0
+            cardInsetH * 2 + iconReserve + labelW + badgeW
+        } ?: 0
+
+        val cardWidth = maxOf(minCardWidth, headerContentWidth, maxActionWidth).coerceAtMost(maxCardWidth)
+
+        var y = halo
+        if (hasHeader()) {
             y += headerHeight + 1
         }
+        y += bodyPadTop
+
         val built = ArrayList<LayoutRow>(entries.size)
         for (entry in entries) {
-            val h = if (entry is TrayMenuEntry.Separator) sepHeight else actionHeight
+            val h = when (entry) {
+                TrayMenuEntry.Separator -> sepHeight
+                is TrayMenuEntry.SectionHeader -> sectionHeight
+                is TrayMenuEntry.Action -> actionHeight
+            }
             built += LayoutRow(
                 rect = Rectangle(halo + hoverInsetH, y, cardWidth - hoverInsetH * 2, h),
                 entry = entry,
             )
             y += h
         }
-        y += outerPadV
+        y += bodyPadBottom
         val cardHeight = y - halo
         rows = built
         val totalSize = Dimension(cardWidth + halo * 2, cardHeight + halo * 2)
@@ -462,6 +788,8 @@ internal class TrayMenuSurfacePanel(
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON)
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
 
             val w = width
             val h = height
@@ -476,20 +804,21 @@ internal class TrayMenuSurfacePanel(
             val cardW = (w - halo * 2).toDouble().coerceAtLeast(1.0)
             val cardH = (h - halo * 2).toDouble().coerceAtLeast(1.0)
 
-            // 柔和多段阴影
+            // 柔和多层投影
             if (supportsTranslucency && halo > 0) {
                 val shadowPasses = listOf(
-                    3 to if (isDark) 42 else 18,
-                    2 to if (isDark) 60 else 28,
-                    1 to if (isDark) 78 else 38,
+                    Triple(5, 3.0, if (isDark) 20 else 10),
+                    Triple(3, 2.5, if (isDark) 36 else 18),
+                    Triple(2, 1.5, if (isDark) 52 else 26),
+                    Triple(1, 1.0, if (isDark) 68 else 34),
                 )
-                for ((expand, alpha) in shadowPasses) {
+                for ((expand, dy, alpha) in shadowPasses) {
                     g2.color = Color(0, 0, 0, alpha)
-                    val sr = cardRadius + expand
+                    val sr = cardRadius + expand * 0.8
                     g2.fill(
                         RoundRectangle2D.Double(
                             cardX - expand,
-                            cardY - expand + 2.0,
+                            cardY - expand + dy,
                             cardW + expand * 2,
                             cardH + expand * 2,
                             sr * 2,
@@ -499,38 +828,129 @@ internal class TrayMenuSurfacePanel(
                 }
             }
 
-            val cardBg = if (isDark) Color(0x24, 0x24, 0x28) else Color(0xFF, 0xFF, 0xFF)
-            val cardBorder = if (isDark) Color(0x38, 0x38, 0x42) else Color(0xDC, 0xDC, 0xE4)
-            val dividerColor = if (isDark) Color(0x33, 0x33, 0x3B) else Color(0xEB, 0xEB, 0xF0)
-            val textPrimary = if (isDark) Color(0xF5, 0xF5, 0xF7) else Color(0x1D, 0x1D, 0x1F)
-            val textSecondary = if (isDark) Color(0xA1, 0xA1, 0xA6) else Color(0x63, 0x63, 0x68)
-            val hoverBg = if (isDark) Color(0x32, 0x32, 0x3A) else Color(0xEF, 0xEF, 0xF4)
-            val dangerRed = Color(0xFF, 0x45, 0x3A)
-            val dangerHoverBg = Color(0xFF, 0x45, 0x3A, 30)
+            val cardTopBg = if (isDark) Color(0x22, 0x23, 0x2A) else Color(0xFF, 0xFF, 0xFF)
+            val cardBottomBg = if (isDark) Color(0x1C, 0x1D, 0x23) else Color(0xFA, 0xFB, 0xFD)
+            val headerBg = if (isDark) Color(0x28, 0x2A, 0x33) else Color(0xF4, 0xF5, 0xF9)
+            val cardBorder = if (isDark) Color(0x3E, 0x40, 0x4E) else Color(0xD6, 0xD8, 0xE2)
+            val topSheen = if (isDark) Color(255, 255, 255, 22) else Color(255, 255, 255, 210)
+            val headerDivider = if (isDark) Color(0x34, 0x36, 0x42) else Color(0xE6, 0xE8, 0xF0)
+            val dividerColor = if (isDark) Color(255, 255, 255, 18) else Color(0xEB, 0xEC, 0xF0)
+
+            val textPrimary = if (isDark) Color(0xF5, 0xF6, 0xFA) else Color(0x1A, 0x1B, 0x22)
+            val textSecondary = if (isDark) Color(0x9D, 0xA0, 0xAE) else Color(0x66, 0x69, 0x77)
+            val textDisabled = if (isDark) Color(0x63, 0x66, 0x75) else Color(0xA2, 0xA6, 0xB5)
+            val iconDefault = if (isDark) Color(0xB8, 0xBC, 0xCB) else Color(0x52, 0x55, 0x63)
+            val iconActive = if (isDark) Color(0xFF, 0xFF, 0xFF) else Color(0x1A, 0x1B, 0x22)
+
+            val hoverBg = if (isDark) Color(255, 255, 255, 18) else Color(0xEE, 0xF0, 0xF6)
+            val pressedBg = if (isDark) Color(255, 255, 255, 30) else Color(0xE3, 0xE6, 0xF0)
+            val dangerRed = if (isDark) Color(0xFF, 0x5A, 0x52) else Color(0xDC, 0x26, 0x26)
+            val dangerHoverBg = if (isDark) Color(0xFF, 0x45, 0x3A, 38) else Color(0xEF, 0x44, 0x44, 22)
+            val dangerPressedBg = if (isDark) Color(0xFF, 0x45, 0x3A, 56) else Color(0xEF, 0x44, 0x44, 38)
 
             val cardShape = RoundRectangle2D.Double(cardX, cardY, cardW, cardH, cardRadius * 2, cardRadius * 2)
-            g2.color = cardBg
+
+            // 1. 卡片主体渐变填充
+            g2.paint = GradientPaint(
+                0f, cardY.toFloat(), cardTopBg,
+                0f, (cardY + cardH).toFloat(), cardBottomBg,
+            )
             g2.fill(cardShape)
 
-            var curY = halo + outerPadV
-            if (statusText.isNotBlank()) {
-                g2.color = statusColor
-                val dotSize = 7.0
-                val dotX = (halo + cardInsetH).toDouble()
-                val dotY = curY + (headerHeight - dotSize) / 2.0
-                g2.fill(Ellipse2D.Double(dotX, dotY, dotSize, dotSize))
+            // 2. 顶部品牌状态头栏（裁剪在卡片圆角内部）
+            if (hasHeader()) {
+                val savedClip = g2.clip
+                val headerRect = Rectangle2D.Double(cardX, cardY, cardW, headerHeight.toDouble())
+                val headerArea = Area(cardShape).apply { intersect(Area(headerRect)) }
+                g2.color = headerBg
+                g2.fill(headerArea)
 
-                g2.font = statusFont
-                val fm = g2.fontMetrics
-                val textY = curY + (headerHeight + fm.ascent - fm.descent) / 2f
-                g2.color = textSecondary
-                g2.drawString(statusText, (halo + cardInsetH + 13).toFloat(), textY)
+                // 头栏底部分割线
+                g2.color = headerDivider
+                g2.fillRect(halo, halo + headerHeight, ceil(cardW).toInt(), 1)
 
-                curY += headerHeight
-                g2.color = dividerColor
-                g2.fillRect(halo + cardInsetH, curY, ceil(cardW).toInt() - cardInsetH * 2, 1)
+                // 左侧 26x26 品牌西瓜图标
+                val brandSize = 26
+                val brandX = halo + cardInsetH
+                val brandY = halo + (headerHeight - brandSize) / 2
+                g2.drawImage(brandIconImage, brandX, brandY, brandSize, brandSize, null)
+
+                // 右侧状态胶囊徽标（若配置了 statusBadge）
+                val badgeRightX = halo + cardW.toInt() - cardInsetH
+                var badgeLeftX = badgeRightX
+                val statusColor = header.statusColor
+                if (header.statusBadge.isNotBlank()) {
+                    g2.font = statusBadgeFont
+                    val sfm = g2.fontMetrics
+                    val textW = sfm.stringWidth(header.statusBadge)
+                    val pillH = 20
+                    val pillW = textW + 24
+                    val pillX = badgeRightX - pillW
+                    val pillY = halo + 10
+                    badgeLeftX = pillX - 8
+
+                    val pillBg = Color(statusColor.red, statusColor.green, statusColor.blue, if (isDark) 34 else 22)
+                    val pillBorder = Color(statusColor.red, statusColor.green, statusColor.blue, if (isDark) 82 else 64)
+                    val pillShape = RoundRectangle2D.Double(pillX.toDouble(), pillY.toDouble(), pillW.toDouble(), pillH.toDouble(), 10.0, 10.0)
+                    g2.color = pillBg
+                    g2.fill(pillShape)
+                    g2.color = pillBorder
+                    g2.stroke = BasicStroke(0.9f)
+                    g2.draw(pillShape)
+
+                    // 光晕小圆点
+                    val dotCx = pillX + 9.5
+                    val dotCy = pillY + pillH / 2.0
+                    g2.color = Color(statusColor.red, statusColor.green, statusColor.blue, 60)
+                    g2.fill(Ellipse2D.Double(dotCx - 4.2, dotCy - 4.2, 8.4, 8.4))
+                    g2.color = statusColor
+                    g2.fill(Ellipse2D.Double(dotCx - 2.4, dotCy - 2.4, 4.8, 4.8))
+
+                    g2.color = if (isDark) blendTowardsWhite(statusColor, 0.35f) else darkenColor(statusColor, 0.15f)
+                    val badgeTextY = centeredTextBaseline(pillY, pillH, sfm)
+                    g2.drawString(header.statusBadge, (pillX + 16).toFloat(), badgeTextY)
+                }
+
+                // 中间标题 + 副标题
+                val textStartX = brandX + brandSize + 10
+                val titleMaxW = (badgeLeftX - textStartX).coerceAtLeast(48)
+                val subMaxW = (badgeRightX - textStartX).coerceAtLeast(60)
+
+                if (header.subtitle.isNotBlank()) {
+                    g2.font = titleFont
+                    val tfm = g2.fontMetrics
+                    g2.color = textPrimary
+                    val titleStr = ellipsize(header.appName, tfm, titleMaxW)
+                    g2.drawString(titleStr, textStartX.toFloat(), centeredTextBaseline(halo + 8, 20, tfm))
+
+                    g2.font = subtitleFont
+                    val sfm = g2.fontMetrics
+                    var subStartX = textStartX
+                    // 若没有右侧胶囊，则在副标题前保留经典发光状态圆点
+                    if (header.statusBadge.isBlank()) {
+                        val dotCx = subStartX + 3.5
+                        val dotCy = halo + 36.5
+                        g2.color = Color(statusColor.red, statusColor.green, statusColor.blue, 55)
+                        g2.fill(Ellipse2D.Double(dotCx - 4.5, dotCy - 4.5, 9.0, 9.0))
+                        g2.color = statusColor
+                        g2.fill(Ellipse2D.Double(dotCx - 2.6, dotCy - 2.6, 5.2, 5.2))
+                        subStartX += 11
+                    }
+                    g2.color = textSecondary
+                    val subStr = ellipsize(header.subtitle, sfm, (badgeRightX - subStartX).coerceAtLeast(40))
+                    g2.drawString(subStr, subStartX.toFloat(), centeredTextBaseline(halo + 28, 18, sfm))
+                } else {
+                    g2.font = titleFont
+                    val tfm = g2.fontMetrics
+                    g2.color = textPrimary
+                    val titleStr = ellipsize(header.appName, tfm, titleMaxW)
+                    g2.drawString(titleStr, textStartX.toFloat(), centeredTextBaseline(halo, headerHeight, tfm))
+                }
+                g2.clip = savedClip
             }
 
+            // 3. 菜单主体行
+            val iconReserve = if (hasAnyIcon) iconBoxSize + iconGap else 0
             rows.forEachIndexed { idx, row ->
                 when (val entry = row.entry) {
                     TrayMenuEntry.Separator -> {
@@ -538,28 +958,102 @@ internal class TrayMenuSurfacePanel(
                         g2.color = dividerColor
                         g2.fillRect(halo + cardInsetH, lineY, ceil(cardW).toInt() - cardInsetH * 2, 1)
                     }
+                    is TrayMenuEntry.SectionHeader -> {
+                        g2.font = sectionFont
+                        val sfm = g2.fontMetrics
+                        g2.color = textSecondary
+                        val baseY = centeredTextBaseline(row.rect.y, row.rect.height, sfm)
+                        val title = ellipsize(entry.title, sfm, row.rect.width - 16)
+                        g2.drawString(title, (halo + cardInsetH).toFloat(), baseY)
+                    }
                     is TrayMenuEntry.Action -> {
-                        if (idx == hoveredIndex) {
-                            g2.color = if (entry.danger) dangerHoverBg else hoverBg
+                        val isActive = idx == activeIndex && entry.enabled
+                        val isPressed = idx == pressedIndex && entry.enabled
+
+                        if (isActive || isPressed) {
+                            g2.color = when {
+                                entry.danger && isPressed -> dangerPressedBg
+                                entry.danger -> dangerHoverBg
+                                isPressed -> pressedBg
+                                else -> hoverBg
+                            }
                             g2.fill(
                                 RoundRectangle2D.Double(
                                     row.rect.x.toDouble(),
                                     row.rect.y.toDouble(),
                                     row.rect.width.toDouble(),
                                     row.rect.height.toDouble(),
-                                    12.0,
-                                    12.0,
+                                    16.0,
+                                    16.0,
                                 ),
                             )
                         }
+
+                        // 右侧状态/热键胶囊
+                        val rightEdge = halo + cardW.toInt() - cardInsetH
+                        var labelRightLimit = rightEdge
+                        val badgeText = entry.badgeText?.takeIf { it.isNotBlank() }
+                        if (badgeText != null) {
+                            g2.font = itemBadgeFont
+                            val bfm = g2.fontMetrics
+                            val bTextW = bfm.stringWidth(badgeText)
+                            val bPadH = 7
+                            val bW = bTextW + bPadH * 2
+                            val bH = 18
+                            val bX = rightEdge - bW
+                            val bY = row.rect.y + (row.rect.height - bH) / 2
+                            labelRightLimit = bX - 8
+
+                            val (bBg, bFg, bBorder) = resolveBadgePalette(entry.badgeTone, isDark, entry.enabled)
+                            val bShape = RoundRectangle2D.Double(bX.toDouble(), bY.toDouble(), bW.toDouble(), bH.toDouble(), 10.0, 10.0)
+                            g2.color = bBg
+                            g2.fill(bShape)
+                            if (bBorder != null) {
+                                g2.color = bBorder
+                                g2.stroke = BasicStroke(0.8f)
+                                g2.draw(bShape)
+                            }
+                            g2.color = bFg
+                            g2.drawString(badgeText, (bX + bPadH).toFloat(), centeredTextBaseline(bY, bH, bfm))
+                        }
+
+                        // 左侧矢量图标
+                        val iconColor = when {
+                            !entry.enabled -> textDisabled
+                            entry.danger -> dangerRed
+                            entry.icon == TrayMenuIcon.RECORDING_DOT -> Color(0xFF, 0x45, 0x3A)
+                            isActive -> iconActive
+                            else -> iconDefault
+                        }
+                        if (entry.icon != TrayMenuIcon.NONE) {
+                            val ix = halo + cardInsetH
+                            val iy = row.rect.y + (row.rect.height - iconBoxSize) / 2
+                            drawVectorIcon(g2, entry.icon, ix.toDouble(), iy.toDouble(), iconBoxSize.toDouble(), iconColor)
+                        }
+
+                        // 文本标签
                         g2.font = itemFont
                         val fm = g2.fontMetrics
-                        val baseY = row.rect.y + (row.rect.height + fm.ascent - fm.descent) / 2f
-                        g2.color = if (entry.danger) dangerRed else textPrimary
-                        g2.drawString(entry.label, (halo + cardInsetH).toFloat(), baseY)
+                        val textX = halo + cardInsetH + iconReserve
+                        val maxLabelW = (labelRightLimit - textX).coerceAtLeast(36)
+                        val labelStr = ellipsize(entry.label, fm, maxLabelW)
+                        g2.color = when {
+                            !entry.enabled -> textDisabled
+                            entry.danger -> dangerRed
+                            else -> textPrimary
+                        }
+                        g2.drawString(labelStr, textX.toFloat(), centeredTextBaseline(row.rect.y, row.rect.height, fm))
                     }
                 }
             }
+
+            // 4. 顶部 1px 内高光与清晰外描边
+            val oldClip = g2.clip
+            g2.clip = cardShape
+            g2.color = topSheen
+            g2.stroke = BasicStroke(1f)
+            g2.draw(Line2D.Double(cardX + 1.0, cardY + 1.0, cardX + cardW - 1.0, cardY + 1.0))
+            g2.clip = oldClip
 
             g2.color = cardBorder
             g2.stroke = BasicStroke(1f)
@@ -576,5 +1070,187 @@ internal class TrayMenuSurfacePanel(
         } finally {
             g2.dispose()
         }
+    }
+
+    private fun centeredTextBaseline(top: Int, height: Int, fm: FontMetrics): Float =
+        top + (height - fm.height) / 2f + fm.ascent - 0.5f
+
+    private fun ellipsize(text: String, fm: FontMetrics, maxWidth: Int): String {
+        if (fm.stringWidth(text) <= maxWidth) return text
+        val ellipsis = "…"
+        val ellW = fm.stringWidth(ellipsis)
+        if (maxWidth <= ellW) return ellipsis
+        var end = text.length
+        while (end > 1 && fm.stringWidth(text.substring(0, end)) + ellW > maxWidth) {
+            end--
+        }
+        return text.substring(0, end) + ellipsis
+    }
+
+    private fun resolveBadgePalette(
+        tone: TrayBadgeTone,
+        dark: Boolean,
+        enabled: Boolean,
+    ): Triple<Color, Color, Color?> {
+        if (!enabled) {
+            return Triple(
+                if (dark) Color(255, 255, 255, 10) else Color(0, 0, 0, 10),
+                if (dark) Color(0x63, 0x66, 0x75) else Color(0xA2, 0xA6, 0xB5),
+                null,
+            )
+        }
+        return when (tone) {
+            TrayBadgeTone.NEUTRAL -> Triple(
+                if (dark) Color(255, 255, 255, 16) else Color(0, 0, 0, 14),
+                if (dark) Color(0xB8, 0xBC, 0xCB) else Color(0x52, 0x55, 0x63),
+                if (dark) Color(255, 255, 255, 22) else Color(0, 0, 0, 18),
+            )
+            TrayBadgeTone.ACCENT -> Triple(
+                if (dark) Color(0x0A, 0x84, 0xFF, 36) else Color(0x00, 0x7A, 0xFF, 22),
+                if (dark) Color(0x64, 0xB5, 0xFF) else Color(0x00, 0x60, 0xD1),
+                if (dark) Color(0x0A, 0x84, 0xFF, 70) else Color(0x00, 0x7A, 0xFF, 52),
+            )
+            TrayBadgeTone.RECORDING -> Triple(
+                if (dark) Color(0xFF, 0x45, 0x3A, 38) else Color(0xEF, 0x44, 0x44, 22),
+                if (dark) Color(0xFF, 0x7A, 0x72) else Color(0xCC, 0x22, 0x22),
+                if (dark) Color(0xFF, 0x45, 0x3A, 74) else Color(0xEF, 0x44, 0x44, 54),
+            )
+            TrayBadgeTone.LIVE -> Triple(
+                if (dark) Color(0x30, 0xD1, 0x58, 34) else Color(0x24, 0x8A, 0x3D, 22),
+                if (dark) Color(0x5E, 0xE0, 0x7B) else Color(0x1B, 0x72, 0x31),
+                if (dark) Color(0x30, 0xD1, 0x58, 68) else Color(0x24, 0x8A, 0x3D, 50),
+            )
+            TrayBadgeTone.WARNING -> Triple(
+                if (dark) Color(0xFF, 0x9F, 0x0A, 36) else Color(0xD9, 0x77, 0x06, 22),
+                if (dark) Color(0xFF, 0xBD, 0x4A) else Color(0xB4, 0x53, 0x09),
+                if (dark) Color(0xFF, 0x9F, 0x0A, 72) else Color(0xD9, 0x77, 0x06, 52),
+            )
+        }
+    }
+
+    private fun blendTowardsWhite(c: Color, factor: Float): Color {
+        val r = (c.red + (255 - c.red) * factor).toInt().coerceIn(0, 255)
+        val g = (c.green + (255 - c.green) * factor).toInt().coerceIn(0, 255)
+        val b = (c.blue + (255 - c.blue) * factor).toInt().coerceIn(0, 255)
+        return Color(r, g, b)
+    }
+
+    private fun darkenColor(c: Color, factor: Float): Color {
+        val r = (c.red * (1f - factor)).toInt().coerceIn(0, 255)
+        val g = (c.green * (1f - factor)).toInt().coerceIn(0, 255)
+        val b = (c.blue * (1f - factor)).toInt().coerceIn(0, 255)
+        return Color(r, g, b)
+    }
+
+    /**
+     * 自绘高 DPI 锐利矢量图标（15x15 逻辑坐标系，零字体缺字风险）。
+     */
+    private fun drawVectorIcon(
+        g2: Graphics2D,
+        icon: TrayMenuIcon,
+        x: Double,
+        y: Double,
+        s: Double,
+        color: Color,
+    ) {
+        val prevStroke = g2.stroke
+        val prevColor = g2.color
+        g2.color = color
+        g2.stroke = BasicStroke(1.35f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+
+        when (icon) {
+            TrayMenuIcon.NONE -> Unit
+            TrayMenuIcon.WINDOW -> {
+                val pad = 1.4
+                g2.draw(RoundRectangle2D.Double(x + pad, y + pad + 0.6, s - pad * 2, s - pad * 2 - 1.2, 3.4, 3.4))
+                g2.draw(Line2D.Double(x + pad + 0.4, y + pad + 4.2, x + s - pad - 0.4, y + pad + 4.2))
+            }
+            TrayMenuIcon.MULTIVIEW -> {
+                val gap = 2.0
+                val cell = (s - 3.6 - gap) / 2.0
+                val ox = x + 1.8
+                val oy = y + 1.8
+                g2.draw(RoundRectangle2D.Double(ox, oy, cell, cell, 2.0, 2.0))
+                g2.draw(RoundRectangle2D.Double(ox + cell + gap, oy, cell, cell, 2.0, 2.0))
+                g2.draw(RoundRectangle2D.Double(ox, oy + cell + gap, cell, cell, 2.0, 2.0))
+                g2.draw(RoundRectangle2D.Double(ox + cell + gap, oy + cell + gap, cell, cell, 2.0, 2.0))
+            }
+            TrayMenuIcon.PAUSE -> {
+                g2.fill(RoundRectangle2D.Double(x + 3.4, y + 2.4, 2.8, s - 4.8, 1.8, 1.8))
+                g2.fill(RoundRectangle2D.Double(x + s - 6.2, y + 2.4, 2.8, s - 4.8, 1.8, 1.8))
+            }
+            TrayMenuIcon.PLAY -> {
+                val p = Path2D.Double()
+                p.moveTo(x + 4.0, y + 2.6)
+                p.lineTo(x + s - 2.6, y + s / 2.0)
+                p.lineTo(x + 4.0, y + s - 2.6)
+                p.closePath()
+                g2.fill(p)
+            }
+            TrayMenuIcon.REFRESH -> {
+                val pad = 2.0
+                val d = s - pad * 2
+                g2.draw(Arc2D.Double(x + pad, y + pad, d, d, 32.0, 285.0, Arc2D.OPEN))
+                val arrow = Path2D.Double()
+                arrow.moveTo(x + s - 4.2, y + 1.8)
+                arrow.lineTo(x + s - 1.6, y + 4.8)
+                arrow.lineTo(x + s - 5.2, y + 5.2)
+                g2.draw(arrow)
+            }
+            TrayMenuIcon.REPLAY -> {
+                val pad = 2.0
+                val d = s - pad * 2
+                g2.draw(Arc2D.Double(x + pad, y + pad, d, d, 145.0, -285.0, Arc2D.OPEN))
+                val arrow = Path2D.Double()
+                arrow.moveTo(x + 2.0, y + 2.2)
+                arrow.lineTo(x + 2.0, y + 5.6)
+                arrow.lineTo(x + 5.4, y + 5.6)
+                g2.draw(arrow)
+                g2.fill(Ellipse2D.Double(x + s / 2.0 - 1.6, y + s / 2.0 - 1.6, 3.2, 3.2))
+            }
+            TrayMenuIcon.RECORDING_DOT -> {
+                val cx = x + s / 2.0
+                val cy = y + s / 2.0
+                g2.color = Color(color.red, color.green, color.blue, 60)
+                g2.fill(Ellipse2D.Double(cx - 5.2, cy - 5.2, 10.4, 10.4))
+                g2.color = color
+                g2.fill(Ellipse2D.Double(cx - 3.0, cy - 3.0, 6.0, 6.0))
+            }
+            TrayMenuIcon.FOLDER -> {
+                val p = Path2D.Double()
+                p.moveTo(x + 1.6, y + 3.2)
+                p.lineTo(x + 5.6, y + 3.2)
+                p.lineTo(x + 7.2, y + 4.8)
+                p.lineTo(x + s - 1.6, y + 4.8)
+                p.lineTo(x + s - 1.6, y + s - 2.2)
+                p.lineTo(x + 1.6, y + s - 2.2)
+                p.closePath()
+                g2.draw(p)
+            }
+            TrayMenuIcon.SETTINGS -> {
+                // 双行滑块设置图标：15x15 小尺寸下辨识度远高于散射齿轮
+                val y1 = y + 4.5
+                val y2 = y + s - 4.5
+                val k1 = x + 5.2
+                val k2 = x + s - 5.2
+                val r = 2.0
+                g2.draw(Line2D.Double(x + 1.6, y1, k1 - r, y1))
+                g2.draw(Line2D.Double(k1 + r, y1, x + s - 1.6, y1))
+                g2.draw(Ellipse2D.Double(k1 - r, y1 - r, r * 2.0, r * 2.0))
+
+                g2.draw(Line2D.Double(x + 1.6, y2, k2 - r, y2))
+                g2.draw(Line2D.Double(k2 + r, y2, x + s - 1.6, y2))
+                g2.draw(Ellipse2D.Double(k2 - r, y2 - r, r * 2.0, r * 2.0))
+            }
+            TrayMenuIcon.POWER -> {
+                val pad = 2.0
+                val d = s - pad * 2
+                g2.draw(Arc2D.Double(x + pad, y + pad + 0.6, d, d, 130.0, 280.0, Arc2D.OPEN))
+                g2.draw(Line2D.Double(x + s / 2.0, y + 1.6, x + s / 2.0, y + s / 2.0))
+            }
+        }
+
+        g2.stroke = prevStroke
+        g2.color = prevColor
     }
 }

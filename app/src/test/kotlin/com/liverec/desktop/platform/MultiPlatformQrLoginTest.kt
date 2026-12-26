@@ -710,11 +710,30 @@ class MultiPlatformQrLoginTest {
             PlatformAuthRegistry.qrSupportedPlatforms,
         )
         assertEquals(
+            setOf(PlatformId.DOUYIN, PlatformId.XIAOHONGSHU),
+            PlatformAuthRegistry.browserLoginSupportedPlatforms,
+        )
+        assertEquals(
+            setOf(
+                PlatformId.BILIBILI,
+                PlatformId.DOUYU,
+                PlatformId.KUAISHOU,
+                PlatformId.HUYA,
+                PlatformId.DOUYIN,
+                PlatformId.XIAOHONGSHU,
+            ),
+            PlatformAuthRegistry.interactiveQrSupportedPlatforms,
+        )
+        assertEquals(
             setOf(PlatformId.BILIBILI, PlatformId.DOUYU, PlatformId.KUAISHOU, PlatformId.DOUYIN),
             PlatformAuthRegistry.qualityUnlockPlatforms,
         )
         assertFalse(PlatformAuthRegistry.specOf(PlatformId.DOUYIN)!!.supportsQrLogin)
         assertFalse(PlatformAuthRegistry.specOf(PlatformId.XIAOHONGSHU)!!.supportsQrLogin)
+        assertTrue(PlatformAuthRegistry.specOf(PlatformId.DOUYIN)!!.supportsBrowserLogin)
+        assertTrue(PlatformAuthRegistry.specOf(PlatformId.XIAOHONGSHU)!!.supportsBrowserLogin)
+        assertTrue(PlatformAuthRegistry.specOf(PlatformId.DOUYIN)!!.supportsInteractiveQrLogin)
+        assertTrue(PlatformAuthRegistry.specOf(PlatformId.XIAOHONGSHU)!!.supportsInteractiveQrLogin)
         PlatformAuthRegistry.entries.forEach { spec ->
             assertTrue(spec.supportsManualCookie)
             assertTrue(spec.webLoginUrl.startsWith("https://"))

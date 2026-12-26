@@ -7,6 +7,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.*
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
+import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.GlobalHotkeyManager
 import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.core.RemoteUpdateInfo
@@ -14,6 +15,7 @@ import com.liverec.desktop.data.Credentials
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.Phase
@@ -29,7 +31,11 @@ import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.MainWindow
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.ShowcaseWorkspace
+import com.liverec.desktop.ui.TrayBadgeTone
+import com.liverec.desktop.ui.TrayHeaderInfo
+import com.liverec.desktop.ui.TrayIconBadge
 import com.liverec.desktop.ui.TrayMenuEntry
+import com.liverec.desktop.ui.TrayMenuIcon
 import com.liverec.desktop.ui.alert.LiveAlertPopupManager
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.i18n.AppLanguage
@@ -39,6 +45,7 @@ import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.StatusColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -62,13 +69,30 @@ private data class TrayReplaySummary(
     val targetCapturing: Boolean,
 )
 
-private data class TraySnapshot(
-    val recordingCount: Int,
-    val replay: TrayReplaySummary,
-    val hotkeyStatus: HotkeyStatus,
-    val isMonitoring: Boolean,
+private data class TrayRecordingEntry(
+    val key: String,
+    val label: String,
+)
+
+private data class TrayMonitorCounts(
+    val totalStreamers: Int,
+    val liveStreamers: Int,
+)
+
+private data class TrayUiFlags(
     val isDark: Boolean,
     val language: AppLanguage,
+    val windowVisible: Boolean,
+    val multiViewPoppedOut: Boolean,
+)
+
+private data class TraySnapshot(
+    val activeRecordings: List<TrayRecordingEntry>,
+    val replay: TrayReplaySummary,
+    val monitorCounts: TrayMonitorCounts,
+    val hotkeyStatus: HotkeyStatus,
+    val isMonitoring: Boolean,
+    val ui: TrayUiFlags,
 )
 private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
@@ -100,6 +124,8 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     // 第一时间停止视频号监听并还原 Windows 系统代理，避免后续收尾遗留代理。
     runCatching { com.liverec.desktop.sniffer.ChannelsSnifferService.shutdownAndRestoreProxy() }
         .onFailure { AppLog.w(TAG, "退出时还原系统代理失败：${it.message}", it) }
+    runCatching { com.liverec.desktop.platform.BrowserCookieLoginClient.shutdownAll() }
+        .onFailure { AppLog.w(TAG, "退出时关闭独立登录窗口失败：${it.message}", it) }
     runCatching { hotkeyManager.close() }
         .onFailure { AppLog.w(TAG, "关闭全局快捷键失败：${it.message}", it) }
     runCatching {
@@ -295,6 +321,7 @@ fun main(args: Array<String>) {
         com.liverec.desktop.editing.sweepCopies(
             com.liverec.desktop.editing.EditingStorage.projectsRoot(recRoot),
         )
+        runCatching { com.liverec.desktop.platform.BrowserCookieLoginClient.cleanupStaleProfiles() }
     }, "liverec-startup-sweep").apply {
         isDaemon = true
         start()
@@ -337,6 +364,7 @@ fun main(args: Array<String>) {
         var isExiting by remember { mutableStateOf(false) }
         var bringToFrontNonce by remember { mutableStateOf(0) }
         var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
+        var multiViewPopoutWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
         // AGENTS.md 要求最小 980x640 dp；本机 150% 缩放下即 1470x960 px，屏幕 1707x1067 能放下。
         val windowState = rememberWindowState(
@@ -354,6 +382,27 @@ fun main(args: Array<String>) {
             }
         })
         val activateMainWindow = remember { { latestActivateMainWindow() } }
+
+        val latestHideMainWindow by rememberUpdatedState<() -> Unit>({
+            if (!isExiting) {
+                com.liverec.desktop.sniffer.ChannelsSnifferService.stopListening()
+                isOpen = false
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+        })
+        val hideMainWindow = remember { { latestHideMainWindow() } }
+
+        val windowVisibleFlow = remember { MutableStateFlow(!startMinimized) }
+        LaunchedEffect(isOpen, windowState.isMinimized) {
+            windowVisibleFlow.value = isOpen && !windowState.isMinimized
+        }
+
+        val navigateToMainTab = remember {
+            { tab: NavItem ->
+                activateMainWindow()
+                SwingUtilities.invokeLater { onNavRequested?.invoke(tab) }
+            }
+        }
 
         // 应用顶层只订阅主题模式与界面语言，避免录制/回放高频状态发射触发根部重组。
         val themeMode by remember {
@@ -469,8 +518,11 @@ fun main(args: Array<String>) {
 
         // 托盘状态在后台流里派生去重后直接更新，不在 application {} 顶层收集高频会话流。
         LaunchedEffect(awtTray, hotkeyManager) {
-            val recordingCountFlow = RecordingController.sessions
-                .map { list -> list.count { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING } }
+            val activeRecordingsFlow = RecordingController.sessions
+                .map { list ->
+                    list.filter { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
+                        .map { TrayRecordingEntry(it.key, it.label) }
+                }
                 .distinctUntilChanged()
             val forwardCaptureFlow = MonitorHost.config
                 .map { it.replayHotkeyAction == ReplayHotkeyAction.FORWARD_CAPTURE }
@@ -493,40 +545,81 @@ fun main(args: Array<String>) {
                     targetCapturing = targetCapturing,
                 )
             }.distinctUntilChanged()
-            val themeAndLangFlow = MonitorHost.config
-                .map { (it.themeMode != "light") to AppLanguage.fromCode(it.appLanguage) }
+            val monitorCountsFlow = combine(MonitorHost.streamers, MonitorHost.statuses) { streamers, statuses ->
+                val live = streamers.count { streamer ->
+                    val phase = statuses[streamer.id]?.phase
+                    phase == MonitorPhase.RECORDING ||
+                        phase == MonitorPhase.REPLAY_BUFFERING ||
+                        phase == MonitorPhase.WATCH_ONLY ||
+                        phase == MonitorPhase.QUEUED
+                }
+                TrayMonitorCounts(totalStreamers = streamers.size, liveStreamers = live)
+            }.distinctUntilChanged()
+            val multiViewPoppedFlow = com.liverec.desktop.multiview.MultiViewController.state
+                .map { it.poppedOut }
                 .distinctUntilChanged()
-
-            combine(
-                recordingCountFlow,
-                replaySummaryFlow,
-                hotkeyManager.status,
-                MonitorHost.running,
-                themeAndLangFlow,
-            ) { recordingCount, replay, hotkeyStatus, isMonitoring, (isDark, lang) ->
-                TraySnapshot(
-                    recordingCount = recordingCount,
-                    replay = replay,
-                    hotkeyStatus = hotkeyStatus,
-                    isMonitoring = isMonitoring,
+            val uiFlagsFlow = combine(
+                MonitorHost.config.map { (it.themeMode != "light") to AppLanguage.fromCode(it.appLanguage) }.distinctUntilChanged(),
+                windowVisibleFlow,
+                multiViewPoppedFlow,
+            ) { (isDark, lang), visible, mvPopped ->
+                TrayUiFlags(
                     isDark = isDark,
                     language = lang,
+                    windowVisible = visible,
+                    multiViewPoppedOut = mvPopped,
+                )
+            }.distinctUntilChanged()
+
+            combine(
+                activeRecordingsFlow,
+                replaySummaryFlow,
+                monitorCountsFlow,
+                combine(hotkeyManager.status, MonitorHost.running) { hk, running -> hk to running }.distinctUntilChanged(),
+                uiFlagsFlow,
+            ) { activeRecs, replay, counts, (hotkeyStatus, isMonitoring), ui ->
+                TraySnapshot(
+                    activeRecordings = activeRecs,
+                    replay = replay,
+                    monitorCounts = counts,
+                    hotkeyStatus = hotkeyStatus,
+                    isMonitoring = isMonitoring,
+                    ui = ui,
                 )
             }.distinctUntilChanged().collect { snapshot ->
                 if (isExiting || shutdownExecuted.get()) return@collect
-                val lang = snapshot.language
-                val recordingCount = snapshot.recordingCount
+                val lang = snapshot.ui.language
+                val activeRecs = snapshot.activeRecordings
+                val recordingCount = activeRecs.size
                 val replayTargets = snapshot.replay.targets
                 val replayCount = replayTargets.size
                 val isMonitoring = snapshot.isMonitoring
                 val isForwardCapture = snapshot.replay.isForwardCapture
                 val targetCapturing = snapshot.replay.targetCapturing
-                val trayStatusText = when {
-                    recordingCount > 0 && replayCount > 0 -> I18nCatalog.format(lang, "录制 {0} 路 · 回放 {1} 路", recordingCount, replayCount)
-                    recordingCount > 0 -> I18nCatalog.format(lang, "正在录制 · {0} 路", recordingCount)
-                    replayCount > 0 -> I18nCatalog.format(lang, "回放缓冲 · {0} 路", replayCount)
-                    isMonitoring -> I18nCatalog.tr(lang, "自动调度中 · 待机")
-                    else -> I18nCatalog.tr(lang, "调度已暂停")
+                val totalStreamers = snapshot.monitorCounts.totalStreamers
+                val liveStreamers = snapshot.monitorCounts.liveStreamers
+
+                val statusBadge = when {
+                    recordingCount > 0 -> I18nCatalog.format(lang, "录制 {0} 路", recordingCount)
+                    replayCount > 0 -> I18nCatalog.format(lang, "回放 {0} 路", replayCount)
+                    isMonitoring -> I18nCatalog.tr(lang, "监控中")
+                    else -> I18nCatalog.tr(lang, "已暂停")
+                }
+                val traySubtitle = when {
+                    recordingCount > 0 && replayCount > 0 ->
+                        I18nCatalog.format(lang, "录制 {0} 路 · 回放 {1} 路", recordingCount, replayCount)
+                    recordingCount > 0 ->
+                        I18nCatalog.format(lang, "正在录制 · {0} 路", recordingCount)
+                    replayCount > 0 ->
+                        I18nCatalog.format(lang, "回放缓冲 · {0} 路", replayCount)
+                    isMonitoring && totalStreamers > 0 && liveStreamers > 0 ->
+                        I18nCatalog.format(lang, "监控 {0} 位主播 · {1} 位在线", totalStreamers, liveStreamers)
+                    isMonitoring && totalStreamers > 0 ->
+                        I18nCatalog.format(lang, "监控 {0} 位主播 · 待机", totalStreamers)
+                    isMonitoring ->
+                        I18nCatalog.tr(lang, "自动调度中 · 待机")
+                    else ->
+                        I18nCatalog.tr(lang, "调度已暂停")
                 }
                 val trayStatusColor = when {
                     recordingCount > 0 -> java.awt.Color(StatusColors.Recording.toArgb(), true)
@@ -534,17 +627,97 @@ fun main(args: Array<String>) {
                     isMonitoring -> java.awt.Color(0x24, 0x8A, 0x3D)
                     else -> java.awt.Color(StatusColors.Offline.toArgb(), true)
                 }
+                val iconBadge = when {
+                    recordingCount > 0 -> TrayIconBadge.RECORDING
+                    replayCount > 0 -> TrayIconBadge.REPLAY
+                    !isMonitoring -> TrayIconBadge.PAUSED
+                    else -> TrayIconBadge.NONE
+                }
                 val hotkeyLabel = (snapshot.hotkeyStatus as? HotkeyStatus.Registered)?.spec?.displayText
-                awtTray.update(
-                    tooltip = I18nCatalog.format(lang, "西瓜录制 MeloCap · {0}", trayStatusText),
-                    statusText = trayStatusText,
+                val header = TrayHeaderInfo(
+                    appName = I18nCatalog.tr(lang, "西瓜录制"),
+                    subtitle = traySubtitle,
+                    statusBadge = statusBadge,
                     statusColor = trayStatusColor,
-                    isDark = snapshot.isDark,
+                )
+
+                awtTray.update(
+                    tooltip = I18nCatalog.format(lang, "西瓜录制 MeloCap · {0}", traySubtitle),
+                    header = header,
+                    isDark = snapshot.ui.isDark,
+                    iconBadge = iconBadge,
                     items = buildList {
-                        add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "显示主窗口"), onClick = activateMainWindow))
-                        add(TrayMenuEntry.Action(if (isMonitoring) I18nCatalog.tr(lang, "暂停监控") else I18nCatalog.tr(lang, "启动监控")) {
-                            if (isMonitoring) MonitorHost.stop() else MonitorHost.start()
-                        })
+                        if (activeRecs.isNotEmpty()) {
+                            add(TrayMenuEntry.SectionHeader(I18nCatalog.format(lang, "正在录制 ({0})", activeRecs.size)))
+                            activeRecs.take(3).forEach { rec ->
+                                add(
+                                    TrayMenuEntry.Action(
+                                        label = rec.label,
+                                        icon = TrayMenuIcon.RECORDING_DOT,
+                                        badgeText = I18nCatalog.tr(lang, "查看"),
+                                        badgeTone = TrayBadgeTone.RECORDING,
+                                        onClick = { navigateToMainTab(NavItem.MONITOR) },
+                                    ),
+                                )
+                            }
+                            if (activeRecs.size > 3) {
+                                add(
+                                    TrayMenuEntry.Action(
+                                        label = I18nCatalog.format(lang, "还有 {0} 路正在录制…", activeRecs.size - 3),
+                                        icon = TrayMenuIcon.RECORDING_DOT,
+                                        onClick = { navigateToMainTab(NavItem.MONITOR) },
+                                    ),
+                                )
+                            }
+                            add(TrayMenuEntry.Separator)
+                        }
+
+                        add(
+                            TrayMenuEntry.Action(
+                                label = if (snapshot.ui.windowVisible) {
+                                    I18nCatalog.tr(lang, "隐藏到托盘")
+                                } else {
+                                    I18nCatalog.tr(lang, "显示主窗口")
+                                },
+                                icon = TrayMenuIcon.WINDOW,
+                                onClick = if (snapshot.ui.windowVisible) hideMainWindow else activateMainWindow,
+                            ),
+                        )
+                        add(
+                            TrayMenuEntry.Action(
+                                label = I18nCatalog.tr(lang, "多画面监控室"),
+                                icon = TrayMenuIcon.MULTIVIEW,
+                                badgeText = if (snapshot.ui.multiViewPoppedOut) I18nCatalog.tr(lang, "独立窗") else null,
+                                badgeTone = TrayBadgeTone.ACCENT,
+                                onClick = {
+                                    val popout = multiViewPopoutWindowRef
+                                    if (com.liverec.desktop.multiview.MultiViewController.state.value.poppedOut && popout != null) {
+                                        bringFrameToFront(popout)
+                                    } else {
+                                        navigateToMainTab(NavItem.MULTIVIEW)
+                                    }
+                                },
+                            ),
+                        )
+                        add(
+                            TrayMenuEntry.Action(
+                                label = if (isMonitoring) I18nCatalog.tr(lang, "暂停监控") else I18nCatalog.tr(lang, "启动监控"),
+                                icon = if (isMonitoring) TrayMenuIcon.PAUSE else TrayMenuIcon.PLAY,
+                                badgeText = if (isMonitoring) I18nCatalog.tr(lang, "运行中") else I18nCatalog.tr(lang, "已暂停"),
+                                badgeTone = if (isMonitoring) TrayBadgeTone.LIVE else TrayBadgeTone.NEUTRAL,
+                                onClick = { if (isMonitoring) MonitorHost.stop() else MonitorHost.start() },
+                            ),
+                        )
+                        add(
+                            TrayMenuEntry.Action(
+                                label = I18nCatalog.tr(lang, "立即检测全部主播"),
+                                icon = TrayMenuIcon.REFRESH,
+                                badgeText = if (totalStreamers > 0) "$totalStreamers" else null,
+                                enabled = totalStreamers > 0,
+                                onClick = { MonitorHost.streamers.value.forEach { MonitorHost.checkNow(it.id) } },
+                            ),
+                        )
+
                         if (replayCount > 0) {
                             add(TrayMenuEntry.Separator)
                             val actionTitle = when {
@@ -552,23 +725,62 @@ fun main(args: Array<String>) {
                                 isForwardCapture -> I18nCatalog.tr(lang, "前瞻抓拍即时回放")
                                 else -> I18nCatalog.tr(lang, "保存即时回放")
                             }
-                            val saveLabel = hotkeyLabel?.let { "$actionTitle ($it)" } ?: actionTitle
-                            add(TrayMenuEntry.Action(saveLabel) {
-                                ReplayController.saveActiveTargetReplay(viaHotkey = false)
-                            })
+                            add(
+                                TrayMenuEntry.Action(
+                                    label = actionTitle,
+                                    icon = TrayMenuIcon.REPLAY,
+                                    badgeText = hotkeyLabel,
+                                    badgeTone = TrayBadgeTone.ACCENT,
+                                    onClick = { ReplayController.saveActiveTargetReplay(viaHotkey = false) },
+                                ),
+                            )
                             if (replayCount >= 2) {
-                                replayTargets.forEach { (key, label) ->
-                                    add(TrayMenuEntry.Action(I18nCatalog.format(lang, "保存回放：{0}", label)) {
-                                        ReplayController.saveReplay(key, viaHotkey = false)
-                                    })
+                                replayTargets.take(3).forEach { (key, label) ->
+                                    add(
+                                        TrayMenuEntry.Action(
+                                            label = I18nCatalog.format(lang, "保存回放：{0}", label),
+                                            icon = TrayMenuIcon.REPLAY,
+                                            onClick = { ReplayController.saveReplay(key, viaHotkey = false) },
+                                        ),
+                                    )
                                 }
-                                add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "保存全部回放")) {
-                                    ReplayController.saveAllReplays(viaHotkey = false)
-                                })
+                                add(
+                                    TrayMenuEntry.Action(
+                                        label = I18nCatalog.tr(lang, "保存全部回放"),
+                                        icon = TrayMenuIcon.REPLAY,
+                                        badgeText = if (replayCount > 3) "$replayCount" else null,
+                                        onClick = { ReplayController.saveAllReplays(viaHotkey = false) },
+                                    ),
+                                )
                             }
                         }
+
                         add(TrayMenuEntry.Separator)
-                        add(TrayMenuEntry.Action(I18nCatalog.tr(lang, "退出程序"), danger = true, onClick = requestExit))
+                        add(
+                            TrayMenuEntry.Action(
+                                label = I18nCatalog.tr(lang, "打开录制目录"),
+                                icon = TrayMenuIcon.FOLDER,
+                                onClick = { DesktopUtils.openDirectory(RecordingStorage.root(), createIfMissing = true) },
+                            ),
+                        )
+                        add(
+                            TrayMenuEntry.Action(
+                                label = I18nCatalog.tr(lang, "打开设置"),
+                                icon = TrayMenuIcon.SETTINGS,
+                                onClick = { navigateToMainTab(NavItem.SETTINGS) },
+                            ),
+                        )
+                        add(TrayMenuEntry.Separator)
+                        add(
+                            TrayMenuEntry.Action(
+                                label = I18nCatalog.tr(lang, "退出程序"),
+                                icon = TrayMenuIcon.POWER,
+                                badgeText = if (recordingCount > 0) I18nCatalog.format(lang, "含 {0} 路录制", recordingCount) else null,
+                                badgeTone = TrayBadgeTone.WARNING,
+                                danger = true,
+                                onClick = requestExit,
+                            ),
+                        )
                     },
                 )
             }
@@ -750,6 +962,10 @@ fun main(args: Array<String>) {
             ) {
                 LaunchedEffect(window) {
                     window.minimumSize = java.awt.Dimension(760, 480)
+                }
+                DisposableEffect(window) {
+                    multiViewPopoutWindowRef = window
+                    onDispose { if (multiViewPopoutWindowRef === window) multiViewPopoutWindowRef = null }
                 }
                 val popoutDark = themeMode != "light"
                 LaunchedEffect(popoutDark) {

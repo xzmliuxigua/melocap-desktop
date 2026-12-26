@@ -356,5 +356,22 @@
   "直播中": "EN DIRECT",
   "主播上墙": "Chaînes",
   "主窗口已自动暂停重复解码，关闭独立窗口或点击下方按钮即可召回主界面。": "Le décodage dans la fenêtre principale est en pause. Fermez la fenêtre détachée ou cliquez ci-dessous pour la rappeler.",
-  "自动补入": "Remplissage auto"
+  "自动补入": "Remplissage auto",
+  "西瓜录制": "MeloCap",
+  "录制 {0} 路": "Enreg. {0}",
+  "回放 {0} 路": "Replay {0}",
+  "监控中": "Actif",
+  "监控 {0} 位主播 · {1} 位在线": "{0} suivis · {1} en direct",
+  "监控 {0} 位主播 · 待机": "{0} suivis · En veille",
+  "正在录制 ({0})": "Enregistrement ({0})",
+  "查看": "Voir",
+  "还有 {0} 路正在录制…": "{0} autres en cours…",
+  "隐藏到托盘": "Réduire dans la barre",
+  "多画面监控室": "Studio Multi-vue",
+  "独立窗": "Détachée",
+  "运行中": "Actif",
+  "立即检测全部主播": "Vérifier tous les streamers",
+  "打开录制目录": "Ouvrir le dossier d'enregistrement",
+  "打开设置": "Ouvrir les paramètres",
+  "含 {0} 路录制": "{0} en cours"
 }

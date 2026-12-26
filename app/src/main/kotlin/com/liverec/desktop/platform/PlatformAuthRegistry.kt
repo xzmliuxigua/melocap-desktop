@@ -9,6 +9,7 @@ import com.liverec.desktop.platform.kuaishou.KuaishouQrLogin
  * 单个直播平台的认证能力规格（单一事实源）。
  *
  * - [qrClientFactory] 非空表示支持应用内原生纯 HTTP 扫码登录；
+ * - [browserLoginSpec] 非空表示支持拉起独立官方窗口扫码登录并自动回传 Cookie；
  * - [supportsManualCookie] 表示支持手动粘贴 Cookie；
  * - [webLoginUrl] 用于引导用户一键打开官方网页登录页；
  * - [unlocksHigherQuality] 供 `QualityProbe` 统一判断未登录降档是否提示前往系统设置登录。
@@ -16,12 +17,15 @@ import com.liverec.desktop.platform.kuaishou.KuaishouQrLogin
 data class PlatformAuthSpec(
     val platform: PlatformId,
     val qrClientFactory: (() -> QrLoginClient)? = null,
+    val browserLoginSpec: BrowserLoginSpec? = null,
     val supportsManualCookie: Boolean = true,
     val webLoginUrl: String,
     val unlocksHigherQuality: Boolean,
     val cookieFieldsHint: String,
 ) {
     val supportsQrLogin: Boolean get() = qrClientFactory != null
+    val supportsBrowserLogin: Boolean get() = browserLoginSpec != null
+    val supportsInteractiveQrLogin: Boolean get() = supportsQrLogin || supportsBrowserLogin
 }
 
 /**
@@ -67,6 +71,7 @@ object PlatformAuthRegistry {
         PlatformAuthSpec(
             platform = PlatformId.DOUYIN,
             qrClientFactory = null,
+            browserLoginSpec = BrowserLoginSpecs.DOUYIN,
             supportsManualCookie = true,
             webLoginUrl = "https://live.douyin.com/",
             unlocksHigherQuality = true,
@@ -75,6 +80,7 @@ object PlatformAuthRegistry {
         PlatformAuthSpec(
             platform = PlatformId.XIAOHONGSHU,
             qrClientFactory = null,
+            browserLoginSpec = BrowserLoginSpecs.XIAOHONGSHU,
             supportsManualCookie = true,
             webLoginUrl = "https://www.xiaohongshu.com/",
             unlocksHigherQuality = false,
@@ -88,6 +94,12 @@ object PlatformAuthRegistry {
 
     val qrSupportedPlatforms: Set<PlatformId> =
         entries.filter { it.supportsQrLogin }.mapTo(LinkedHashSet()) { it.platform }
+
+    val browserLoginSupportedPlatforms: Set<PlatformId> =
+        entries.filter { it.supportsBrowserLogin }.mapTo(LinkedHashSet()) { it.platform }
+
+    val interactiveQrSupportedPlatforms: Set<PlatformId> =
+        entries.filter { it.supportsInteractiveQrLogin }.mapTo(LinkedHashSet()) { it.platform }
 
     val qualityUnlockPlatforms: Set<PlatformId> =
         entries.filter { it.unlocksHigherQuality }.mapTo(LinkedHashSet()) { it.platform }
