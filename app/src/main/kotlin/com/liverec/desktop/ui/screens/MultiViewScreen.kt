@@ -3,6 +3,8 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
@@ -12,24 +14,38 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -37,9 +53,18 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -50,6 +75,8 @@ import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewQualityPreset
+import com.liverec.desktop.data.MultiViewScaleMode
+import com.liverec.desktop.data.MultiViewScenePreset
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
@@ -79,15 +106,18 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MultiViewScreen(
     isPopoutWindow: Boolean = false,
     hostVisible: Boolean = true,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: (() -> Unit)? = null,
     onDockToMain: () -> Unit = { MultiViewController.setPoppedOut(false) },
 ) {
     val language = LocalAppLanguage.current
@@ -99,10 +129,54 @@ fun MultiViewScreen(
     val directory by RoomDirectory.entries.collectAsState()
     val scope = rememberCoroutineScope()
 
+    val modalBlurTracker = LocalModalBlurTracker.current
     var drawerOpen by remember { mutableStateOf(false) }
     var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var showSaveSceneDialog by remember { mutableStateOf(false) }
+    var scenesMenuOpen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    var fullscreenBarRevealed by remember { mutableStateOf(false) }
+    var pointerInTopTrigger by remember { mutableStateOf(false) }
+    var pointerInTopBar by remember { mutableStateOf(false) }
     val rootFocusRequester = remember { FocusRequester() }
+
+    // 鼠标拖拽换格状态
+    val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
+    var draggingFromSlot by remember { mutableStateOf<Int?>(null) }
+    var dragHoverSlot by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(mvState.layout, mvState.focusedSlotIndex) {
+        draggingFromSlot = null
+        dragHoverSlot = null
+    }
+
+    // 真全屏状态切换时重置顶栏展开与悬停标志，杜绝重进全屏顶栏卡死常显
+    LaunchedEffect(isFullscreen) {
+        fullscreenBarRevealed = false
+        pointerInTopTrigger = false
+        pointerInTopBar = false
+        scenesMenuOpen = false
+    }
+    val holdTopBarOpen = scenesMenuOpen || showSaveSceneDialog || pickerSlotIndex != null
+    LaunchedEffect(isFullscreen, pointerInTopTrigger, pointerInTopBar, holdTopBarOpen) {
+        if (!isFullscreen) {
+            fullscreenBarRevealed = false
+        } else if (pointerInTopTrigger || pointerInTopBar || holdTopBarOpen) {
+            fullscreenBarRevealed = true
+        } else {
+            delay(320L)
+            fullscreenBarRevealed = false
+        }
+    }
+
+    // 滚轮音量瞬态浮层（slotIndex to percent）
+    var wheelVolumeHud by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    LaunchedEffect(wheelVolumeHud) {
+        if (wheelVolumeHud != null) {
+            delay(1_000L)
+            wheelVolumeHud = null
+        }
+    }
 
     if (!isPopoutWindow) {
         LaunchedEffect(hostVisible) {
@@ -133,8 +207,15 @@ fun MultiViewScreen(
         }
     }
 
-    LaunchedEffect(mvState.focusedSlotIndex) {
-        if (mvState.focusedSlotIndex != null) {
+    LaunchedEffect(
+        mvState.focusedSlotIndex,
+        isFullscreen,
+        drawerOpen,
+        pickerSlotIndex,
+        showSaveSceneDialog,
+        hostVisible,
+    ) {
+        if (hostVisible && !drawerOpen && pickerSlotIndex == null && !showSaveSceneDialog) {
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
@@ -267,6 +348,12 @@ fun MultiViewScreen(
         ReplayController.saveReplay(replay.key, viaHotkey = false)
     }
 
+    fun activeControlStreamer(): Streamer? {
+        val targetSlot = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+        val sid = mvState.tiles.getOrNull(targetSlot)?.streamerId ?: return null
+        return streamerById[sid]
+    }
+
     if (!isPopoutWindow && mvState.poppedOut) {
         Box(
             modifier = Modifier
@@ -283,7 +370,7 @@ fun MultiViewScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.OpenInNew,
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                     contentDescription = null,
                     tint = AppleColors.Accent,
                     modifier = Modifier.size(32.dp),
@@ -300,7 +387,7 @@ fun MultiViewScreen(
                     color = AppleColors.LabelSecondary,
                 )
                 DesktopPrimaryButton(onClick = { MultiViewController.setPoppedOut(false) }) {
-                    Icon(Icons.Default.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Icon(Icons.AutoMirrored.Filled.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(tr("召回到主窗口"))
                 }
@@ -309,58 +396,140 @@ fun MultiViewScreen(
         return
     }
 
+    val hasModalOpen = pickerSlotIndex != null ||
+        showSaveSceneDialog ||
+        scenesMenuOpen ||
+        modalBlurTracker.activeCount > 0
+    val allowSingleKeyShortcuts = hostVisible && !drawerOpen && !hasModalOpen
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AppleColors.WindowBackground)
+            .background(Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && mvState.focusedSlotIndex != null) {
-                    MultiViewController.clearFocusSlot()
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (!hostVisible || hasModalOpen) return@onPreviewKeyEvent false
+                if (event.key == Key.F11 && onToggleFullscreen != null) {
+                    onToggleFullscreen()
+                    return@onPreviewKeyEvent true
+                }
+                if (!allowSingleKeyShortcuts) return@onPreviewKeyEvent false
+                if (event.key == Key.Escape) {
+                    if (mvState.focusedSlotIndex != null) {
+                        MultiViewController.clearFocusSlot()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (isFullscreen && onToggleFullscreen != null) {
+                        onToggleFullscreen()
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) {
+                    return@onPreviewKeyEvent false
+                }
+                val digitSlot = when (event.key) {
+                    Key.One -> 0
+                    Key.Two -> 1
+                    Key.Three -> 2
+                    Key.Four -> 3
+                    Key.Five -> 4
+                    Key.Six -> 5
+                    Key.Seven -> 6
+                    Key.Eight -> 7
+                    Key.Nine -> 8
+                    else -> -1
+                }
+                if (digitSlot in 0 until mvState.layout.slotCount) {
+                    MultiViewController.selectAudioSlot(digitSlot)
+                    return@onPreviewKeyEvent true
+                }
+                when (event.key) {
+                    Key.M -> {
+                        MultiViewController.toggleGlobalMute()
+                        true
+                    }
+                    Key.F -> {
+                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        if (mvState.tiles.getOrNull(target)?.streamerId != null) {
+                            MultiViewController.toggleFocusSlot(target)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.R -> {
+                        activeControlStreamer()?.let { toggleRecord(it); true } ?: false
+                    }
+                    Key.B -> {
+                        activeControlStreamer()?.let { addLiveMarker(it); true } ?: false
+                    }
+                    else -> false
+                }
+            }
+            .onKeyEvent { event ->
+                // 冒泡阶段兜底：侧栏抽屉打开时先让搜索框/输入法消费 Esc，未消费再收起抽屉
+                if (event.type == KeyEventType.KeyDown &&
+                    event.key == Key.Escape &&
+                    hostVisible &&
+                    !hasModalOpen &&
+                    drawerOpen
+                ) {
+                    drawerOpen = false
                     true
                 } else {
                     false
                 }
             },
     ) {
+        val showToolbar = !isFullscreen || fullscreenBarRevealed
+
         Column(modifier = Modifier.fillMaxSize()) {
-            MultiViewToolbar(
-                layout = mvState.layout,
-                qualityPreset = mvState.qualityPreset,
-                autoFillLive = mvState.autoFillLive,
-                soloMode = mvState.soloMode,
-                globalMuted = mvState.globalMuted,
-                liveCount = liveCount,
-                drawerOpen = drawerOpen,
-                isPopoutWindow = isPopoutWindow,
-                focusedSlotIndex = mvState.focusedSlotIndex,
-                onSelectLayout = MultiViewController::setLayout,
-                onSelectQuality = MultiViewController::setQualityPreset,
-                onFillLive = {
-                    val added = MultiViewController.fillLiveStreamers()
-                    feedback = if (added > 0) {
-                        FeedbackMessage(
-                            DesktopFeedbackTone.Success,
-                            I18nCatalog.format(language, "已填入 {0} 位在播主播", added),
-                        )
-                    } else {
-                        FeedbackMessage(
-                            DesktopFeedbackTone.Info,
-                            I18nCatalog.tr(language, "没有更多可填入空位的在播主播"),
-                        )
-                    }
-                },
-                onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
-                onSetSoloMode = MultiViewController::setSoloMode,
-                onToggleGlobalMute = MultiViewController::toggleGlobalMute,
-                onToggleDrawer = { drawerOpen = !drawerOpen },
-                onClearAll = MultiViewController::clearAllSlots,
-                onTogglePopout = {
-                    if (isPopoutWindow) onDockToMain() else MultiViewController.setPoppedOut(true)
-                },
-                onExitFocus = MultiViewController::clearFocusSlot,
-            )
+            if (!isFullscreen) {
+                BroadcastToolbar(
+                    mvState = mvState,
+                    liveCount = liveCount,
+                    drawerOpen = drawerOpen,
+                    scenesMenuOpen = scenesMenuOpen,
+                    onScenesMenuOpenChange = { scenesMenuOpen = it },
+                    isPopoutWindow = isPopoutWindow,
+                    isFullscreen = false,
+                    onSelectLayout = MultiViewController::setLayout,
+                    onSelectQuality = MultiViewController::setQualityPreset,
+                    onToggleScaleMode = {
+                        val next = if (mvState.scaleMode == MultiViewScaleMode.FIT) MultiViewScaleMode.COVER else MultiViewScaleMode.FIT
+                        MultiViewController.setScaleMode(next)
+                    },
+                    onFillLive = {
+                        val added = MultiViewController.fillLiveStreamers()
+                        feedback = if (added > 0) {
+                            FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已填入 {0} 位在播主播", added))
+                        } else {
+                            FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "没有更多可填入空位的在播主播"))
+                        }
+                    },
+                    onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
+                    onSetSoloMode = MultiViewController::setSoloMode,
+                    onToggleGlobalMute = MultiViewController::toggleGlobalMute,
+                    onToggleDrawer = { drawerOpen = !drawerOpen },
+                    onClearAll = MultiViewController::clearAllSlots,
+                    onOpenSaveScene = { showSaveSceneDialog = true },
+                    onApplyScene = { scene ->
+                        if (MultiViewController.applyScene(scene.id)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已切换场景：{0}", scene.name))
+                        }
+                    },
+                    onDeleteScene = MultiViewController::deleteScene,
+                    onToggleAlwaysOnTop = { MultiViewController.setPopoutAlwaysOnTop(!mvState.popoutAlwaysOnTop) },
+                    onToggleFullscreen = onToggleFullscreen,
+                    onTogglePopout = {
+                        if (isPopoutWindow) onDockToMain() else MultiViewController.setPoppedOut(true)
+                    },
+                    onExitFocus = MultiViewController::clearFocusSlot,
+                )
+            }
 
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Box(
@@ -368,7 +537,7 @@ fun MultiViewScreen(
                         .weight(1f)
                         .fillMaxHeight()
                         .background(Color.Black)
-                        .padding(6.dp),
+                        .padding(if (isFullscreen) 4.dp else 6.dp),
                 ) {
                     val focusedIdx = mvState.focusedSlotIndex
                     if (focusedIdx != null && focusedIdx in mvState.tiles.indices) {
@@ -382,10 +551,24 @@ fun MultiViewScreen(
                             avatarUrl = s?.let { directory[it.sessionKey]?.avatarUrl },
                             slotCount = mvState.layout.slotCount,
                             isFocused = true,
+                            isDraggingSource = false,
+                            isDragTarget = false,
+                            wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == focusedIdx }?.second,
+                            onBoundsChanged = { slotBounds[focusedIdx] = it },
+                            onDragStart = {},
+                            onDragPosition = {},
+                            onDragFinish = {},
+                            onDragCancel = {},
+                            onWheelVolumeDelta = { delta ->
+                                MultiViewController.adjustSlotVolumeBy(focusedIdx, delta)?.let { next ->
+                                    wheelVolumeHud = focusedIdx to (next * 100f).roundToInt()
+                                }
+                            },
                             onPickStreamer = { pickerSlotIndex = focusedIdx },
                             onSelectAudio = { MultiViewController.selectAudioSlot(focusedIdx) },
                             onVolumeChange = { MultiViewController.setSlotVolume(focusedIdx, it, persist = false) },
                             onVolumeCommit = { MultiViewController.commitSlotVolume() },
+                            onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(focusedIdx) },
                             onToggleFocus = { MultiViewController.clearFocusSlot() },
                             onPromoteToHero = { MultiViewController.swapSlots(focusedIdx, 0) },
                             onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(focusedIdx) },
@@ -412,10 +595,45 @@ fun MultiViewScreen(
                                 avatarUrl = s?.let { directory[it.sessionKey]?.avatarUrl },
                                 slotCount = mvState.layout.slotCount,
                                 isFocused = false,
+                                isDraggingSource = draggingFromSlot == slotIdx,
+                                isDragTarget = draggingFromSlot != null && draggingFromSlot != slotIdx && dragHoverSlot == slotIdx,
+                                wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == slotIdx }?.second,
+                                onBoundsChanged = { slotBounds[slotIdx] = it },
+                                onDragStart = {
+                                    if (s != null) {
+                                        draggingFromSlot = slotIdx
+                                        dragHoverSlot = null
+                                    }
+                                },
+                                onDragPosition = { rootPos ->
+                                    val hit = slotBounds.entries.firstOrNull { (idx, rect) ->
+                                        idx in 0 until mvState.layout.slotCount && rect.contains(rootPos)
+                                    }?.key
+                                    dragHoverSlot = if (hit != draggingFromSlot) hit else null
+                                },
+                                onDragFinish = {
+                                    val from = draggingFromSlot
+                                    val to = dragHoverSlot
+                                    draggingFromSlot = null
+                                    dragHoverSlot = null
+                                    if (from != null && to != null && from != to) {
+                                        MultiViewController.swapSlots(from, to)
+                                    }
+                                },
+                                onDragCancel = {
+                                    draggingFromSlot = null
+                                    dragHoverSlot = null
+                                },
+                                onWheelVolumeDelta = { delta ->
+                                    MultiViewController.adjustSlotVolumeBy(slotIdx, delta)?.let { next ->
+                                        wheelVolumeHud = slotIdx to (next * 100f).roundToInt()
+                                    }
+                                },
                                 onPickStreamer = { pickerSlotIndex = slotIdx },
                                 onSelectAudio = { MultiViewController.selectAudioSlot(slotIdx) },
                                 onVolumeChange = { MultiViewController.setSlotVolume(slotIdx, it, persist = false) },
                                 onVolumeCommit = { MultiViewController.commitSlotVolume() },
+                                onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(slotIdx) },
                                 onToggleFocus = { MultiViewController.toggleFocusSlot(slotIdx) },
                                 onPromoteToHero = { MultiViewController.swapSlots(slotIdx, 0) },
                                 onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(slotIdx) },
@@ -458,6 +676,75 @@ fun MultiViewScreen(
             }
         }
 
+        // 真全屏沉浸模式下：仅在顶栏收起时启用顶部 12dp 触发条，防抖动并锁定菜单/弹窗打开期不收起
+        if (isFullscreen) {
+            if (!fullscreenBarRevealed) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .onPointerEvent(PointerEventType.Enter) { pointerInTopTrigger = true }
+                        .onPointerEvent(PointerEventType.Exit) { pointerInTopTrigger = false },
+                )
+            }
+            AnimatedVisibility(
+                visible = showToolbar,
+                enter = slideInVertically { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onPointerEvent(PointerEventType.Enter) { pointerInTopBar = true }
+                    .onPointerEvent(PointerEventType.Exit) {
+                        pointerInTopBar = false
+                        pointerInTopTrigger = false
+                    },
+            ) {
+                BroadcastToolbar(
+                    mvState = mvState,
+                    liveCount = liveCount,
+                    drawerOpen = drawerOpen,
+                    scenesMenuOpen = scenesMenuOpen,
+                    onScenesMenuOpenChange = { scenesMenuOpen = it },
+                    isPopoutWindow = isPopoutWindow,
+                    isFullscreen = true,
+                    onSelectLayout = MultiViewController::setLayout,
+                    onSelectQuality = MultiViewController::setQualityPreset,
+                    onToggleScaleMode = {
+                        val next = if (mvState.scaleMode == MultiViewScaleMode.FIT) MultiViewScaleMode.COVER else MultiViewScaleMode.FIT
+                        MultiViewController.setScaleMode(next)
+                    },
+                    onFillLive = {
+                        val added = MultiViewController.fillLiveStreamers()
+                        feedback = if (added > 0) {
+                            FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已填入 {0} 位在播主播", added))
+                        } else {
+                            FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "没有更多可填入空位的在播主播"))
+                        }
+                    },
+                    onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
+                    onSetSoloMode = MultiViewController::setSoloMode,
+                    onToggleGlobalMute = MultiViewController::toggleGlobalMute,
+                    onToggleDrawer = { drawerOpen = !drawerOpen },
+                    onClearAll = MultiViewController::clearAllSlots,
+                    onOpenSaveScene = { showSaveSceneDialog = true },
+                    onApplyScene = { scene ->
+                        if (MultiViewController.applyScene(scene.id)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已切换场景：{0}", scene.name))
+                        }
+                    },
+                    onDeleteScene = MultiViewController::deleteScene,
+                    onToggleAlwaysOnTop = { MultiViewController.setPopoutAlwaysOnTop(!mvState.popoutAlwaysOnTop) },
+                    onToggleFullscreen = onToggleFullscreen,
+                    onTogglePopout = {
+                        if (isPopoutWindow) onDockToMain() else MultiViewController.setPoppedOut(true)
+                    },
+                    onExitFocus = MultiViewController::clearFocusSlot,
+                )
+            }
+        }
+
         AppFeedbackToastHost(
             feedback = feedback,
             onDismiss = { feedback = null },
@@ -478,69 +765,92 @@ fun MultiViewScreen(
             onDismiss = { pickerSlotIndex = null },
         )
     }
+
+    if (showSaveSceneDialog) {
+        SaveSceneDialog(
+            onSave = { name ->
+                val saved = MultiViewController.saveScene(name)
+                showSaveSceneDialog = false
+                if (saved != null) {
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Success,
+                        I18nCatalog.format(language, "已保存场景：{0}", saved.name),
+                    )
+                }
+            },
+            onDismiss = { showSaveSceneDialog = false },
+        )
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MultiViewToolbar(
-    layout: MultiViewLayout,
-    qualityPreset: MultiViewQualityPreset,
-    autoFillLive: Boolean,
-    soloMode: Boolean,
-    globalMuted: Boolean,
+private fun BroadcastToolbar(
+    mvState: com.liverec.desktop.multiview.MultiViewUiState,
     liveCount: Int,
     drawerOpen: Boolean,
+    scenesMenuOpen: Boolean,
+    onScenesMenuOpenChange: (Boolean) -> Unit,
     isPopoutWindow: Boolean,
-    focusedSlotIndex: Int?,
+    isFullscreen: Boolean,
     onSelectLayout: (MultiViewLayout) -> Unit,
     onSelectQuality: (MultiViewQualityPreset) -> Unit,
+    onToggleScaleMode: () -> Unit,
     onFillLive: () -> Unit,
     onToggleAutoFill: () -> Unit,
     onSetSoloMode: (Boolean) -> Unit,
     onToggleGlobalMute: () -> Unit,
     onToggleDrawer: () -> Unit,
     onClearAll: () -> Unit,
+    onOpenSaveScene: () -> Unit,
+    onApplyScene: (MultiViewScenePreset) -> Unit,
+    onDeleteScene: (String) -> Unit,
+    onToggleAlwaysOnTop: () -> Unit,
+    onToggleFullscreen: (() -> Unit)?,
     onTogglePopout: () -> Unit,
     onExitFocus: () -> Unit,
 ) {
     val language = LocalAppLanguage.current
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(AppleColors.SidebarBackground)
-            .border(0.8.dp, AppleColors.HairlineBorder)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .height(42.dp)
+            .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f))
+            .border(0.7.dp, AppleColors.HairlineBorder)
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FlowRow(
-            modifier = Modifier.weight(1f),
+        // 左侧控制区支持小屏/欧洲长文案水平滚动，确保右侧音频与窗口操作永不被裁切
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (focusedSlotIndex != null) {
-                DesktopPrimaryButton(
+            if (mvState.focusedSlotIndex != null) {
+                ToolbarCompactChip(
+                    text = tr("退出聚焦 (Esc)"),
+                    icon = Icons.Default.FullscreenExit,
+                    active = true,
                     onClick = onExitFocus,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Icon(Icons.Default.FullscreenExit, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text(tr("退出聚焦 (Esc)"), fontSize = 12.sp)
-                }
+                )
             }
 
-            // 布局切换胶囊
+            // 图形化微缩布局切换组
             Row(
                 modifier = Modifier
-                    .clip(AppDimens.RadiusControl)
+                    .clip(RoundedCornerShape(7.dp))
                     .background(AppleColors.SurfaceElevated)
-                    .border(0.7.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+                    .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
                     .padding(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 MultiViewLayout.entries.forEach { preset ->
-                    val selected = preset == layout && focusedSlotIndex == null
-                    val label = when (preset) {
+                    val selected = preset == mvState.layout && mvState.focusedSlotIndex == null
+                    val tip = when (preset) {
                         MultiViewLayout.SINGLE -> "1"
                         MultiViewLayout.DUAL -> "1×2"
                         MultiViewLayout.ONE_PLUS_TWO -> "1+2"
@@ -548,107 +858,292 @@ private fun MultiViewToolbar(
                         MultiViewLayout.ONE_PLUS_FIVE -> "1+5"
                         MultiViewLayout.GRID_3X3 -> "3×3"
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (selected) AppleColors.Accent else Color.Transparent)
-                            .clickable {
-                                if (focusedSlotIndex != null) onExitFocus()
-                                onSelectLayout(preset)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            style = TabularNumberStyle,
-                            color = if (selected) Color.White else AppleColors.LabelSecondary,
-                        )
+                    AppTooltip(tip) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 26.dp, height = 22.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (selected) AppleColors.Accent else Color.Transparent)
+                                .clickable {
+                                    if (mvState.focusedSlotIndex != null) onExitFocus()
+                                    onSelectLayout(preset)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LayoutMiniGlyph(
+                                layout = preset,
+                                color = if (selected) Color.White else AppleColors.LabelSecondary,
+                                modifier = Modifier.size(16.dp, 12.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // 画质减负档位
-            DesktopDropdown(
-                options = MultiViewQualityPreset.entries,
-                selected = qualityPreset,
-                labelFor = { preset ->
-                    when (preset) {
-                        MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
-                        MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
-                        MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
+            // 场景预设下拉
+            Box {
+                ToolbarCompactChip(
+                    text = tr("场景"),
+                    icon = Icons.Outlined.Bookmarks,
+                    active = scenesMenuOpen,
+                    onClick = { onScenesMenuOpenChange(true) },
+                )
+                DropdownMenu(
+                    expanded = scenesMenuOpen,
+                    onDismissRequest = { onScenesMenuOpenChange(false) },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(tr("保存当前场景…"), fontSize = 12.5.sp, fontWeight = FontWeight.Medium) },
+                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        onClick = {
+                            onScenesMenuOpenChange(false)
+                            onOpenSaveScene()
+                        },
+                    )
+                    if (mvState.scenes.isNotEmpty()) {
+                        HorizontalDivider(color = AppleColors.HairlineBorder)
+                        mvState.scenes.forEach { sc ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(sc.name, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                                        IconButton(
+                                            onClick = { onDeleteScene(sc.id) },
+                                            modifier = Modifier.size(20.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = tr("删除"),
+                                                tint = AppleColors.LabelTertiary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    onScenesMenuOpenChange(false)
+                                    onApplyScene(sc)
+                                },
+                            )
+                        }
                     }
-                },
-                onSelect = onSelectQuality,
-                modifier = Modifier.width(106.dp),
-            )
-
-            DesktopSecondaryButton(
-                onClick = onFillLive,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(tr("填充在播 ({0})", liveCount), fontSize = 12.sp)
+                }
             }
 
-            DesktopFilterPill(
-                label = tr("自动补入"),
-                selected = autoFillLive,
-                onClick = onToggleAutoFill,
+            // 画质减负档位（循环切换紧凑胶囊，省空间不挤爆顶栏）
+            val qualityLabel = when (mvState.qualityPreset) {
+                MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
+                MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
+                MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
+            }
+            AppTooltip(tr("点击切换画质档位（省资源 / 均衡 / 高清）")) {
+                ToolbarCompactChip(
+                    text = qualityLabel,
+                    icon = Icons.Outlined.HighQuality,
+                    active = mvState.qualityPreset == MultiViewQualityPreset.HIGH,
+                    onClick = {
+                        val next = when (mvState.qualityPreset) {
+                            MultiViewQualityPreset.ECO -> MultiViewQualityPreset.BALANCED
+                            MultiViewQualityPreset.BALANCED -> MultiViewQualityPreset.HIGH
+                            MultiViewQualityPreset.HIGH -> MultiViewQualityPreset.ECO
+                        }
+                        onSelectQuality(next)
+                    },
+                )
+            }
+
+            // 全局适应/裁切铺满切换（消除竖屏黑边；使用独立词条避免与播放器拉伸词条语义冲突）
+            val isCover = mvState.scaleMode == MultiViewScaleMode.COVER
+            AppTooltip(if (isCover) tr("当前铺满裁切，点击切回完整适应") else tr("当前完整适应，点击铺满消除竖屏黑边")) {
+                ToolbarCompactChip(
+                    text = if (isCover) tr("裁切铺满") else tr("适应"),
+                    icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
+                    active = isCover,
+                    onClick = onToggleScaleMode,
+                )
+            }
+
+            ToolbarCompactChip(
+                text = tr("填充在播 ({0})", liveCount),
+                icon = Icons.Default.AutoFixHigh,
+                active = false,
+                onClick = onFillLive,
             )
 
-            DesktopFilterPill(
-                label = if (soloMode) tr("单路发声") else tr("多路混听"),
-                selected = !soloMode,
-                onClick = { onSetSoloMode(!soloMode) },
+            ToolbarCompactChip(
+                text = tr("自动补入"),
+                icon = null,
+                active = mvState.autoFillLive,
+                onClick = onToggleAutoFill,
             )
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AppTooltip(if (globalMuted) tr("取消全局静音") else tr("全局静音")) {
-                IconButton(onClick = onToggleGlobalMute, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = if (globalMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                        contentDescription = null,
-                        tint = if (globalMuted) AppleColors.DangerText else AppleColors.LabelPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+        // 右侧音频与窗口控制集群（固定贴右）
+        ToolbarCompactChip(
+            text = if (mvState.soloMode) tr("单路发声") else tr("多路混听"),
+            icon = null,
+            active = !mvState.soloMode,
+            onClick = { onSetSoloMode(!mvState.soloMode) },
+        )
+
+        ToolbarIconAction(
+            icon = if (mvState.globalMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            tooltip = if (mvState.globalMuted) tr("取消全局静音") else tr("全局静音"),
+            tint = if (mvState.globalMuted) AppleColors.DangerText else AppleColors.LabelPrimary,
+            onClick = onToggleGlobalMute,
+        )
+        ToolbarIconAction(
+            icon = Icons.Outlined.ClearAll,
+            tooltip = tr("清空全部格位"),
+            tint = AppleColors.LabelSecondary,
+            onClick = onClearAll,
+        )
+        ToolbarIconAction(
+            icon = Icons.AutoMirrored.Filled.ViewSidebar,
+            tooltip = tr("在播主播列表"),
+            tint = if (drawerOpen) AppleColors.Accent else AppleColors.LabelPrimary,
+            onClick = onToggleDrawer,
+        )
+        if (isPopoutWindow) {
+            ToolbarIconAction(
+                icon = Icons.Default.PushPin,
+                tooltip = if (mvState.popoutAlwaysOnTop) tr("取消窗口置顶") else tr("窗口置顶"),
+                tint = if (mvState.popoutAlwaysOnTop) AppleColors.Accent else AppleColors.LabelSecondary,
+                onClick = onToggleAlwaysOnTop,
+            )
+            if (onToggleFullscreen != null) {
+                ToolbarIconAction(
+                    icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    tooltip = if (isFullscreen) tr("退出全屏 (F11)") else tr("真全屏监控 (F11)"),
+                    tint = if (isFullscreen) AppleColors.Accent else AppleColors.LabelPrimary,
+                    onClick = onToggleFullscreen,
+                )
             }
-            AppTooltip(tr("清空全部格位")) {
-                IconButton(onClick = onClearAll, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.ClearAll,
-                        contentDescription = null,
-                        tint = AppleColors.LabelSecondary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+        }
+        ToolbarIconAction(
+            icon = if (isPopoutWindow) Icons.AutoMirrored.Filled.CallReceived else Icons.AutoMirrored.Outlined.OpenInNew,
+            tooltip = if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开"),
+            tint = AppleColors.LabelPrimary,
+            onClick = onTogglePopout,
+        )
+    }
+}
+
+@Composable
+private fun ToolbarCompactChip(
+    text: String,
+    icon: ImageVector?,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .height(26.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated)
+            .border(
+                0.7.dp,
+                if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                RoundedCornerShape(6.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
+                modifier = Modifier.size(13.dp),
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 11.5.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) AppleColors.Accent else AppleColors.LabelPrimary,
+            style = TabularNumberStyle,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ToolbarIconAction(
+    icon: ImageVector,
+    tooltip: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    AppTooltip(tooltip) {
+        IconButton(onClick = onClick, modifier = Modifier.size(28.dp)) {
+            Icon(imageVector = icon, contentDescription = tooltip, tint = tint, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/**
+ * 图形化微缩布局图标（16x12dp 纯矢量矩形块）。
+ */
+@Composable
+private fun LayoutMiniGlyph(
+    layout: MultiViewLayout,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val g = 1.5.dp.toPx()
+        val r = CornerRadius(1.2.dp.toPx())
+        val w = size.width
+        val h = size.height
+        fun cell(x: Float, y: Float, cw: Float, ch: Float) {
+            drawRoundRect(color = color, topLeft = Offset(x, y), size = Size(cw, ch), cornerRadius = r)
+        }
+        when (layout) {
+            MultiViewLayout.SINGLE -> cell(0f, 0f, w, h)
+            MultiViewLayout.DUAL -> {
+                val cw = (w - g) / 2f
+                cell(0f, 0f, cw, h)
+                cell(cw + g, 0f, cw, h)
             }
-            AppTooltip(tr("在播主播列表")) {
-                IconButton(onClick = onToggleDrawer, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.ViewSidebar,
-                        contentDescription = null,
-                        tint = if (drawerOpen) AppleColors.Accent else AppleColors.LabelPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+            MultiViewLayout.ONE_PLUS_TWO -> {
+                val leftW = (w - g) * 0.64f
+                val rightW = w - g - leftW
+                val sh = (h - g) / 2f
+                cell(0f, 0f, leftW, h)
+                cell(leftW + g, 0f, rightW, sh)
+                cell(leftW + g, sh + g, rightW, sh)
             }
-            AppTooltip(if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开")) {
-                IconButton(onClick = onTogglePopout, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = if (isPopoutWindow) Icons.Default.CallReceived else Icons.Outlined.OpenInNew,
-                        contentDescription = null,
-                        tint = AppleColors.LabelPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
+            MultiViewLayout.GRID_2X2 -> {
+                val cw = (w - g) / 2f
+                val ch = (h - g) / 2f
+                cell(0f, 0f, cw, ch); cell(cw + g, 0f, cw, ch)
+                cell(0f, ch + g, cw, ch); cell(cw + g, ch + g, cw, ch)
+            }
+            MultiViewLayout.ONE_PLUS_FIVE -> {
+                val topH = (h - g) * 0.64f
+                val botH = h - g - topH
+                val heroW = (w - g) * 0.64f
+                val sideW = w - g - heroW
+                val sideH = (topH - g) / 2f
+                cell(0f, 0f, heroW, topH)
+                cell(heroW + g, 0f, sideW, sideH)
+                cell(heroW + g, sideH + g, sideW, sideH)
+                val bw = (w - g * 2f) / 3f
+                for (i in 0..2) cell(i * (bw + g), topH + g, bw, botH)
+            }
+            MultiViewLayout.GRID_3X3 -> {
+                val cw = (w - g * 2f) / 3f
+                val ch = (h - g * 2f) / 3f
+                for (row in 0..2) {
+                    for (col in 0..2) {
+                        cell(col * (cw + g), row * (ch + g), cw, ch)
+                    }
                 }
             }
         }
@@ -661,11 +1156,9 @@ private fun MultiViewGrid(
     modifier: Modifier = Modifier,
     tileContent: @Composable (slotIndex: Int, Modifier) -> Unit,
 ) {
-    val gap = 6.dp
+    val gap = 5.dp
     when (layout) {
-        MultiViewLayout.SINGLE -> {
-            tileContent(0, modifier)
-        }
+        MultiViewLayout.SINGLE -> tileContent(0, modifier)
         MultiViewLayout.DUAL -> {
             Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(gap)) {
                 tileContent(0, Modifier.weight(1f).fillMaxHeight())
@@ -723,7 +1216,7 @@ private fun MultiViewGrid(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun MultiViewTileCell(
     tile: MultiViewTileSnapshot,
@@ -733,10 +1226,20 @@ private fun MultiViewTileCell(
     avatarUrl: String?,
     slotCount: Int,
     isFocused: Boolean,
+    isDraggingSource: Boolean,
+    isDragTarget: Boolean,
+    wheelVolumePercent: Int?,
+    onBoundsChanged: (Rect) -> Unit,
+    onDragStart: () -> Unit,
+    onDragPosition: (Offset) -> Unit,
+    onDragFinish: () -> Unit,
+    onDragCancel: () -> Unit,
+    onWheelVolumeDelta: (Float) -> Unit,
     onPickStreamer: () -> Unit,
     onSelectAudio: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onVolumeCommit: () -> Unit,
+    onToggleScaleMode: () -> Unit,
     onToggleFocus: () -> Unit,
     onPromoteToHero: () -> Unit,
     onToggleDanmaku: () -> Unit,
@@ -755,15 +1258,21 @@ private fun MultiViewTileCell(
     val isRecordingActive = recSession != null && recSession.phase != Phase.IDLE
     val isReplaying = replaySession != null && replaySession.phase == ReplayPhase.BUFFERING
     val danmakuSupported = streamer != null && DanmakuClients.supports(streamer.platform)
+    var myBounds by remember { mutableStateOf(Rect.Zero) }
 
     val borderColor = when {
-        isRecording -> StatusColors.Recording.copy(alpha = 0.85f)
-        tile.audioEnabled -> AppleColors.Accent
-        hovered -> Color.White.copy(alpha = 0.35f)
-        else -> Color.White.copy(alpha = 0.12f)
+        isDragTarget -> AppleColors.Accent
+        isRecording -> StatusColors.Recording
+        tile.audioEnabled -> AppleColors.Accent.copy(alpha = 0.92f)
+        hovered -> Color.White.copy(alpha = 0.32f)
+        else -> Color.White.copy(alpha = 0.10f)
     }
-    val borderWidth = if (tile.audioEnabled || isRecording) 1.5.dp else 0.8.dp
-    val shape = RoundedCornerShape(8.dp)
+    val borderWidth = when {
+        isDragTarget -> 2.2.dp
+        isRecording || tile.audioEnabled -> 1.8.dp
+        else -> 0.8.dp
+    }
+    val shape = RoundedCornerShape(7.dp)
 
     ContextMenuArea(
         items = {
@@ -776,6 +1285,15 @@ private fun MultiViewTileCell(
                         ContextMenuItem(
                             if (isFocused) I18nCatalog.tr(language, "退出单格聚焦") else I18nCatalog.tr(language, "单格放大聚焦"),
                         ) { onToggleFocus() },
+                    )
+                    add(
+                        ContextMenuItem(
+                            if (tile.scaleMode == MultiViewScaleMode.COVER) {
+                                I18nCatalog.tr(language, "画面切换为完整适应")
+                            } else {
+                                I18nCatalog.tr(language, "画面铺满裁切（去黑边）")
+                            },
+                        ) { onToggleScaleMode() },
                     )
                     if (tile.slotIndex > 0 && slotCount > 1) {
                         add(ContextMenuItem(I18nCatalog.tr(language, "移至主画面（第 1 格）")) { onPromoteToHero() })
@@ -796,16 +1314,62 @@ private fun MultiViewTileCell(
     ) {
         Box(
             modifier = modifier
+                .onGloballyPositioned { coords ->
+                    val rect = coords.boundsInRoot()
+                    myBounds = rect
+                    onBoundsChanged(rect)
+                }
+                .alpha(if (isDraggingSource) 0.52f else 1f)
                 .clip(shape)
-                .background(Color.Black)
+                .background(if (streamer == null) Color(0xFF0D0F14) else Color.Black)
                 .border(borderWidth, borderColor, shape)
                 .hoverable(interaction)
+                .onPointerEvent(PointerEventType.Scroll) { ev ->
+                    if (streamer != null) {
+                        val dy = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if (dy != 0f) {
+                            onWheelVolumeDelta(if (dy < 0f) 0.05f else -0.05f)
+                        }
+                    }
+                }
+                .pointerInput(tile.slotIndex, streamer != null, isFocused, slotCount) {
+                    if (streamer == null || isFocused || slotCount <= 1) return@pointerInput
+                    try {
+                        detectDragGestures(
+                            onDragStart = { onDragStart() },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                onDragPosition(myBounds.topLeft + change.position)
+                            },
+                            onDragEnd = { onDragFinish() },
+                            onDragCancel = { onDragCancel() },
+                        )
+                    } finally {
+                        onDragCancel()
+                    }
+                }
                 .combinedClickable(
                     onClick = { if (streamer == null) onPickStreamer() else onSelectAudio() },
                     onDoubleClick = { if (streamer != null) onToggleFocus() },
                 ),
         ) {
             if (streamer == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "${tile.slotIndex + 1}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TabularNumberStyle,
+                        color = Color.White.copy(alpha = 0.45f),
+                    )
+                }
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -813,26 +1377,26 @@ private fun MultiViewTileCell(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = if (hovered) 0.16f else 0.08f)),
+                            .background(Color.White.copy(alpha = if (hovered) 0.16f else 0.07f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.78f),
-                            modifier = Modifier.size(20.dp),
+                            tint = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     Text(
                         text = tr("第 {0} 格 · 点击添加主播", tile.slotIndex + 1),
-                        fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.62f),
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.52f),
                     )
                 }
             } else {
-                // 视频画布（零重组直绘）
+                // 视频画布（零重组 + Medium 抗锯齿缩放）
                 if (tile.phase == MultiViewTilePhase.PLAYING) {
                     LiveVideoCanvas(
                         frameState = MultiViewController.frameStateFor(tile.slotIndex),
@@ -848,29 +1412,39 @@ private fun MultiViewTileCell(
                     )
                 }
 
-                // 顶部信息条（始终轻显主播名与录制/声音状态，悬停时展示换格与移出按钮）
+                // 顶部极简导播名牌条（非悬停时非常轻巧无遮挡）
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent),
+                                listOf(
+                                    Color.Black.copy(alpha = if (hovered) 0.76f else 0.48f),
+                                    Color.Transparent,
+                                ),
                             ),
                         )
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    Text(
+                        text = "${tile.slotIndex + 1}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TabularNumberStyle,
+                        color = Color.White.copy(alpha = 0.65f),
+                    )
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(PlatformBrand.colorOf(streamer.platform)),
                     )
                     Text(
                         text = streamer.label,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         maxLines = 1,
@@ -882,26 +1456,25 @@ private fun MultiViewTileCell(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Recording.copy(alpha = 0.88f))
+                                .background(StatusColors.Recording.copy(alpha = 0.92f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Text("REC $clock", fontSize = 10.sp, fontWeight = FontWeight.Bold, style = TabularNumberStyle, color = Color.White)
+                            Text("REC $clock", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, style = TabularNumberStyle, color = Color.White)
                         }
                     } else if (isReplaying) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Info.copy(alpha = 0.85f))
+                                .background(StatusColors.Info.copy(alpha = 0.88f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
-                            Text(tr("回放中"), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Text(tr("回放中"), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                         }
                     }
                     if (tile.audioEnabled) {
                         Icon(
-                            imageVector = Icons.Default.VolumeUp,
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = null,
                             tint = AppleColors.Accent,
                             modifier = Modifier.size(13.dp),
@@ -934,12 +1507,25 @@ private fun MultiViewTileCell(
                     }
                 }
 
-                // 轻量实时弹幕浮层（默认关，最多 4 条半透明短句）
+                // 常驻左下角实时 VU 音频电平条（静音格同样实时跳动，零重组纯 Canvas 绘制）
+                if (tile.phase == MultiViewTilePhase.PLAYING || tile.phase == MultiViewTilePhase.AUDIO_ONLY) {
+                    LiveVuMeterBar(
+                        levelState = MultiViewController.audioLevelStateFor(tile.slotIndex),
+                        audible = tile.audioEnabled,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 7.dp, bottom = if (hovered) 42.dp else 7.dp)
+                            .width(44.dp)
+                            .height(5.dp),
+                    )
+                }
+
+                // 轻量实时弹幕浮层
                 if (tile.danmakuEnabled && tile.recentDanmaku.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, end = 8.dp, bottom = if (hovered) 42.dp else 8.dp)
+                            .padding(start = 7.dp, end = 7.dp, bottom = if (hovered) 52.dp else 18.dp)
                             .widthIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
@@ -974,53 +1560,86 @@ private fun MultiViewTileCell(
                     }
                 }
 
-                // 底部悬停切片佬工具条
+                // 滚轮音量瞬态提示胶囊
+                if (wheelVolumePercent != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (wheelVolumePercent == 0) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = "$wheelVolumePercent%",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TabularNumberStyle,
+                            color = Color.White,
+                        )
+                    }
+                }
+
+                // 底部悬停悬浮胶囊控制条
                 AnimatedVisibility(
                     visible = hovered,
                     enter = fadeIn(),
                     exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
-                                ),
-                            )
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         TileHudIconButton(
-                            icon = if (tile.audioEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            icon = if (tile.audioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                             tooltip = if (tile.audioEnabled) tr("声音已开（点击切换）") else tr("切换声音到此格"),
                             tint = if (tile.audioEnabled) AppleColors.Accent else Color.White,
                             onClick = onSelectAudio,
                         )
-                        Slider(
-                            value = tile.volume,
-                            onValueChange = onVolumeChange,
-                            onValueChangeFinished = onVolumeCommit,
-                            modifier = Modifier.width(64.dp).height(20.dp),
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = AppleColors.Accent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                            ),
-                        )
+                        // 隔离音量滑条拖拽手势，避免斜向微调音量时穿透触发外层拖拽换格
+                        Box(
+                            modifier = Modifier
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDrag = { change, _ -> change.consume() },
+                                    )
+                                },
+                        ) {
+                            Slider(
+                                value = tile.volume,
+                                onValueChange = onVolumeChange,
+                                onValueChangeFinished = onVolumeCommit,
+                                modifier = Modifier.width(58.dp).height(20.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = AppleColors.Accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                                ),
+                            )
+                        }
 
-                        Spacer(Modifier.weight(1f))
-
-                        // 一键录制 / 停录
                         TileHudIconButton(
                             icon = if (isRecordingActive) Icons.Default.StopCircle else Icons.Default.FiberManualRecord,
                             tooltip = if (isRecordingActive) tr("停止录制") else tr("立即开录"),
                             tint = if (isRecordingActive) StatusColors.Recording else Color.White,
                             onClick = onToggleRecord,
                         )
-                        // 打高能点
                         if (isRecording) {
                             TileHudIconButton(
                                 icon = Icons.Default.Flag,
@@ -1028,7 +1647,6 @@ private fun MultiViewTileCell(
                                 tint = StatusColors.Queued,
                                 onClick = onAddMarker,
                             )
-                            // 不断流切分段
                             TileHudIconButton(
                                 icon = Icons.Default.ContentCut,
                                 tooltip = if (recSession?.splitPending == true) tr("正在等待关键帧切段…") else tr("不断流切分段"),
@@ -1036,7 +1654,6 @@ private fun MultiViewTileCell(
                                 onClick = onSplitSegment,
                             )
                         }
-                        // 保存即时回放
                         if (isReplaying) {
                             TileHudIconButton(
                                 icon = Icons.Default.Replay,
@@ -1045,7 +1662,12 @@ private fun MultiViewTileCell(
                                 onClick = onSaveReplay,
                             )
                         }
-                        // 轻量实时弹幕
+                        TileHudIconButton(
+                            icon = if (tile.scaleMode == MultiViewScaleMode.COVER) Icons.Default.CropFree else Icons.Default.AspectRatio,
+                            tooltip = if (tile.scaleMode == MultiViewScaleMode.COVER) tr("画面切换为完整适应") else tr("画面铺满裁切（去黑边）"),
+                            tint = if (tile.scaleMode == MultiViewScaleMode.COVER) AppleColors.Accent else Color.White,
+                            onClick = onToggleScaleMode,
+                        )
                         if (danmakuSupported) {
                             TileHudIconButton(
                                 icon = Icons.Default.ChatBubbleOutline,
@@ -1054,7 +1676,6 @@ private fun MultiViewTileCell(
                                 onClick = onToggleDanmaku,
                             )
                         }
-                        // 聚焦放大 / 还原
                         TileHudIconButton(
                             icon = if (isFocused) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                             tooltip = if (isFocused) tr("退出单格聚焦") else tr("单格放大聚焦"),
@@ -1063,7 +1684,60 @@ private fun MultiViewTileCell(
                     }
                 }
             }
+
+            // 拖拽换格目标高亮提示
+            if (isDragTarget) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(AppleColors.Accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tr("松开互换至第 {0} 格", tile.slotIndex + 1),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+            }
         }
+    }
+}
+
+/**
+ * 零重组实时 VU 音频电平条：纯 Canvas 绘制，在静音格同样实时显示绿→黄→红音量脉冲。
+ */
+@Composable
+private fun LiveVuMeterBar(
+    levelState: FloatState,
+    audible: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lowColor = StatusColors.Live
+    val midColor = StatusColors.Queued
+    val peakColor = StatusColors.Recording
+    Canvas(modifier = modifier) {
+        val level = levelState.floatValue.coerceIn(0f, 1f)
+        val r = CornerRadius(size.height / 2f)
+        drawRoundRect(color = Color.Black.copy(alpha = 0.55f), cornerRadius = r)
+        if (level <= 0.01f) return@Canvas
+        val fillW = (size.width * level).coerceAtLeast(size.height)
+        val alpha = if (audible) 0.96f else 0.58f
+        val barColor = when {
+            level > 0.82f -> peakColor
+            level > 0.55f -> midColor
+            else -> lowColor
+        }
+        drawRoundRect(
+            color = barColor.copy(alpha = alpha),
+            size = Size(fillW, size.height),
+            cornerRadius = r,
+        )
     }
 }
 
@@ -1158,9 +1832,8 @@ private fun TileHudIconButton(
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
-                .size(26.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color.Black.copy(alpha = 0.42f))
+                .size(25.dp)
+                .clip(CircleShape)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
@@ -1175,7 +1848,7 @@ private fun TileHudIconButton(
 }
 
 /**
- * 零重组视频帧绘制画布：仅在 Canvas 绘制期读取 `frameState.value`，避免多格 24fps 引发 Compose 树重组。
+ * 零重组视频帧绘制画布：仅在 Canvas 绘制期读取 `frameState.value`，启用 Medium 滤波提升画面锐度。
  */
 @Composable
 private fun LiveVideoCanvas(
@@ -1196,7 +1869,38 @@ private fun LiveVideoCanvas(
             image = bmp,
             dstOffset = IntOffset(ox, oy),
             dstSize = IntSize(dw, dh),
-            filterQuality = FilterQuality.Low,
+            filterQuality = FilterQuality.Medium,
+        )
+    }
+}
+
+@Composable
+private fun SaveSceneDialog(
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var sceneName by remember { mutableStateOf("") }
+    DesktopModalDialog(
+        onDismissRequest = onDismiss,
+        title = tr("保存监控室场景"),
+        width = 380.dp,
+        confirmButton = {
+            DesktopPrimaryButton(
+                enabled = sceneName.trim().isNotEmpty(),
+                onClick = { onSave(sceneName.trim()) },
+            ) { Text(tr("保存")) }
+        },
+        dismissButton = {
+            DesktopSecondaryButton(onClick = onDismiss) { Text(tr("取消")) }
+        },
+    ) {
+        DesktopTextField(
+            value = sceneName,
+            onValueChange = { sceneName = it.take(32) },
+            label = tr("场景名称"),
+            placeholder = tr("例如：晚间 DD / 比赛 4 屏"),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

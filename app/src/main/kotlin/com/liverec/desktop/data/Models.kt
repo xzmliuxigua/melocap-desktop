@@ -960,16 +960,61 @@ enum class MultiViewQualityPreset(val id: String) {
 }
 
 /**
+ * 监控室画幅缩放模式：
+ * - FIT：完整显示画面原比例（不裁切）；
+ * - COVER：铺满整个监控格（消除竖屏直播黑边）。
+ */
+enum class MultiViewScaleMode(val id: String) {
+    FIT("fit"),
+    COVER("cover");
+
+    companion object {
+        fun fromId(id: String?): MultiViewScaleMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: FIT
+    }
+}
+
+/**
+ * 监控室命名场景预设（一键切换多套布局与上墙主播）。
+ */
+data class MultiViewScenePreset(
+    val id: String,
+    val name: String,
+    val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
+    val slotStreamerIds: List<String> = emptyList(),
+    val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
+) {
+    fun sanitized(): MultiViewScenePreset {
+        val seen = HashSet<String>()
+        val cleanSlots = slotStreamerIds.take(MultiViewPrefs.MAX_SLOTS).map { raw ->
+            val t = raw.trim()
+            if (t.isEmpty() || !seen.add(t)) "" else t
+        }.dropLastWhile { it.isEmpty() }
+        return copy(
+            id = id.trim().ifEmpty { java.util.UUID.randomUUID().toString() },
+            name = name.trim().take(32).ifEmpty { "场景" },
+            slotStreamerIds = cleanSlots,
+        )
+    }
+}
+
+/**
  * 桌面端多画面监控室本机偏好（不随跨端配置导入导出传播）。
  */
 data class MultiViewPrefs(
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val slotStreamerIds: List<String> = emptyList(),
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
+    val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
+    val tileScaleOverrides: Map<String, MultiViewScaleMode> = emptyMap(),
     val autoFillLive: Boolean = false,
     val soloMode: Boolean = true,
     val muted: Boolean = false,
     val tileVolumes: Map<String, Float> = emptyMap(),
+    val scenes: List<MultiViewScenePreset> = emptyList(),
+    val popoutAlwaysOnTop: Boolean = false,
+    val popoutWidthDp: Int = 1200,
+    val popoutHeightDp: Int = 740,
 ) {
     fun sanitized(): MultiViewPrefs {
         val seen = HashSet<String>()
@@ -984,14 +1029,28 @@ data class MultiViewPrefs(
                 cleanVolumes[key] = v.coerceIn(0f, 1f)
             }
         }
+        val cleanScales = LinkedHashMap<String, MultiViewScaleMode>()
+        tileScaleOverrides.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) cleanScales[key] = v
+        }
+        val cleanScenes = scenes
+            .map { it.sanitized() }
+            .distinctBy { it.id }
+            .take(MAX_SCENES)
         return copy(
             slotStreamerIds = cleanSlots,
             tileVolumes = cleanVolumes,
+            tileScaleOverrides = cleanScales,
+            scenes = cleanScenes,
+            popoutWidthDp = popoutWidthDp.coerceIn(760, 3840),
+            popoutHeightDp = popoutHeightDp.coerceIn(480, 2160),
         )
     }
 
     companion object {
         const val MAX_SLOTS = 9
+        const val MAX_SCENES = 16
     }
 }
 

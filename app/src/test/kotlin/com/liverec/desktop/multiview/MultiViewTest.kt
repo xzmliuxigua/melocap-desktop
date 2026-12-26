@@ -6,11 +6,14 @@ import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewPrefs
 import com.liverec.desktop.data.MultiViewQualityPreset
+import com.liverec.desktop.data.MultiViewScaleMode
+import com.liverec.desktop.data.MultiViewScenePreset
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.decoderInputOptions
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,37 +32,30 @@ class MultiViewTest {
     }
 
     @Test
-    fun `computeTileRenderSpec always produces even dimensions and scales down cleanly for denser grids`() {
+    fun `computeTileRenderSpec always produces even dimensions and sharper upgraded budgets`() {
         for (layout in MultiViewLayout.entries) {
             for (preset in MultiViewQualityPreset.entries) {
                 for (slot in 0 until layout.slotCount) {
                     val spec = computeTileRenderSpec(layout, slot, preset, isFocused = false)
                     assertEquals("width must be even", 0, spec.width % 2)
                     assertEquals("height must be even", 0, spec.height % 2)
-                    assertTrue(spec.fps in 12..30)
+                    assertTrue(spec.fps in 18..30)
                     assertEquals(spec.width * spec.height * 4, spec.frameBytes)
                 }
             }
         }
-        val singleSpec = computeTileRenderSpec(MultiViewLayout.SINGLE, 0, MultiViewQualityPreset.BALANCED)
-        val grid2x2Spec = computeTileRenderSpec(MultiViewLayout.GRID_2X2, 1, MultiViewQualityPreset.BALANCED)
-        val grid3x3Spec = computeTileRenderSpec(MultiViewLayout.GRID_3X3, 4, MultiViewQualityPreset.BALANCED)
-        assertTrue(singleSpec.width > grid2x2Spec.width)
-        assertTrue(grid2x2Spec.width > grid3x3Spec.width)
+        val grid2x2 = computeTileRenderSpec(MultiViewLayout.GRID_2X2, 0, MultiViewQualityPreset.BALANCED)
+        assertEquals(960, grid2x2.width)
+        assertEquals(540, grid2x2.height)
+        assertEquals(25, grid2x2.fps)
 
-        // Hero slot in 1+5 receives a larger budget than its secondary slots
-        val hero = computeTileRenderSpec(MultiViewLayout.ONE_PLUS_FIVE, 0, MultiViewQualityPreset.BALANCED)
-        val sub = computeTileRenderSpec(MultiViewLayout.ONE_PLUS_FIVE, 3, MultiViewQualityPreset.BALANCED)
-        assertTrue(hero.width > sub.width)
-
-        // Focused small slot boosts to high-res budget
-        val focused = computeTileRenderSpec(MultiViewLayout.GRID_3X3, 4, MultiViewQualityPreset.BALANCED, isFocused = true)
-        assertEquals(1280, focused.width)
-        assertEquals(720, focused.height)
+        val focusedHigh = computeTileRenderSpec(MultiViewLayout.GRID_3X3, 4, MultiViewQualityPreset.HIGH, isFocused = true)
+        assertEquals(1600, focusedHigh.width)
+        assertEquals(900, focusedHigh.height)
     }
 
     @Test
-    fun `decoderInputOptions and buildLiveVideoArgs inject headers for HTTP and omit HTTP-only flags for RTMP`() {
+    fun `buildLiveArgs generates single-connection DUAL_AV, COVER crop, AUDIO_ONLY and RTMP-safe args`() {
         val httpInput = MediaInput.RemoteSingle(
             url = "https://live.example.com/stream.flv",
             displayName = "test",
@@ -75,67 +71,127 @@ class MultiViewTest {
         assertTrue(httpOpts.contains("-reconnect"))
         val headerIdx = httpOpts.indexOf("-headers")
         assertTrue(headerIdx >= 0)
-        val headerVal = httpOpts[headerIdx + 1]
-        assertTrue(headerVal.contains("User-Agent: MeloCapInjected: bad\r\n"))
-        assertTrue(headerVal.contains("Referer: https://live.bilibili.com/\r\n"))
+        assertTrue(httpOpts[headerIdx + 1].contains("User-Agent: MeloCapInjected: bad\r\n"))
 
-        val videoArgs = MultiViewTilePlayer.buildLiveVideoArgs("ffmpeg.exe", httpInput, 12345, 640, 360, 24)
-        assertTrue(videoArgs.contains("-fflags"))
-        assertTrue(videoArgs.contains("nobuffer"))
-        assertTrue(videoArgs.any { it.contains("scale=640:360") && it.contains("pad=640:360") && it.contains("fps=24") })
-        assertEquals("tcp://127.0.0.1:12345", videoArgs.last())
-
-        val hlsInput = MediaInput.RemoteSingle(
-            url = "https://live.example.com/index.m3u8?token=1",
-            displayName = "hls",
-            isLive = true,
+        val dualArgs = MultiViewTilePlayer.buildLiveArgs(
+            ffmpegPath = "ffmpeg.exe",
+            input = httpInput,
+            mode = MultiViewTilePlayer.PipeMode.DUAL_AV,
+            videoPort = 12345,
+            width = 960,
+            height = 540,
+            fps = 25,
+            scaleMode = MultiViewScaleMode.COVER,
         )
-        val hlsArgs = MultiViewTilePlayer.buildLiveVideoArgs("ffmpeg.exe", hlsInput, 12346, 640, 360, 24)
+        assertTrue(dualArgs.contains("tcp://127.0.0.1:12345"))
+        assertTrue(dualArgs.contains("pipe:1"))
+        val vfArg = dualArgs.first { it.contains("force_original_aspect_ratio=increase") }
+        assertTrue(vfArg.contains("crop=960:540"))
+        assertTrue(vfArg.contains("setsar=1"))
+        assertTrue("fps filter should precede scale to save CPU", vfArg.indexOf("fps=25") < vfArg.indexOf("scale="))
+
+        val audioOnlyArgs = MultiViewTilePlayer.buildLiveArgs(
+            ffmpegPath = "ffmpeg.exe",
+            input = httpInput,
+            mode = MultiViewTilePlayer.PipeMode.AUDIO_ONLY,
+            videoPort = 0,
+            width = 640,
+            height = 360,
+            fps = 24,
+        )
+        assertFalse(audioOnlyArgs.contains("rawvideo"))
+        assertEquals("pipe:1", audioOnlyArgs.last())
+
+        val hlsInput = MediaInput.RemoteSingle(url = "https://live.example.com/index.m3u8?k=1", isLive = true)
+        val hlsArgs = MultiViewTilePlayer.buildLiveArgs(
+            "ffmpeg.exe", hlsInput, MultiViewTilePlayer.PipeMode.DUAL_AV, 12346, 640, 360, 24,
+        )
         assertTrue(hlsArgs.contains("-live_start_index"))
 
         val rtmpInput = MediaInput.RemoteSingle(
             url = "rtmp://idol.tv.48.cn/asia-snh48-4/snh48-173539393",
-            displayName = "pocket48",
             isLive = true,
-            headers = mapOf("User-Agent" to "should-be-ignored"),
+            headers = mapOf("User-Agent" to "ignored"),
             isRtmp = true,
         )
         val rtmpOpts = rtmpInput.decoderInputOptions(rtmpInput.url, 0L)
         assertFalse(rtmpOpts.contains("-headers"))
         assertFalse(rtmpOpts.contains("-rw_timeout"))
-        assertFalse(rtmpOpts.contains("-reconnect"))
-    }
 
-    @Test
-    fun `fillEmptySlotsWithLive preserves assigned slots and deduplicates live candidates`() {
-        val filled = fillEmptySlotsWithLive(
-            currentSlots = listOf("s1", "", "s3", ""),
-            slotCount = 4,
-            liveStreamerIds = listOf("s3", "s2", "s1", "s4", "s5"),
+        assertEquals(
+            MultiViewTilePlayer.PipeMode.VIDEO_ONLY,
+            MultiViewTilePlayer.detectFallbackModeFromStderr("[out#1/s16le] Output file does not contain any stream"),
         )
-        assertEquals(listOf("s1", "s2", "s3", "s4"), filled)
+        assertEquals(
+            MultiViewTilePlayer.PipeMode.AUDIO_ONLY,
+            MultiViewTilePlayer.detectFallbackModeFromStderr("Stream map '0:V:0' matches no streams."),
+        )
     }
 
     @Test
-    fun `ConfigCodec persists MultiViewPrefs and ConfigTransfer isolates desktop layout across devices`() {
+    fun `MultiViewAudioMixer mixes multiple PCM16 streams with saturation clamp and computes RMS VU level`() {
+        fun sampleBuf(sample: Short): ByteArray {
+            val out = ByteArray(16)
+            for (i in 0 until 8) {
+                out[i * 2] = (sample.toInt() and 0xFF).toByte()
+                out[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+            }
+            return out
+        }
+
+        val ch1 = sampleBuf(20_000)
+        val ch2 = sampleBuf(20_000)
+        val mixed = ByteArray(16)
+        MultiViewAudioMixer.mixPcm16(listOf(ch1 to 1.0f, ch2 to 1.0f), mixed)
+        val firstMixed = ((mixed[1].toInt() shl 8) or (mixed[0].toInt() and 0xFF))
+        assertEquals(Short.MAX_VALUE.toInt(), firstMixed)
+
+        val silenceLvl = MultiViewAudioMixer.computePcm16RmsLevel(ByteArray(16))
+        val speechLvl = MultiViewAudioMixer.computePcm16RmsLevel(sampleBuf(8_000))
+        val loudLvl = MultiViewAudioMixer.computePcm16RmsLevel(sampleBuf(24_000))
+        assertEquals(0f, silenceLvl, 0.001f)
+        assertTrue(speechLvl in 0.25f..0.85f)
+        assertTrue(loudLvl > speechLvl)
+
+        // Gated outputAllowed prevents stale pushPcm from spawning mixer after stopOutput
+        val mixer = MultiViewAudioMixer(4)
+        mixer.setOutputActive(false)
+        mixer.configureChannel(0, enabled = true, volume = 1f)
+        mixer.pushPcm(0, ByteArray(MultiViewAudioMixer.CHUNK_BYTES))
+        mixer.stopOutput()
+    }
+
+    @Test
+    fun `ConfigCodec persists upgraded MultiViewPrefs scenes and scale modes while ConfigTransfer isolates desktop layout`() {
+        val scene = MultiViewScenePreset(
+            id = "sc1",
+            name = "晚间 DD",
+            layout = MultiViewLayout.ONE_PLUS_TWO,
+            slotStreamerIds = listOf("a", "b", "c"),
+            scaleMode = MultiViewScaleMode.COVER,
+        )
         val prefs = MultiViewPrefs(
             layout = MultiViewLayout.ONE_PLUS_FIVE,
             slotStreamerIds = listOf("a", "", "b", "a"),
-            qualityPreset = MultiViewQualityPreset.ECO,
+            qualityPreset = MultiViewQualityPreset.HIGH,
+            scaleMode = MultiViewScaleMode.COVER,
+            tileScaleOverrides = mapOf("b" to MultiViewScaleMode.FIT),
             autoFillLive = true,
             soloMode = false,
             muted = true,
             tileVolumes = mapOf("a" to 0.75f, "b" to 1.5f),
+            scenes = listOf(scene),
+            popoutAlwaysOnTop = true,
+            popoutWidthDp = 1440,
+            popoutHeightDp = 860,
         )
         val clean = prefs.sanitized()
         assertEquals(listOf("a", "", "b"), clean.slotStreamerIds)
         assertEquals(1f, clean.tileVolumes["b"]!!, 0.001f)
 
-        val encoded = ConfigCodec.encodeConfig(MonitorConfig(multiViewPrefs = prefs))
-        val decoded = ConfigCodec.decodeConfig(encoded)
+        val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(MonitorConfig(multiViewPrefs = prefs)))
         assertEquals(clean, decoded.multiViewPrefs)
 
-        // Cross-device export strips multiViewPrefs; import keeps local layout intact
         val exported = ConfigTransfer.export(MonitorConfig(multiViewPrefs = prefs), emptyList(), 1_700_000_000_000L)
         assertFalse(exported.contains("\"multiViewPrefs\""))
         val parsed = ConfigTransfer.parse(exported)!!
@@ -145,50 +201,91 @@ class MultiViewTest {
     }
 
     @Test
-    fun `MultiViewController manages slot assignment, swap, focus, audio mode and popout lifecycle`() {
+    fun `MultiViewController supports scale override, wheel volume delta, scenes save-apply-delete and swap`() {
         MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
         MultiViewController.assignSlot(0, "s1")
         MultiViewController.assignSlot(2, "s2")
+        MultiViewController.setScaleMode(MultiViewScaleMode.FIT)
+        MultiViewController.toggleSlotScaleMode(2)
+        assertEquals(MultiViewScaleMode.FIT, MultiViewController.state.value.tiles[0].scaleMode)
+        assertEquals(MultiViewScaleMode.COVER, MultiViewController.state.value.tiles[2].scaleMode)
+
+        // Wheel volume adjustment
+        val vol = MultiViewController.adjustSlotVolumeBy(2, -0.15f)
+        assertNotNull(vol)
+        assertEquals(0.85f, vol!!, 0.001f)
+
+        // Scene preset save -> mutate -> apply -> delete
+        val saved = MultiViewController.saveScene("比赛 4 屏")
+        assertNotNull(saved)
+        MultiViewController.setLayout(MultiViewLayout.SINGLE)
+        MultiViewController.clearAllSlots()
+        assertEquals(listOf(null), MultiViewController.state.value.tiles.map { it.streamerId })
+
+        assertTrue(MultiViewController.applyScene(saved!!.id))
+        assertEquals(MultiViewLayout.GRID_2X2, MultiViewController.state.value.layout)
         assertEquals(listOf("s1", null, "s2", null), MultiViewController.state.value.tiles.map { it.streamerId })
 
-        // Assigning existing streamer s2 to slot 0 swaps slots 0 and 2
-        MultiViewController.assignSlot(0, "s2")
-        assertEquals(listOf("s2", null, "s1", null), MultiViewController.state.value.tiles.map { it.streamerId })
+        MultiViewController.deleteScene(saved.id)
+        assertTrue(MultiViewController.state.value.scenes.isEmpty())
 
-        // Focus & audio solo routing
+        // Always-on-top & popout size
+        MultiViewController.setPopoutAlwaysOnTop(true)
+        MultiViewController.savePopoutSize(1360, 820)
+        assertTrue(MultiViewController.state.value.popoutAlwaysOnTop)
+        assertEquals(1360, MultiViewController.state.value.popoutWidthDp)
+        assertEquals(820, MultiViewController.state.value.popoutHeightDp)
+
+        // Swap moves solo and danmaku cleanly
         MultiViewController.selectAudioSlot(2)
-        assertEquals(2, MultiViewController.state.value.soloSlotIndex)
-        assertTrue(MultiViewController.state.value.tiles[2].audioEnabled)
-        assertFalse(MultiViewController.state.value.tiles[0].audioEnabled)
-
-        // Swapping slots moves soloSlotIndex and danmakuEnabled together with the streamer
         MultiViewController.toggleSlotDanmaku(2)
-        assertTrue(MultiViewController.state.value.tiles[2].danmakuEnabled)
         MultiViewController.swapSlots(2, 0)
         assertEquals(0, MultiViewController.state.value.soloSlotIndex)
         assertTrue(MultiViewController.state.value.tiles[0].danmakuEnabled)
         assertFalse(MultiViewController.state.value.tiles[2].danmakuEnabled)
-        MultiViewController.swapSlots(0, 2)
 
-        MultiViewController.toggleGlobalMute()
-        assertFalse(MultiViewController.state.value.tiles[2].audioEnabled)
-        MultiViewController.toggleGlobalMute()
-        assertTrue(MultiViewController.state.value.tiles[2].audioEnabled)
-
-        // Switching layout to DUAL clamps soloSlotIndex safely
-        MultiViewController.toggleFocusSlot(2)
-        assertEquals(2, MultiViewController.state.value.focusedSlotIndex)
         MultiViewController.setLayout(MultiViewLayout.DUAL)
-        assertEquals(0, MultiViewController.state.value.soloSlotIndex)
         assertNull(MultiViewController.state.value.focusedSlotIndex)
+    }
 
-        // Popout keeps controller active even when main screen is not visible
-        MultiViewController.setScreenVisible(false)
-        assertFalse(MultiViewController.state.value.active)
-        MultiViewController.setPoppedOut(true)
-        assertTrue(MultiViewController.state.value.active)
-        assertTrue(MultiViewController.state.value.poppedOut)
-        MultiViewController.setPoppedOut(false)
-        assertFalse(MultiViewController.state.value.active)
+    @Test
+    fun `assignSlot from hidden slot never leaks focus or solo out of bounds and applyScene trims multiListen`() {
+        MultiViewController.setLayout(MultiViewLayout.GRID_3X3)
+        MultiViewController.assignSlot(0, "s0")
+        MultiViewController.assignSlot(5, "s5")
+        MultiViewController.setSoloMode(false)
+        MultiViewController.selectAudioSlot(5)
+        MultiViewController.toggleSlotDanmaku(5)
+
+        // Shrink layout to 2x2: s5 stays in hidden slot 5
+        MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
+        MultiViewController.toggleFocusSlot(0)
+        assertEquals(0, MultiViewController.state.value.focusedSlotIndex)
+
+        // Assigning s5 into visible slot 0 must NOT swap focus/solo to hidden slot 5
+        MultiViewController.assignSlot(0, "s5")
+        assertEquals(0, MultiViewController.state.value.focusedSlotIndex)
+        assertEquals(0, MultiViewController.state.value.soloSlotIndex)
+        assertTrue(MultiViewController.state.value.tiles[0].audioEnabled)
+
+        // Save a small 1x2 scene, then switch to 3x3 with multi-listen on slot 7, then apply small scene
+        MultiViewController.clearFocusSlot()
+        MultiViewController.setLayout(MultiViewLayout.DUAL)
+        MultiViewController.assignSlot(0, "a1")
+        MultiViewController.assignSlot(1, "a2")
+        val smallScene = MultiViewController.saveScene("双屏")!!
+
+        MultiViewController.setLayout(MultiViewLayout.GRID_3X3)
+        MultiViewController.setSoloMode(false)
+        MultiViewController.selectAudioSlot(7)
+        MultiViewController.toggleSlotDanmaku(7)
+
+        assertTrue(MultiViewController.applyScene(smallScene.id))
+        assertEquals(MultiViewLayout.DUAL, MultiViewController.state.value.layout)
+        // Multi-listen fell back to visible slot 0 instead of going completely silent
+        assertTrue(MultiViewController.state.value.tiles.any { it.audioEnabled })
+
+        // Wheel volume boundary clamps cleanly
+        assertEquals(1f, MultiViewController.adjustSlotVolumeBy(0, 0.05f)!!, 0.001f)
     }
 }

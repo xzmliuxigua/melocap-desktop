@@ -884,15 +884,47 @@ internal object ConfigCodec {
                 put("layout", clean.layout.id)
                 put("slotStreamerIds", JSONArray(clean.slotStreamerIds))
                 put("qualityPreset", clean.qualityPreset.id)
+                put("scaleMode", clean.scaleMode.id)
                 put("autoFillLive", clean.autoFillLive)
                 put("soloMode", clean.soloMode)
                 put("muted", clean.muted)
+                put("popoutAlwaysOnTop", clean.popoutAlwaysOnTop)
+                put("popoutWidthDp", clean.popoutWidthDp)
+                put("popoutHeightDp", clean.popoutHeightDp)
                 if (clean.tileVolumes.isNotEmpty()) {
                     put(
                         "tileVolumes",
                         JSONObject().apply {
                             clean.tileVolumes.forEach { (id, vol) ->
                                 put(id, kotlin.math.round(vol * 100.0) / 100.0)
+                            }
+                        },
+                    )
+                }
+                if (clean.tileScaleOverrides.isNotEmpty()) {
+                    put(
+                        "tileScaleOverrides",
+                        JSONObject().apply {
+                            clean.tileScaleOverrides.forEach { (id, mode) ->
+                                put(id, mode.id)
+                            }
+                        },
+                    )
+                }
+                if (clean.scenes.isNotEmpty()) {
+                    put(
+                        "scenes",
+                        JSONArray().apply {
+                            clean.scenes.forEach { sc ->
+                                put(
+                                    JSONObject().apply {
+                                        put("id", sc.id)
+                                        put("name", sc.name)
+                                        put("layout", sc.layout.id)
+                                        put("slotStreamerIds", JSONArray(sc.slotStreamerIds))
+                                        put("scaleMode", sc.scaleMode.id)
+                                    },
+                                )
                             }
                         },
                     )
@@ -913,14 +945,42 @@ internal object ConfigCodec {
                 if (v.isFinite()) volumes[k] = v.toFloat().coerceIn(0f, 1f)
             }
         }
+        val scaleOverrides = LinkedHashMap<String, MultiViewScaleMode>()
+        json.optJSONObject("tileScaleOverrides")?.let { obj ->
+            obj.keys().forEach { k ->
+                scaleOverrides[k] = MultiViewScaleMode.fromId(obj.optString(k))
+            }
+        }
+        val scenes = json.optJSONArray("scenes")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { s ->
+                    val sSlots = s.optJSONArray("slotStreamerIds")?.let { sa ->
+                        (0 until sa.length()).map { j -> if (sa.isNull(j)) "" else sa.optString(j, "") }
+                    }.orEmpty()
+                    MultiViewScenePreset(
+                        id = s.optString("id"),
+                        name = s.optString("name"),
+                        layout = MultiViewLayout.fromId(s.optString("layout")),
+                        slotStreamerIds = sSlots,
+                        scaleMode = MultiViewScaleMode.fromId(s.optString("scaleMode")),
+                    )
+                }
+            }
+        }.orEmpty()
         return MultiViewPrefs(
             layout = MultiViewLayout.fromId(json.optString("layout")),
             slotStreamerIds = slots,
             qualityPreset = MultiViewQualityPreset.fromId(json.optString("qualityPreset")),
+            scaleMode = MultiViewScaleMode.fromId(json.optString("scaleMode")),
+            tileScaleOverrides = scaleOverrides,
             autoFillLive = json.optBoolean("autoFillLive", false),
             soloMode = json.optBoolean("soloMode", true),
             muted = json.optBoolean("muted", false),
             tileVolumes = volumes,
+            scenes = scenes,
+            popoutAlwaysOnTop = json.optBoolean("popoutAlwaysOnTop", false),
+            popoutWidthDp = json.optInt("popoutWidthDp", 1200),
+            popoutHeightDp = json.optInt("popoutHeightDp", 740),
         ).sanitized()
     }
 }

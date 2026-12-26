@@ -932,29 +932,61 @@ fun main(args: Array<String>) {
             }
         }
 
-        val multiViewPoppedOut by remember {
+        val multiViewPopoutMeta by remember {
             com.liverec.desktop.multiview.MultiViewController.state
-                .map { it.poppedOut }
+                .map { Triple(it.poppedOut, it.popoutAlwaysOnTop, it.popoutWidthDp to it.popoutHeightDp) }
                 .distinctUntilChanged()
-        }.collectAsState(initial = false)
+        }.collectAsState(initial = Triple(false, false, 1200 to 740))
+        val (multiViewPoppedOut, multiViewAlwaysOnTop, popoutSavedDims) = multiViewPopoutMeta
         if (multiViewPoppedOut && !isExiting) {
             val popoutState = rememberWindowState(
-                width = androidx.compose.ui.unit.Dp(1200f),
-                height = androidx.compose.ui.unit.Dp(740f),
+                width = androidx.compose.ui.unit.Dp(popoutSavedDims.first.toFloat()),
+                height = androidx.compose.ui.unit.Dp(popoutSavedDims.second.toFloat()),
                 position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
             )
+            val popoutFullscreen = popoutState.placement == WindowPlacement.Fullscreen
+            LaunchedEffect(popoutState.size, popoutState.placement) {
+                if (popoutState.placement == WindowPlacement.Floating &&
+                    popoutState.size.width != androidx.compose.ui.unit.Dp.Unspecified &&
+                    popoutState.size.height != androidx.compose.ui.unit.Dp.Unspecified
+                ) {
+                    kotlinx.coroutines.delay(500L)
+                    com.liverec.desktop.multiview.MultiViewController.savePopoutSize(
+                        popoutState.size.width.value.toInt(),
+                        popoutState.size.height.value.toInt(),
+                    )
+                }
+            }
             Window(
                 onCloseRequest = { com.liverec.desktop.multiview.MultiViewController.setPoppedOut(false) },
                 state = popoutState,
+                alwaysOnTop = multiViewAlwaysOnTop,
                 title = I18nCatalog.tr(currentLanguage, "西瓜录制 · 多画面监控室"),
                 icon = appIconPainter,
-                onPreviewKeyEvent = { event ->
-                    if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
-                        event.key == androidx.compose.ui.input.key.Key.Escape &&
-                        com.liverec.desktop.multiview.MultiViewController.state.value.focusedSlotIndex != null
-                    ) {
-                        com.liverec.desktop.multiview.MultiViewController.clearFocusSlot()
-                        true
+                onKeyEvent = { event ->
+                    if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
+                        when (event.key) {
+                            androidx.compose.ui.input.key.Key.F11 -> {
+                                popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
+                                    WindowPlacement.Floating
+                                } else {
+                                    WindowPlacement.Fullscreen
+                                }
+                                true
+                            }
+                            androidx.compose.ui.input.key.Key.Escape -> {
+                                if (com.liverec.desktop.multiview.MultiViewController.state.value.focusedSlotIndex != null) {
+                                    com.liverec.desktop.multiview.MultiViewController.clearFocusSlot()
+                                    true
+                                } else if (popoutState.placement == WindowPlacement.Fullscreen) {
+                                    popoutState.placement = WindowPlacement.Floating
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
                     } else {
                         false
                     }
@@ -962,6 +994,16 @@ fun main(args: Array<String>) {
             ) {
                 LaunchedEffect(window) {
                     window.minimumSize = java.awt.Dimension(760, 480)
+                    // 副屏首帧落地后将初始居中定位固化为绝对坐标，避免拖拽边缘缩放时被系统居中拽回
+                    if (popoutState.position is WindowPosition.Aligned) {
+                        androidx.compose.runtime.withFrameNanos { }
+                        if (popoutState.position is WindowPosition.Aligned && window.isShowing) {
+                            popoutState.position = WindowPosition(
+                                x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
+                                y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
+                            )
+                        }
+                    }
                 }
                 DisposableEffect(window) {
                     multiViewPopoutWindowRef = window
@@ -979,6 +1021,14 @@ fun main(args: Array<String>) {
                 LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
                     com.liverec.desktop.ui.screens.MultiViewScreen(
                         isPopoutWindow = true,
+                        isFullscreen = popoutFullscreen,
+                        onToggleFullscreen = {
+                            popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
+                                WindowPlacement.Floating
+                            } else {
+                                WindowPlacement.Fullscreen
+                            }
+                        },
                         onDockToMain = {
                             com.liverec.desktop.multiview.MultiViewController.setPoppedOut(false)
                             activateMainWindow()

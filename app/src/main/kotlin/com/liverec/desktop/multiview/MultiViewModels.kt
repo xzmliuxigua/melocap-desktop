@@ -2,12 +2,14 @@ package com.liverec.desktop.multiview
 
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewQualityPreset
+import com.liverec.desktop.data.MultiViewScaleMode
+import com.liverec.desktop.data.MultiViewScenePreset
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 
 /**
- * 单个监控室格子的固定渲染预算（偶数宽高 + 限帧率），用于在多路软解下稳定压低 CPU 与内存占用。
+ * 单个监控室格子的固定渲染预算（偶数宽高 + 限帧率），在清晰度与软解 CPU 之间取得高水准平衡。
  */
 data class MultiViewRenderSpec(
     val width: Int,
@@ -42,22 +44,28 @@ data class MultiViewTileSnapshot(
     val statusMessage: String? = null,
     val audioEnabled: Boolean = false,
     val volume: Float = 1f,
+    val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val danmakuEnabled: Boolean = false,
     val recentDanmaku: List<MultiViewLiveDanmaku> = emptyList(),
     val qualityLabel: String? = null,
-    val renderSpec: MultiViewRenderSpec = MultiViewRenderSpec(640, 360, 24),
+    val renderSpec: MultiViewRenderSpec = MultiViewRenderSpec(960, 540, 25),
     val reconnectAttempt: Int = 0,
 )
 
 data class MultiViewUiState(
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
+    val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val autoFillLive: Boolean = false,
     val soloMode: Boolean = true,
     val globalMuted: Boolean = false,
     val soloSlotIndex: Int = 0,
     val focusedSlotIndex: Int? = null,
     val poppedOut: Boolean = false,
+    val popoutAlwaysOnTop: Boolean = false,
+    val popoutWidthDp: Int = 1200,
+    val popoutHeightDp: Int = 740,
+    val scenes: List<MultiViewScenePreset> = emptyList(),
     val active: Boolean = false,
     val tiles: List<MultiViewTileSnapshot> = List(MultiViewLayout.GRID_2X2.slotCount) {
         MultiViewTileSnapshot(slotIndex = it)
@@ -65,7 +73,7 @@ data class MultiViewUiState(
 )
 
 /**
- * 按当前布局、格位角色（主画面/聚焦/普通小格）与性能档位计算确定的偶数宽高与帧率。
+ * 按当前布局、格位角色（主画面/聚焦/普通小格）与性能档位计算清晰的偶数宽高与帧率。
  */
 fun computeTileRenderSpec(
     layout: MultiViewLayout,
@@ -75,51 +83,47 @@ fun computeTileRenderSpec(
 ): MultiViewRenderSpec {
     if (isFocused || layout == MultiViewLayout.SINGLE) {
         return when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(854, 480, 24)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(960, 540, 24)
             MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1600, 900, 30)
         }
     }
     if (slotIndex == 0 && layout.hasHeroSlot) {
         return when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(640, 360, 20)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(960, 540, 24)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(854, 480, 24)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
             MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
         }
     }
     val dense = layout.slotCount > 4
     return if (dense) {
         when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(384, 216, 12)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(480, 270, 18)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(640, 360, 24)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(480, 270, 18)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(640, 360, 24)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(854, 480, 25)
         }
     } else {
         when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(480, 270, 15)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(640, 360, 24)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(854, 480, 30)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(640, 360, 20)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(960, 540, 25)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
         }
     }
 }
 
 /**
- * 为监控室小窗挑选合适的上游画质档位：
- * 高清档或聚焦主画面使用自动最高画质；省资源/均衡档在多格下优先挑选偏中低档以省带宽与软解开销。
+ * 为监控室挑选上游画质档位：
+ * 均衡与高清档（及聚焦主画面）均优先拉原画/最高画质保证清晰锐利，仅省资源档向下选档省带宽。
  */
 fun pickPreviewQualityCode(
     platform: PlatformId,
     isHeroOrFocused: Boolean,
     qualityPreset: MultiViewQualityPreset,
 ): Int {
-    if (isHeroOrFocused || qualityPreset == MultiViewQualityPreset.HIGH) return QUALITY_AUTO
+    if (isHeroOrFocused || qualityPreset != MultiViewQualityPreset.ECO) return QUALITY_AUTO
     val options = Platforms.get(platform).qualityOptions.filter { it.code != QUALITY_AUTO }
     if (options.size < 2) return QUALITY_AUTO
-    return when (qualityPreset) {
-        MultiViewQualityPreset.ECO -> options.last().code
-        MultiViewQualityPreset.BALANCED -> options[(options.size / 2).coerceIn(0, options.lastIndex)].code
-        MultiViewQualityPreset.HIGH -> QUALITY_AUTO
-    }
+    return options[(options.size / 2).coerceIn(0, options.lastIndex)].code
 }
 
 /**
