@@ -2,6 +2,8 @@ package com.liverec.desktop
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.window.*
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
@@ -146,6 +148,8 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     runCatching {
         SwingUtilities.invokeLater { LiveAlertPopupManager.dismissAll() }
     }
+    runCatching { com.liverec.desktop.multiview.MultiViewController.shutdownAndAwait(2_000L) }
+        .onFailure { AppLog.w(TAG, "等待监控室解码进程清理超时或失败：${it.message}", it) }
     runCatching { com.liverec.desktop.player.PlaybackController.awaitPendingCleanups(2_000L) }
         .onFailure { AppLog.w(TAG, "等待播放器子进程清理超时或失败：${it.message}", it) }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }
@@ -698,6 +702,7 @@ fun main(args: Array<String>) {
             }
             MainWindow(
                 windowState = windowState,
+                windowVisible = isOpen && !windowState.isMinimized,
                 onExitComparison = if (compareUi) requestExit else null,
                 initialPlayback = startupPlayback,
                 windowScope = this,
@@ -712,6 +717,58 @@ fun main(args: Array<String>) {
                     language = currentLanguage,
                     onDismiss = { pendingUpdateInfo = null },
                 )
+            }
+        }
+
+        val multiViewPoppedOut by remember {
+            com.liverec.desktop.multiview.MultiViewController.state
+                .map { it.poppedOut }
+                .distinctUntilChanged()
+        }.collectAsState(initial = false)
+        if (multiViewPoppedOut && !isExiting) {
+            val popoutState = rememberWindowState(
+                width = androidx.compose.ui.unit.Dp(1200f),
+                height = androidx.compose.ui.unit.Dp(740f),
+                position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
+            )
+            Window(
+                onCloseRequest = { com.liverec.desktop.multiview.MultiViewController.setPoppedOut(false) },
+                state = popoutState,
+                title = I18nCatalog.tr(currentLanguage, "西瓜录制 · 多画面监控室"),
+                icon = appIconPainter,
+                onPreviewKeyEvent = { event ->
+                    if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
+                        event.key == androidx.compose.ui.input.key.Key.Escape &&
+                        com.liverec.desktop.multiview.MultiViewController.state.value.focusedSlotIndex != null
+                    ) {
+                        com.liverec.desktop.multiview.MultiViewController.clearFocusSlot()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            ) {
+                LaunchedEffect(window) {
+                    window.minimumSize = java.awt.Dimension(760, 480)
+                }
+                val popoutDark = themeMode != "light"
+                LaunchedEffect(popoutDark) {
+                    val caption = if (popoutDark) {
+                        com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
+                    } else {
+                        com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
+                    }
+                    com.liverec.desktop.ui.WindowsWindowTheme.apply(window, popoutDark, caption)
+                }
+                LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
+                    com.liverec.desktop.ui.screens.MultiViewScreen(
+                        isPopoutWindow = true,
+                        onDockToMain = {
+                            com.liverec.desktop.multiview.MultiViewController.setPoppedOut(false)
+                            activateMainWindow()
+                        },
+                    )
+                }
             }
         }
     }

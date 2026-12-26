@@ -18,6 +18,8 @@ sealed interface MediaInput {
         val url: String,
         override val displayName: String = "",
         override val isLive: Boolean = false,
+        val headers: Map<String, String> = emptyMap(),
+        val isRtmp: Boolean = false,
     ) : MediaInput {
         override val isRemote: Boolean get() = true
     }
@@ -63,11 +65,32 @@ internal val MediaInput.playbackName: String get() = displayName.ifBlank { "远�
 /** 网络与 seek 参数均作用于紧随其后的输入，不泄露 URL 到日志。 */
 internal fun MediaInput.decoderInputOptions(location: String, startMillis: Long): List<String> = buildList {
     if (isRemote) {
-        addAll(listOf("-rw_timeout", "10000000"))
-        if (this@decoderInputOptions is MediaInput.RemoteSingle &&
-            (location.startsWith("http://", ignoreCase = true) || location.startsWith("https://", ignoreCase = true))
-        ) {
-            addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"))
+        val lowerLoc = location.lowercase(Locale.ROOT)
+        val isRtmpLocation = (this@decoderInputOptions is MediaInput.RemoteSingle && isRtmp) ||
+            lowerLoc.startsWith("rtmp://") ||
+            lowerLoc.startsWith("rtmps://") ||
+            lowerLoc.startsWith("rtmpt://") ||
+            lowerLoc.startsWith("rtmpe://")
+        if (!isRtmpLocation) {
+            addAll(listOf("-rw_timeout", "10000000"))
+            val isHttp = lowerLoc.startsWith("http://") || lowerLoc.startsWith("https://")
+            if (this@decoderInputOptions is MediaInput.RemoteSingle && isHttp) {
+                if (headers.isNotEmpty()) {
+                    val headerLines = buildString {
+                        headers.forEach { (rawKey, rawVal) ->
+                            val k = rawKey.replace("\r", "").replace("\n", "").trim()
+                            val v = rawVal.replace("\r", "").replace("\n", "").trim()
+                            if (k.isNotEmpty() && v.isNotEmpty()) {
+                                append(k).append(": ").append(v).append("\r\n")
+                            }
+                        }
+                    }
+                    if (headerLines.isNotEmpty()) {
+                        addAll(listOf("-headers", headerLines))
+                    }
+                }
+                addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"))
+            }
         }
     }
     if (!isLive && startMillis > 0L) {

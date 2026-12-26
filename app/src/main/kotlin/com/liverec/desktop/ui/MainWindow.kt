@@ -162,6 +162,7 @@ enum class NavItem(
     EDITING("剪辑专区", Icons.Outlined.ContentCut),
     EXPORT("导出作品", Icons.Outlined.MovieFilter),
     CONVERSION("转码队列", Icons.Outlined.Autorenew),
+    MULTIVIEW("监控室", Icons.Outlined.GridView),
     SETTINGS("系统设置", Icons.Outlined.Settings),
     ABOUT("关于", Icons.Outlined.Info),
 }
@@ -172,6 +173,7 @@ internal fun NavItem.localizedTitle(strings: AppStrings): String = when (this) {
     NavItem.EDITING -> strings.navEditing
     NavItem.EXPORT -> strings.navExport
     NavItem.CONVERSION -> strings.navConversion
+    NavItem.MULTIVIEW -> strings.navMultiView
     NavItem.SETTINGS -> strings.navSettings
     NavItem.ABOUT -> strings.navAbout
 }
@@ -190,6 +192,7 @@ var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
 @Composable
 fun MainWindow(
     windowState: WindowState? = null,
+    windowVisible: Boolean = true,
     initialPlayback: PlaybackRequest? = null,
     windowScope: WindowScope? = null,
     onCloseWindow: (() -> Unit)? = null,
@@ -388,6 +391,15 @@ fun MainWindow(
                             ) {
                                 return@onKeyEvent false
                             }
+                            if (event.type == KeyEventType.KeyDown &&
+                                event.key == Key.Escape &&
+                                !usageOpen &&
+                                selectedNav == NavItem.MULTIVIEW &&
+                                com.liverec.desktop.multiview.MultiViewController.state.value.focusedSlotIndex != null
+                            ) {
+                                com.liverec.desktop.multiview.MultiViewController.clearFocusSlot()
+                                return@onKeyEvent true
+                            }
                             if (event.type != KeyEventType.KeyDown ||
                                 !event.isCtrlPressed ||
                                 event.isAltPressed ||
@@ -404,6 +416,7 @@ fun MainWindow(
                                 Key.Five -> 4
                                 Key.Six -> 5
                                 Key.Seven -> 6
+                                Key.Eight -> 7
                                 else -> -1
                             }
                             if (targetIndex in NavItem.entries.indices) {
@@ -612,6 +625,10 @@ fun MainWindow(
                                         }
                                         NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
                                         NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
+                                        NavItem.MULTIVIEW -> MultiViewScreen(
+                                            isPopoutWindow = false,
+                                            hostVisible = windowVisible && playback == null && !usageOpen,
+                                        )
                                         NavItem.SETTINGS -> SettingsScreen(
                                             onOpenUsage = {
                                                 navChangedByKeyboard = false

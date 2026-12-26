@@ -143,6 +143,7 @@ internal object ConfigCodec {
         }
         encodeClipEditorLayout(this, config.clipEditorLayout)
         encodeBilibiliUpload(this, config.bilibiliUpload)
+        encodeMultiViewPrefs(this, config.multiViewPrefs)
     }
 
     fun decodeConfig(json: JSONObject): MonitorConfig {
@@ -379,6 +380,7 @@ internal object ConfigCodec {
         libraryRoomOrder = decodeStringList(json.optJSONArray("libraryRoomOrder")),
         clipEditorLayout = decodeClipEditorLayout(json.optJSONObject("clipEditorLayout")),
         bilibiliUpload = decodeBilibiliUpload(json.optJSONObject("bilibiliUpload")),
+        multiViewPrefs = decodeMultiViewPrefs(json.optJSONObject("multiViewPrefs")),
     ).sanitized()
     }
 
@@ -871,6 +873,54 @@ internal object ConfigCodec {
             line = strOrDefault("line", "auto"),
             minDurationSeconds = json.optInt("minDurationSeconds", 60),
             uploadCover = json.optBoolean("uploadCover", true),
+        ).sanitized()
+    }
+
+    private fun encodeMultiViewPrefs(root: JSONObject, prefs: MultiViewPrefs) {
+        val clean = prefs.sanitized()
+        root.put(
+            "multiViewPrefs",
+            JSONObject().apply {
+                put("layout", clean.layout.id)
+                put("slotStreamerIds", JSONArray(clean.slotStreamerIds))
+                put("qualityPreset", clean.qualityPreset.id)
+                put("autoFillLive", clean.autoFillLive)
+                put("soloMode", clean.soloMode)
+                put("muted", clean.muted)
+                if (clean.tileVolumes.isNotEmpty()) {
+                    put(
+                        "tileVolumes",
+                        JSONObject().apply {
+                            clean.tileVolumes.forEach { (id, vol) ->
+                                put(id, kotlin.math.round(vol * 100.0) / 100.0)
+                            }
+                        },
+                    )
+                }
+            },
+        )
+    }
+
+    private fun decodeMultiViewPrefs(json: JSONObject?): MultiViewPrefs {
+        if (json == null) return MultiViewPrefs()
+        val slots = json.optJSONArray("slotStreamerIds")?.let { arr ->
+            (0 until arr.length()).map { i -> if (arr.isNull(i)) "" else arr.optString(i, "") }
+        }.orEmpty()
+        val volumes = LinkedHashMap<String, Float>()
+        json.optJSONObject("tileVolumes")?.let { obj ->
+            obj.keys().forEach { k ->
+                val v = obj.optDouble(k, Double.NaN)
+                if (v.isFinite()) volumes[k] = v.toFloat().coerceIn(0f, 1f)
+            }
+        }
+        return MultiViewPrefs(
+            layout = MultiViewLayout.fromId(json.optString("layout")),
+            slotStreamerIds = slots,
+            qualityPreset = MultiViewQualityPreset.fromId(json.optString("qualityPreset")),
+            autoFillLive = json.optBoolean("autoFillLive", false),
+            soloMode = json.optBoolean("soloMode", true),
+            muted = json.optBoolean("muted", false),
+            tileVolumes = volumes,
         ).sanitized()
     }
 }

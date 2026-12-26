@@ -928,6 +928,73 @@ data class BilibiliUploadConfig(
     }
 }
 
+/**
+ * 多画面监控室布局预设（上限 9 路）。
+ */
+enum class MultiViewLayout(val id: String, val slotCount: Int, val hasHeroSlot: Boolean = false) {
+    SINGLE("single", 1, hasHeroSlot = true),
+    DUAL("dual", 2, hasHeroSlot = false),
+    ONE_PLUS_TWO("one_plus_two", 3, hasHeroSlot = true),
+    GRID_2X2("grid_2x2", 4, hasHeroSlot = false),
+    ONE_PLUS_FIVE("one_plus_five", 6, hasHeroSlot = true),
+    GRID_3X3("grid_3x3", 9, hasHeroSlot = false);
+
+    companion object {
+        fun fromId(id: String?): MultiViewLayout =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: GRID_2X2
+    }
+}
+
+/**
+ * 监控室性能/画质减负档位。
+ */
+enum class MultiViewQualityPreset(val id: String) {
+    ECO("eco"),
+    BALANCED("balanced"),
+    HIGH("high");
+
+    companion object {
+        fun fromId(id: String?): MultiViewQualityPreset =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: BALANCED
+    }
+}
+
+/**
+ * 桌面端多画面监控室本机偏好（不随跨端配置导入导出传播）。
+ */
+data class MultiViewPrefs(
+    val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
+    val slotStreamerIds: List<String> = emptyList(),
+    val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
+    val autoFillLive: Boolean = false,
+    val soloMode: Boolean = true,
+    val muted: Boolean = false,
+    val tileVolumes: Map<String, Float> = emptyMap(),
+) {
+    fun sanitized(): MultiViewPrefs {
+        val seen = HashSet<String>()
+        val cleanSlots = slotStreamerIds.take(MAX_SLOTS).map { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || !seen.add(trimmed)) "" else trimmed
+        }.dropLastWhile { it.isEmpty() }
+        val cleanVolumes = LinkedHashMap<String, Float>()
+        tileVolumes.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty() && v.isFinite()) {
+                cleanVolumes[key] = v.coerceIn(0f, 1f)
+            }
+        }
+        return copy(
+            slotStreamerIds = cleanSlots,
+            tileVolumes = cleanVolumes,
+        )
+    }
+
+    companion object {
+        const val MAX_SLOTS = 9
+    }
+}
+
 data class MonitorConfig(
     val monitoringEnabled: Boolean = true,
     val pollIntervalSeconds: Int = DEFAULT_POLL_SECONDS,
@@ -1031,6 +1098,8 @@ data class MonitorConfig(
     val clipEditorLayout: ClipEditorLayoutPrefs = ClipEditorLayoutPrefs(),
     // B 站自动投稿配置（默认关闭，跨端导入不静默翻开自动上传开关）
     val bilibiliUpload: BilibiliUploadConfig = BilibiliUploadConfig(),
+    // 多画面监控室本机排布与性能偏好（本机视图习惯，不随跨端配置同步）
+    val multiViewPrefs: MultiViewPrefs = MultiViewPrefs(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
         ReplaySurgeParams(
@@ -1095,6 +1164,7 @@ data class MonitorConfig(
                 .toList(),
             clipEditorLayout = clipEditorLayout.sanitized(),
             bilibiliUpload = bilibiliUpload.sanitized(),
+            multiViewPrefs = multiViewPrefs.sanitized(),
         )
     }
 

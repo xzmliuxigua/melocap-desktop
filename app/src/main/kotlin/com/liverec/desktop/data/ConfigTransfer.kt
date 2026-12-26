@@ -43,6 +43,7 @@ internal object ConfigTransfer {
                 remove("replayBufferStorageMode")
                 remove("libraryRoomOrder")
                 remove("clipEditorLayout")
+                remove("multiViewPrefs")
                 remove("subtitleAsrApiKey")
                 remove("subtitleTranslateApiKey")
                 optJSONArray("aiProfiles")?.let { arr ->
@@ -251,6 +252,7 @@ internal object ConfigTransfer {
             },
             libraryRoomOrder = local.libraryRoomOrder,
             clipEditorLayout = local.clipEditorLayout,
+            multiViewPrefs = local.multiViewPrefs,
             bilibiliUpload = if (buRaw != null) {
                 local.bilibiliUpload.copy(
                     // 安全护栏：绝不从外部配置文件静默开启自动投稿 B 站开关

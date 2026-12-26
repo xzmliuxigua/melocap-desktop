@@ -212,6 +212,16 @@ interface DanmakuClient {
  */
 object DanmakuClients {
 
+    fun supports(platform: PlatformId): Boolean = when (platform) {
+        PlatformId.BILIBILI,
+        PlatformId.HUYA,
+        PlatformId.DOUYU,
+        PlatformId.DOUYIN,
+        PlatformId.KUAISHOU,
+        -> true
+        else -> false
+    }
+
     fun create(platform: PlatformId, positionMillis: () -> Long): DanmakuClient? = when (platform) {
         PlatformId.BILIBILI -> BilibiliDanmaku(positionMillis)
         PlatformId.HUYA -> HuyaDanmaku(positionMillis)

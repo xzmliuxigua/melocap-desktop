@@ -1,0 +1,744 @@
+package com.liverec.desktop.multiview
+
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.MultiViewLayout
+import com.liverec.desktop.data.MultiViewPrefs
+import com.liverec.desktop.data.MultiViewQualityPreset
+import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.monitor.RoomStatus
+import com.liverec.desktop.postprocess.FFmpegEngine
+import com.liverec.desktop.replay.ReplayController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * 多画面监控室全局控制器：
+ * - 主窗口「监控室」页签与独立副屏监控室窗口共享同一组解码器与状态，绝不重复拉流；
+ * - 切离监控室、主窗最小化/藏入托盘或覆盖播放本地录播时自动停止预览 FFmpeg，后台 0% 额外占用；
+ * - 默认 Solo 单路发声，可切多路混听并独立调音量；退出时逐一等待全部在途清理任务确保 0 残余进程。
+ */
+object MultiViewController {
+
+    private const val TAG = "MultiView"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val cleanupThreadSeq = AtomicInteger(0)
+    private val cleanupExecutor = Executors.newFixedThreadPool(3) { runnable ->
+        Thread(runnable, "melocap-mv-clean-${cleanupThreadSeq.incrementAndGet()}").apply {
+            isDaemon = true
+        }
+    }
+    private val inFlightCleanups = ConcurrentLinkedQueue<Future<*>>()
+
+    private val lock = Any()
+    private val _state = MutableStateFlow(MultiViewUiState())
+    val state: StateFlow<MultiViewUiState> = _state.asStateFlow()
+
+    // 每格独立 Compose State，画布仅在 draw 期读此 State 实现零重组 24~30fps 刷新
+    private val slotFrameStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<ImageBitmap?>(null) }
+
+    private data class ActiveTileEntry(
+        val streamerId: String,
+        val renderSpec: MultiViewRenderSpec,
+        val previewQualityCode: Int,
+        val player: MultiViewTilePlayer,
+    )
+
+    private val activeTiles = mutableMapOf<Int, ActiveTileEntry>()
+    private val runtimeBySlot = mutableMapOf<Int, MultiViewTilePlayer.TileRuntimeState>()
+    private val multiListenSlots = mutableSetOf<Int>()
+    private val danmakuEnabledSlots = mutableSetOf<Int>()
+
+    private var screenVisible = false
+    private var poppedOut = false
+    private var shuttingDown = false
+    private var initialized = false
+    private var observerJob: Job? = null
+
+    private var layout: MultiViewLayout = MultiViewLayout.GRID_2X2
+    private var qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED
+    private var autoFillLive: Boolean = false
+    private var soloMode: Boolean = true
+    private var globalMuted: Boolean = false
+    private var soloSlotIndex: Int = 0
+    private var focusedSlotIndex: Int? = null
+    private val slotStreamerIds = MutableList(MultiViewPrefs.MAX_SLOTS) { "" }
+    private val tileVolumes = mutableMapOf<String, Float>()
+
+    private var latestStreamers: List<Streamer> = emptyList()
+    private var latestStatuses: Map<String, RoomStatus> = emptyMap()
+    private var latestFfmpegPath: String = MonitorConfig.defaultFfmpegPath()
+
+    fun frameStateFor(slotIndex: Int): State<ImageBitmap?> =
+        slotFrameStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
+
+    private fun submitCleanup(task: () -> Unit) {
+        lateinit var futureRef: Future<*>
+        val f = cleanupExecutor.submit {
+            try {
+                task()
+            } finally {
+                inFlightCleanups.remove(futureRef)
+            }
+        }
+        futureRef = f
+        inFlightCleanups.add(f)
+    }
+
+    fun ensureStarted() {
+        synchronized(lock) {
+            if (initialized) return
+            val cfg = MonitorHost.currentConfigOrNull() ?: return
+            initialized = true
+            loadPrefsLocked(cfg.multiViewPrefs)
+            latestFfmpegPath = cfg.ffmpegPath
+            latestStreamers = MonitorHost.streamers.value
+            latestStatuses = MonitorHost.statuses.value
+            observerJob = scope.launch {
+                combine(
+                    MonitorHost.streamers,
+                    MonitorHost.statuses,
+                    MonitorHost.config.map { it.ffmpegPath }.distinctUntilChanged(),
+                ) { streamers, statuses, ffmpegPath ->
+                    Triple(streamers, statuses, ffmpegPath)
+                }.collect { (streamers, statuses, ffmpegPath) ->
+                    onHostSnapshot(streamers, statuses, ffmpegPath)
+                }
+            }
+            publishUiStateLocked()
+        }
+    }
+
+    fun setScreenVisible(visible: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (screenVisible == visible) return
+            screenVisible = visible
+            reconcileLocked()
+        }
+    }
+
+    fun setPoppedOut(open: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (poppedOut == open) return
+            poppedOut = open
+            reconcileLocked()
+        }
+    }
+
+    fun setLayout(newLayout: MultiViewLayout) {
+        ensureStarted()
+        synchronized(lock) {
+            if (layout == newLayout) return
+            layout = newLayout
+            if (soloSlotIndex >= layout.slotCount) soloSlotIndex = 0
+            if (focusedSlotIndex != null && focusedSlotIndex!! >= layout.slotCount) {
+                focusedSlotIndex = null
+            }
+            multiListenSlots.retainAll { it in 0 until layout.slotCount }
+            if (!soloMode && multiListenSlots.isEmpty()) {
+                multiListenSlots += soloSlotIndex
+            }
+            danmakuEnabledSlots.retainAll { it in 0 until layout.slotCount }
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun setQualityPreset(preset: MultiViewQualityPreset) {
+        ensureStarted()
+        synchronized(lock) {
+            if (qualityPreset == preset) return
+            qualityPreset = preset
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun setAutoFillLive(enabled: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (autoFillLive == enabled) return
+            autoFillLive = enabled
+            if (enabled) applyAutoFillLocked()
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun setSoloMode(solo: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (soloMode == solo) return
+            soloMode = solo
+            if (!solo && multiListenSlots.isEmpty()) {
+                multiListenSlots += soloSlotIndex
+            }
+            persistPrefsLocked()
+            syncAllAudioLocked()
+            publishUiStateLocked()
+        }
+    }
+
+    fun toggleGlobalMute() {
+        ensureStarted()
+        synchronized(lock) {
+            globalMuted = !globalMuted
+            persistPrefsLocked()
+            syncAllAudioLocked()
+            publishUiStateLocked()
+        }
+    }
+
+    fun selectAudioSlot(slotIndex: Int) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            var muteChanged = false
+            if (soloMode) {
+                soloSlotIndex = slotIndex
+                if (globalMuted) {
+                    globalMuted = false
+                    muteChanged = true
+                }
+            } else {
+                if (slotIndex in multiListenSlots) {
+                    multiListenSlots.remove(slotIndex)
+                } else {
+                    multiListenSlots.add(slotIndex)
+                    if (globalMuted) {
+                        globalMuted = false
+                        muteChanged = true
+                    }
+                }
+            }
+            if (muteChanged) persistPrefsLocked()
+            val sid = slotStreamerIds[slotIndex]
+            latestStreamers.firstOrNull { it.id == sid }?.let { streamer ->
+                ReplayController.setSelectedTarget(streamer.sessionKey)
+            }
+            syncAllAudioLocked()
+            publishUiStateLocked()
+        }
+    }
+
+    fun setSlotVolume(slotIndex: Int, volume: Float, persist: Boolean = true) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            val sid = slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() } ?: return
+            tileVolumes[sid] = volume.coerceIn(0f, 1f)
+            if (persist) persistPrefsLocked()
+            syncSlotAudioLocked(slotIndex)
+            publishUiStateLocked()
+        }
+    }
+
+    fun commitSlotVolume() {
+        ensureStarted()
+        synchronized(lock) {
+            persistPrefsLocked()
+        }
+    }
+
+    fun toggleFocusSlot(slotIndex: Int) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            focusedSlotIndex = if (focusedSlotIndex == slotIndex) null else slotIndex
+            if (focusedSlotIndex != null) {
+                soloSlotIndex = slotIndex
+                val sid = slotStreamerIds[slotIndex]
+                latestStreamers.firstOrNull { it.id == sid }?.let { streamer ->
+                    ReplayController.setSelectedTarget(streamer.sessionKey)
+                }
+            }
+            reconcileLocked()
+        }
+    }
+
+    fun clearFocusSlot() {
+        synchronized(lock) {
+            if (focusedSlotIndex == null) return
+            focusedSlotIndex = null
+            reconcileLocked()
+        }
+    }
+
+    fun assignSlot(slotIndex: Int, streamerId: String?) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until MultiViewPrefs.MAX_SLOTS) return
+            val clean = streamerId?.trim().orEmpty()
+            if (clean.isNotEmpty()) {
+                val existingIdx = slotStreamerIds.indexOf(clean)
+                if (existingIdx >= 0 && existingIdx != slotIndex) {
+                    swapSlotMetadataLocked(slotIndex, existingIdx)
+                } else {
+                    slotStreamerIds[slotIndex] = clean
+                    runtimeBySlot.remove(slotIndex)
+                }
+            } else {
+                slotStreamerIds[slotIndex] = ""
+                runtimeBySlot.remove(slotIndex)
+                multiListenSlots.remove(slotIndex)
+                danmakuEnabledSlots.remove(slotIndex)
+                if (focusedSlotIndex == slotIndex) focusedSlotIndex = null
+            }
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun assignFirstAvailableSlot(streamerId: String): Int? {
+        ensureStarted()
+        synchronized(lock) {
+            val clean = streamerId.trim()
+            if (clean.isEmpty()) return null
+            val existing = slotStreamerIds.indexOf(clean)
+            if (existing in 0 until layout.slotCount) {
+                soloSlotIndex = existing
+                syncAllAudioLocked()
+                publishUiStateLocked()
+                return existing
+            }
+            val emptyIdx = (0 until layout.slotCount).firstOrNull { slotStreamerIds[it].isEmpty() } ?: return null
+            slotStreamerIds[emptyIdx] = clean
+            if (existing >= 0) slotStreamerIds[existing] = ""
+            persistPrefsLocked()
+            reconcileLocked()
+            return emptyIdx
+        }
+    }
+
+    fun swapSlots(indexA: Int, indexB: Int) {
+        ensureStarted()
+        synchronized(lock) {
+            if (indexA == indexB || indexA !in 0 until layout.slotCount || indexB !in 0 until layout.slotCount) return
+            swapSlotMetadataLocked(indexA, indexB)
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    private fun swapSlotMetadataLocked(a: Int, b: Int) {
+        val tmpId = slotStreamerIds[a]
+        slotStreamerIds[a] = slotStreamerIds[b]
+        slotStreamerIds[b] = tmpId
+
+        if (soloSlotIndex == a) soloSlotIndex = b
+        else if (soloSlotIndex == b) soloSlotIndex = a
+
+        if (focusedSlotIndex == a) focusedSlotIndex = b
+        else if (focusedSlotIndex == b) focusedSlotIndex = a
+
+        val aMulti = a in multiListenSlots
+        val bMulti = b in multiListenSlots
+        if (aMulti != bMulti) {
+            if (bMulti) multiListenSlots.add(a) else multiListenSlots.remove(a)
+            if (aMulti) multiListenSlots.add(b) else multiListenSlots.remove(b)
+        }
+
+        val aDm = a in danmakuEnabledSlots
+        val bDm = b in danmakuEnabledSlots
+        if (aDm != bDm) {
+            if (bDm) danmakuEnabledSlots.add(a) else danmakuEnabledSlots.remove(a)
+            if (aDm) danmakuEnabledSlots.add(b) else danmakuEnabledSlots.remove(b)
+        }
+
+        val rA = runtimeBySlot.remove(a)
+        val rB = runtimeBySlot.remove(b)
+        if (rB != null) runtimeBySlot[a] = rB
+        if (rA != null) runtimeBySlot[b] = rA
+    }
+
+    fun fillLiveStreamers(): Int {
+        ensureStarted()
+        synchronized(lock) {
+            val liveIds = liveStreamerIdsLocked()
+            val updated = fillEmptySlotsWithLive(slotStreamerIds, layout.slotCount, liveIds)
+            var added = 0
+            for (i in 0 until layout.slotCount) {
+                if (slotStreamerIds[i].isEmpty() && updated[i].isNotEmpty()) added++
+                slotStreamerIds[i] = updated[i]
+            }
+            if (added > 0) {
+                persistPrefsLocked()
+                reconcileLocked()
+            }
+            return added
+        }
+    }
+
+    fun clearAllSlots() {
+        ensureStarted()
+        synchronized(lock) {
+            for (i in slotStreamerIds.indices) slotStreamerIds[i] = ""
+            focusedSlotIndex = null
+            multiListenSlots.clear()
+            danmakuEnabledSlots.clear()
+            runtimeBySlot.clear()
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun toggleSlotDanmaku(slotIndex: Int) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            val enable = if (slotIndex in danmakuEnabledSlots) {
+                danmakuEnabledSlots.remove(slotIndex)
+                false
+            } else {
+                danmakuEnabledSlots.add(slotIndex)
+                true
+            }
+            activeTiles[slotIndex]?.player?.setDanmaku(enable)
+            publishUiStateLocked()
+        }
+    }
+
+    fun refreshSlot(slotIndex: Int) {
+        ensureStarted()
+        val sid = synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            stopTileLocked(slotIndex)
+            slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() }
+        }
+        if (sid != null) {
+            runCatching { MonitorHost.checkNow(sid) }
+        }
+        synchronized(lock) { reconcileLocked() }
+    }
+
+    fun shutdownAndAwait(timeoutMillis: Long = 2_000L) {
+        synchronized(lock) {
+            shuttingDown = true
+            screenVisible = false
+            poppedOut = false
+            observerJob?.cancel()
+            observerJob = null
+            stopAllTilesLocked()
+            publishUiStateLocked()
+        }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis.coerceAtLeast(100L))
+        val snapshot = inFlightCleanups.toList()
+        for (future in snapshot) {
+            val remainingNanos = deadline - System.nanoTime()
+            if (remainingNanos <= 0L) {
+                AppLog.w(TAG, "监控室退出清理等待超时（仍有任务在途）")
+                break
+            }
+            runCatching { future.get(remainingNanos, TimeUnit.NANOSECONDS) }
+                .onFailure { AppLog.w(TAG, "监控室清理任务等待异常：${it.message}") }
+        }
+    }
+
+    private fun onHostSnapshot(streamers: List<Streamer>, statuses: Map<String, RoomStatus>, ffmpegPath: String) {
+        synchronized(lock) {
+            if (shuttingDown) return
+            latestStreamers = streamers
+            latestStatuses = statuses
+            latestFfmpegPath = ffmpegPath
+
+            // 清理已被用户从监控列表删除的主播槽位与音量记忆
+            val validIds = streamers.mapTo(HashSet()) { it.id }
+            var prefsMutated = false
+            for (i in slotStreamerIds.indices) {
+                if (slotStreamerIds[i].isNotEmpty() && slotStreamerIds[i] !in validIds) {
+                    slotStreamerIds[i] = ""
+                    runtimeBySlot.remove(i)
+                    prefsMutated = true
+                }
+            }
+            if (tileVolumes.keys.retainAll(validIds)) {
+                prefsMutated = true
+            }
+            if (autoFillLive && isActiveLocked()) {
+                if (applyAutoFillLocked()) prefsMutated = true
+            }
+            if (prefsMutated) persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    private fun applyAutoFillLocked(): Boolean {
+        val updated = fillEmptySlotsWithLive(slotStreamerIds, layout.slotCount, liveStreamerIdsLocked())
+        var changed = false
+        for (i in 0 until layout.slotCount) {
+            if (slotStreamerIds[i] != updated[i]) {
+                slotStreamerIds[i] = updated[i]
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private fun liveStreamerIdsLocked(): List<String> =
+        latestStreamers.filter { isStreamerLiveLocked(it.id) }.map { it.id }
+
+    private fun isStreamerLiveLocked(streamerId: String): Boolean {
+        val status = latestStatuses[streamerId] ?: return false
+        return status.phase == MonitorPhase.RECORDING ||
+            status.phase == MonitorPhase.REPLAY_BUFFERING ||
+            status.phase == MonitorPhase.WATCH_ONLY ||
+            status.phase == MonitorPhase.QUEUED
+    }
+
+    private fun isActiveLocked(): Boolean = !shuttingDown && (screenVisible || poppedOut)
+
+    private fun reconcileLocked() {
+        val active = isActiveLocked()
+        if (!active) {
+            stopAllTilesLocked()
+            publishUiStateLocked()
+            return
+        }
+
+        val streamerById = latestStreamers.associateBy { it.id }
+        val ffmpegBin = FFmpegEngine.resolveFfmpegPath(latestFfmpegPath)
+        val visibleSlots = 0 until layout.slotCount
+
+        activeTiles.keys.toList().forEach { idx ->
+            if (idx !in visibleSlots) stopTileLocked(idx)
+        }
+
+        val focus = focusedSlotIndex?.takeIf { it in visibleSlots }
+        for (slotIdx in visibleSlots) {
+            if (focus != null && slotIdx != focus) {
+                stopTileLocked(slotIdx)
+                continue
+            }
+
+            val sid = slotStreamerIds[slotIdx]
+            val streamer = if (sid.isNotEmpty()) streamerById[sid] else null
+            if (streamer == null) {
+                stopTileLocked(slotIdx)
+                continue
+            }
+
+            val status = latestStatuses[sid]
+            val knownOffline = status != null &&
+                ((status.phase == MonitorPhase.WAITING && status.lastCheckAtMillis > 0L) || status.phase == MonitorPhase.DEAD)
+            if (knownOffline) {
+                stopTileLocked(slotIdx)
+                runtimeBySlot[slotIdx] = MultiViewTilePlayer.TileRuntimeState(MultiViewTilePhase.OFFLINE)
+                continue
+            }
+
+            val isFocusedTile = focus == slotIdx
+            val spec = computeTileRenderSpec(layout, slotIdx, qualityPreset, isFocused = isFocusedTile)
+            val previewQ = pickPreviewQualityCode(
+                platform = streamer.platform,
+                isHeroOrFocused = isFocusedTile || (slotIdx == 0 && layout.hasHeroSlot),
+                qualityPreset = qualityPreset,
+            )
+
+            val existing = activeTiles[slotIdx]
+            if (existing != null &&
+                existing.streamerId == sid &&
+                existing.renderSpec == spec &&
+                existing.previewQualityCode == previewQ &&
+                existing.player.isRunning
+            ) {
+                syncSlotAudioLocked(slotIdx)
+                continue
+            }
+
+            stopTileLocked(slotIdx)
+            lateinit var playerRef: MultiViewTilePlayer
+            val player = MultiViewTilePlayer(
+                slotIndex = slotIdx,
+                streamer = streamer,
+                ffmpegPath = ffmpegBin,
+                renderSpec = spec,
+                previewQualityCode = previewQ,
+                scope = scope,
+                submitCleanup = ::submitCleanup,
+                onFrame = { bmp ->
+                    synchronized(lock) {
+                        if (activeTiles[slotIdx]?.player === playerRef) {
+                            slotFrameStates[slotIdx].value = bmp
+                        }
+                    }
+                },
+                onStateChanged = { runtime ->
+                    synchronized(lock) {
+                        if (activeTiles[slotIdx]?.player === playerRef) {
+                            runtimeBySlot[slotIdx] = runtime
+                            publishUiStateLocked()
+                        }
+                    }
+                },
+            )
+            playerRef = player
+            activeTiles[slotIdx] = ActiveTileEntry(
+                streamerId = sid,
+                renderSpec = spec,
+                previewQualityCode = previewQ,
+                player = player,
+            )
+            val audioOn = shouldSlotEmitAudioLocked(slotIdx)
+            val vol = tileVolumes[sid] ?: 1f
+            val dmOn = slotIdx in danmakuEnabledSlots
+            player.start(audioEnabled = audioOn, volume = vol, danmaku = dmOn)
+        }
+
+        publishUiStateLocked()
+    }
+
+    private fun shouldSlotEmitAudioLocked(slotIndex: Int): Boolean {
+        if (globalMuted) return false
+        val focus = focusedSlotIndex
+        if (focus != null) return slotIndex == focus
+        return if (soloMode) slotIndex == soloSlotIndex else slotIndex in multiListenSlots
+    }
+
+    private fun syncAllAudioLocked() {
+        for (slotIdx in 0 until layout.slotCount) {
+            syncSlotAudioLocked(slotIdx)
+        }
+    }
+
+    private fun syncSlotAudioLocked(slotIndex: Int) {
+        val entry = activeTiles[slotIndex] ?: return
+        val enabled = shouldSlotEmitAudioLocked(slotIndex)
+        val vol = tileVolumes[entry.streamerId] ?: 1f
+        entry.player.setAudio(enabled = enabled, volume = vol)
+    }
+
+    private fun stopTileLocked(slotIndex: Int) {
+        val removed = activeTiles.remove(slotIndex)
+        removed?.player?.stopAsync()
+        slotFrameStates[slotIndex].value = null
+        runtimeBySlot.remove(slotIndex)
+    }
+
+    private fun stopAllTilesLocked() {
+        activeTiles.keys.toList().forEach { stopTileLocked(it) }
+    }
+
+    private fun publishUiStateLocked() {
+        val count = layout.slotCount
+        val focus = focusedSlotIndex?.takeIf { it in 0 until count }
+        val activeNow = isActiveLocked()
+        val tiles = List(count) { idx ->
+            val sid = slotStreamerIds[idx].takeIf { it.isNotEmpty() }
+            val runtime = runtimeBySlot[idx]
+            val phase = when {
+                sid == null -> MultiViewTilePhase.EMPTY
+                !activeNow -> MultiViewTilePhase.OFFLINE
+                runtime != null -> runtime.phase
+                else -> MultiViewTilePhase.CONNECTING
+            }
+            MultiViewTileSnapshot(
+                slotIndex = idx,
+                streamerId = sid,
+                phase = phase,
+                statusMessage = runtime?.message,
+                audioEnabled = sid != null && shouldSlotEmitAudioLocked(idx),
+                volume = sid?.let { tileVolumes[it] } ?: 1f,
+                danmakuEnabled = idx in danmakuEnabledSlots,
+                recentDanmaku = if (activeNow) runtime?.recentDanmaku.orEmpty() else emptyList(),
+                qualityLabel = runtime?.qualityLabel,
+                renderSpec = computeTileRenderSpec(layout, idx, qualityPreset, isFocused = focus == idx),
+                reconnectAttempt = runtime?.reconnectAttempt ?: 0,
+            )
+        }
+        _state.value = MultiViewUiState(
+            layout = layout,
+            qualityPreset = qualityPreset,
+            autoFillLive = autoFillLive,
+            soloMode = soloMode,
+            globalMuted = globalMuted,
+            soloSlotIndex = soloSlotIndex.coerceIn(0, count - 1),
+            focusedSlotIndex = focus,
+            poppedOut = poppedOut,
+            active = activeNow,
+            tiles = tiles,
+        )
+    }
+
+    private fun loadPrefsLocked(prefs: MultiViewPrefs) {
+        val clean = prefs.sanitized()
+        layout = clean.layout
+        qualityPreset = clean.qualityPreset
+        autoFillLive = clean.autoFillLive
+        soloMode = clean.soloMode
+        globalMuted = clean.muted
+        for (i in slotStreamerIds.indices) {
+            slotStreamerIds[i] = clean.slotStreamerIds.getOrNull(i).orEmpty()
+        }
+        tileVolumes.clear()
+        tileVolumes.putAll(clean.tileVolumes)
+        if (!soloMode && multiListenSlots.isEmpty()) {
+            multiListenSlots += 0
+        }
+    }
+
+    private fun persistPrefsLocked() {
+        val snapshot = MultiViewPrefs(
+            layout = layout,
+            slotStreamerIds = slotStreamerIds.toList(),
+            qualityPreset = qualityPreset,
+            autoFillLive = autoFillLive,
+            soloMode = soloMode,
+            muted = globalMuted,
+            tileVolumes = tileVolumes.toMap(),
+        ).sanitized()
+        if (MonitorHost.currentConfigOrNull() != null) {
+            runCatching {
+                MonitorHost.store.updateConfig { cfg ->
+                    if (cfg.multiViewPrefs == snapshot) cfg else cfg.copy(multiViewPrefs = snapshot)
+                }
+            }
+        }
+    }
+
+    internal fun resetForTest() {
+        synchronized(lock) {
+            stopAllTilesLocked()
+            runtimeBySlot.clear()
+            multiListenSlots.clear()
+            danmakuEnabledSlots.clear()
+            screenVisible = false
+            poppedOut = false
+            shuttingDown = false
+            initialized = false
+            observerJob?.cancel()
+            observerJob = null
+            layout = MultiViewLayout.GRID_2X2
+            qualityPreset = MultiViewQualityPreset.BALANCED
+            autoFillLive = false
+            soloMode = true
+            globalMuted = false
+            soloSlotIndex = 0
+            focusedSlotIndex = null
+            for (i in slotStreamerIds.indices) slotStreamerIds[i] = ""
+            tileVolumes.clear()
+            publishUiStateLocked()
+        }
+    }
+}
