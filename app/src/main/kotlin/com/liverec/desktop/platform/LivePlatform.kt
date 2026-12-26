@@ -65,6 +65,13 @@ fun List<QualityOption>.labelOf(code: Int): String =
         ?: firstOrNull { it.code == QUALITY_AUTO }?.label
         ?: "自动"
 
+data class StreamFallback(
+    val url: String,
+    val format: StreamFormat,
+    val headers: Map<String, String> = emptyMap(),
+    val label: String? = null,
+)
+
 data class StreamInfo(
     val url: String,
     val format: StreamFormat,
@@ -73,6 +80,7 @@ data class StreamInfo(
     val qualityLabel: String? = null,
     val roomTitle: String? = null,
     val anchorName: String? = null,
+    val fallbacks: List<StreamFallback> = emptyList(),
 )
 
 data class RoomInfo(
@@ -110,4 +118,15 @@ interface LivePlatform {
     suspend fun roomInfo(roomId: String): RoomInfo? = null
     suspend fun resolveStream(roomId: String, quality: Int? = null): StreamInfo
     suspend fun verifyCredential(): CredentialCheck = CredentialCheck.Unsupported
+
+    /**
+     * 录制器或监控播放器在实际拉流遇到 403、0 秒断流或节点异常时上报，
+     * 平台可据此短时冷却故障 CDN 节点，使后续取流优先切至备用线路。
+     */
+    fun reportStreamFailure(roomId: String, url: String, reason: String) {}
+
+    /**
+     * 录制器或监控播放器在某线路稳定拉流成功后上报，可用于提前解除该节点的临时冷却。
+     */
+    fun reportStreamSuccess(roomId: String, url: String) {}
 }

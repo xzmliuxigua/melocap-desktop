@@ -222,4 +222,213 @@ class HuyaWebFallbackAndHardeningTest {
         assertFalse("Probed URL should have stripped -imgplus", probedStrippedUrl!!.contains("-imgplus"))
         assertTrue("Fallback URL must restore -imgplus: ${stream.url}", stream.url.contains("$rawStream.flv?"))
     }
+
+    @Test
+    fun `HuyaPlatform cools down failed HS host to switch to TX, expires after TTL, and round-robins when all fail`() = runTest {
+        val uid = 1_279_521_703_206L
+        val rawStream = "1279521703206-1279521703206-16820879900251521024-2559043529868-10057-A-0-1"
+        var currentNow = fixedNowMillis
+        val shortWsTime = ((fixedNowMillis / 1000) + 300).toString(16)
+        val anti = "wsSecret=old&wsTime=$shortWsTime&fm=$sampleFmEncoded&ctype=tars_mp&t=102&fs=bgct"
+        val mpJson = """
+            {
+              "status": 200,
+              "data": {
+                "liveStatus": "ON",
+                "profileInfo": {"uid": $uid},
+                "liveData": {"nick": "测试主播", "roomName": "HS403复现房"},
+                "stream": {
+                  "baseSteamInfoList": [
+                    {"sCdnType": "TX", "iWebPriorityRate": 0, "sFlvUrl": "http://tx.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti", "iLineIndex": 5},
+                    {"sCdnType": "HS", "iWebPriorityRate": 100, "sFlvUrl": "http://hs.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti", "iLineIndex": 14}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val huya = HuyaPlatform(
+            client = mockClient { req ->
+                when (req.url.host) {
+                    "mp.huya.com" -> textResponse(req, 200, mpJson)
+                    "wup.huya.com" -> throw IOException("skip wup")
+                    else -> textResponse(req, 404, "")
+                }
+            },
+            cookieProvider = { null },
+            nowMillisProvider = { currentNow },
+        )
+
+        // 1. 默认选最高优先级 HS，且 fallbacks 带上不同主机的 TX 备用流
+        val first = huya.resolveStream("136829", null)
+        assertTrue("Expected HS primary: ${first.url}", first.url.startsWith("http://hs.flv.huya.com/src/$rawStream.flv?"))
+        assertEquals(1, first.fallbacks.size)
+        assertTrue("Expected TX fallback: ${first.fallbacks[0].url}", first.fallbacks[0].url.startsWith("http://tx.flv.huya.com/src/$rawStream.flv?"))
+        assertEquals("TX", first.fallbacks[0].label)
+        assertTrue(first.fallbacks[0].headers.keys.none { it.equals("cookie", ignoreCase = true) })
+
+        // 2. 上报 HS 403 故障后，下次取流即使 HS 优先级 100 > TX 0 也应立即切换 TX
+        huya.reportStreamFailure("136829", first.url, "HTTP 403 Forbidden")
+        currentNow += 4_000L
+        val afterHsFail = huya.resolveStream("136829", null)
+        assertTrue("Expected TX primary during HS cooldown: ${afterHsFail.url}", afterHsFail.url.startsWith("http://tx.flv.huya.com/src/$rawStream.flv?"))
+        assertEquals(1, afterHsFail.fallbacks.size)
+        assertTrue(afterHsFail.fallbacks[0].url.startsWith("http://hs.flv.huya.com/"))
+
+        // 3. 若 TX 随后也失败（全部线路都在冷却），应轮转最早失败的 HS，不抛无可用线路
+        huya.reportStreamFailure("136829", afterHsFail.url, "HTTP 502 Bad Gateway")
+        currentNow += 4_000L
+        val allPenalized = huya.resolveStream("136829", null)
+        assertTrue("Expected oldest-failed HS to round-robin first: ${allPenalized.url}", allPenalized.url.startsWith("http://hs.flv.huya.com/"))
+
+        // 4. 上报 TX 恢复成功后，TX 提前解除冷却，优先于仍在冷却期的 HS
+        huya.reportStreamSuccess("136829", afterHsFail.url)
+        val afterTxRecovered = huya.resolveStream("136829", null)
+        assertTrue("Recovered TX must outrank penalized HS: ${afterTxRecovered.url}", afterTxRecovered.url.startsWith("http://tx.flv.huya.com/"))
+
+        // 5. 冷却期满（超过 5 分钟）后，自然恢复选择更高优先级的 HS
+        currentNow += HuyaPlatform.CDN_COOLDOWN_MILLIS + 1_000L
+        val afterCooldownExpired = huya.resolveStream("136829", null)
+        assertTrue("Expected HS restored after cooldown TTL: ${afterCooldownExpired.url}", afterCooldownExpired.url.startsWith("http://hs.flv.huya.com/"))
+    }
+
+    @Test
+    fun `HuyaPlatform switches immediately to alternate CDN when both stripped and restored HS probes fail`() = runTest {
+        val uid = 2367547387L
+        val rawStream = "2367547387-10057-A-0-1-imgplus"
+        val shortWsTime = ((fixedNowMillis / 1000) + 300).toString(16)
+        val anti = "wsSecret=old&wsTime=$shortWsTime&fm=$sampleFmEncoded&ctype=tars_mp&t=102&fs=bgct"
+        val mpJson = """
+            {
+              "status": 200,
+              "data": {
+                "liveStatus": "ON",
+                "profileInfo": {"uid": $uid},
+                "liveData": {"nick": "测试", "roomName": "双探测切线"},
+                "stream": {
+                  "baseSteamInfoList": [
+                    {"sCdnType": "HS", "iWebPriorityRate": 90, "sFlvUrl": "http://hs.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti"},
+                    {"sCdnType": "TX", "iWebPriorityRate": 60, "sFlvUrl": "http://tx.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti"},
+                    {"sCdnType": "AL", "iWebPriorityRate": 40, "sFlvUrl": "http://al.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti"}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val probedUrls = mutableListOf<String>()
+        // 使用真实场景的单调递增时钟（每次读取递增 500ms），验证双探测冷却不会被过期 nowMillis 误删
+        var advancingNow = fixedNowMillis
+        val huya = HuyaPlatform(
+            client = mockClient { req ->
+                when (req.url.host) {
+                    "mp.huya.com" -> textResponse(req, 200, mpJson)
+                    "wup.huya.com" -> throw IOException("skip wup")
+                    else -> textResponse(req, 404, "")
+                }
+            },
+            cookieProvider = { null },
+            nowMillisProvider = {
+                advancingNow += 500L
+                advancingNow
+            },
+            strippedHsProber = { url, _ ->
+                probedUrls += url
+                false // 裸流与还原原流名在 HS 均返回 403/404
+            },
+        )
+
+        val stream = huya.resolveStream("333003", null)
+        assertEquals(2, probedUrls.size)
+        assertFalse(probedUrls[0].contains("-imgplus"))
+        assertTrue(probedUrls[1].contains("-imgplus"))
+        assertTrue("Expected alternate TX promoted as primary: ${stream.url}", stream.url.startsWith("http://tx.flv.huya.com/src/$rawStream.flv?"))
+        // 备用流应包含 AL（且健康的 AL 排在已冷却的 HS 之前）
+        assertTrue("Expected AL as first fallback: ${stream.fallbacks}", stream.fallbacks.first().url.startsWith("http://al.flv.huya.com/"))
+
+        // 下一次 resolveStream 必须记住 HS 的冷却，直接从 TX 起拉，不再再次探测 HS
+        val second = huya.resolveStream("333003", null)
+        assertEquals("HS cooldown must persist across resolveStream under advancing clock", 2, probedUrls.size)
+        assertTrue("Expected TX primary while HS cooled down: ${second.url}", second.url.startsWith("http://tx.flv.huya.com/src/$rawStream.flv?"))
+    }
+
+    @Test
+    fun `extractUrlHost tolerates unencoded query chars and fallbacks skip unsigned WUP-only lines`() = runTest {
+        assertEquals(
+            "hs.flv.huya.com",
+            extractUrlHost("http://hs.flv.huya.com/src/test.flv?txyp=a|b&extra={1}"),
+        )
+
+        val uid = 2367547387L
+        val rawStream = "2367547387-10057-A-0-1-imgplus"
+        val shortWsTime = ((fixedNowMillis / 1000) + 300).toString(16)
+        val anti = "wsSecret=old&wsTime=$shortWsTime&fm=$sampleFmEncoded&ctype=tars_mp&t=102&fs=bgct"
+        val mpJson = """
+            {
+              "status": 200,
+              "data": {
+                "liveStatus": "ON",
+                "profileInfo": {"uid": $uid},
+                "liveData": {"nick": "测试", "roomName": "跳过裸URL"},
+                "stream": {
+                  "baseSteamInfoList": [
+                    {"sCdnType": "HS", "iWebPriorityRate": 90, "sFlvUrl": "http://hs.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti"},
+                    {"sCdnType": "TX", "iWebPriorityRate": 50, "sFlvUrl": "http://tx.flv.huya.com/src", "sStreamName": "$rawStream", "sFlvAntiCode": "$anti"}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val wupLiving = HuyaLivingInfo(
+            isLiving = true,
+            presenterUid = uid,
+            streams = listOf(
+                HuyaWupStreamInfo("HS", streamName = rawStream, flvUrl = "http://hs.flv.huya.com/src", webPriorityRate = 90),
+                // 仅 WUP 返回、无 antiCode 的高优线路：主线剥离 -imgplus 时无法复用 WUP token，不得产出裸 URL
+                HuyaWupStreamInfo("AL", streamName = rawStream, flvUrl = "http://al.flv.huya.com/src", webPriorityRate = 100),
+                HuyaWupStreamInfo("TX", streamName = rawStream, flvUrl = "http://tx.flv.huya.com/src", webPriorityRate = 50),
+            ),
+            bitRates = listOf(HuyaWupBitRateInfo("原画", 0)),
+        )
+        val wupToken = HuyaCdnTokenEx(
+            flvToken = "wsSecret=deadbeef&wsTime=$shortWsTime&fm=$sampleFmEncoded&ctype=huya_pc_exe&fs=gctex",
+            expireTime = 300,
+        )
+
+        val huya = HuyaPlatform(
+            client = mockClient { req ->
+                when (req.url.host) {
+                    "mp.huya.com" -> textResponse(req, 200, mpJson)
+                    "wup.huya.com" -> {
+                        val buf = okio.Buffer()
+                        req.body!!.writeTo(buf)
+                        val pkt = decodeWupResponse(buf.readByteArray())!!
+                        val respBytes = if (pkt.funcName == HUYA_FUNC_GET_LIVING_INFO) {
+                            encodeGetLivingInfoResponse(wupLiving)
+                        } else {
+                            encodeGetCdnTokenExResponse(wupToken)
+                        }
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(respBytes.toResponseBody("application/octet-stream".toMediaType()))
+                            .build()
+                    }
+                    else -> textResponse(req, 404, "")
+                }
+            },
+            cookieProvider = { null },
+            nowMillisProvider = { fixedNowMillis },
+            strippedHsProber = { _, _ -> true },
+        )
+
+        val stream = huya.resolveStream("333003", null)
+        assertTrue(stream.url.startsWith("http://hs.flv.huya.com/src/2367547387-10057-A-0-1.flv?"))
+        // 备用流必须全部携带防盗链签名，且跳过无签名的 AL，保留可重签的 HS(原流名) 和 TX
+        assertTrue(stream.fallbacks.all { '?' in it.url && it.url.contains("wsSecret=") })
+        assertTrue(stream.fallbacks.none { it.url.startsWith("http://al.flv.huya.com/") })
+        assertTrue(stream.fallbacks.any { it.url.startsWith("http://tx.flv.huya.com/src/$rawStream.flv?") })
+    }
 }

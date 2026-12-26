@@ -2265,6 +2265,12 @@ object ReplayController {
                 },
                 ffmpegBinProvider = { ffmpegPathProvider() },
                 tagSink = replayTagSink,
+                onStreamFailure = { failed, reason ->
+                    live.reportStreamFailure(roomId, failed.url, reason)
+                },
+                onStreamSuccess = { healthy ->
+                    live.reportStreamSuccess(roomId, healthy.url)
+                },
             )
             val replayHandle = Handle(
                 key = key,

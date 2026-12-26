@@ -87,6 +87,8 @@ class FlvRecorder(
     },
     private val tagSink: FlvTagSink? = null,
     private val pipeIdleTimeoutMillis: Long = PIPE_IDLE_TIMEOUT_MILLIS,
+    private val onStreamFailure: ((StreamInfo, String) -> Unit)? = null,
+    private val onStreamSuccess: ((StreamInfo) -> Unit)? = null,
 ) {
 
     // 保留原来以 FFmpeg provider 尾随 lambda 传参的写法。
@@ -108,6 +110,8 @@ class FlvRecorder(
         ffmpegBinProvider,
         null,
         PIPE_IDLE_TIMEOUT_MILLIS,
+        null,
+        null,
     )
 
     private val _stats = MutableStateFlow(RecorderStats())
@@ -281,14 +285,91 @@ class FlvRecorder(
         var deadConnections = 0
         try {
             while (!stopped && currentCoroutineContext().isActive) {
-                var pulled = 0L
-                var closedByServer = false
+                var healthyInRound = false
+                var allCandidatesClosedShort = false
                 try {
                     val info = resolve()
-                    AppLog.i(TAG, "取到流：${info.qualityLabel ?: info.format} ${info.url.take(80)}…")
-                    val result = pullOnce(info)
-                    pulled = result.bytes
-                    closedByServer = result.closedByServer
+                    val candidates = buildCandidateStreams(info)
+                    var triedAny = false
+                    var everyTriedClosedShort = true
+
+                    for ((index, entry) in candidates.withIndex()) {
+                        if (stopped || !currentCoroutineContext().isActive) break
+                        val candidate = entry.info
+                        triedAny = true
+                        if (index == 0) {
+                            AppLog.i(TAG, "取到流：${candidate.qualityLabel ?: candidate.format} ${candidate.url.take(80)}…")
+                        } else {
+                            val labelSuffix = entry.label
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "（$it）" }
+                                ?: ""
+                            AppLog.i(
+                                TAG,
+                                "切换备用线路 $index/${candidates.size - 1}$labelSuffix：${candidate.url.take(80)}…",
+                            )
+                        }
+
+                        var attemptPulled = 0L
+                        var attemptClosedByServer = false
+                        var attemptError: Exception? = null
+                        val reportedHealthy = AtomicBoolean(false)
+                        val markHealthy: () -> Unit = {
+                            if (reportedHealthy.compareAndSet(false, true)) {
+                                runCatching { onStreamSuccess?.invoke(candidate) }
+                            }
+                        }
+                        try {
+                            val result = pullOnce(candidate, markHealthy)
+                            attemptPulled = result.bytes
+                            attemptClosedByServer = result.closedByServer
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: StreamNotAvailableException) {
+                            throw e
+                        } catch (e: Exception) {
+                            attemptError = e
+                            if (!stopped) {
+                                lastError = e.message ?: e.javaClass.simpleName
+                                publishStatsNow()
+                                AppLog.w(TAG, "拉流中断：${e.message}", e)
+                            }
+                        }
+
+                        if (stopped || !currentCoroutineContext().isActive) {
+                            everyTriedClosedShort = false
+                            break
+                        }
+
+                        if (reportedHealthy.get() || attemptPulled >= HEALTHY_BYTES) {
+                            healthyInRound = true
+                            everyTriedClosedShort = false
+                            markHealthy()
+                            // 当前线路已稳定拉流；即使后续因 IOException 断流也不误冷却或复用陈旧备用流，直接重新 resolve()
+                            break
+                        }
+
+                        val isShortServerClose = attemptError == null && attemptClosedByServer
+                        if (!isShortServerClose) {
+                            everyTriedClosedShort = false
+                        }
+
+                        val failureReason = when {
+                            attemptError != null -> attemptError.message ?: attemptError.javaClass.simpleName
+                            attemptClosedByServer -> "server_eof_short(${attemptPulled}B)"
+                            else -> "unhealthy_disconnect(${attemptPulled}B)"
+                        }
+                        runCatching { onStreamFailure?.invoke(candidate, failureReason) }
+
+                        if (index < candidates.lastIndex) {
+                            AppLog.w(
+                                TAG,
+                                "当前线路拉流异常（$failureReason），同轮立即尝试下一条备用线路（${index + 1}/${candidates.size - 1}）",
+                            )
+                        }
+                    }
+
+                    allCandidatesClosedShort = triedAny && everyTriedClosedShort && !healthyInRound
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: StreamNotAvailableException) {
@@ -304,13 +385,13 @@ class FlvRecorder(
 
                 if (stopped || !currentCoroutineContext().isActive) break
 
-                deadConnections = if (closedByServer && pulled < HEALTHY_BYTES) deadConnections + 1 else 0
+                deadConnections = if (allCandidatesClosedShort) deadConnections + 1 else 0
                 if (deadConnections >= MAX_DEAD_CONNECTIONS) {
                     AppLog.i(TAG, "连续 $deadConnections 次连上就被关闭，判定直播已结束")
                     break
                 }
 
-                if (pulled >= HEALTHY_BYTES) consecutiveFailures = 0 else consecutiveFailures++
+                if (healthyInRound) consecutiveFailures = 0 else consecutiveFailures++
                 reconnects++
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     val message = "连续 $consecutiveFailures 次拉流失败，停止录制"
@@ -379,13 +460,39 @@ class FlvRecorder(
         activeProcess?.let(::terminateProcessTree)
     }
 
-    private suspend fun pullOnce(info: StreamInfo): PullResult = withContext(Dispatchers.IO) {
+    private data class CandidateStream(
+        val info: StreamInfo,
+        val label: String?,
+    )
+
+    private fun buildCandidateStreams(primary: StreamInfo): List<CandidateStream> {
+        if (primary.fallbacks.isEmpty()) return listOf(CandidateStream(primary, null))
+        val out = ArrayList<CandidateStream>(1 + primary.fallbacks.size)
+        val seen = HashSet<String>(1 + primary.fallbacks.size)
+        out += CandidateStream(primary, null)
+        seen += primary.url
+        for (fb in primary.fallbacks) {
+            if (fb.url.isBlank() || !seen.add(fb.url)) continue
+            out += CandidateStream(
+                info = primary.copy(
+                    url = fb.url,
+                    format = fb.format,
+                    headers = fb.headers,
+                    fallbacks = emptyList(),
+                ),
+                label = fb.label,
+            )
+        }
+        return out
+    }
+
+    private suspend fun pullOnce(info: StreamInfo, onHealthy: () -> Unit): PullResult = withContext(Dispatchers.IO) {
         if (info.format == StreamFormat.TS ||
             info.format == StreamFormat.RTMP ||
             info.url.startsWith("rtmp://", ignoreCase = true) ||
             info.url.startsWith("rtmps://", ignoreCase = true)
         ) {
-            return@withContext pullTsOnce(info)
+            return@withContext pullTsOnce(info, onHealthy)
         }
         val request = Request.Builder()
             .url(info.url)
@@ -409,14 +516,14 @@ class FlvRecorder(
                 AppLog.i(TAG, "连接建立：HTTP ${response.code} ${response.header("Content-Type") ?: ""}$hop")
 
                 val body = response.body ?: throw IOException("HTTP 响应体为空")
-                consumeFlvSource(body.source())
+                consumeFlvSource(body.source(), onHealthy)
             }
         } finally {
             activeCall = null
         }
     }
 
-    private suspend fun pullTsOnce(info: StreamInfo): PullResult {
+    private suspend fun pullTsOnce(info: StreamInfo, onHealthy: () -> Unit): PullResult {
         val ffmpegBin = ffmpegBinProvider()
         val isRtmp = info.format == StreamFormat.RTMP ||
             info.url.startsWith("rtmp://", ignoreCase = true) ||
@@ -512,7 +619,7 @@ class FlvRecorder(
                     null
                 }
                 try {
-                    consumeFlvSource(source)
+                    consumeFlvSource(source, onHealthy)
                 } catch (e: IOException) {
                     if (stopped) return@coroutineScope PullResult(0L, closedByServer = false)
                     streamError = e
@@ -544,8 +651,12 @@ class FlvRecorder(
         }
     }
 
-    private suspend fun consumeFlvSource(source: BufferedSource): PullResult {
+    private suspend fun consumeFlvSource(
+        source: BufferedSource,
+        onHealthy: () -> Unit = {},
+    ): PullResult {
         var pulled = 0L
+        var healthyNotified = false
         var firstTagOfConnection = true
         var closedByServer = false
 
@@ -644,6 +755,10 @@ class FlvRecorder(
                     pulled += written
                     bytesTotal += written
                     publishStatsThrottled()
+                }
+                if (!healthyNotified && pulled >= HEALTHY_BYTES) {
+                    healthyNotified = true
+                    onHealthy()
                 }
                 updateSpeed(now)
             }

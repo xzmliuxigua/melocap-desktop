@@ -64,6 +64,12 @@ internal class MultiViewTilePlayer(
     private val streamResolver: suspend (Streamer, Int?) -> StreamInfo = { s, q ->
         Platforms.get(s.platform).resolveStream(s.roomId, q)
     },
+    private val onStreamFailure: (Streamer, String, String) -> Unit = { s, url, reason ->
+        Platforms.get(s.platform).reportStreamFailure(s.roomId, url, reason)
+    },
+    private val onStreamSuccess: (Streamer, String) -> Unit = { s, url ->
+        Platforms.get(s.platform).reportStreamSuccess(s.roomId, url)
+    },
 ) {
     internal enum class PipeMode {
         DUAL_AV,
@@ -174,11 +180,15 @@ internal class MultiViewTilePlayer(
         }
     }
 
+    private class LocalPlaybackStartException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
     private suspend fun runStreamLoop() {
         var failures = 0
         var preferredMode = if (streamer.platform == PlatformId.MISSEVAN) PipeMode.AUDIO_ONLY else PipeMode.DUAL_AV
 
         while (!disposed.get() && scope.isActive) {
+            var activeStreamUrl: String? = null
+            val reportedSuccess = AtomicBoolean(false)
             try {
                 if (failures == 0) {
                     publishState(MultiViewTilePhase.CONNECTING, message = null, reconnectAttempt = 0)
@@ -188,6 +198,12 @@ internal class MultiViewTilePlayer(
                 val resolvedQuality = previewQualityCode.takeIf { it != QUALITY_AUTO }
                 val stream = streamResolver(streamer, resolvedQuality)
                 if (disposed.get()) return
+                activeStreamUrl = stream.url
+                val notifySuccess: () -> Unit = {
+                    if (reportedSuccess.compareAndSet(false, true)) {
+                        runCatching { onStreamSuccess(streamer, stream.url) }
+                    }
+                }
 
                 val lowerUrl = stream.url.lowercase(Locale.ROOT)
                 val isRtmp = stream.format == StreamFormat.RTMP ||
@@ -204,7 +220,7 @@ internal class MultiViewTilePlayer(
                 )
                 lastQualityLabel = stream.qualityLabel
 
-                val outcome = pumpSingleConnection(input, preferredMode)
+                val outcome = pumpSingleConnection(input, preferredMode, notifySuccess)
                 if (disposed.get()) return
 
                 if (outcome.fallbackMode != null && outcome.fallbackMode != preferredMode) {
@@ -213,8 +229,10 @@ internal class MultiViewTilePlayer(
                     continue
                 }
                 if (outcome.gotAnyMedia) {
+                    notifySuccess()
                     failures = 1
                 } else {
+                    runCatching { onStreamFailure(streamer, stream.url, "multiview_no_media") }
                     failures++
                     if (failures >= MAX_CONSECUTIVE_ERRORS) {
                         AppLog.w(TAG, "监控室格 #$slotIndex（${streamer.label}）连续 $failures 次未收到媒体数据，停止重试")
@@ -233,6 +251,13 @@ internal class MultiViewTilePlayer(
                 return
             } catch (e: Exception) {
                 if (disposed.get()) return
+                if (!reportedSuccess.get() && e !is LocalPlaybackStartException && scope.isActive) {
+                    activeStreamUrl?.let { failedUrl ->
+                        runCatching {
+                            onStreamFailure(streamer, failedUrl, e.message ?: e.javaClass.simpleName)
+                        }
+                    }
+                }
                 failures++
                 AppLog.w(TAG, "监控室格 #$slotIndex（${streamer.label}）拉流异常（第 $failures 次）：${e.message}")
                 if (failures >= MAX_CONSECUTIVE_ERRORS) {
@@ -255,7 +280,11 @@ internal class MultiViewTilePlayer(
         val fallbackMode: PipeMode? = null,
     )
 
-    private fun pumpSingleConnection(input: MediaInput.RemoteSingle, mode: PipeMode): PumpOutcome {
+    private fun pumpSingleConnection(
+        input: MediaInput.RemoteSingle,
+        mode: PipeMode,
+        onFirstMedia: () -> Unit = {},
+    ): PumpOutcome {
         val needsVideo = mode != PipeMode.AUDIO_ONLY
         val needsAudio = mode != PipeMode.VIDEO_ONLY
 
@@ -285,7 +314,7 @@ internal class MultiViewTilePlayer(
         } catch (e: Exception) {
             runCatching { server?.close() }
             currentServerSocket = null
-            throw IOException("FFmpeg start failed: ${e.message}", e)
+            throw LocalPlaybackStartException("FFmpeg start failed: ${e.message}", e)
         }
         currentProcess = process
         if (disposed.get()) {
@@ -316,7 +345,13 @@ internal class MultiViewTilePlayer(
         val lastAudioActivityNanos = AtomicLong(System.nanoTime())
         val audioThread = if (needsAudio) {
             thread(isDaemon = true, name = "liverec-mv-pcm-$slotIndex") {
-                pumpPcmStream(process, mode == PipeMode.AUDIO_ONLY, gotAudioChunk, lastAudioActivityNanos)
+                pumpPcmStream(
+                    process = process,
+                    isAudioOnlyMode = mode == PipeMode.AUDIO_ONLY,
+                    gotAudioFlag = gotAudioChunk,
+                    lastActivityNanos = lastAudioActivityNanos,
+                    onFirstMedia = onFirstMedia,
+                )
             }
         } else {
             null
@@ -342,7 +377,7 @@ internal class MultiViewTilePlayer(
                     }
                 }
             } else {
-                gotVideoFrame = pumpVideoSocket(server!!, process)
+                gotVideoFrame = pumpVideoSocket(server!!, process, onFirstMedia)
             }
         } finally {
             runCatching { currentClientSocket?.close() }
@@ -375,6 +410,7 @@ internal class MultiViewTilePlayer(
         isAudioOnlyMode: Boolean,
         gotAudioFlag: AtomicBoolean,
         lastActivityNanos: AtomicLong,
+        onFirstMedia: () -> Unit = {},
     ) {
         val buf = ByteArray(MultiViewAudioMixer.CHUNK_BYTES)
         var lastLevelEmitNanos = 0L
@@ -390,14 +426,17 @@ internal class MultiViewTilePlayer(
                 if (disposed.get()) return
                 val nowNanos = System.nanoTime()
                 lastActivityNanos.set(nowNanos)
-                if (gotAudioFlag.compareAndSet(false, true) && isAudioOnlyMode) {
-                    onFrame(null)
-                    publishState(
-                        MultiViewTilePhase.AUDIO_ONLY,
-                        message = null,
-                        qualityLabel = lastQualityLabel,
-                        reconnectAttempt = 0,
-                    )
+                if (gotAudioFlag.compareAndSet(false, true)) {
+                    onFirstMedia()
+                    if (isAudioOnlyMode) {
+                        onFrame(null)
+                        publishState(
+                            MultiViewTilePhase.AUDIO_ONLY,
+                            message = null,
+                            qualityLabel = lastQualityLabel,
+                            reconnectAttempt = 0,
+                        )
+                    }
                 }
                 audioMixer.pushPcm(slotIndex, buf)
 
@@ -419,7 +458,11 @@ internal class MultiViewTilePlayer(
         }
     }
 
-    private fun pumpVideoSocket(server: ServerSocket, process: Process): Boolean {
+    private fun pumpVideoSocket(
+        server: ServerSocket,
+        process: Process,
+        onFirstMedia: () -> Unit = {},
+    ): Boolean {
         var gotFrame = false
         var lastEmitNanos = 0L
         val minEmitIntervalNanos = (1_000_000_000L / renderSpec.fps.coerceIn(5, 60)) / 2L
@@ -471,6 +514,7 @@ internal class MultiViewTilePlayer(
 
                     if (!gotFrame) {
                         gotFrame = true
+                        onFirstMedia()
                         publishState(
                             MultiViewTilePhase.PLAYING,
                             message = null,

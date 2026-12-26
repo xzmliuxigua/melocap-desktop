@@ -648,6 +648,9 @@ private fun normalizeHuyaUrlPrefix(raw: String): String {
 
 internal fun extractUrlHost(url: String): String? {
     val normalized = normalizeHuyaUrlPrefix(url)
+        .substringBefore('?')
+        .substringBefore('#')
+        .trim()
     if (normalized.isBlank()) return null
     val withScheme = if ("://" in normalized) normalized else "http://$normalized"
     return runCatching { URI(withScheme).host }.getOrNull()?.takeIf { it.isNotBlank() }
@@ -791,7 +794,8 @@ private fun deduplicateStreamCandidates(candidates: List<HuyaStreamCandidate>): 
         if (existing == null) {
             byKey[key] = candidate
         } else {
-            // 优先保留 WUP 节点，其次保留可本地重签或更高优先级的节点
+            // 优先保留 WUP 节点，其次保留可本地重签或更高优先级的节点；
+            // 同时在 WUP 节点缺少 antiCode 时补齐合并源中的 antiCode，方便离线备用线本地重签。
             val replace = when {
                 candidate.fromWup && !existing.fromWup -> true
                 !candidate.fromWup && existing.fromWup -> false
@@ -800,7 +804,20 @@ private fun deduplicateStreamCandidates(candidates: List<HuyaStreamCandidate>): 
                 candidate.webPriorityRate > existing.webPriorityRate -> true
                 else -> false
             }
-            if (replace) byKey[key] = candidate
+            val winner = if (replace) candidate else existing
+            val other = if (replace) existing else candidate
+            val shouldInheritAntiCode =
+                (winner.flvAntiCode.isBlank() && other.flvAntiCode.isNotBlank()) ||
+                    (!isLocallyResignableAntiCode(winner.flvAntiCode) &&
+                        isLocallyResignableAntiCode(other.flvAntiCode))
+            byKey[key] = if (shouldInheritAntiCode) {
+                winner.copy(
+                    flvAntiCode = other.flvAntiCode,
+                    rawUrl = winner.rawUrl ?: other.rawUrl,
+                )
+            } else {
+                winner
+            }
         }
     }
     return byKey.values.toList()
@@ -814,9 +831,26 @@ private fun cdnPreferenceOrder(cdnType: String): Int = when (cdnType.uppercase()
     else -> 0
 }
 
+private fun candidateHostKey(candidate: HuyaStreamCandidate): String? =
+    extractUrlHost(candidate.flvUrl)?.lowercase()
+
 private fun compareRegularCandidates(
     preferLocallyResignable: Boolean,
+    penalizedHosts: Map<String, Long> = emptyMap(),
 ): Comparator<HuyaStreamCandidate> = Comparator { a, b ->
+    if (penalizedHosts.isNotEmpty()) {
+        val aPenalty = candidateHostKey(a)?.let(penalizedHosts::get)
+        val bPenalty = candidateHostKey(b)?.let(penalizedHosts::get)
+        val aPenalized = aPenalty != null
+        val bPenalized = bPenalty != null
+        if (aPenalized != bPenalized) {
+            return@Comparator if (aPenalized) 1 else -1
+        }
+        // 当全部节点均处于冷却期时，优先轮转最早失败的节点，避免死磕刚失败的节点
+        if (aPenalty != null && bPenalty != null && aPenalty != bPenalty) {
+            return@Comparator aPenalty.compareTo(bPenalty)
+        }
+    }
     if (preferLocallyResignable) {
         val aResign = if (isLocallyResignableAntiCode(a.flvAntiCode)) 1 else 0
         val bResign = if (isLocallyResignableAntiCode(b.flvAntiCode)) 1 else 0
@@ -834,13 +868,15 @@ private fun compareRegularCandidates(
 /**
  * 依据实盘发现选定最优线路与是否剥离 `-imgplus`：
  * - 仅当选中原画主干流（`selection.isOriginMainStream && selection.ratio == null && !selection.requiresHevc`）
- *   且存在常规非赛事 `HS` 线路时，优先该 `HS` 线路并剥离末尾 `-imgplus`；
- * - 其余情况（无常规 `HS`、赛事 `al-game`/`hs-game`、或显式选压码率/HDR 档）保留原流名并按高优先级选线。
+ *   且存在未处于故障冷却期的常规非赛事 `HS` 线路时，优先该 `HS` 线路并剥离末尾 `-imgplus`；
+ * - 其余情况（无常规 `HS`、`HS` 处于故障冷却期、赛事 `al-game`/`hs-game`、或显式选压码率/HDR 档）
+ *   保留原流名并按健康度与高优先级选线。
  */
 internal fun selectHuyaStreamLine(
     candidates: List<HuyaStreamCandidate>,
     selection: HuyaQualitySelection,
     preferLocallyResignable: Boolean = false,
+    penalizedHosts: Map<String, Long> = emptyMap(),
 ): HuyaLineChoice? {
     val usable = candidates.filter { it.webPriorityRate >= 0 && it.flvUrl.isNotBlank() }
     if (usable.isEmpty()) return null
@@ -853,10 +889,11 @@ internal fun selectHuyaStreamLine(
         val regularHsPool = usable.filter { line ->
             isRegularNonEsportsHsLine(line) &&
                 stripImgplusSuffix(line.streamName) != line.streamName &&
-                (!preferLocallyResignable || isLocallyResignableAntiCode(line.flvAntiCode))
+                (!preferLocallyResignable || isLocallyResignableAntiCode(line.flvAntiCode)) &&
+                (candidateHostKey(line)?.let(penalizedHosts::containsKey) != true)
         }
         val chosenHs = regularHsPool
-            .sortedWith(compareRegularCandidates(preferLocallyResignable))
+            .sortedWith(compareRegularCandidates(preferLocallyResignable, penalizedHosts))
             .firstOrNull()
         if (chosenHs != null) {
             val stripped = stripImgplusSuffix(chosenHs.streamName)
@@ -868,12 +905,44 @@ internal fun selectHuyaStreamLine(
         }
     }
 
-    val best = usable.sortedWith(compareRegularCandidates(preferLocallyResignable)).first()
+    val best = usable.sortedWith(compareRegularCandidates(preferLocallyResignable, penalizedHosts)).first()
     return HuyaLineChoice(
         candidate = best,
         effectiveStreamName = best.streamName,
         imgplusStripped = false,
     )
+}
+
+/**
+ * 按「健康度 > 可本地重签 > 优先级 > CDN 偏好」选出与主线不同主机的备用 CDN 候选列表（按 host 去重），
+ * 供录制器在主线遇 HTTP 403 / 0 秒秒断时同轮零退避切换。
+ */
+internal fun orderHuyaFallbackCandidates(
+    primary: HuyaStreamCandidate,
+    allCandidates: List<HuyaStreamCandidate>,
+    preferLocallyResignable: Boolean = false,
+    penalizedHosts: Map<String, Long> = emptyMap(),
+    maxCount: Int = 3,
+): List<HuyaStreamCandidate> {
+    if (maxCount <= 0) return emptyList()
+    val primaryHost = candidateHostKey(primary)
+    val seenHosts = HashSet<String>()
+    if (primaryHost != null) seenHosts.add(primaryHost)
+
+    val sorted = allCandidates
+        .asSequence()
+        .filter { it.webPriorityRate >= 0 && it.flvUrl.isNotBlank() && it !== primary }
+        .sortedWith(compareRegularCandidates(preferLocallyResignable, penalizedHosts))
+        .toList()
+
+    val out = ArrayList<HuyaStreamCandidate>(minOf(maxCount, sorted.size))
+    for (candidate in sorted) {
+        val host = candidateHostKey(candidate)
+        if (host != null && !seenHosts.add(host)) continue
+        out += candidate
+        if (out.size >= maxCount) break
+    }
+    return out
 }
 
 /**

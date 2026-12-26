@@ -586,6 +586,12 @@ object RecordingController {
                 segmentMillis = resolveSegmentMillis(effectiveSegMin),
                 maxSegmentBytes = resolveMaxSegmentBytes(effectiveSegMin),
                 ffmpegBinProvider = ffmpegPathProvider,
+                onStreamFailure = { failed, reason ->
+                    live.reportStreamFailure(roomId, failed.url, reason)
+                },
+                onStreamSuccess = { healthy ->
+                    live.reportStreamSuccess(roomId, healthy.url)
+                },
             )
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
             val subtitleOptions = if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {

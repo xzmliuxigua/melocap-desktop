@@ -12,6 +12,7 @@ import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.QualityOption
 import com.liverec.desktop.platform.RoomInfo
+import com.liverec.desktop.platform.StreamFallback
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
@@ -22,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,6 +43,9 @@ class HuyaPlatform(
         client = client,
         cookieProvider = { cookieHeader() },
     )
+
+    /** 房间级故障 CDN 节点短时冷却表：`"$roomId|$hostLower" -> failedAtMillis`。 */
+    private val hostCooldowns = ConcurrentHashMap<String, Long>()
 
     override val id: PlatformId = PlatformId.HUYA
 
@@ -184,21 +189,24 @@ class HuyaPlatform(
                 },
             )
 
+            val nowMillis = nowMillisProvider()
+            val penalizedHosts = activePenalizedHosts(roomId, nowMillis)
             val wupAvailable = usableWup != null
             val initialChoice = selectHuyaStreamLine(
                 candidates = mergedCandidates,
                 selection = qualitySelection,
                 preferLocallyResignable = !wupAvailable,
+                penalizedHosts = penalizedHosts,
             ) ?: throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
 
             // 3. 签流：优先 WUP getCdnTokenInfoEx（对实际拉流 streamName，含剥离 -imgplus 后的流名）
-            val nowMillis = nowMillisProvider()
             var resolved = signSelectedLine(
                 initialChoice = initialChoice,
                 allCandidates = mergedCandidates,
                 selection = qualitySelection,
                 presenterUid = presenterUid,
                 nowMillis = nowMillis,
+                penalizedHosts = penalizedHosts,
             )
 
             val codecParam = if (qualitySelection.requiresHevc) "265" else null
@@ -209,28 +217,86 @@ class HuyaPlatform(
             )
             var finalHeaders = streamHeadersForUrl(finalUrl)
 
-            // 4. 若常规 HS 剥离 -imgplus 后被 CDN 拒绝（403/404），自动回退保留 -imgplus 原流名或备选线路
+            // 4. 若常规 HS 剥离 -imgplus 后被 CDN 拒绝（403/404），先回退保留 -imgplus 原流名；
+            //    若原流名在同节点依然被拒绝，则立即冷却该节点并切至备选 CDN 线路。
             if (resolved.imgplusStripped && !isStrippedHsReachable(finalUrl, finalHeaders)) {
                 AppLog.w(TAG, "HS 去 -imgplus 裸流探测失败，自动回退保留原流名或备选 CDN 线路")
+                val restoreNow = nowMillisProvider()
+                val restorePenalized = activePenalizedHosts(roomId, restoreNow)
                 val restoredChoice = HuyaLineChoice(
-                    candidate = initialChoice.candidate,
-                    effectiveStreamName = initialChoice.candidate.streamName,
+                    candidate = resolved.candidate,
+                    effectiveStreamName = resolved.candidate.streamName,
                     imgplusStripped = false,
                 )
-                resolved = signSelectedLine(
+                var restored = signSelectedLine(
                     initialChoice = restoredChoice,
                     allCandidates = mergedCandidates,
                     selection = qualitySelection,
                     presenterUid = presenterUid,
-                    nowMillis = nowMillis,
+                    nowMillis = restoreNow,
+                    penalizedHosts = restorePenalized,
                 )
-                finalUrl = appendStreamQueryParams(
-                    url = resolved.signedUrl,
+                var restoredUrl = appendStreamQueryParams(
+                    url = restored.signedUrl,
                     ratio = qualitySelection.ratio,
                     codec = codecParam,
                 )
-                finalHeaders = streamHeadersForUrl(finalUrl)
+                var restoredHeaders = streamHeadersForUrl(restoredUrl)
+
+                val altCandidate = if (restored.candidate === resolved.candidate) {
+                    orderHuyaFallbackCandidates(
+                        primary = restored.candidate,
+                        allCandidates = mergedCandidates,
+                        preferLocallyResignable = !wupAvailable,
+                        penalizedHosts = restorePenalized,
+                        maxCount = 1,
+                    ).firstOrNull()
+                } else {
+                    null
+                }
+                if (altCandidate != null && !isStrippedHsReachable(restoredUrl, restoredHeaders)) {
+                    reportStreamFailure(roomId, restoredUrl, "probe_rejected_after_restore")
+                    val switchNow = nowMillisProvider()
+                    val refreshedPenalized = activePenalizedHosts(roomId, switchNow)
+                    AppLog.w(TAG, "HS 保留原流名后仍被 CDN 拒绝，直接切换备用线路：${altCandidate.cdnType}")
+                    restored = signSelectedLine(
+                        initialChoice = HuyaLineChoice(
+                            candidate = altCandidate,
+                            effectiveStreamName = altCandidate.streamName,
+                            imgplusStripped = false,
+                        ),
+                        allCandidates = mergedCandidates,
+                        selection = qualitySelection,
+                        presenterUid = presenterUid,
+                        nowMillis = switchNow,
+                        penalizedHosts = refreshedPenalized,
+                    )
+                    restoredUrl = appendStreamQueryParams(
+                        url = restored.signedUrl,
+                        ratio = qualitySelection.ratio,
+                        codec = codecParam,
+                    )
+                    restoredHeaders = streamHeadersForUrl(restoredUrl)
+                }
+
+                resolved = restored
+                finalUrl = restoredUrl
+                finalHeaders = restoredHeaders
             }
+
+            // 5. 生成同轮即时切换备用流（零额外 WUP 网络开销），避免单节点 403 / 0 秒秒断死循环
+            val fallbackNow = nowMillisProvider()
+            val fallbacks = buildFallbackStreams(
+                resolved = resolved,
+                primaryUrl = finalUrl,
+                allCandidates = mergedCandidates,
+                preferLocallyResignable = !wupAvailable,
+                penalizedHosts = activePenalizedHosts(roomId, fallbackNow),
+                presenterUid = presenterUid,
+                nowMillis = fallbackNow,
+                ratio = qualitySelection.ratio,
+                codec = codecParam,
+            )
 
             val qualityLabel = qualitySelection.label
                 ?: availableTiers.firstOrNull()?.label
@@ -243,7 +309,8 @@ class HuyaPlatform(
                     "ratio=${qualitySelection.ratio?.toString() ?: "未指定(原画)"}，" +
                     "codec=${codecParam ?: "默认"}，" +
                     "qualityLabel=${qualityLabel ?: "未知"}，" +
-                    "签流=${resolved.signSource}",
+                    "签流=${resolved.signSource}" +
+                    if (fallbacks.isNotEmpty()) "，备用线路=${fallbacks.size}" else "",
             )
 
             StreamInfo(
@@ -254,8 +321,28 @@ class HuyaPlatform(
                 qualityLabel = qualityLabel,
                 roomTitle = mpJson?.let(::parseRoomTitle) ?: usableWup?.roomTitle ?: webSnapshot?.roomTitle,
                 anchorName = mpJson?.let(::parseAnchorName) ?: usableWup?.nick ?: webSnapshot?.anchorName,
+                fallbacks = fallbacks,
             )
         }
+
+    override fun reportStreamFailure(roomId: String, url: String, reason: String) {
+        val cleanRoom = roomId.trim()
+        val host = extractUrlHost(url)?.lowercase() ?: return
+        if (cleanRoom.isEmpty()) return
+        val now = nowMillisProvider()
+        pruneCooldowns(now)
+        hostCooldowns[cooldownKey(cleanRoom, host)] = now
+        AppLog.w(TAG, "标记虎牙故障节点冷却 ${CDN_COOLDOWN_MILLIS / 60_000} 分钟：room=$cleanRoom，host=$host，原因=$reason")
+    }
+
+    override fun reportStreamSuccess(roomId: String, url: String) {
+        val cleanRoom = roomId.trim()
+        val host = extractUrlHost(url)?.lowercase() ?: return
+        if (cleanRoom.isEmpty()) return
+        if (hostCooldowns.remove(cooldownKey(cleanRoom, host)) != null) {
+            AppLog.i(TAG, "虎牙节点拉流恢复健康，提前解除冷却：room=$cleanRoom，host=$host")
+        }
+    }
 
     override suspend fun verifyCredential(): CredentialCheck = withContext(Dispatchers.IO) {
         if (cookieHeader() == null) return@withContext CredentialCheck.NotSet
@@ -334,12 +421,147 @@ class HuyaPlatform(
     }
 
     private data class SignedStreamResult(
+        val candidate: HuyaStreamCandidate,
         val signedUrl: String,
         val cdnType: String,
         val effectiveStreamName: String,
         val imgplusStripped: Boolean,
         val signSource: String,
+        val wupFlvToken: String? = null,
     )
+
+    private fun cooldownKey(roomId: String, hostLower: String): String = "$roomId|$hostLower"
+
+    private fun isCooldownExpired(failedAtMillis: Long, nowMillis: Long): Boolean {
+        val age = nowMillis - failedAtMillis
+        // 轻微负值（并发线程刚写入更新时间戳）视为有效冷却，仅在超过 TTL 或极端时钟回拨时清理
+        return age >= CDN_COOLDOWN_MILLIS || age < -CDN_COOLDOWN_MILLIS
+    }
+
+    private fun activePenalizedHosts(roomId: String, nowMillis: Long): Map<String, Long> {
+        val prefix = "${roomId.trim()}|"
+        if (prefix == "|") return emptyMap()
+        val result = LinkedHashMap<String, Long>()
+        for ((key, failedAt) in hostCooldowns.entries) {
+            if (isCooldownExpired(failedAt, nowMillis)) {
+                hostCooldowns.remove(key, failedAt)
+                continue
+            }
+            if (key.startsWith(prefix)) {
+                val host = key.removePrefix(prefix)
+                if (host.isNotEmpty()) result[host] = failedAt
+            }
+        }
+        return result
+    }
+
+    private fun pruneCooldowns(nowMillis: Long) {
+        for ((key, failedAt) in hostCooldowns.entries) {
+            if (isCooldownExpired(failedAt, nowMillis)) {
+                hostCooldowns.remove(key, failedAt)
+            }
+        }
+        while (hostCooldowns.size >= MAX_COOLDOWN_ENTRIES) {
+            val oldest = hostCooldowns.entries.minByOrNull { it.value } ?: break
+            hostCooldowns.remove(oldest.key, oldest.value)
+        }
+    }
+
+    private fun signFallbackLocally(
+        candidate: HuyaStreamCandidate,
+        streamName: String,
+        presenterUid: Long,
+        nowMillis: Long,
+        reusableWupToken: String?,
+        reusableWupStreamName: String,
+    ): String? {
+        val ownSigned = buildAnticodeFromParams(
+            antiCode = candidate.flvAntiCode,
+            streamName = streamName,
+            presenterUid = presenterUid,
+            nowMillis = nowMillis,
+        )
+        if (ownSigned != null) {
+            return "${candidate.baseFlvPath(streamName)}?$ownSigned"
+        }
+        if (!reusableWupToken.isNullOrBlank() && streamName == reusableWupStreamName) {
+            val sharedSigned = buildAnticodeFromParams(
+                antiCode = reusableWupToken,
+                streamName = streamName,
+                presenterUid = presenterUid,
+                nowMillis = nowMillis,
+            )
+            if (sharedSigned != null) {
+                return "${candidate.baseFlvPath(streamName)}?$sharedSigned"
+            }
+        }
+        // 严禁产出不含防盗链查询串的裸 URL，避免切备用线必吃 403 并把健康 CDN 误冷却
+        val hasRawSignature = candidate.flvAntiCode.isNotBlank() ||
+            (!candidate.rawUrl.isNullOrBlank() && '?' in candidate.rawUrl)
+        if (!hasRawSignature) return null
+        return candidate.fallbackRawUrl()
+    }
+
+    private fun buildFallbackStreams(
+        resolved: SignedStreamResult,
+        primaryUrl: String,
+        allCandidates: List<HuyaStreamCandidate>,
+        preferLocallyResignable: Boolean,
+        penalizedHosts: Map<String, Long>,
+        presenterUid: Long,
+        nowMillis: Long,
+        ratio: Int?,
+        codec: String?,
+    ): List<StreamFallback> {
+        val out = mutableListOf<StreamFallback>()
+        val seenUrls = HashSet<String>().apply { add(primaryUrl) }
+
+        fun appendCandidate(candidate: HuyaStreamCandidate, streamName: String, label: String?): Boolean {
+            val signed = signFallbackLocally(
+                candidate = candidate,
+                streamName = streamName,
+                presenterUid = presenterUid,
+                nowMillis = nowMillis,
+                reusableWupToken = resolved.wupFlvToken,
+                reusableWupStreamName = resolved.effectiveStreamName,
+            ) ?: return false
+            val fullUrl = appendStreamQueryParams(signed, ratio = ratio, codec = codec)
+            if (!seenUrls.add(fullUrl)) return false
+            out += StreamFallback(
+                url = fullUrl,
+                format = StreamFormat.FLV,
+                headers = streamHeadersForUrl(fullUrl),
+                label = label?.takeIf { it.isNotBlank() },
+            )
+            return true
+        }
+
+        // 若主线剥离了 -imgplus，先把保留 -imgplus 的同节点原流作为第一顺位兜底
+        if (resolved.imgplusStripped && resolved.candidate.streamName != resolved.effectiveStreamName) {
+            val baseLabel = resolved.cdnType.ifBlank { extractUrlHost(resolved.candidate.flvUrl) ?: "HS" }
+            appendCandidate(resolved.candidate, resolved.candidate.streamName, "$baseLabel(原流名)")
+        }
+
+        val preferResignableForFallbacks = preferLocallyResignable ||
+            resolved.wupFlvToken.isNullOrBlank() ||
+            resolved.imgplusStripped
+        val altCandidates = orderHuyaFallbackCandidates(
+            primary = resolved.candidate,
+            allCandidates = allCandidates,
+            preferLocallyResignable = preferResignableForFallbacks,
+            penalizedHosts = penalizedHosts,
+            maxCount = allCandidates.size,
+        )
+        var addedAlt = 0
+        for (alt in altCandidates) {
+            val label = alt.cdnType.ifBlank { extractUrlHost(alt.flvUrl) }
+            if (appendCandidate(alt, alt.streamName, label)) {
+                addedAlt++
+                if (addedAlt >= MAX_FALLBACK_LINES) break
+            }
+        }
+        return out
+    }
 
     private fun tryFetchWupLivingInfo(presenterUid: Long): HuyaLivingInfo? = try {
         wupClient.getLivingInfo(presenterUid)
@@ -365,6 +587,7 @@ class HuyaPlatform(
         selection: HuyaQualitySelection,
         presenterUid: Long,
         nowMillis: Long,
+        penalizedHosts: Map<String, Long> = emptyMap(),
     ): SignedStreamResult {
         val primary = initialChoice.candidate
         val primaryStreamName = initialChoice.effectiveStreamName
@@ -380,11 +603,13 @@ class HuyaPlatform(
             )
             if (wupSigned != null) {
                 return SignedStreamResult(
+                    candidate = primary,
                     signedUrl = "${primary.baseFlvPath(primaryStreamName)}?$wupSigned",
                     cdnType = primary.cdnType,
                     effectiveStreamName = primaryStreamName,
                     imgplusStripped = initialChoice.imgplusStripped,
                     signSource = "WUP(huya_pc_exe)",
+                    wupFlvToken = wupToken.flvToken,
                 )
             }
         }
@@ -398,6 +623,7 @@ class HuyaPlatform(
         )
         if (localPrimary != null) {
             return SignedStreamResult(
+                candidate = primary,
                 signedUrl = "${primary.baseFlvPath(primaryStreamName)}?$localPrimary",
                 cdnType = primary.cdnType,
                 effectiveStreamName = primaryStreamName,
@@ -411,6 +637,7 @@ class HuyaPlatform(
             candidates = allCandidates,
             selection = selection,
             preferLocallyResignable = true,
+            penalizedHosts = penalizedHosts,
         )
         if (fallbackChoice != null && fallbackChoice.candidate !== primary) {
             val fb = fallbackChoice.candidate
@@ -423,6 +650,7 @@ class HuyaPlatform(
             )
             if (localFallback != null) {
                 return SignedStreamResult(
+                    candidate = fb,
                     signedUrl = "${fb.baseFlvPath(fbStream)}?$localFallback",
                     cdnType = fb.cdnType,
                     effectiveStreamName = fbStream,
@@ -435,6 +663,7 @@ class HuyaPlatform(
         // 4. 全部不可重签时退回原始地址（保留原流名，避免破坏服务端原始签名）
         AppLog.w(TAG, "无法通过 WUP 或本地重算签名，退回平台原始地址（可能短租约断流）")
         return SignedStreamResult(
+            candidate = primary,
             signedUrl = primary.fallbackRawUrl(),
             cdnType = primary.cdnType,
             effectiveStreamName = primary.streamName,
@@ -489,8 +718,11 @@ class HuyaPlatform(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "Huya"
+        internal const val CDN_COOLDOWN_MILLIS = 5 * 60 * 1000L
+        private const val MAX_COOLDOWN_ENTRIES = 512
+        private const val MAX_FALLBACK_LINES = 3
         val probeHttpClient: OkHttpClient by lazy {
             Http.client.newBuilder()
                 .connectTimeout(4, TimeUnit.SECONDS)
