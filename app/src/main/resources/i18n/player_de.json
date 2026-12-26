@@ -434,5 +434,17 @@
   "高能峰值": "Spitzenwert",
   "高能弹幕密度波形图 ({0})": "Danmaku-Dichtekurve ({0})",
   "鹅黄": "Hellgelb",
-  "默认右下": "Standard unten rechts"
+  "默认右下": "Standard unten rechts",
+  "示例观众": "Beispielzuschauer",
+  "拖动即可调整醒目留言 SC 显示位置": "Ziehen, um die Super-Chat-Position anzupassen",
+  "拖动调整 SC · 双击复位": "SC ziehen · Doppelklick zum Zurücksetzen",
+  "向下": "Nach unten",
+  "向上": "Nach oben",
+  "左下": "Unten links",
+  "左上": "Oben links",
+  "右上": "Oben rechts",
+  "右下": "Unten rechts",
+  "醒目留言 SC 位置": "Super-Chat-Position (SC)",
+  "拖拽画面调 SC 位置": "SC auf dem Video ziehen",
+  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Super Chats (SC) ins Video einbrennen (aktuelle Position)"
 }

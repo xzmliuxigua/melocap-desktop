@@ -542,5 +542,10 @@
   "（字幕复制失败：{0}）": " (error al copiar subtítulos: {0})",
   "（新识别 {0} · 复用 {1}）": " (nuevos {0} · reutilizados {1})",
   "，{0} 个失败": ", {0} fallidos",
-  "；仍有失效区间，请重新识别全部字幕": "; quedan tramos desactualizados, vuelve a reconocer todo"
+  "；仍有失效区间，请重新识别全部字幕": "; quedan tramos desactualizados, vuelve a reconocer todo",
+  "分层卡片，支持自由调整位置，与成片硬压制同比例": "Tarjetas con posición libre, 1:1 con la exportación grabada",
+  "完成 SC": "Listo SC",
+  "SC 位置": "Pos. SC",
+  "已保存 SC 位置": "Posición de SC guardada",
+  "SC 位置已保存": "Posición de SC guardada"
 }

@@ -328,14 +328,17 @@ object DanmakuExport {
         val pts = bounds.toList()
         if (pts.size < 2) return
 
-        val metrics = DanmakuLayout.superChatMetricsFor(width.toFloat(), height.toFloat(), safeStyle.fontScale)
+        val metrics = DanmakuLayout.superChatMetricsFor(width.toFloat(), height.toFloat(), safeStyle)
         val scale = metrics.scale
-        // 无礼物时保持 master 的 SC 比例；双区同时存在时收窄左区并裁切文字，留出中间安全带。
-        val cardWidth = if (limitWidthForGiftBanners) {
+        // 仅当 SC 位于左下角且同屏存在礼物横幅时收窄左区；SC 移到其它角落后保持正常卡片宽度。
+        val occupiesBottomLeft = DanmakuLayout.superChatOccupiesBottomLeft(metrics, width.toFloat(), height.toFloat())
+        val cardWidth = if (limitWidthForGiftBanners && occupiesBottomLeft) {
             metrics.cardWidth.coerceAtMost(width * GiftBannerLogic.MAX_WIDTH_RATIO)
         } else metrics.cardWidth
         val xLeft = metrics.xLeft
+        val yTopStart = metrics.yTopStart
         val yBottomStart = metrics.yBottomStart
+        val stackDownwards = metrics.stackDownwards
         val cardGap = metrics.cardGap
         val headerH = metrics.headerHeight
         val bodyPadX = metrics.bodyPadX
@@ -359,6 +362,7 @@ object DanmakuExport {
             val startStr = assTime(sliceStart)
             val endStr = assTime(sliceEnd)
             var cursorBottom = yBottomStart
+            var cursorTop = yTopStart
 
             active.asReversed().forEach { sc ->
                 val lines = wrapSuperChatBody(sc.text, (cardWidth - bodyPadX * 2).coerceAtLeast(24f)) { s ->
@@ -366,7 +370,11 @@ object DanmakuExport {
                 }
                 val bodyH = lines.size * lineHeight + bodyPadY * 2
                 val totalH = headerH + bodyH
-                val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
+                val cardTop = if (stackDownwards) {
+                    cursorTop.coerceAtMost((height.toFloat() - totalH).coerceAtLeast(0f))
+                } else {
+                    (cursorBottom - totalH).coerceAtLeast(0f)
+                }
                 val headerBottom = cardTop + headerH
                 val cardRight = xLeft + cardWidth
                 val cardBottom = cardTop + totalH
@@ -440,7 +448,11 @@ object DanmakuExport {
                     .append("\\b0\\c&HF6F6F6&\\1a").append(textAlphaTag).append('}')
                     .append(bodyText).append('\n')
 
-                cursorBottom = cardTop - cardGap
+                if (stackDownwards) {
+                    cursorTop = cardTop + totalH + cardGap
+                } else {
+                    cursorBottom = cardTop - cardGap
+                }
             }
         }
     }

@@ -330,10 +330,14 @@ fun PlayerScreen(
     var subtitleAdjusting by remember { mutableStateOf(false) }
     var draftSubtitleStyle by remember { mutableStateOf<SubtitleStyleConfig?>(null) }
     var chatAdjusting by remember { mutableStateOf(false) }
+    var superChatAdjusting by remember { mutableStateOf(false) }
     var draftDanmakuStyle by remember { mutableStateOf<DanmakuStyleConfig?>(null) }
     val latestChatAdjusting by rememberUpdatedState(chatAdjusting)
+    val latestSuperChatAdjusting by rememberUpdatedState(superChatAdjusting)
     val latestDraftDanmakuStyle by rememberUpdatedState(draftDanmakuStyle)
-    val activeDanmakuStyle = if (chatAdjusting) (draftDanmakuStyle ?: danmakuStyle).sanitized() else danmakuStyle
+    val activeDanmakuStyle = if (chatAdjusting || superChatAdjusting) {
+        (draftDanmakuStyle ?: danmakuStyle).sanitized()
+    } else danmakuStyle
     var subtitleRevision by remember { mutableStateOf(0) }
     var reloadNonce by remember(controller) { mutableStateOf(0) }
     var subtitleCues by remember(files, sessionDir) { mutableStateOf<List<com.liverec.desktop.translate.SubtitleCue>>(emptyList()) }
@@ -377,8 +381,18 @@ fun PlayerScreen(
             updateDanmakuStyle(pending)
         }
     }
+    fun finishSuperChatAdjust(commit: Boolean = true) {
+        if (!superChatAdjusting) return
+        val pending = draftDanmakuStyle
+        superChatAdjusting = false
+        draftDanmakuStyle = null
+        if (commit && pending != null) {
+            updateDanmakuStyle(pending)
+        }
+    }
     fun startChatAdjust() {
         if (playbackSourceAlreadyBurned) return
+        finishSuperChatAdjust(commit = true)
         if (subtitleAdjusting) {
             val pending = draftSubtitleStyle
             if (pending != null && pending.sanitized() != config.subtitleStyle.sanitized()) {
@@ -398,6 +412,30 @@ fun PlayerScreen(
         }
         draftDanmakuStyle = initial
         chatAdjusting = true
+    }
+    fun startSuperChatAdjust() {
+        if (playbackSourceAlreadyBurned) return
+        finishChatAdjust(commit = true)
+        if (subtitleAdjusting) {
+            val pending = draftSubtitleStyle
+            if (pending != null && pending.sanitized() != config.subtitleStyle.sanitized()) {
+                MonitorHost.store.updateConfig { it.copy(subtitleStyle = pending.sanitized()) }
+            }
+            draftSubtitleStyle = null
+            subtitleAdjusting = false
+        }
+        if (settingsOpen) {
+            settingsInitialTab = PlayerSettingsTab.DANMAKU
+        }
+        danmakuOn = true
+        superChatOn = true
+        val initial = if (danmakuStyle.showSuperChat) {
+            danmakuStyle
+        } else {
+            danmakuStyle.copy(showSuperChat = true)
+        }
+        draftDanmakuStyle = initial
+        superChatAdjusting = true
     }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var bookmarkMenuOpen by remember { mutableStateOf(false) }
@@ -458,6 +496,7 @@ fun PlayerScreen(
         highlightsOpen = false
         if (resolvedTab == PlayerSettingsTab.SUBTITLE) {
             finishChatAdjust(commit = true)
+            finishSuperChatAdjust(commit = true)
             draftSubtitleStyle = draftSubtitleStyle ?: config.subtitleStyle
             subtitleAdjusting = true
         } else if (subtitleAdjusting) {
@@ -751,6 +790,7 @@ fun PlayerScreen(
     val latestDraftSubtitleStyle by rememberUpdatedState(draftSubtitleStyle)
     val exitPlayer: () -> Unit = {
         finishChatAdjust(commit = true)
+        finishSuperChatAdjust(commit = true)
         if (subtitleAdjusting) {
             commitPendingSubtitleDraft(showToast = false)
             subtitleAdjusting = false
@@ -762,7 +802,7 @@ fun PlayerScreen(
     // ---- 打开 / 关闭 ----
     DisposableEffect(Unit) {
         onDispose {
-            if (latestChatAdjusting) {
+            if (latestChatAdjusting || latestSuperChatAdjusting) {
                 latestDraftDanmakuStyle?.let { updateDanmakuStyle(it) }
             }
             if (latestSubtitleAdjusting) {
@@ -872,7 +912,7 @@ fun PlayerScreen(
     }
     val canAutoHideControls = controlsVisible && state.isPlaying && !settingsOpen && !speedMenuOpen &&
         !bookmarkMenuOpen && !giftHighlightsMenuOpen && !densityOpen && !isClipping && !mediaInfoOpen &&
-        !subtitleAdjusting && !chatAdjusting && !clipConfirm && !boostActive
+        !subtitleAdjusting && !chatAdjusting && !superChatAdjusting && !clipConfirm && !boostActive
     LaunchedEffect(canAutoHideControls) {
         if (!canAutoHideControls) return@LaunchedEffect
         while (pointerActivityChannel.tryReceive().isSuccess) {
@@ -897,8 +937,8 @@ fun PlayerScreen(
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    LaunchedEffect(settingsOpen, mediaInfoOpen, subtitleAdjusting, chatAdjusting, clipConfirm, highlightsOpen, subtitleOpen, bookmarkMenuOpen) {
-        if (!settingsOpen && !mediaInfoOpen && !subtitleAdjusting && !chatAdjusting && !clipConfirm && !highlightsOpen && !subtitleOpen && !bookmarkMenuOpen) {
+    LaunchedEffect(settingsOpen, mediaInfoOpen, subtitleAdjusting, chatAdjusting, superChatAdjusting, clipConfirm, highlightsOpen, subtitleOpen, bookmarkMenuOpen) {
+        if (!settingsOpen && !mediaInfoOpen && !subtitleAdjusting && !chatAdjusting && !superChatAdjusting && !clipConfirm && !highlightsOpen && !subtitleOpen && !bookmarkMenuOpen) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -1159,6 +1199,7 @@ fun PlayerScreen(
                         when {
                             mediaInfoOpen -> mediaInfoOpen = false
                             chatAdjusting -> finishChatAdjust(commit = true)
+                            superChatAdjusting -> finishSuperChatAdjust(commit = true)
                             allowSubtitleTools && subtitleAdjusting -> {
                                 closeSidebar(saveSubtitleDraft = !reopenClipConfirmAfterStyle)
                             }
@@ -1208,6 +1249,7 @@ fun PlayerScreen(
                 giftBannersEnabled = liveGiftBannersEnabled,
                 danmakuStyle = activeDanmakuStyle,
                 chatShowSampleWhenEmpty = chatAdjusting,
+                superChatShowSampleWhenEmpty = superChatAdjusting,
                 mirror = mirror,
                 rotation = rotation,
                 zoom = zoom,
@@ -1245,6 +1287,7 @@ fun PlayerScreen(
                     sessionPlatform = sessionPlatform,
                     extraBottomInsetPx = overlayExtraBottom,
                     offsetMillis = activeDanmakuStyle.offsetMillis,
+                    danmakuStyle = activeDanmakuStyle,
                 )
             }
 
@@ -1349,6 +1392,31 @@ fun PlayerScreen(
                 )
             }
 
+            if (!playbackSourceAlreadyBurned && superChatAdjusting) {
+                PlayerSuperChatAdjustLayer(
+                    frameFlow = frameFlow,
+                    media = state.media,
+                    style = activeDanmakuStyle,
+                    resizeMode = resizeMode,
+                    rotation = rotation,
+                    zoom = zoom,
+                    mirror = mirror,
+                    onStylePreview = { draftDanmakuStyle = it.sanitized() },
+                    onStyleCommit = { next ->
+                        val clean = next.sanitized()
+                        draftDanmakuStyle = clean
+                        updateDanmakuStyle(clean)
+                    },
+                    onReset = {
+                        val reset = activeDanmakuStyle.resetSuperChatPosition()
+                        draftDanmakuStyle = reset
+                        updateDanmakuStyle(reset)
+                    },
+                    onDone = { finishSuperChatAdjust(commit = true) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
             if (boostActive) {
                 Box(
                     modifier = Modifier
@@ -1368,7 +1436,7 @@ fun PlayerScreen(
             }
 
             // 暂停/准备中的中央大图标（调位态下隐藏，防止遮挡居中对齐的调位框或抢占点击）
-            if (!state.isPlaying && state.canControl && !chatAdjusting && !subtitleAdjusting) {
+            if (!state.isPlaying && state.canControl && !chatAdjusting && !superChatAdjusting && !subtitleAdjusting) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
@@ -1735,6 +1803,7 @@ fun PlayerScreen(
                 onAdjustSubtitleStyle = if (allowSubtitleTools) {
                     {
                         finishChatAdjust(commit = true)
+                        finishSuperChatAdjust(commit = true)
                         controller?.pause()
                         clipConfirm = false
                         reopenClipConfirmAfterStyle = true
@@ -1890,7 +1959,10 @@ fun PlayerScreen(
             danmakuFilter = danmakuFilter,
             onDanmakuOn = { enabled ->
                 val next = enabled && !playbackSourceAlreadyBurned
-                if (!next) finishChatAdjust(commit = true)
+                if (!next) {
+                    finishChatAdjust(commit = true)
+                    finishSuperChatAdjust(commit = true)
+                }
                 danmakuOn = next
             },
             onDanmakuStyleChange = { next ->
@@ -1901,12 +1973,17 @@ fun PlayerScreen(
                     } else {
                         draftDanmakuStyle = clean
                     }
+                } else if (superChatAdjusting) {
+                    draftDanmakuStyle = clean
                 }
                 updateDanmakuStyle(clean)
             },
             onDanmakuFilterChange = updateDanmakuFilter,
             onStartChatAdjust = if (!playbackSourceAlreadyBurned) {
                 { startChatAdjust() }
+            } else null,
+            onStartSuperChatAdjust = if (!playbackSourceAlreadyBurned) {
+                { startSuperChatAdjust() }
             } else null,
             giftBannersOn = liveGiftBannersEnabled,
             onGiftBannersOn = { giftBannersOn = it && !playbackSourceAlreadyBurned },
@@ -2014,6 +2091,7 @@ private fun PlayerVideoLayer(
     giftBannersEnabled: Boolean = true,
     danmakuStyle: DanmakuStyleConfig,
     chatShowSampleWhenEmpty: Boolean = false,
+    superChatShowSampleWhenEmpty: Boolean = false,
     mirror: PlaybackMirrorMode,
     rotation: PlaybackRotation,
     zoom: PlaybackZoomLevel,
@@ -2051,7 +2129,9 @@ private fun PlayerVideoLayer(
         chatShowSampleWhenEmpty = chatShowSampleWhenEmpty,
         modifier = modifier,
     )
-    if (danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) {
+    if ((danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) ||
+        superChatShowSampleWhenEmpty
+    ) {
         PlayerSuperChatLayer(
             items = danmaku,
             frameProvider = frameProvider,
@@ -2063,7 +2143,57 @@ private fun PlayerVideoLayer(
             extraBottomInsetPx = extraBottomInsetPx,
             style = danmakuStyle,
             mirror = mirror,
+            showSampleWhenEmpty = superChatShowSampleWhenEmpty,
             modifier = modifier,
+        )
+    }
+}
+
+@Composable
+private fun PlayerSuperChatAdjustLayer(
+    frameFlow: StateFlow<ImageBitmap?>,
+    media: MediaInfo,
+    style: DanmakuStyleConfig,
+    resizeMode: PlaybackResizeMode,
+    rotation: PlaybackRotation,
+    zoom: PlaybackZoomLevel,
+    mirror: PlaybackMirrorMode,
+    onStylePreview: (DanmakuStyleConfig) -> Unit,
+    onStyleCommit: (DanmakuStyleConfig) -> Unit,
+    onReset: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val frameState = frameFlow.collectAsState()
+    val sourceDims by remember(frameState, media.width, media.height) {
+        derivedStateOf {
+            val active = frameState.value
+            val w = active?.width?.takeIf { it > 0 } ?: media.width
+            val h = active?.height?.takeIf { it > 0 } ?: media.height
+            androidx.compose.ui.unit.IntSize(w, h)
+        }
+    }
+    BoxWithConstraints(modifier = modifier.clipToBounds()) {
+        val wPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else 0f
+        val hPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
+        if (wPx <= 1f || hPx <= 1f) return@BoxWithConstraints
+        val viewportRect = computeDanmakuViewportRect(
+            containerWidthPx = wPx,
+            containerHeightPx = hPx,
+            videoWidth = sourceDims.width,
+            videoHeight = sourceDims.height,
+            resizeMode = resizeMode,
+            rotation = rotation,
+            zoom = zoom,
+            mirror = mirror,
+        )
+        com.liverec.desktop.ui.components.SuperChatAdjustOverlay(
+            viewportRect = viewportRect,
+            style = style,
+            onStylePreview = onStylePreview,
+            onStyleCommit = onStyleCommit,
+            onReset = onReset,
+            onDone = onDone,
         )
     }
 }
@@ -2129,6 +2259,7 @@ private fun PlayerSuperChatLayer(
     extraBottomInsetPx: Float,
     style: DanmakuStyleConfig,
     mirror: PlaybackMirrorMode,
+    showSampleWhenEmpty: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val videoDims by remember(frameProvider, media.width, media.height) {
@@ -2154,6 +2285,7 @@ private fun PlayerSuperChatLayer(
         style = style,
         modifier = modifier,
         mirror = mirror,
+        showSampleWhenEmpty = showSampleWhenEmpty,
     )
 }
 
@@ -2169,6 +2301,7 @@ private fun PlayerGiftBannerLayer(
     extraBottomInsetPx: Float,
     modifier: Modifier = Modifier,
     offsetMillis: Long = 0L,
+    danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
 ) {
     val quantizedPosition by remember(positionMillisFlow) {
         positionMillisFlow.map { (it / 250L) * 250L }.distinctUntilChanged()
@@ -2188,6 +2321,7 @@ private fun PlayerGiftBannerLayer(
         sessionPlatform = sessionPlatform,
         extraBottomInsetPx = extraBottomInsetPx,
         precomputedBanners = precomputedBanners,
+        danmakuStyle = danmakuStyle,
     )
 }
 

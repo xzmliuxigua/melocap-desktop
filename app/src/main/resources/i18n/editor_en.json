@@ -542,5 +542,10 @@
   "（字幕复制失败：{0}）": " (subtitle copy failed: {0})",
   "（新识别 {0} · 复用 {1}）": " (new {0} · reused {1})",
   "，{0} 个失败": ", {0} failed",
-  "；仍有失效区间，请重新识别全部字幕": "; stale segments remain, please re-recognize all subtitles"
+  "；仍有失效区间，请重新识别全部字幕": "; stale segments remain, please re-recognize all subtitles",
+  "分层卡片，支持自由调整位置，与成片硬压制同比例": "Layered cards with custom position, matched 1:1 with burned export",
+  "完成 SC": "Done SC",
+  "SC 位置": "SC Pos",
+  "已保存 SC 位置": "Super Chat position saved",
+  "SC 位置已保存": "Super Chat position saved"
 }

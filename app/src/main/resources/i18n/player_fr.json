@@ -434,5 +434,17 @@
   "高能峰值": "Pic max",
   "高能弹幕密度波形图 ({0})": "Densité des danmaku ({0})",
   "鹅黄": "Jaune doux",
-  "默认右下": "Bas droite (défaut)"
+  "默认右下": "Bas droite (défaut)",
+  "示例观众": "Spectateur exemple",
+  "拖动即可调整醒目留言 SC 显示位置": "Glissez pour ajuster la position du Super Chat",
+  "拖动调整 SC · 双击复位": "Glisser SC · Double-clic pour réinitialiser",
+  "向下": "Vers le bas",
+  "向上": "Vers le haut",
+  "左下": "Bas gauche",
+  "左上": "Haut gauche",
+  "右上": "Haut droite",
+  "右下": "Bas droite",
+  "醒目留言 SC 位置": "Position du Super Chat (SC)",
+  "拖拽画面调 SC 位置": "Déplacer SC sur la vidéo",
+  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Incruster les Super Chats (SC) dans la vidéo (position actuelle)"
 }

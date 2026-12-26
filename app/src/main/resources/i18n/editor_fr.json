@@ -542,5 +542,10 @@
   "（字幕复制失败：{0}）": " (échec copie sous-titres : {0})",
   "（新识别 {0} · 复用 {1}）": " (nouveaux {0} · réutilisés {1})",
   "，{0} 个失败": ", {0} échec(s)",
-  "；仍有失效区间，请重新识别全部字幕": " ; des plages restent obsolètes, relancez toute la reconnaissance"
+  "；仍有失效区间，请重新识别全部字幕": " ; des plages restent obsolètes, relancez toute la reconnaissance",
+  "分层卡片，支持自由调整位置，与成片硬压制同比例": "Cartes à position libre, identiques 1:1 à l'export incrusté",
+  "完成 SC": "Fin SC",
+  "SC 位置": "Pos. SC",
+  "已保存 SC 位置": "Position SC enregistrée",
+  "SC 位置已保存": "Position SC enregistrée"
 }

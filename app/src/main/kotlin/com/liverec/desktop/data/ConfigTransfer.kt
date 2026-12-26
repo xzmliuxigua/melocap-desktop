@@ -184,6 +184,8 @@ internal object ConfigTransfer {
                     speedFactor = if (dsRaw.has("speedFactor")) decoded.danmakuStyle.speedFactor else local.danmakuStyle.speedFactor,
                     showNormal = if (dsRaw.has("showNormal")) decoded.danmakuStyle.showNormal else local.danmakuStyle.showNormal,
                     showSuperChat = if (dsRaw.has("showSuperChat")) decoded.danmakuStyle.showSuperChat else local.danmakuStyle.showSuperChat,
+                    superChatPosX = if (dsRaw.has("superChatPosX")) decoded.danmakuStyle.superChatPosX else local.danmakuStyle.superChatPosX,
+                    superChatPosY = if (dsRaw.has("superChatPosY")) decoded.danmakuStyle.superChatPosY else local.danmakuStyle.superChatPosY,
                     offsetMillis = if (dsRaw.has("offsetMillis")) decoded.danmakuStyle.offsetMillis else local.danmakuStyle.offsetMillis,
                     displayMode = if (dsRaw.has("displayMode")) decoded.danmakuStyle.displayMode else local.danmakuStyle.displayMode,
                     chatWidthRatio = if (dsRaw.has("chatWidthRatio")) decoded.danmakuStyle.chatWidthRatio else local.danmakuStyle.chatWidthRatio,

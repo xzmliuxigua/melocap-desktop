@@ -928,14 +928,16 @@ fun ClipEditorScreen(
     val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != config.subtitleStyle.sanitized()
     val subtitleAdjusting = activeInspectorTab == InspectorTab.OVERLAY
     var chatAdjusting by remember(projectId) { mutableStateOf(false) }
+    var superChatAdjusting by remember(projectId) { mutableStateOf(false) }
     var draftDanmakuStyle by remember(projectId) { mutableStateOf<DanmakuStyleConfig?>(null) }
     val latestChatAdjusting by rememberUpdatedState(chatAdjusting)
+    val latestSuperChatAdjusting by rememberUpdatedState(superChatAdjusting)
     val latestDraftDanmakuStyle by rememberUpdatedState(draftDanmakuStyle)
-    val activeDanmakuStyle = remember(chatAdjusting, draftDanmakuStyle, config.danmakuStyle) {
-        (if (chatAdjusting) (draftDanmakuStyle ?: config.danmakuStyle) else config.danmakuStyle).sanitized()
+    val activeDanmakuStyle = remember(chatAdjusting, superChatAdjusting, draftDanmakuStyle, config.danmakuStyle) {
+        (if (chatAdjusting || superChatAdjusting) (draftDanmakuStyle ?: config.danmakuStyle) else config.danmakuStyle).sanitized()
     }
     fun flushChatAdjustDraft() {
-        if (!latestChatAdjusting) return
+        if (!latestChatAdjusting && !latestSuperChatAdjusting) return
         val pending = latestDraftDanmakuStyle ?: return
         MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
     }
@@ -948,7 +950,17 @@ fun ClipEditorScreen(
             MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
         }
     }
+    fun finishSuperChatAdjust(commit: Boolean = true) {
+        if (!superChatAdjusting) return
+        val pending = draftDanmakuStyle
+        superChatAdjusting = false
+        draftDanmakuStyle = null
+        if (commit && pending != null) {
+            MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+        }
+    }
     fun startChatAdjust() {
+        finishSuperChatAdjust(commit = true)
         danmakuPopoverOpen = false
         showDanmaku = true
         val initial = config.danmakuStyle.sanitized().let {
@@ -956,6 +968,16 @@ fun ClipEditorScreen(
         }
         draftDanmakuStyle = initial
         chatAdjusting = true
+    }
+    fun startSuperChatAdjust() {
+        finishChatAdjust(commit = true)
+        danmakuPopoverOpen = false
+        showDanmaku = true
+        val initial = config.danmakuStyle.sanitized().let {
+            if (it.showSuperChat) it else it.copy(showSuperChat = true)
+        }
+        draftDanmakuStyle = initial
+        superChatAdjusting = true
     }
     val focusManager = LocalFocusManager.current
     val parentWindow = LocalWindowDragScope.current?.window
@@ -3053,6 +3075,10 @@ fun ClipEditorScreen(
                         finishChatAdjust(commit = true)
                         feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已保存聊天流位置与大小"))
                     }
+                    superChatAdjusting -> {
+                        finishSuperChatAdjust(commit = true)
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已保存 SC 位置"))
+                    }
                     danmakuPopoverOpen -> danmakuPopoverOpen = false
                     highlightSource != null -> highlightSource = null
                     dragGhost != null -> {
@@ -3183,7 +3209,7 @@ fun ClipEditorScreen(
                     },
                     canRename = current != null,
                     renamingTitle = renamingTitle && current != null,
-                    onBack = { finishChatAdjust(commit = true); flushLayoutPrefs(); flushIfDirty(); onBack() },
+                    onBack = { finishChatAdjust(commit = true); finishSuperChatAdjust(commit = true); flushLayoutPrefs(); flushIfDirty(); onBack() },
                     onStartRename = { renamingTitle = true },
                     onCommitRename = { updated ->
                         renameProjectInline(updated)
@@ -3224,7 +3250,10 @@ fun ClipEditorScreen(
                     danmakuPopoverOpen = danmakuPopoverOpen,
                     onToggleDanmaku = {
                         val nextShow = !showDanmaku
-                        if (!nextShow) finishChatAdjust(commit = true)
+                        if (!nextShow) {
+                            finishChatAdjust(commit = true)
+                            finishSuperChatAdjust(commit = true)
+                        }
                         showDanmaku = nextShow
                     },
                     onToggleDanmakuPopover = { danmakuPopoverOpen = !danmakuPopoverOpen },
@@ -3239,7 +3268,7 @@ fun ClipEditorScreen(
                                 val clean = nextStyle.sanitized()
                                 if (chatAdjusting && clean.displayMode != DanmakuDisplayMode.CHAT_STREAM) {
                                     finishChatAdjust(commit = false)
-                                } else if (chatAdjusting) {
+                                } else if (chatAdjusting || superChatAdjusting) {
                                     draftDanmakuStyle = clean
                                 }
                                 MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
@@ -3255,6 +3284,7 @@ fun ClipEditorScreen(
                             },
                             onTextEditingChange = { setTextEditing("danmaku-filter", it) },
                             onStartChatAdjust = { startChatAdjust() },
+                            onStartSuperChatAdjust = { startSuperChatAdjust() },
                             onGoToExportSettings = {
                                 danmakuPopoverOpen = false
                                 activeInspectorTab = InspectorTab.EXPORT
@@ -3630,6 +3660,22 @@ fun ClipEditorScreen(
                                                 finishChatAdjust(commit = true)
                                                 feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "聊天流位置与大小已保存"))
                                             },
+                                            superChatAdjusting = superChatAdjusting,
+                                            onSuperChatStylePreview = { draftDanmakuStyle = it.sanitized() },
+                                            onSuperChatStyleCommit = { next ->
+                                                val clean = next.sanitized()
+                                                draftDanmakuStyle = clean
+                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+                                            },
+                                            onSuperChatAdjustReset = {
+                                                val reset = activeDanmakuStyle.resetSuperChatPosition()
+                                                draftDanmakuStyle = reset
+                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = reset) }
+                                            },
+                                            onSuperChatAdjustDone = {
+                                                finishSuperChatAdjust(commit = true)
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "SC 位置已保存"))
+                                            },
                                             modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
                                         )
 
@@ -3826,6 +3872,10 @@ fun ClipEditorScreen(
                                             chatAdjusting = chatAdjusting,
                                             onStartChatAdjust = {
                                                 if (chatAdjusting) finishChatAdjust(commit = true) else startChatAdjust()
+                                            },
+                                            superChatAdjusting = superChatAdjusting,
+                                            onStartSuperChatAdjust = {
+                                                if (superChatAdjusting) finishSuperChatAdjust(commit = true) else startSuperChatAdjust()
                                             },
                                             selectedCount = effectiveSelectedIds.size,
                                             onBatchMute = { toggleMuteSelected() }.takeIf {
@@ -4632,6 +4682,7 @@ private fun EditorDanmakuPopover(
     onFilterChange: (DanmakuFilterConfig) -> Unit,
     onTextEditingChange: (Boolean) -> Unit,
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     onGoToExportSettings: () -> Unit,
 ) {
     if (!expanded) return
@@ -4679,6 +4730,7 @@ private fun EditorDanmakuPopover(
                 onClose = onDismissRequest,
                 onTextEditingChange = onTextEditingChange,
                 onStartChatAdjust = onStartChatAdjust,
+                onStartSuperChatAdjust = onStartSuperChatAdjust,
                 maxHeight = 460.dp,
             )
             val footerShape = RoundedCornerShape(10.dp)

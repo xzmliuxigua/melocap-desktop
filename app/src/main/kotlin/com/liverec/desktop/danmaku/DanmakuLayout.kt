@@ -26,6 +26,12 @@ data class SuperChatMetrics(
     val borderWidth: Float = 1.25f * scale,
     val headerUserFontSizePx: Float = (10f * scale).coerceAtLeast(DanmakuLayout.MIN_FONT_SIZE_PX),
     val headerPriceFontSizePx: Float = fontSizePx,
+    /** 是否自顶向下堆叠（SC 位于视频上半屏时为 true，最新卡片贴顶、旧卡顺延向下）。 */
+    val stackDownwards: Boolean = false,
+    /** 向下堆叠时的顶边像素坐标；向上堆叠时为安全顶边距。 */
+    val yTopStart: Float = 0f,
+    /** 向下堆叠时的顶部内边距（dp 换算源）。 */
+    val topMargin: Float = 0f,
 )
 
 /**
@@ -232,39 +238,173 @@ object DanmakuLayout {
         return (scaledAlpha shl 24) or (argb and 0x00FFFFFF)
     }
 
-    /** 计算醒目留言（SC）卡片相对视频画幅与 `fontScale` 的统一比例尺寸。 */
+    /** 计算醒目留言（SC）卡片相对视频画幅与 `fontScale` 的统一比例尺寸（默认左下角位置）。 */
     fun superChatMetricsFor(
         videoWidthPx: Float,
         videoHeightPx: Float,
         fontScale: Float = DanmakuStyleConfig.DEFAULT_FONT_SCALE,
+    ): SuperChatMetrics = superChatMetricsFor(
+        videoWidthPx = videoWidthPx,
+        videoHeightPx = videoHeightPx,
+        style = DanmakuStyleConfig(fontScale = fontScale),
+    )
+
+    /** 计算醒目留言（SC）卡片相对视频画幅与完整弹幕样式（含自定义位置与堆叠方向）的统一比例几何参数。 */
+    fun superChatMetricsFor(
+        videoWidthPx: Float,
+        videoHeightPx: Float,
+        style: DanmakuStyleConfig,
     ): SuperChatMetrics {
+        val clean = style.sanitized()
         val safeW = videoWidthPx.takeIf { it.isFinite() && it > 0f } ?: 1280f
         val safeH = videoHeightPx.takeIf { it.isFinite() && it > 0f } ?: 720f
-        val safeFontScale = fontScale.takeIf { it.isFinite() }
-            ?.coerceIn(DanmakuStyleConfig.MIN_FONT_SCALE, DanmakuStyleConfig.MAX_FONT_SCALE)
-            ?: DanmakuStyleConfig.DEFAULT_FONT_SCALE
+        val safeFontScale = clean.fontScale
         val baseScale = (minOf(safeW, safeH) / 720f).coerceIn(0.25f, 3.0f)
         val scale = baseScale * safeFontScale
         val fontSize = (11.5f * scale).coerceAtLeast(MIN_FONT_SIZE_PX)
         val userFontSize = (10f * scale).coerceAtLeast(MIN_FONT_SIZE_PX)
+        val lineHeight = fontSize * 1.32f
+        val headerHeight = 42f * scale
+        val bodyPadX = 10f * scale
+        val bodyPadY = 7f * scale
+        val cardWidth = (240f * scale).coerceAtMost(safeW * 0.9f)
+
+        val safePadX = safeW * DanmakuStyleConfig.DEFAULT_SC_POS_X
+        val safePadY = safeH * DanmakuStyleConfig.DEFAULT_SC_TOP_POS_Y
+        val minX = safePadX.coerceAtMost((safeW - cardWidth).coerceAtLeast(0f))
+        val maxX = (safeW - safePadX - cardWidth).coerceAtLeast(minX)
+        val xLeft = if (clean.superChatPosX != null) {
+            (clean.superChatPosX * safeW).coerceIn(minX, maxX)
+        } else {
+            minX
+        }
+
+        val anchorNormY = clean.superChatPosY ?: DanmakuStyleConfig.DEFAULT_SC_BOTTOM_POS_Y
+        val stackDownwards = anchorNormY < 0.5f
+        val minSingleCardH = headerHeight + lineHeight + bodyPadY * 2f
+        val yTopStart: Float
+        val topMargin: Float
+        val yBottomStart: Float
+        val bottomMargin: Float
+        if (stackDownwards) {
+            val maxTop = (safeH - minSingleCardH - safePadY).coerceAtLeast(safePadY)
+            yTopStart = (anchorNormY * safeH).coerceIn(safePadY, maxTop)
+            topMargin = yTopStart
+            yBottomStart = safeH - safePadY
+            bottomMargin = safePadY
+        } else {
+            val minBottom = (minSingleCardH + safePadY).coerceAtMost(safeH - safePadY)
+            yBottomStart = (anchorNormY * safeH).coerceIn(minBottom, safeH - safePadY)
+            bottomMargin = (safeH - yBottomStart).coerceAtLeast(0f)
+            yTopStart = safePadY
+            topMargin = 0f
+        }
+
         return SuperChatMetrics(
             scale = scale,
-            cardWidth = (240f * scale).coerceAtMost(safeW * 0.9f),
-            xLeft = safeW * 0.025f,
-            yBottomStart = safeH * 0.96f,
-            bottomMargin = safeH * 0.04f,
+            cardWidth = cardWidth,
+            xLeft = xLeft,
+            yBottomStart = yBottomStart,
+            bottomMargin = bottomMargin,
             cardGap = 6f * scale,
-            headerHeight = 42f * scale,
-            bodyPadX = 10f * scale,
-            bodyPadY = 7f * scale,
+            headerHeight = headerHeight,
+            bodyPadX = bodyPadX,
+            bodyPadY = bodyPadY,
             cornerRadius = 8f * scale,
             fontSizePx = fontSize,
-            lineHeightPx = fontSize * 1.32f,
+            lineHeightPx = lineHeight,
             avatarSize = 28f * scale,
             avatarGap = 8f * scale,
             borderWidth = 1.25f * scale,
             headerUserFontSizePx = userFontSize,
             headerPriceFontSizePx = fontSize,
+            stackDownwards = stackDownwards,
+            yTopStart = yTopStart,
+            topMargin = topMargin,
         )
     }
+
+    /** 判断 SC 当前是否仍占用视频左下角区域（用于决定是否缩窄右下角礼物横幅宽度）。 */
+    fun superChatOccupiesBottomLeft(
+        metrics: SuperChatMetrics,
+        videoWidthPx: Float,
+        videoHeightPx: Float,
+    ): Boolean {
+        val safeW = videoWidthPx.takeIf { it.isFinite() && it > 0f } ?: 1280f
+        val safeH = videoHeightPx.takeIf { it.isFinite() && it > 0f } ?: 720f
+        return !metrics.stackDownwards &&
+            metrics.xLeft < safeW * 0.45f &&
+            metrics.yBottomStart > safeH * 0.55f
+    }
+
+    /** 估算单张典型 2 行 SC 卡片的参考高度（用于可视化拖拽框体定位与边界钳位）。 */
+    fun estimatedSuperChatBoxHeight(metrics: SuperChatMetrics): Float =
+        metrics.headerHeight + metrics.lineHeightPx * 2f + metrics.bodyPadY * 2f
+
+    /**
+     * 在视频内容矩形内按像素位移更新 SC 归一化位置，附带安全边距钳位与边缘/居中磁吸。
+     */
+    fun applySuperChatDragMove(
+        style: DanmakuStyleConfig,
+        videoWidthPx: Float,
+        videoHeightPx: Float,
+        deltaXPx: Float,
+        deltaYPx: Float,
+        boxHeightPx: Float = 0f,
+        snapThresholdPx: Float = 8f,
+    ): DanmakuStyleConfig {
+        val clean = style.sanitized()
+        val safeW = videoWidthPx.takeIf { it.isFinite() && it > 1f } ?: return clean
+        val safeH = videoHeightPx.takeIf { it.isFinite() && it > 1f } ?: return clean
+        val metrics = superChatMetricsFor(safeW, safeH, clean)
+        val stackH = (boxHeightPx.takeIf { it.isFinite() && it > 1f } ?: estimatedSuperChatBoxHeight(metrics))
+            .coerceAtMost((safeH * 0.7f).coerceAtLeast(metrics.headerHeight))
+
+        val safePadX = safeW * DanmakuStyleConfig.DEFAULT_SC_POS_X
+        val safePadY = safeH * DanmakuStyleConfig.DEFAULT_SC_TOP_POS_Y
+        val minX = safePadX.coerceAtMost((safeW - metrics.cardWidth).coerceAtLeast(0f))
+        val maxX = (safeW - safePadX - metrics.cardWidth).coerceAtLeast(minX)
+        val maxTop = (safeH - safePadY - stackH).coerceAtLeast(safePadY)
+
+        val curTop = if (metrics.stackDownwards) {
+            metrics.yTopStart
+        } else {
+            (metrics.yBottomStart - stackH).coerceIn(safePadY, maxTop)
+        }
+        val rawLeft = (metrics.xLeft + deltaXPx).coerceIn(minX, maxX)
+        val rawTop = (curTop + deltaYPx).coerceIn(safePadY, maxTop)
+
+        val centerX = (minX + maxX) * 0.5f
+        val normX = when {
+            kotlin.math.abs(rawLeft - minX) <= snapThresholdPx -> DanmakuStyleConfig.DEFAULT_SC_POS_X
+            kotlin.math.abs(rawLeft - maxX) <= snapThresholdPx -> DanmakuStyleConfig.RIGHT_PINNED_SC_POS_X
+            kotlin.math.abs(rawLeft - centerX) <= snapThresholdPx -> quantizeRatio(centerX / safeW)
+            else -> quantizeRatio(rawLeft / safeW)
+        }
+
+        val stackCenterNormY = (rawTop + stackH * 0.5f) / safeH
+        val normY = if (stackCenterNormY < 0.5f) {
+            val snappedTop = if (kotlin.math.abs(rawTop - safePadY) <= snapThresholdPx) safePadY else rawTop
+            quantizeRatio((snappedTop / safeH).coerceIn(0f, 0.495f))
+        } else {
+            val rawBottom = (rawTop + stackH).coerceIn(safePadY + stackH, safeH - safePadY)
+            val snappedBottom = if (kotlin.math.abs(rawBottom - (safeH - safePadY)) <= snapThresholdPx) {
+                safeH - safePadY
+            } else {
+                rawBottom
+            }
+            quantizeRatio((snappedBottom / safeH).coerceIn(0.505f, 1f))
+        }
+
+        val isDefaultBottomLeft = normX == DanmakuStyleConfig.DEFAULT_SC_POS_X &&
+            normY == DanmakuStyleConfig.DEFAULT_SC_BOTTOM_POS_Y
+        return if (isDefaultBottomLeft) {
+            clean.resetSuperChatPosition()
+        } else {
+            clean.copy(superChatPosX = normX, superChatPosY = normY)
+        }
+    }
+
+    private fun quantizeRatio(raw: Float): Float =
+        (round(raw.coerceIn(0f, 1f) * 10_000.0) / 10_000.0).toFloat()
 }

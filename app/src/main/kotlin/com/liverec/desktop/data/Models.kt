@@ -367,6 +367,16 @@ enum class DanmakuChatEnterAnim(val id: String, val label: String) {
 }
 
 /**
+ * 醒目留言（SC）四角快捷定位预设。
+ */
+enum class SuperChatCornerPreset(val id: String, val label: String) {
+    BOTTOM_LEFT("bottom_left", "左下"),
+    TOP_LEFT("top_left", "左上"),
+    TOP_RIGHT("top_right", "右上"),
+    BOTTOM_RIGHT("bottom_right", "右下"),
+}
+
+/**
  * 弹幕统一视觉样式配置（预览、ASS 导出与 Skia 硬压制共用同一套比例公式与渲染参数）。
  */
 data class DanmakuStyleConfig(
@@ -376,6 +386,10 @@ data class DanmakuStyleConfig(
     val speedFactor: Float = DEFAULT_SPEED_FACTOR,
     val showNormal: Boolean = true,
     val showSuperChat: Boolean = true,
+    /** 醒目留言（SC）卡片左边缘相对视频宽度的归一化比例（`0f..1f`，`null` 表示默认左下角）。 */
+    val superChatPosX: Float? = null,
+    /** 醒目留言（SC）卡片栈锚边相对视频高度的归一化比例（`0f..1f`，`null` 表示默认左下角；`< 0.5f` 自动向下堆叠，`>= 0.5f` 自动向上堆叠）。 */
+    val superChatPosY: Float? = null,
     /** 弹幕时间偏移补偿（毫秒）：负数表示弹幕提前，正数表示弹幕延后。 */
     val offsetMillis: Long = DEFAULT_OFFSET_MILLIS,
     val displayMode: DanmakuDisplayMode = DanmakuDisplayMode.SCROLLING,
@@ -418,6 +432,9 @@ data class DanmakuStyleConfig(
     val hasCustomChatPosition: Boolean
         get() = chatPosX != null || chatPosY != null
 
+    val hasCustomSuperChatPosition: Boolean
+        get() = superChatPosX != null || superChatPosY != null
+
     val effectiveChatEnterAnim: DanmakuChatEnterAnim
         get() = if (!chatEnterAnim) DanmakuChatEnterAnim.NONE else chatEnterAnimStyle
 
@@ -433,6 +450,30 @@ data class DanmakuStyleConfig(
         areaRatio = DEFAULT_AREA_RATIO,
     )
 
+    fun resetSuperChatPosition(): DanmakuStyleConfig = copy(
+        superChatPosX = null,
+        superChatPosY = null,
+    )
+
+    fun withSuperChatCorner(corner: SuperChatCornerPreset): DanmakuStyleConfig = when (corner) {
+        SuperChatCornerPreset.BOTTOM_LEFT -> resetSuperChatPosition()
+        SuperChatCornerPreset.TOP_LEFT -> copy(superChatPosX = DEFAULT_SC_POS_X, superChatPosY = DEFAULT_SC_TOP_POS_Y)
+        SuperChatCornerPreset.TOP_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = DEFAULT_SC_TOP_POS_Y)
+        SuperChatCornerPreset.BOTTOM_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = DEFAULT_SC_BOTTOM_POS_Y)
+    }
+
+    fun matchedSuperChatCorner(): SuperChatCornerPreset? {
+        val x = superChatPosX ?: DEFAULT_SC_POS_X
+        val y = superChatPosY ?: DEFAULT_SC_BOTTOM_POS_Y
+        return when {
+            !hasCustomSuperChatPosition || (x <= 0.045f && y >= 0.92f) -> SuperChatCornerPreset.BOTTOM_LEFT
+            x <= 0.045f && y <= 0.08f -> SuperChatCornerPreset.TOP_LEFT
+            x >= 0.92f && y <= 0.08f -> SuperChatCornerPreset.TOP_RIGHT
+            x >= 0.92f && y >= 0.92f -> SuperChatCornerPreset.BOTTOM_RIGHT
+            else -> null
+        }
+    }
+
     fun sanitized(): DanmakuStyleConfig {
         val resolvedAnim = effectiveChatEnterAnim
         return copy(
@@ -440,6 +481,8 @@ data class DanmakuStyleConfig(
             opacity = opacity.takeIf { it.isFinite() }?.coerceIn(MIN_OPACITY, MAX_OPACITY) ?: DEFAULT_OPACITY,
             areaRatio = areaRatio.takeIf { it.isFinite() }?.coerceIn(MIN_AREA_RATIO, MAX_AREA_RATIO) ?: DEFAULT_AREA_RATIO,
             speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
+            superChatPosX = superChatPosX?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+            superChatPosY = superChatPosY?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
             offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
             chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
                 ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
@@ -466,6 +509,11 @@ data class DanmakuStyleConfig(
         const val MIN_FONT_SCALE = 0.6f
         const val MAX_FONT_SCALE = 1.8f
         const val DEFAULT_FONT_SCALE = 1.0f
+
+        const val DEFAULT_SC_POS_X = 0.025f
+        const val RIGHT_PINNED_SC_POS_X = 1.0f
+        const val DEFAULT_SC_TOP_POS_Y = 0.04f
+        const val DEFAULT_SC_BOTTOM_POS_Y = 0.96f
 
         const val MIN_OPACITY = 0.2f
         const val MAX_OPACITY = 1.0f

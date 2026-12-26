@@ -726,7 +726,7 @@ fun ClipConfirmDialog(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = when {
-                        hasSuperChat -> tr("将醒目留言（SC）烧录进画面（左下角渐变卡片）")
+                        hasSuperChat -> tr("将醒目留言（SC）烧录进画面（按当前样式位置）")
                         isRecordingSession -> tr("这一场没有抓到醒目留言（SC）")
                         else -> tr("当前视频无醒目留言（SC）数据")
                     },

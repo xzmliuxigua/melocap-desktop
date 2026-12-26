@@ -90,6 +90,7 @@ import com.liverec.desktop.data.DanmakuChatStyle
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.SuperChatCornerPreset
 import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.ui.components.AppTooltip
@@ -218,6 +219,7 @@ fun DanmakuControlPopover(
     onFilterChange: (DanmakuFilterConfig) -> Unit,
     onTextEditingChange: (Boolean) -> Unit = {},
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
 ) {
     if (!expanded) return
@@ -267,6 +269,12 @@ fun DanmakuControlPopover(
                     start()
                 }
             },
+            onStartSuperChatAdjust = onStartSuperChatAdjust?.let { start ->
+                {
+                    onDismissRequest()
+                    start()
+                }
+            },
             initialTab = initialTab,
             maxHeight = 528.dp,
         )
@@ -289,6 +297,7 @@ fun DanmakuControlPanel(
     onClose: (() -> Unit)? = null,
     onTextEditingChange: (Boolean) -> Unit = {},
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
     maxHeight: androidx.compose.ui.unit.Dp = 560.dp,
     modifier: Modifier = Modifier,
@@ -420,6 +429,7 @@ fun DanmakuControlPanel(
                             style = cleanStyle,
                             onStyleChange = { onStyleChange(it.sanitized()) },
                             onStartChatAdjust = onStartChatAdjust,
+                            onStartSuperChatAdjust = onStartSuperChatAdjust,
                         )
                         DanmakuControlTab.FILTER -> DanmakuFilterSection(
                             filter = cleanFilter,
@@ -445,6 +455,7 @@ private fun DanmakuStyleSection(
     style: DanmakuStyleConfig,
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val sliderColors = SliderDefaults.colors(
@@ -998,10 +1009,60 @@ private fun DanmakuStyleSection(
     )
     PopoverSwitchRow(
         title = tr("SC 醒目留言"),
-        subtitle = tr("左下角分层卡片，与成片硬压制同比例"),
+        subtitle = tr("分层卡片，支持自由调整位置，与成片硬压制同比例"),
         checked = style.showSuperChat,
         onCheckedChange = { onStyleChange(style.copy(showSuperChat = it)) },
     )
+    val activeScCorner = style.matchedSuperChatCorner()
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(tr("醒目留言 SC 位置"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = activeScCorner?.let { I18nCatalog.tr(language, it.label) } ?: tr("自定义"),
+                color = EditorColors.Accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            SuperChatCornerPreset.entries.forEach { corner ->
+                PopoverOptionChip(
+                    label = I18nCatalog.tr(language, corner.label),
+                    selected = activeScCorner == corner,
+                    onClick = { onStyleChange(style.withSuperChatCorner(corner)) },
+                    modifier = Modifier.testTag("editor-sc-corner-${corner.id}"),
+                )
+            }
+        }
+        if (onStartSuperChatAdjust != null || style.hasCustomSuperChatPosition) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onStartSuperChatAdjust != null) {
+                    PopoverOptionChip(
+                        label = tr("拖拽画面调 SC 位置"),
+                        selected = true,
+                        onClick = onStartSuperChatAdjust,
+                        modifier = Modifier.weight(1f).testTag("editor-sc-adjust-btn"),
+                    )
+                }
+                if (style.hasCustomSuperChatPosition) {
+                    PopoverOptionChip(
+                        label = tr("复位"),
+                        selected = false,
+                        onClick = { onStyleChange(style.resetSuperChatPosition()) },
+                        modifier = Modifier.testTag("editor-sc-reset-pos"),
+                    )
+                }
+            }
+        }
+    }
 
     DesktopSecondaryButton(
         onClick = { onStyleChange(DanmakuStyleConfig()) },

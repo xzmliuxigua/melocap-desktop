@@ -22,16 +22,19 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * 虎牙直播取流：优先走 WUP (`huyaliveui.getLivingInfo` + `liveui.getCdnTokenInfoEx`)
  * 获取完整档位表与长租约稳流签名，并在常规非赛事 `HS` 线路安全剥离 `-imgplus` 以直拉真原画；
- * WUP 不可用时优雅降级回退 `mp.huya.com` 并避开不可重签的 `t=103` 线路。
+ * 当 `mp.huya.com` 波动/限流时自动回退至 `www.huya.com` 新版 `hyPlayerConfig` 内联 JSON 网页解析，
+ * 当裸流名被 CDN 拒绝时自动回退保留 `-imgplus` 或备选线路。
  */
 class HuyaPlatform(
     private val client: OkHttpClient = Http.client,
     private val cookieProvider: () -> String? = { Credentials.cookieFor(PlatformId.HUYA) },
     private val nowMillisProvider: () -> Long = System::currentTimeMillis,
+    internal val strippedHsProber: ((url: String, headers: Map<String, String>) -> Boolean)? = null,
 ) : LivePlatform {
 
     private val wupClient = HuyaWupClient(
@@ -74,7 +77,7 @@ class HuyaPlatform(
     }
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
-        try {
+        val primary = try {
             parseLiveStatus(fetchRoom(roomId))
         } catch (e: CancellationException) {
             throw e
@@ -85,40 +88,93 @@ class HuyaPlatform(
         } catch (e: Exception) {
             LiveState.Failure("查询失败：${e.message}", e)
         }
+        if (primary is LiveState.Living || primary is LiveState.Offline || primary is LiveState.Unavailable) {
+            return@withContext primary
+        }
+        tryFetchWebSnapshot(roomId)?.liveState ?: primary
     }
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo =
         withContext(Dispatchers.IO) {
-            val json = try {
-                fetchRoom(roomId)
+            var mpJson: JSONObject? = null
+            var mpError: Throwable? = null
+            try {
+                mpJson = fetchRoom(roomId)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: HttpStatusException) {
                 if (e.code == 404 || e.code == 410) {
                     throw StreamNotAvailableException("房间 $roomId 不存在：HTTP ${e.code}")
                 }
-                throw IOException("房间 $roomId 查询失败：HTTP ${e.code}", e)
+                mpError = IOException("房间 $roomId 查询失败：HTTP ${e.code}", e)
+            } catch (e: Exception) {
+                mpError = e
             }
 
-            when (val state = parseLiveStatus(json)) {
-                is LiveState.Living -> Unit
-                is LiveState.Unavailable -> throw StreamNotAvailableException(state.reason)
-                LiveState.Offline -> throw StreamNotAvailableException("房间 $roomId 没在播")
-                is LiveState.RateLimited -> throw IOException("被虎牙限流了")
-                is LiveState.Failure -> throw IOException(state.reason, state.cause)
+            var webSnapshot: HuyaWebPageSnapshot? = null
+            val mpState = mpJson?.let(::parseLiveStatus)
+            if (mpState != null) {
+                when (mpState) {
+                    is LiveState.Living -> Unit
+                    is LiveState.Unavailable -> throw StreamNotAvailableException(mpState.reason)
+                    LiveState.Offline -> throw StreamNotAvailableException("房间 $roomId 没在播")
+                    is LiveState.RateLimited, is LiveState.Failure -> {
+                        AppLog.w(TAG, "mp.huya.com 状态异常（$mpState），尝试回退网页 hyPlayerConfig 解析")
+                        mpJson = null
+                        webSnapshot = tryFetchWebSnapshot(roomId)
+                    }
+                }
+            } else {
+                AppLog.w(TAG, "mp.huya.com 请求失败（${mpError?.message}），尝试回退网页 hyPlayerConfig 解析")
+                webSnapshot = tryFetchWebSnapshot(roomId)
             }
 
-            val uid = parsePresenterUid(json)
-                ?: throw IOException("响应里没有主播 uid，无法计算签名")
+            if (mpJson == null) {
+                val snap = webSnapshot ?: throw (mpError as? IOException
+                    ?: IOException("房间 $roomId 查询失败：${mpError?.message}", mpError))
+                when (val ws = snap.liveState) {
+                    is LiveState.Living -> Unit
+                    is LiveState.Unavailable -> throw StreamNotAvailableException(ws.reason)
+                    LiveState.Offline -> throw StreamNotAvailableException("房间 $roomId 没在播")
+                    is LiveState.RateLimited -> throw IOException("被虎牙限流了")
+                    is LiveState.Failure -> throw IOException(ws.reason, ws.cause)
+                }
+            }
+
+            var uid = mpJson?.let(::parsePresenterUid) ?: webSnapshot?.presenterUid
+            if (uid == null && webSnapshot == null) {
+                webSnapshot = tryFetchWebSnapshot(roomId)
+                uid = webSnapshot?.presenterUid
+            }
+            val presenterUid = uid ?: throw IOException("响应里没有主播 uid，无法计算签名")
 
             // 1. 优先调 WUP getLivingInfo 补全真实档位表（含 iBitRate=0、20M、2K HDR、HDR 10M）与线路
-            val wupLiving = tryFetchWupLivingInfo(uid)
+            val wupLiving = tryFetchWupLivingInfo(presenterUid)
             val usableWup = wupLiving?.takeIf {
                 it.isLiving && (it.streams.isNotEmpty() || it.bitRates.isNotEmpty())
             }
 
             val wupTiers = usableWup?.let { parseWupQualityTiers(it.bitRates, it.settingBitRate) }.orEmpty()
-            val mpTiers = parseMpQualityTiers(json)
-            val availableTiers = wupTiers.ifEmpty { mpTiers }
+            val mpTiers = mpJson?.let(::parseMpQualityTiers).orEmpty()
+            var webTiers = webSnapshot?.tiers.orEmpty()
 
+            // 2. 合并 WUP、mp.huya.com 与网页 hyPlayerConfig 的 CDN 线路
+            val wupCandidates = usableWup?.let { wupStreamsToCandidates(it.streams) }.orEmpty()
+            val mpCandidates = mpJson?.let(::parseMpStreamCandidates).orEmpty()
+            var mergedCandidates = mergeStreamCandidates(
+                wupCandidates,
+                mergeStreamCandidates(mpCandidates, webSnapshot?.candidates.orEmpty()),
+            )
+            if (mergedCandidates.isEmpty() && webSnapshot == null) {
+                webSnapshot = tryFetchWebSnapshot(roomId)
+                webTiers = webSnapshot?.tiers.orEmpty()
+                mergedCandidates = mergeStreamCandidates(wupCandidates, webSnapshot?.candidates.orEmpty())
+            }
+            if (mergedCandidates.isEmpty()) {
+                throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
+            }
+
+            val availableTiers = wupTiers.ifEmpty { mpTiers }.ifEmpty { webTiers }
             val qualitySelection = selectHuyaQuality(
                 available = availableTiers,
                 requested = quality,
@@ -127,14 +183,6 @@ class HuyaPlatform(
                         ?: huyaDefaultQualityLabel(code)
                 },
             )
-
-            // 2. 合并 WUP 与 mp.huya.com 的 CDN 线路（常规房 HS 线路常仅出现在 mp 列表中）
-            val wupCandidates = usableWup?.let { wupStreamsToCandidates(it.streams) }.orEmpty()
-            val mpCandidates = parseMpStreamCandidates(json)
-            val mergedCandidates = mergeStreamCandidates(wupCandidates, mpCandidates)
-            if (mergedCandidates.isEmpty()) {
-                throw StreamNotAvailableException("没有可用线路（线路全被禁用或房间未开播）")
-            }
 
             val wupAvailable = usableWup != null
             val initialChoice = selectHuyaStreamLine(
@@ -145,20 +193,44 @@ class HuyaPlatform(
 
             // 3. 签流：优先 WUP getCdnTokenInfoEx（对实际拉流 streamName，含剥离 -imgplus 后的流名）
             val nowMillis = nowMillisProvider()
-            val resolved = signSelectedLine(
+            var resolved = signSelectedLine(
                 initialChoice = initialChoice,
                 allCandidates = mergedCandidates,
                 selection = qualitySelection,
-                presenterUid = uid,
+                presenterUid = presenterUid,
                 nowMillis = nowMillis,
             )
 
             val codecParam = if (qualitySelection.requiresHevc) "265" else null
-            val finalUrl = appendStreamQueryParams(
+            var finalUrl = appendStreamQueryParams(
                 url = resolved.signedUrl,
                 ratio = qualitySelection.ratio,
                 codec = codecParam,
             )
+            var finalHeaders = streamHeadersForUrl(finalUrl)
+
+            // 4. 若常规 HS 剥离 -imgplus 后被 CDN 拒绝（403/404），自动回退保留 -imgplus 原流名或备选线路
+            if (resolved.imgplusStripped && !isStrippedHsReachable(finalUrl, finalHeaders)) {
+                AppLog.w(TAG, "HS 去 -imgplus 裸流探测失败，自动回退保留原流名或备选 CDN 线路")
+                val restoredChoice = HuyaLineChoice(
+                    candidate = initialChoice.candidate,
+                    effectiveStreamName = initialChoice.candidate.streamName,
+                    imgplusStripped = false,
+                )
+                resolved = signSelectedLine(
+                    initialChoice = restoredChoice,
+                    allCandidates = mergedCandidates,
+                    selection = qualitySelection,
+                    presenterUid = presenterUid,
+                    nowMillis = nowMillis,
+                )
+                finalUrl = appendStreamQueryParams(
+                    url = resolved.signedUrl,
+                    ratio = qualitySelection.ratio,
+                    codec = codecParam,
+                )
+                finalHeaders = streamHeadersForUrl(finalUrl)
+            }
 
             val qualityLabel = qualitySelection.label
                 ?: availableTiers.firstOrNull()?.label
@@ -177,11 +249,11 @@ class HuyaPlatform(
             StreamInfo(
                 url = finalUrl,
                 format = StreamFormat.FLV,
-                headers = streamHeaders(),
+                headers = finalHeaders,
                 expiresAtMillis = parseExpiry(queryValue(finalUrl, "wsTime")),
                 qualityLabel = qualityLabel,
-                roomTitle = parseRoomTitle(json) ?: usableWup?.roomTitle,
-                anchorName = parseAnchorName(json) ?: usableWup?.nick,
+                roomTitle = mpJson?.let(::parseRoomTitle) ?: usableWup?.roomTitle ?: webSnapshot?.roomTitle,
+                anchorName = mpJson?.let(::parseAnchorName) ?: usableWup?.nick ?: webSnapshot?.anchorName,
             )
         }
 
@@ -211,7 +283,53 @@ class HuyaPlatform(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            tryFetchWebSnapshot(roomId)?.let { snap ->
+                RoomInfo(
+                    title = snap.roomTitle,
+                    anchorName = snap.anchorName,
+                    avatarUrl = snap.avatarUrl,
+                )
+            }
+        }
+    }
+
+    private fun tryFetchWebSnapshot(roomId: String): HuyaWebPageSnapshot? {
+        val clean = roomId.trim()
+        if (clean.isEmpty()) return null
+        return try {
+            parseHuyaWebPageSnapshot(getText(HUYA_WEB_BASE + clean, Http.DESKTOP_UA))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "虎牙网页 hyPlayerConfig 回退获取失败（room=$clean）：${e.message}")
             null
+        }
+    }
+
+    private fun isStrippedHsReachable(url: String, headers: Map<String, String>): Boolean {
+        val custom = strippedHsProber
+        if (custom != null) return custom(url, headers)
+        // 仅在默认真实客户端上执行短超时轻量连通探测，避免影响注入 mock OkHttpClient 的纯单测
+        if (client !== Http.client) return true
+        val probeClient = probeHttpClient
+        val req = Request.Builder().url(url).apply {
+            headers.forEach { (k, v) -> header(k, v) }
+        }.get().build()
+        val call = probeClient.newCall(req)
+        return try {
+            call.execute().use { resp ->
+                val ok = resp.code !in setOf(403, 404, 410)
+                // 直播流响应为无限 FLV 流：读完状态码立即 cancel 避免 close() 排空阻塞或污染连接池
+                call.cancel()
+                ok
+            }
+        } catch (e: CancellationException) {
+            call.cancel()
+            throw e
+        } catch (e: Exception) {
+            call.cancel()
+            AppLog.w(TAG, "HS 去 -imgplus 探测出现网络波动（保留该线路交由录制器重试）：${e.message}")
+            true
         }
     }
 
@@ -326,8 +444,13 @@ class HuyaPlatform(
     }
 
     /**
-     * CDN 拉流请求头：严格不携带账号 Cookie，仅保留 UA 与防盗链 Referer。
+     * CDN 拉流请求头：严格不携带账号 Cookie，按签流 `ctype` 对齐 UA 并附带 Referer。
      */
+    internal fun streamHeadersForUrl(url: String): Map<String, String> = mapOf(
+        "User-Agent" to huyaStreamUserAgentForUrl(url, desktopUa = Http.DESKTOP_UA, mobileUa = Http.MOBILE_UA),
+        "Referer" to HUYA_WEB_BASE,
+    )
+
     internal fun streamHeaders(): Map<String, String> = mapOf(
         "User-Agent" to Http.MOBILE_UA,
         "Referer" to HUYA_WEB_BASE,
@@ -368,5 +491,11 @@ class HuyaPlatform(
 
     private companion object {
         const val TAG = "Huya"
+        val probeHttpClient: OkHttpClient by lazy {
+            Http.client.newBuilder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }

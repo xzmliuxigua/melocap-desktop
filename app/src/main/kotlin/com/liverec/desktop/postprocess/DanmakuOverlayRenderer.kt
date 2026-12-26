@@ -560,14 +560,21 @@ internal class DanmakuOverlayRenderer(
         val metrics = DanmakuLayout.superChatMetricsFor(
             videoWidthPx = safeVideoWidth.toFloat(),
             videoHeightPx = safeVideoHeight.toFloat(),
-            fontScale = appliedStyle.fontScale,
+            style = appliedStyle,
         )
         val scale = metrics.scale
-        val cardWidth = if (hasGiftBanners) {
+        val occupiesBottomLeft = DanmakuLayout.superChatOccupiesBottomLeft(
+            metrics,
+            safeVideoWidth.toFloat(),
+            safeVideoHeight.toFloat(),
+        )
+        val cardWidth = if (hasGiftBanners && occupiesBottomLeft) {
             metrics.cardWidth.coerceAtMost(safeVideoWidth * GiftBannerLogic.MAX_WIDTH_RATIO)
         } else metrics.cardWidth
         val xLeft = metrics.xLeft
+        val yTopStart = metrics.yTopStart
         val yBottomStart = metrics.yBottomStart
+        val stackDownwards = metrics.stackDownwards
         val cardGap = metrics.cardGap
         val headerH = metrics.headerHeight
         val bodyPadX = metrics.bodyPadX
@@ -581,8 +588,9 @@ internal class DanmakuOverlayRenderer(
         val userFontSize = metrics.headerUserFontSizePx
         val priceFontSize = metrics.headerPriceFontSizePx
 
-        // active 按时间升序；从底边往上绘制时先放最新的卡片。
+        // active 按时间升序；向上堆叠时最新卡片贴底，向下堆叠时最新卡片贴顶，与 Compose/ASS 完全一致。
         var cursorBottom = yBottomStart
+        var cursorTop = yTopStart
         for (sc in active.asReversed()) {
             val maxBodyW = (cardWidth - bodyPadX * 2f).coerceAtLeast(24f)
             val lines = DanmakuExport.wrapSuperChatBody(sc.text, maxBodyW) { s ->
@@ -590,7 +598,11 @@ internal class DanmakuOverlayRenderer(
             }
             val bodyH = lines.size * lineHeight + bodyPadY * 2f
             val totalH = headerH + bodyH
-            val cardTop = (cursorBottom - totalH).coerceAtLeast(0f)
+            val cardTop = if (stackDownwards) {
+                cursorTop.coerceAtMost((safeVideoHeight.toFloat() - totalH).coerceAtLeast(0f))
+            } else {
+                (cursorBottom - totalH).coerceAtLeast(0f)
+            }
             val headerBottom = cardTop + headerH
 
             val tier = SuperChatLogic.tierColorsFor(sc.price)
@@ -702,7 +714,11 @@ internal class DanmakuOverlayRenderer(
                 canvas.restore()
             }
 
-            cursorBottom = cardTop - cardGap
+            if (stackDownwards) {
+                cursorTop = cardTop + totalH + cardGap
+            } else {
+                cursorBottom = cardTop - cardGap
+            }
         }
     }
 

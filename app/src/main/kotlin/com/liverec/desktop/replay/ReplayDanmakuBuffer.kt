@@ -151,10 +151,13 @@ class ReplayDanmakuBuffer(
         val items = snapshotSlice(sliceStartOutTs, sliceEndOutTs)
         if (items.isEmpty()) return false
         // ASS 按 PlayRes 缩放；独立回放缓冲没有视频尺寸，使用固定的参考画布。
+        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+            ?: com.liverec.desktop.data.DanmakuStyleConfig()
         val ass = DanmakuExport.toCombinedAss(
             items = items,
             width = 1920,
             height = 1080,
+            style = assStyle,
             includeGiftBanners = includeGiftBanners,
             sessionPlatform = sessionPlatform,
         )

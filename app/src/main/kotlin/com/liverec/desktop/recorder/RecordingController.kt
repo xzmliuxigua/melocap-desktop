@@ -786,11 +786,14 @@ object RecordingController {
                                         } else {
                                             rawItems
                                         }
+                                        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+                                            ?: com.liverec.desktop.data.DanmakuStyleConfig()
                                         val assText = DanmakuExport.toCombinedAss(
                                             items = items,
                                             width = 1920,
                                             height = 1080,
                                             title = finalMeta.roomTitle ?: finalMeta.label,
+                                            style = assStyle,
                                             includeNormal = true,
                                             includeSuperChat = true,
                                             includeGiftBanners = true,

@@ -542,5 +542,10 @@
   "（字幕复制失败：{0}）": " (Untertitelkopie fehlgeschlagen: {0})",
   "（新识别 {0} · 复用 {1}）": " (neu {0} · wiederverwendet {1})",
   "，{0} 个失败": ", {0} fehlgeschlagen",
-  "；仍有失效区间，请重新识别全部字幕": "; veraltete Bereiche verbleiben, bitte alle Untertitel neu erkennen"
+  "；仍有失效区间，请重新识别全部字幕": "; veraltete Bereiche verbleiben, bitte alle Untertitel neu erkennen",
+  "分层卡片，支持自由调整位置，与成片硬压制同比例": "Karten mit freier Position, 1:1 identisch beim Einbrennen",
+  "完成 SC": "SC fertig",
+  "SC 位置": "SC-Pos.",
+  "已保存 SC 位置": "SC-Position gespeichert",
+  "SC 位置已保存": "SC-Position gespeichert"
 }

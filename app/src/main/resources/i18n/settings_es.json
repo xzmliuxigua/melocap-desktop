@@ -1131,5 +1131,8 @@
   "网宿 CDN (ws)": "Wangsu CDN (ws)",
   "七牛 CDN (qn)": "Qiniu CDN (qn)",
   "腾讯 CDN (tx)": "Tencent CDN (tx)",
-  "腾讯海外 (txa)": "Tencent Global (txa)"
+  "腾讯海外 (txa)": "Tencent Global (txa)",
+  "同步控制分层 SC 卡片在预览与压制画面中的显示及位置": "Controla la visibilidad y posición de las tarjetas SC en vista previa y exportación",
+  "醒目留言 SC 默认位置": "Posición predeterminada de Super Chat (SC)",
+  "可选择画幅四角预设，或在播放器 / 剪辑预览画面中自由拖动调整": "Elige una esquina o arrastra libremente en el reproductor o editor"
 }

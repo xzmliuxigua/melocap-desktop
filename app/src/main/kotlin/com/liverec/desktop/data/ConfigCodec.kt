@@ -547,6 +547,8 @@ internal object ConfigCodec {
                 put("speedFactor", kotlin.math.round(clean.speedFactor * 1000.0) / 1000.0)
                 put("showNormal", clean.showNormal)
                 put("showSuperChat", clean.showSuperChat)
+                put("superChatPosX", clean.superChatPosX?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
+                put("superChatPosY", clean.superChatPosY?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
                 put("offsetMillis", clean.offsetMillis)
                 put("displayMode", clean.displayMode.id)
                 put("chatWidthRatio", kotlin.math.round(clean.chatWidthRatio * 1000.0) / 1000.0)
@@ -582,6 +584,16 @@ internal object ConfigCodec {
         } else {
             null
         }
+        val scPosX = if (json.has("superChatPosX") && !json.isNull("superChatPosX")) {
+            json.optDouble("superChatPosX", Double.NaN).toFloat().takeIf { it.isFinite() }
+        } else {
+            null
+        }
+        val scPosY = if (json.has("superChatPosY") && !json.isNull("superChatPosY")) {
+            json.optDouble("superChatPosY", Double.NaN).toFloat().takeIf { it.isFinite() }
+        } else {
+            null
+        }
         val rawEnterEnabled = json.optBoolean("chatEnterAnim", true)
         val parsedAnimStyle = if (json.has("chatEnterAnimStyle")) {
             DanmakuChatEnterAnim.fromId(json.optString("chatEnterAnimStyle", ""))
@@ -601,6 +613,8 @@ internal object ConfigCodec {
             speedFactor = json.optDouble("speedFactor", DanmakuStyleConfig.DEFAULT_SPEED_FACTOR.toDouble()).toFloat(),
             showNormal = json.optBoolean("showNormal", true),
             showSuperChat = json.optBoolean("showSuperChat", true),
+            superChatPosX = scPosX,
+            superChatPosY = scPosY,
             offsetMillis = json.optLong("offsetMillis", DanmakuStyleConfig.DEFAULT_OFFSET_MILLIS),
             displayMode = DanmakuDisplayMode.fromId(json.optString("displayMode", "")),
             chatWidthRatio = json.optDouble("chatWidthRatio", DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO.toDouble()).toFloat(),

@@ -65,7 +65,252 @@ private fun pathSegment(raw: String): String? {
 internal fun parseProfileRoomFromPage(html: String): String? =
     PROFILE_ROOM_REGEX.find(html)?.groupValues?.get(1)
 
-private val PROFILE_ROOM_REGEX = Regex(""""profileRoom"\s*:\s*([1-9]\d{2,})""")
+private val PROFILE_ROOM_REGEX = Regex(""""profileRoom"\s*:\s*"?([1-9]\d{2,})"?""")
+
+// ───────────────────────── 网页 hyPlayerConfig / TT_ROOM_DATA 回退解析 ─────────────────────────
+
+internal data class HuyaWebPageSnapshot(
+    val liveState: LiveState,
+    val presenterUid: Long?,
+    val profileRoom: String?,
+    val roomTitle: String?,
+    val anchorName: String?,
+    val avatarUrl: String?,
+    val tiers: List<HuyaQualityTier>,
+    val candidates: List<HuyaStreamCandidate>,
+)
+
+private val TT_ROOM_DATA_MARKER = Regex("""\bTT_ROOM_DATA\s*=\s*""")
+private val HY_PLAYER_CONFIG_MARKER = Regex("""\bhyPlayerConfig\s*=\s*""")
+private val STREAM_PROP_REGEX = Regex("""(?:^|[,{\s])(?:"stream"|'stream'|stream)\s*:\s*""")
+
+/**
+ * 从 `www.huya.com/<roomId>` HTML 提取新版内联 JSON（`stream: {"data":[...]}`）或旧版 Base64 `stream: "..."`
+ * 与 `TT_ROOM_DATA`，作为 `mp.huya.com` 限流/异常时的完整回退数据源。
+ */
+internal fun parseHuyaWebPageSnapshot(html: String): HuyaWebPageSnapshot? {
+    if (html.isBlank()) return null
+
+    val ttRoomJson = extractAssignedJsonObject(html, TT_ROOM_DATA_MARKER)
+    val streamJson = extractHyPlayerStreamJson(html)
+    val profileRoom = parseProfileRoomFromPage(html)
+
+    if (ttRoomJson == null && streamJson == null) return null
+
+    val firstData = streamJson?.optJSONArray("data")?.optJSONObject(0)
+    val gameLiveInfo = firstData?.optJSONObject("gameLiveInfo")
+
+    val uid = parsePositiveLong(gameLiveInfo?.opt("uid"))
+        ?: parsePositiveLong(ttRoomJson?.opt("id"))
+        ?: parsePositiveLong(ttRoomJson?.opt("liveChannel"))
+        ?: parsePositiveLong(ttRoomJson?.opt("channel"))
+
+    val nick = gameLiveInfo?.optString("nick")?.trim()?.takeIf { it.isNotEmpty() }
+    val title = gameLiveInfo?.optString("introduction")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: gameLiveInfo?.optString("roomName")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: nick
+    val avatar = gameLiveInfo?.optString("avatar180")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: gameLiveInfo?.optString("avatar")?.trim()?.takeIf { it.isNotEmpty() }
+
+    val candidates = parseWebStreamCandidates(firstData)
+    val nominalBitRate = gameLiveInfo?.optInt("bitRate", 0) ?: 0
+    val tiers = parseWebQualityTiers(streamJson, nominalBitRate)
+
+    val liveState = when {
+        ttRoomJson != null -> {
+            val state = ttRoomJson.optString("state").trim().uppercase()
+            val isReplay = ttRoomJson.optBoolean("isReplay", false) || state == "REPLAY"
+            val isOn = ttRoomJson.optBoolean("isOn", false) || state == "ON"
+            val isOff = ttRoomJson.optBoolean("isOff", false) || state == "OFF"
+            when {
+                isReplay -> LiveState.Offline
+                isOn -> LiveState.Living()
+                isOff -> LiveState.Offline
+                candidates.isNotEmpty() -> LiveState.Living()
+                else -> LiveState.Offline
+            }
+        }
+        candidates.isNotEmpty() -> LiveState.Living()
+        else -> LiveState.Offline
+    }
+
+    return HuyaWebPageSnapshot(
+        liveState = liveState,
+        presenterUid = uid,
+        profileRoom = profileRoom,
+        roomTitle = title,
+        anchorName = nick,
+        avatarUrl = avatar,
+        tiers = tiers,
+        candidates = candidates,
+    )
+}
+
+private fun extractAssignedJsonObject(html: String, marker: Regex): JSONObject? {
+    val m = marker.find(html) ?: return null
+    val slice = extractBalancedJsonObject(html, m.range.last + 1) ?: return null
+    return try {
+        JSONObject(slice)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun extractHyPlayerStreamJson(html: String): JSONObject? {
+    for (cfgMatch in HY_PLAYER_CONFIG_MARKER.findAll(html)) {
+        val cfgStart = cfgMatch.range.last + 1
+        val searchEnd = minOf(html.length, cfgStart + 200_000)
+        val region = html.substring(cfgStart, searchEnd)
+        val streamMatch = STREAM_PROP_REGEX.find(region) ?: continue
+        var pos = cfgStart + streamMatch.range.last + 1
+        while (pos < html.length && html[pos].isWhitespace()) pos++
+        if (pos >= html.length) continue
+
+        val rawJsonText = when (html[pos]) {
+            '{' -> extractBalancedJsonObject(html, pos)
+            '"', '\'' -> {
+                val quote = html[pos]
+                val end = findClosingJsString(html, pos, quote)
+                if (end > pos + 1) {
+                    val encoded = html.substring(pos + 1, end).trim()
+                    if (encoded.isNotEmpty() && !encoded.equals("null", ignoreCase = true)) {
+                        base64DecodeToString(encoded)
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+            else -> null
+        } ?: continue
+
+        val parsed = try {
+            JSONObject(rawJsonText)
+        } catch (_: Exception) {
+            null
+        }
+        if (parsed != null) return parsed
+    }
+    return null
+}
+
+internal fun extractBalancedJsonObject(text: String, startIndex: Int): String? {
+    var i = startIndex
+    while (i < text.length && text[i].isWhitespace()) i++
+    if (i >= text.length || text[i] != '{') return null
+    val start = i
+    var depth = 0
+    var inString = false
+    var escaped = false
+    while (i < text.length) {
+        val ch = text[i]
+        if (inString) {
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                inString = false
+            }
+        } else {
+            when (ch) {
+                '"' -> inString = true
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return text.substring(start, i + 1)
+                }
+            }
+        }
+        i++
+    }
+    return null
+}
+
+private fun findClosingJsString(text: String, openQuoteIndex: Int, quote: Char): Int {
+    var i = openQuoteIndex + 1
+    var escaped = false
+    while (i < text.length) {
+        val ch = text[i]
+        if (escaped) {
+            escaped = false
+        } else if (ch == '\\') {
+            escaped = true
+        } else if (ch == quote) {
+            return i
+        }
+        i++
+    }
+    return -1
+}
+
+private fun parsePositiveLong(raw: Any?): Long? = when (raw) {
+    is Number -> raw.toLong().takeIf { it > 0L }
+    is String -> raw.trim().toLongOrNull()?.takeIf { it > 0L }
+    else -> null
+}
+
+private fun parseWebStreamCandidates(firstData: JSONObject?): List<HuyaStreamCandidate> {
+    val list = firstData?.optJSONArray("gameStreamInfoList") ?: return emptyList()
+    val collected = mutableListOf<HuyaStreamCandidate>()
+    for (i in 0 until list.length()) {
+        val item = list.optJSONObject(i) ?: continue
+        val flvUrl = item.optString("sFlvUrl").trim()
+        val streamName = item.optString("sStreamName").trim()
+        val webRate = item.optInt("iWebPriorityRate", 0)
+        val pcRate = item.optInt("iPCPriorityRate", 0)
+        val effectiveRate = when {
+            webRate >= 0 -> webRate
+            pcRate > 0 -> pcRate
+            else -> -1
+        }
+        if (flvUrl.isBlank() || streamName.isBlank() || effectiveRate < 0) continue
+        collected += HuyaStreamCandidate(
+            cdnType = item.optString("sCdnType").trim(),
+            streamName = streamName,
+            flvUrl = normalizeHuyaUrlPrefix(flvUrl),
+            flvUrlSuffix = item.optString("sFlvUrlSuffix").trim().ifBlank { "flv" },
+            flvAntiCode = item.optString("sFlvAntiCode"),
+            hlsUrl = normalizeHuyaUrlPrefix(item.optString("sHlsUrl")),
+            webPriorityRate = effectiveRate,
+            lineIndex = item.optInt("iLineIndex", Int.MAX_VALUE),
+            isHevcSupport = item.optInt("iIsHEVCSupport", 0) != 0,
+            rawUrl = null,
+            fromWup = false,
+        )
+    }
+    return deduplicateStreamCandidates(collected)
+}
+
+private fun parseWebQualityTiers(streamJson: JSONObject?, nominalBitRate: Int): List<HuyaQualityTier> {
+    val arr = streamJson?.optJSONArray("vMultiStreamInfo") ?: return emptyList()
+    val byCode = LinkedHashMap<Int, HuyaQualityTier>()
+    for (i in 0 until arr.length()) {
+        val entry = arr.optJSONObject(i) ?: continue
+        val code = if (entry.has("iBitRate")) entry.optInt("iBitRate", -1) else -1
+        val label = entry.optString("sDisplayName").trim()
+        if (code < 0 || label.isEmpty()) continue
+        val nominal = when {
+            code > 0 -> code
+            nominalBitRate > 0 -> nominalBitRate
+            else -> inferBitRateFromLabel(label)
+        }
+        byCode.putIfAbsent(
+            code,
+            HuyaQualityTier(
+                bitRate = code,
+                label = label,
+                nominalBitRate = nominal,
+                codecType = entry.optInt("iCodecType", 0),
+                compatibleFlag = entry.optInt("iCompatibleFlag", 0),
+            ),
+        )
+    }
+    return byCode.values.sortedWith(
+        compareByDescending<HuyaQualityTier> { if (it.bitRate == 0) Int.MAX_VALUE else it.bitRate },
+    )
+}
 
 // ───────────────────────── 开播状态 ─────────────────────────
 
@@ -88,9 +333,9 @@ internal fun parseLiveStatus(json: JSONObject): LiveState {
     val data = json.optJSONObject("data")
         ?: return LiveState.Failure("接口返回 200，但响应里没有 data 对象")
 
-    return when (val raw = data.optString("liveStatus")) {
+    return when (val raw = data.optString("liveStatus").trim().uppercase()) {
         "ON" -> LiveState.Living()
-        "OFF" -> LiveState.Offline
+        "OFF", "REPLAY" -> LiveState.Offline
         "" -> LiveState.Failure("响应里没有 liveStatus 字段")
         else -> LiveState.Failure("没见过的 liveStatus：$raw")
     }
@@ -449,7 +694,12 @@ internal fun isLocallyResignableUrl(url: String): Boolean =
 
 internal fun wupStreamsToCandidates(streams: List<HuyaWupStreamInfo>): List<HuyaStreamCandidate> =
     streams.mapNotNull { s ->
-        if (s.flvUrl.isBlank() || s.streamName.isBlank() || s.webPriorityRate < 0) return@mapNotNull null
+        val effectiveRate = when {
+            s.webPriorityRate >= 0 -> s.webPriorityRate
+            s.pcPriorityRate > 0 -> s.pcPriorityRate
+            else -> -1
+        }
+        if (s.flvUrl.isBlank() || s.streamName.isBlank() || effectiveRate < 0) return@mapNotNull null
         HuyaStreamCandidate(
             cdnType = s.cdnType.trim(),
             streamName = s.streamName.trim(),
@@ -457,7 +707,7 @@ internal fun wupStreamsToCandidates(streams: List<HuyaWupStreamInfo>): List<Huya
             flvUrlSuffix = s.flvUrlSuffix.ifBlank { "flv" },
             flvAntiCode = s.flvAntiCode,
             hlsUrl = normalizeHuyaUrlPrefix(s.hlsUrl),
-            webPriorityRate = s.webPriorityRate,
+            webPriorityRate = effectiveRate,
             lineIndex = s.lineIndex,
             isHevcSupport = s.isHevcSupport,
             rawUrl = null,
@@ -696,9 +946,14 @@ internal fun base64DecodeToString(input: String): String? {
     val out = ByteArrayOutputStream(input.length * 3 / 4 + 3)
     var buffer = 0
     var bits = 0
-    for (ch in input) {
-        if (ch == '=') break
-        if (ch == '\n' || ch == '\r') continue
+    for (rawCh in input) {
+        if (rawCh == '=') break
+        if (rawCh == '\n' || rawCh == '\r') continue
+        val ch = when (rawCh) {
+            '-' -> '+'
+            '_' -> '/'
+            else -> rawCh
+        }
         val value = BASE64_ALPHABET.indexOf(ch)
         if (value < 0) return null
         buffer = (buffer shl 6) or value
@@ -737,13 +992,19 @@ internal fun renderAnticodeTemplate(
 
 private fun defaultPlatformIdForCtype(ctype: String): String? = when (ctype.lowercase()) {
     "huya_pc_exe" -> "0"
-    "huya_webh5" -> "100"
+    "huya_webh5", "huya_live" -> "100"
     else -> null
 }
+
+private val CORE_ANTICODE_KEYS = setOf(
+    "wssecret", "wstime", "seqid", "ctype", "ver", "fs", "fm", "t", "u", "ratio", "codec",
+)
 
 /**
  * 基于任意 anti-code（包括 WUP `getCdnTokenInfoEx` 返回的 `sFlvToken` 或线路原 `sFlvAntiCode`）
  * 与真实拉流 `streamName`（若已剥离 `-imgplus`，此处必须传剥离后的流名）重算长租约签名。
+ *
+ * 同时透传服务端下发的扩展防盗链参数（如 `txyp`、`ct`、`sphd*` 等），避免严格 CDN 节点因缺参 403。
  */
 internal fun buildAnticodeFromParams(
     antiCode: String,
@@ -752,7 +1013,8 @@ internal fun buildAnticodeFromParams(
     nowMillis: Long,
 ): String? {
     if (antiCode.isBlank() || streamName.isBlank()) return null
-    val raw = rawQueryPairsFromQuery(antiCode).toMap()
+    val rawPairs = rawQueryPairsFromQuery(antiCode)
+    val raw = rawPairs.toMap()
 
     val wsTimeRaw = raw["wsTime"] ?: return null
     val ctype = raw["ctype"] ?: return null
@@ -777,7 +1039,7 @@ internal fun buildAnticodeFromParams(
     ) ?: return null
     val wsSecret = md5Hex(secretPlain)
 
-    return listOf(
+    val out = mutableListOf(
         "wsSecret=$wsSecret",
         "wsTime=$wsTime",
         "seqid=$seqId",
@@ -787,8 +1049,21 @@ internal fun buildAnticodeFromParams(
         "fm=${URLEncoder.encode(fm, "UTF-8")}",
         "t=$platformId",
         "u=$clacUid",
-    ).joinToString("&")
+    )
+    val seenExtra = HashSet<String>()
+    for ((k, v) in rawPairs) {
+        val lk = k.lowercase()
+        if (lk in CORE_ANTICODE_KEYS || v.isBlank() || !seenExtra.add(lk)) continue
+        out += "$k=$v"
+    }
+    return out.joinToString("&")
 }
+
+internal fun huyaStreamUserAgentForUrl(url: String, desktopUa: String, mobileUa: String): String =
+    when (queryValue(url, "ctype")?.lowercase()) {
+        "huya_pc_exe", "huya_live", "huya_webh5" -> desktopUa
+        else -> mobileUa
+    }
 
 internal fun buildAnticodeQuery(
     originalUrl: String,

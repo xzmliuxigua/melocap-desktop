@@ -383,6 +383,8 @@ fun InspectorPanel(
     onOpenDanmakuSettings: (() -> Unit)? = null,
     chatAdjusting: Boolean = false,
     onStartChatAdjust: (() -> Unit)? = null,
+    superChatAdjusting: Boolean = false,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     selectedCount: Int = if (selectedIndex in segments.indices) 1 else 0,
     onBatchMute: (() -> Unit)? = null,
     onBatchDisable: (() -> Unit)? = null,
@@ -556,6 +558,8 @@ fun InspectorPanel(
                             onOpenDanmakuSettings = onOpenDanmakuSettings,
                             chatAdjusting = chatAdjusting,
                             onStartChatAdjust = onStartChatAdjust,
+                            superChatAdjusting = superChatAdjusting,
+                            onStartSuperChatAdjust = onStartSuperChatAdjust,
                             onGoToExportTab = {
                                 currentTab = InspectorTab.EXPORT
                                 onSelectTab(InspectorTab.EXPORT)
@@ -665,6 +669,8 @@ private fun OverlayInspectorTab(
     onOpenDanmakuSettings: (() -> Unit)?,
     chatAdjusting: Boolean = false,
     onStartChatAdjust: (() -> Unit)? = null,
+    superChatAdjusting: Boolean = false,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     onGoToExportTab: () -> Unit,
 ) {
     InspectorCardGroup {
@@ -746,6 +752,13 @@ private fun OverlayInspectorTab(
                             label = if (chatAdjusting) tr("完成调位") else tr("调位置"),
                             selected = chatAdjusting,
                             onClick = onStartChatAdjust,
+                        )
+                    }
+                    if (onStartSuperChatAdjust != null) {
+                        InspectorChip(
+                            label = if (superChatAdjusting) tr("完成 SC") else tr("SC 位置"),
+                            selected = superChatAdjusting,
+                            onClick = onStartSuperChatAdjust,
                         )
                     }
                     InspectorChip(label = tr("调整"), selected = false, onClick = onOpenDanmakuSettings)

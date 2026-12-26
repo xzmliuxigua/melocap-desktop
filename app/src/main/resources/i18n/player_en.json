@@ -434,5 +434,17 @@
   "高能峰值": "Peak Rate",
   "高能弹幕密度波形图 ({0})": "Danmaku Density Waveform ({0})",
   "鹅黄": "Soft Yellow",
-  "默认右下": "Default Bottom-Right"
+  "默认右下": "Default Bottom-Right",
+  "示例观众": "Sample Viewer",
+  "拖动即可调整醒目留言 SC 显示位置": "Drag to adjust Super Chat position",
+  "拖动调整 SC · 双击复位": "Drag SC · Double-click to reset",
+  "向下": "Down",
+  "向上": "Up",
+  "左下": "Bottom Left",
+  "左上": "Top Left",
+  "右上": "Top Right",
+  "右下": "Bottom Right",
+  "醒目留言 SC 位置": "Super Chat Position",
+  "拖拽画面调 SC 位置": "Drag on Video to Position SC",
+  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Burn Super Chat (SC) into video (using current layout position)"
 }

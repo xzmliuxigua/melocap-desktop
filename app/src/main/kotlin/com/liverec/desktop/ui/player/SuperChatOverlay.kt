@@ -78,10 +78,22 @@ internal fun superChatOverlayCardWidth(
     fontScale: Float = DanmakuStyleConfig.DEFAULT_FONT_SCALE,
 ): Float = DanmakuLayout.superChatMetricsFor(view.width, view.height, fontScale).cardWidth
 
+internal fun samplePreviewSuperChats(sampleUser: String, sampleText: String): List<DanmakuItem> = listOf(
+    DanmakuItem(
+        atMillis = 0L,
+        text = sampleText,
+        user = sampleUser,
+        uid = 0L,
+        kind = DanmakuKind.SUPER_CHAT,
+        price = 50,
+        holdMillis = SuperChatLogic.DEFAULT_HOLD_MILLIS,
+    ),
+)
+
 /**
- * 醒目留言（Super Chat）左下角分层悬浮卡片（1:1 还原 B 站网页版展开卡片）。
+ * 醒目留言（Super Chat）分层悬浮卡片（1:1 还原 B 站网页版展开卡片，支持自定义位置与上下半屏自动堆叠）。
  *
- * 严格限定在实际视频内容矩形 `(dx, dy, dw, dh)` 内渲染，所有尺寸、圆角、内边距与字号均复用
+ * 严格限定在实际视频内容矩形 `(dx, dy, dw, dh)` 内渲染，所有尺寸、位置、圆角、内边距与字号均复用
  * [DanmakuLayout.superChatMetricsFor]，并通过离屏单次合成应用 [DanmakuStyleConfig.opacity]，
  * 与 `DanmakuOverlayRenderer` 和 `DanmakuExport` 硬压制保持 1:1 一致。
  */
@@ -98,15 +110,25 @@ fun SuperChatOverlay(
     style: DanmakuStyleConfig = DanmakuStyleConfig(),
     modifier: Modifier = Modifier,
     mirror: PlaybackMirrorMode = PlaybackMirrorMode.NORMAL,
+    showSampleWhenEmpty: Boolean = false,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
-    if (!safeStyle.showSuperChat) return
+    if (!safeStyle.showSuperChat && !showSampleWhenEmpty) return
 
     val scItems = remember(items) {
         items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }
     }
-    val activeSCs = remember(scItems, positionMillis / 250L) {
+    val realActiveSCs = remember(scItems, positionMillis / 250L) {
         SuperChatLogic.activeSuperChats(scItems, positionMillis, maxCount = 3)
+    }
+    val sampleUser = tr("示例观众")
+    val sampleText = tr("拖动即可调整醒目留言 SC 显示位置")
+    val activeSCs = if (realActiveSCs.isNotEmpty()) {
+        realActiveSCs
+    } else if (showSampleWhenEmpty) {
+        remember(sampleUser, sampleText) { samplePreviewSuperChats(sampleUser, sampleText) }
+    } else {
+        emptyList()
     }
     if (activeSCs.isEmpty()) return
 
@@ -133,11 +155,11 @@ fun SuperChatOverlay(
         val bottom = floor(view.bottom).toInt()
         if (right <= left || bottom <= top) return@BoxWithConstraints
 
-        val metrics = remember(view, safeStyle.fontScale) {
+        val metrics = remember(view, safeStyle) {
             DanmakuLayout.superChatMetricsFor(
                 videoWidthPx = view.width,
                 videoHeightPx = view.height,
-                fontScale = safeStyle.fontScale,
+                style = safeStyle,
             )
         }
         val extraInsideView = (extraBottomInsetPx - (boxHeight - bottom)).coerceAtLeast(0f)
@@ -152,16 +174,26 @@ fun SuperChatOverlay(
                 )
                 .clipToBounds(),
         ) {
-            WebSuperChatStack(
-                activeSCs = activeSCs,
-                metrics = metrics,
-                opacity = safeStyle.opacity,
-                modifier = Modifier
+            val stackModifier = if (metrics.stackDownwards) {
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        start = with(density) { metrics.xLeft.toDp() },
+                        top = with(density) { metrics.topMargin.toDp() },
+                    )
+            } else {
+                Modifier
                     .align(Alignment.BottomStart)
                     .padding(
                         start = with(density) { metrics.xLeft.toDp() },
                         bottom = with(density) { bottomInsideView.toDp() },
-                    ),
+                    )
+            }
+            WebSuperChatStack(
+                activeSCs = activeSCs,
+                metrics = metrics,
+                opacity = safeStyle.opacity,
+                modifier = stackModifier,
             )
         }
     }
@@ -217,8 +249,9 @@ internal fun WebSuperChatStack(
         modifier = modifier.width(with(density) { metrics.cardWidth.toDp() }),
         verticalArrangement = Arrangement.spacedBy(with(density) { metrics.cardGap.toDp() }),
     ) {
-        // Column 自上而下布局；最新的一张最后绘制，贴住底部。
-        activeSCs.forEach { sc ->
+        // 向上堆叠时最新卡片排最后贴底；向下堆叠时最新卡片排最前贴顶，与 ASS / Skia 完全一致。
+        val ordered = if (metrics.stackDownwards) activeSCs.asReversed() else activeSCs
+        ordered.forEach { sc ->
             val normalizedFace = remember(sc.userFaceUrl) {
                 sc.userFaceUrl?.let(EmoteImages::normalizeAvatarUrl)
             }

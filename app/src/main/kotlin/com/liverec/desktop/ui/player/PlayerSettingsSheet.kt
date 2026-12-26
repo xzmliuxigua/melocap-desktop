@@ -66,6 +66,7 @@ import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
+import com.liverec.desktop.data.SuperChatCornerPreset
 import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_AREA_PRESETS
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
@@ -206,6 +207,7 @@ fun PlayerAdjustSidebar(
     onDanmakuStyleChange: (DanmakuStyleConfig) -> Unit = {},
     onDanmakuFilterChange: (DanmakuFilterConfig) -> Unit = {},
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     giftBannersOn: Boolean = true,
     onGiftBannersOn: (Boolean) -> Unit = {},
     hasGiftBanners: Boolean = false,
@@ -412,6 +414,7 @@ fun PlayerAdjustSidebar(
                                 onDanmakuOn = onDanmakuOn,
                                 onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
                                 onStartChatAdjust = onStartChatAdjust,
+                                onStartSuperChatAdjust = onStartSuperChatAdjust,
                             )
                         }
 
@@ -739,6 +742,7 @@ private fun PlayerDanmakuStyleBody(
     onDanmakuOn: (Boolean) -> Unit,
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val cleanStyle = style.sanitized()
@@ -1121,6 +1125,51 @@ private fun PlayerDanmakuStyleBody(
                     },
                     modifier = Modifier.testTag("player-danmaku-chat-width-slider"),
                 )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val activeScCorner = cleanStyle.matchedSuperChatCorner()
+            SheetSliderHeader(
+                title = tr("醒目留言 SC 位置"),
+                readout = activeScCorner?.let { I18nCatalog.tr(language, it.label) } ?: tr("自定义"),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                SuperChatCornerPreset.entries.forEach { corner ->
+                    SheetChip(
+                        label = I18nCatalog.tr(language, corner.label),
+                        selected = activeScCorner == corner,
+                        onClick = { onStyleChange(cleanStyle.withSuperChatCorner(corner)) },
+                        modifier = Modifier.testTag("player-sc-corner-${corner.id}"),
+                    )
+                }
+            }
+            if (onStartSuperChatAdjust != null || cleanStyle.hasCustomSuperChatPosition) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onStartSuperChatAdjust != null) {
+                        SheetChip(
+                            label = tr("拖拽画面调 SC 位置"),
+                            selected = true,
+                            onClick = onStartSuperChatAdjust,
+                            modifier = Modifier.weight(1f).testTag("player-sc-adjust-btn"),
+                        )
+                    }
+                    if (cleanStyle.hasCustomSuperChatPosition) {
+                        SheetChip(
+                            label = tr("复位"),
+                            selected = false,
+                            onClick = { onStyleChange(cleanStyle.resetSuperChatPosition()) },
+                            modifier = Modifier.testTag("player-sc-reset-pos"),
+                        )
+                    }
+                }
             }
         }
 

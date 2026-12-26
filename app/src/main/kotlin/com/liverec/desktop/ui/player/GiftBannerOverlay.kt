@@ -36,8 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.danmaku.ActiveGiftBanner
 import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuLayout
 import com.liverec.desktop.danmaku.GiftBannerEntry
 import com.liverec.desktop.danmaku.GiftBannerLogic
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.PlaybackResizeMode
 import com.liverec.desktop.ui.i18n.tr
@@ -56,6 +58,7 @@ fun GiftBannerOverlay(
     sessionPlatform: PlatformId? = null,
     extraBottomInsetPx: Float = 0f,
     precomputedBanners: List<GiftBannerEntry>? = null,
+    danmakuStyle: DanmakuStyleConfig = DanmakuStyleConfig(),
 ) {
     val banners = remember(precomputedBanners, items, sessionPlatform) {
         precomputedBanners ?: GiftBannerLogic.buildBanners(items, sessionPlatform)
@@ -77,9 +80,12 @@ fun GiftBannerOverlay(
         val rightInset = videoRect.width * 0.025f
         val bottomInset = (boxHeight - videoRect.bottom) + videoRect.height * 0.04f + extraBottomInsetPx.coerceAtLeast(0f)
         val nominalWidth = videoRect.width * GiftBannerLogic.MAX_WIDTH_RATIO
-        // 为左下角 SC 卡片留出空间；剩余不足时宁可缩窄，也不让两组卡片互相覆盖。
-        val leftScWidth = superChatOverlayCardWidth(videoRect)
-        val horizontalGap = with(density) { 8.dp.toPx() }
+        // 仅当 SC 启用且仍位于左下角时为其预留空间；SC 移到其它角落后恢复完整宽度。
+        val scMetrics = DanmakuLayout.superChatMetricsFor(videoRect.width, videoRect.height, danmakuStyle)
+        val scInBottomLeft = danmakuStyle.showSuperChat &&
+            DanmakuLayout.superChatOccupiesBottomLeft(scMetrics, videoRect.width, videoRect.height)
+        val leftScWidth = if (scInBottomLeft) scMetrics.cardWidth else 0f
+        val horizontalGap = if (scInBottomLeft) with(density) { 8.dp.toPx() } else 0f
         val clearRightWidth = (videoRect.width - videoRect.width * 0.05f - leftScWidth - horizontalGap)
             .coerceAtLeast(0f)
         val cardWidthPx = minOf(nominalWidth, clearRightWidth)

@@ -131,11 +131,14 @@ object ReplayExporter {
 
                     val assTmp = File(dir, "${RecordingStorage.DANMAKU_ASS_NAME}.tmp")
                     runCatching {
+                        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+                            ?: com.liverec.desktop.data.DanmakuStyleConfig()
                         val ass = DanmakuExport.toCombinedAss(
                             items = exportItems,
                             width = 1920,
                             height = 1080,
                             title = metadata.displayName ?: metadata.anchorName,
+                            style = assStyle,
                             includeNormal = true,
                             includeSuperChat = true,
                             includeGiftBanners = true,

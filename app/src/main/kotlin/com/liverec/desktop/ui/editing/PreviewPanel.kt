@@ -182,7 +182,7 @@ internal fun computePreviewDanmakuMetrics(
         topMarginPx = topMarginPx,
     )
     val travelMillis = DanmakuLayout.travelMillisFor(safeStyle.speedFactor)
-    val superChat = DanmakuLayout.superChatMetricsFor(rect.width, rect.height, safeStyle.fontScale)
+    val superChat = DanmakuLayout.superChatMetricsFor(rect.width, rect.height, safeStyle)
     return PreviewDanmakuMetrics(
         rect = rect,
         fontSizePx = fontSizePx,
@@ -244,6 +244,11 @@ fun PreviewPanel(
     onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
     onChatAdjustReset: (() -> Unit)? = null,
     onChatAdjustDone: (() -> Unit)? = null,
+    superChatAdjusting: Boolean = false,
+    onSuperChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatAdjustReset: (() -> Unit)? = null,
+    onSuperChatAdjustDone: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -288,6 +293,11 @@ fun PreviewPanel(
             onChatStyleCommit = onChatStyleCommit,
             onChatAdjustReset = onChatAdjustReset,
             onChatAdjustDone = onChatAdjustDone,
+            superChatAdjusting = superChatAdjusting,
+            onSuperChatStylePreview = onSuperChatStylePreview,
+            onSuperChatStyleCommit = onSuperChatStyleCommit,
+            onSuperChatAdjustReset = onSuperChatAdjustReset,
+            onSuperChatAdjustDone = onSuperChatAdjustDone,
             onTogglePlay = onTogglePlay,
         )
     }
@@ -331,6 +341,11 @@ fun PreviewPanel(
     onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
     onChatAdjustReset: (() -> Unit)? = null,
     onChatAdjustDone: (() -> Unit)? = null,
+    superChatAdjusting: Boolean = false,
+    onSuperChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatAdjustReset: (() -> Unit)? = null,
+    onSuperChatAdjustDone: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     val frameState = rememberUpdatedState(frame)
@@ -375,6 +390,11 @@ fun PreviewPanel(
             onChatStyleCommit = onChatStyleCommit,
             onChatAdjustReset = onChatAdjustReset,
             onChatAdjustDone = onChatAdjustDone,
+            superChatAdjusting = superChatAdjusting,
+            onSuperChatStylePreview = onSuperChatStylePreview,
+            onSuperChatStyleCommit = onSuperChatStyleCommit,
+            onSuperChatAdjustReset = onSuperChatAdjustReset,
+            onSuperChatAdjustDone = onSuperChatAdjustDone,
             onTogglePlay = onTogglePlay,
         )
     }
@@ -404,6 +424,11 @@ private fun PreviewVideoViewport(
     onChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
     onChatAdjustReset: (() -> Unit)? = null,
     onChatAdjustDone: (() -> Unit)? = null,
+    superChatAdjusting: Boolean = false,
+    onSuperChatStylePreview: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
+    onSuperChatAdjustReset: (() -> Unit)? = null,
+    onSuperChatAdjustDone: (() -> Unit)? = null,
     onTogglePlay: (() -> Unit)? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
@@ -467,7 +492,8 @@ private fun PreviewVideoViewport(
         }
 
         val activeChatAdjusting = showDanmaku && chatAdjusting && danmakuStyle.sanitized().displayMode == DanmakuDisplayMode.CHAT_STREAM
-        if (showDanmaku && (danmakuItems.isNotEmpty() || activeChatAdjusting)) {
+        val activeSuperChatAdjusting = showDanmaku && superChatAdjusting && !activeChatAdjusting
+        if (showDanmaku && (danmakuItems.isNotEmpty() || activeChatAdjusting || activeSuperChatAdjusting)) {
             PreviewDanmakuOverlay(
                 items = danmakuItems,
                 playheadMsProvider = playheadMsProvider,
@@ -477,6 +503,7 @@ private fun PreviewVideoViewport(
                 emoteBitmaps = danmakuEmoteBitmaps,
                 avatarBitmaps = danmakuAvatarBitmaps,
                 showSampleWhenEmpty = activeChatAdjusting,
+                showSampleSuperChat = activeSuperChatAdjusting,
                 modifier = Modifier.testTag("preview_danmaku_overlay"),
             )
         }
@@ -488,7 +515,7 @@ private fun PreviewVideoViewport(
                 subtitleStyle = subtitleStyle,
                 frameWidth = contentSize.width,
                 frameHeight = contentSize.height,
-                subtitleAdjusting = subtitleAdjusting && !activeChatAdjusting,
+                subtitleAdjusting = subtitleAdjusting && !activeChatAdjusting && !activeSuperChatAdjusting,
                 onSubtitlePositionChange = onSubtitlePositionChange,
                 modifier = Modifier.testTag("preview_subtitle_overlay"),
             )
@@ -517,6 +544,34 @@ private fun PreviewVideoViewport(
                         onStyleCommit = { onChatStyleCommit?.invoke(it) },
                         onReset = { onChatAdjustReset?.invoke() },
                         onDone = onChatAdjustDone,
+                    )
+                }
+            }
+        }
+
+        if (activeSuperChatAdjusting) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                val containerW = constraints.maxWidth.toFloat()
+                val containerH = constraints.maxHeight.toFloat()
+                if (containerW > 1f && containerH > 1f) {
+                    val contentRect = computePreviewVideoContentRect(
+                        containerWidth = containerW,
+                        containerHeight = containerH,
+                        contentWidth = contentSize.width,
+                        contentHeight = contentSize.height,
+                    )
+                    com.liverec.desktop.ui.components.SuperChatAdjustOverlay(
+                        viewportRect = androidx.compose.ui.geometry.Rect(
+                            contentRect.left,
+                            contentRect.top,
+                            contentRect.right,
+                            contentRect.bottom,
+                        ),
+                        style = danmakuStyle,
+                        onStylePreview = { onSuperChatStylePreview?.invoke(it) },
+                        onStyleCommit = { onSuperChatStyleCommit?.invoke(it) },
+                        onReset = { onSuperChatAdjustReset?.invoke() },
+                        onDone = onSuperChatAdjustDone,
                     )
                 }
             }
@@ -582,6 +637,7 @@ private fun PreviewDanmakuOverlay(
     emoteBitmaps: Map<String, ImageBitmap>,
     avatarBitmaps: Map<String, ImageBitmap> = emptyMap(),
     showSampleWhenEmpty: Boolean = false,
+    showSampleSuperChat: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val safeStyle = remember(style) { style.sanitized() }
@@ -589,7 +645,7 @@ private fun PreviewDanmakuOverlay(
     val hasChatGifts = remember(items, isChatStream, safeStyle.chatShowGifts) {
         isChatStream && safeStyle.chatShowGifts && items.any { DanmakuChatLayout.isGiftOrMemberEvent(it) }
     }
-    if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts && !showSampleWhenEmpty) return
+    if (!safeStyle.showNormal && !safeStyle.showSuperChat && !hasChatGifts && !showSampleWhenEmpty && !showSampleSuperChat) return
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().clipToBounds()) {
         val density = LocalDensity.current
@@ -633,11 +689,12 @@ private fun PreviewDanmakuOverlay(
             )
         }
 
-        if (safeStyle.showSuperChat) {
+        if (safeStyle.showSuperChat || showSampleSuperChat) {
             PreviewSuperChatLayer(
                 items = items,
                 playheadMsProvider = shiftedPlayheadProvider,
                 metrics = metrics,
+                showSampleWhenEmpty = showSampleSuperChat,
             )
         }
     }
@@ -863,18 +920,30 @@ private fun PreviewSuperChatLayer(
     items: List<DanmakuItem>,
     playheadMsProvider: () -> Long,
     metrics: PreviewDanmakuMetrics,
+    showSampleWhenEmpty: Boolean = false,
 ) {
     val scItems = remember(items) {
         items.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() }.sortedBy { it.atMillis }
     }
-    if (scItems.isEmpty()) return
+    if (scItems.isEmpty() && !showSampleWhenEmpty) return
 
     val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
-    val activeSCs by remember(scItems) {
+    val realActiveSCs by remember(scItems) {
         derivedStateOf {
             val quantizedMs = (currentPlayheadProvider() / 250L) * 250L
             SuperChatLogic.activeSuperChats(scItems, quantizedMs, maxCount = 3)
         }
+    }
+    val sampleUser = tr("示例观众")
+    val sampleText = tr("拖动即可调整醒目留言 SC 显示位置")
+    val activeSCs = if (realActiveSCs.isNotEmpty()) {
+        realActiveSCs
+    } else if (showSampleWhenEmpty) {
+        remember(sampleUser, sampleText) {
+            com.liverec.desktop.ui.player.samplePreviewSuperChats(sampleUser, sampleText)
+        }
+    } else {
+        emptyList()
     }
     if (activeSCs.isEmpty()) return
 
@@ -884,7 +953,6 @@ private fun PreviewSuperChatLayer(
     val rectWidthDp = with(density) { rect.width.toDp() }
     val rectHeightDp = with(density) { rect.height.toDp() }
     val startPadDp = with(density) { sc.xLeft.toDp() }
-    val bottomPadDp = with(density) { sc.bottomMargin.toDp() }
 
     Box(
         modifier = Modifier
@@ -892,13 +960,20 @@ private fun PreviewSuperChatLayer(
             .size(width = rectWidthDp, height = rectHeightDp)
             .clipToBounds(),
     ) {
+        val stackModifier = if (sc.stackDownwards) {
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = startPadDp, top = with(density) { sc.topMargin.toDp() })
+        } else {
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = startPadDp, bottom = with(density) { sc.bottomMargin.toDp() })
+        }
         WebSuperChatStack(
             activeSCs = activeSCs,
             metrics = sc,
             opacity = metrics.fillAlpha,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = startPadDp, bottom = bottomPadDp),
+            modifier = stackModifier,
         )
     }
 }

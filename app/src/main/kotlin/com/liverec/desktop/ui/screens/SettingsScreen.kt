@@ -3062,7 +3062,7 @@ internal fun DanmakuSettingsTab(
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(tr("显示醒目留言（SC 悬浮卡）"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    tr("同步控制左下角分层 SC 卡片在预览与压制画面中的显示"),
+                    tr("同步控制分层 SC 卡片在预览与压制画面中的显示及位置"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
@@ -3072,6 +3072,45 @@ internal fun DanmakuSettingsTab(
                 onCheckedChange = { updateStyle(safeStyle.copy(showSuperChat = it)) },
                 modifier = Modifier.testTag("settings-danmaku-show-sc"),
             )
+        }
+
+        val activeScCorner = safeStyle.matchedSuperChatCorner()
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("醒目留言 SC 默认位置"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        tr("可选择画幅四角预设，或在播放器 / 剪辑预览画面中自由拖动调整"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                if (safeStyle.hasCustomSuperChatPosition) {
+                    DesktopSecondaryButton(
+                        onClick = { updateStyle(safeStyle.resetSuperChatPosition()) },
+                        modifier = Modifier.testTag("settings-sc-pos-reset"),
+                    ) {
+                        Text(tr("恢复默认"))
+                    }
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                com.liverec.desktop.data.SuperChatCornerPreset.entries.forEach { corner ->
+                    DesktopFilterPill(
+                        label = I18nCatalog.tr(language, corner.label),
+                        selected = activeScCorner == corner,
+                        onClick = { updateStyle(safeStyle.withSuperChatCorner(corner)) },
+                        modifier = Modifier.testTag("settings-sc-corner-${corner.id}"),
+                    )
+                }
+            }
         }
     }
 
